@@ -172,6 +172,9 @@ async def test_a_second_crate_can_supply_the_requested_entry(query: str) -> None
     if "legacy::" in query:
         missing = [current[0], legacy[5], *current[1:]]
         assert await _order(_state(), missing, query) == missing
+    split = current.copy()
+    split[3] = legacy[3]
+    assert await _order(_state(), split, query) == split
 
 
 @pytest.mark.parametrize("index", [0, 5])
@@ -238,6 +241,20 @@ async def test_a_second_call_can_compare_the_fields_of_the_named_type() -> None:
         for row in rows
     ]
     assert await _order(_state(), workspace, query.replace("shop::", "legacy::")) == workspace
+    unqualified = query.replace("shop::", "")
+    assert (await _order(_state(), workspace, unqualified))[1].unit_id == workspace[5].unit_id
+    for indices in ((0,), (2,), (0, 2, 5, 6)):
+        ambiguous = workspace + [
+            rows[i].model_copy(
+                update=dict(
+                    unit_id=f"legacy.{rows[i].unit_id}",
+                    path=f"legacy/{rows[i].path}",
+                    symbol=rows[i].symbol.replace("crate::", "legacy::"),
+                )
+            )
+            for i in indices
+        ]
+        assert await _order(_state(), ambiguous, unqualified) == ambiguous
     assert await _order(_state(), rows, query.replace("shop::", "crate::legacy::")) == rows
     assert await _order(_state(), rows, query.replace("bill.eq", "other.eq")) == rows
     split = query.replace("bill.same_id", "left.bill.same_id").replace("bill.eq", "right.bill.eq")

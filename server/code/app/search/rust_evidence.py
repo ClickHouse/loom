@@ -301,14 +301,19 @@ def _displays(
 def _unique_calls(prose: str, calls: list[tuple[str, str]], hits: list[CodeUnit]) -> bool:
     # A crate-local pool cannot choose between two identically spelled
     # entry points. Check qualifiers and all hits before narrowing to a crate.
-    if not calls:
-        return True
     if len(calls) > 2:
         return False
-    qualified = re.findall(r"\b(?:\w+::)*[A-Z]\w*::[a-z_]\w*\b", prose)
-    if len(set(qualified)) != len(calls):
-        return False
-    for path in set(qualified):
+    if calls:
+        qualified = set(re.findall(r"\b(?:\w+::)*[A-Z]\w*::[a-z_]\w*\b", prose))
+        if len(qualified) != len(calls):
+            return False
+    else:
+        # The dot call takes its receiver type from the first method.
+        # Its owner must be unique across the workspace too.
+        qualified = {"::".join(hits[0].symbol.split("::")[-2:])}
+    for path in qualified:
+        if "::" not in path:
+            return False
         *modules, typ, name = path.split("::")
         suffix = f"::{typ}::{name}"
         entries = [
@@ -324,7 +329,9 @@ def _unique_calls(prose: str, calls: list[tuple[str, str]], hits: list[CodeUnit]
             and u.path.endswith(".rs")
             and unnumbered(u.symbol) == f"{module_scope_rust(u.path)}::{typ}"
         ]
-        if len(owners) > 1 or not _scope_matches(modules, (owners or entries)[0]):
+        if owners and (len(owners) > 1 or not _Pool(entries[0], owners).one(typ)):
+            return False
+        if not _scope_matches(modules, (owners or entries)[0]):
             return False
     return True
 
