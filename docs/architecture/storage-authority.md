@@ -3266,7 +3266,10 @@ authority's heads, as `memory.get` does, and so does `erasure.export`'s memory s
 read under a concrete agent and a `*` user or session too (`pg_memory.heads_for_identity`),
 and follows that memory's id to its links and turns in ClickHouse, so a reader that a
 revision's label leaves out is served neither the older version ClickHouse still holds nor
-its turns; a failed head read fails the call.
+its turns. The source memories a derived row's links cite are the authority's heads of
+those ids too (`pg_memory.source_heads_by_ids`), under the read scope and the label scope,
+so a source the authority deleted or marked `high` is not served while ClickHouse still
+holds its older version. A failed head read fails the call.
 `memory.list`, in either order, starts once ClickHouse holds every memory row the namespace
 committed that the caller's label scope admits (503 `PROJECTION_BEHIND` past its wait;
 a past-time read too, since the history it reads holds a write only once flushed), so a
