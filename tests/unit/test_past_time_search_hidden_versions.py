@@ -1104,6 +1104,7 @@ async def test_a_search_whose_guards_read_past_its_horizon_is_refused(
         )
     assert refused.value.extra["reason"] == "search_outlived_horizon"
     assert refused.value.extra["retryable"] is True
+    assert refused.value.extra["retry_after_s"] == 1
 
 
 @pytest.mark.parametrize("layout", _LAYOUTS)

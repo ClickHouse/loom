@@ -1806,7 +1806,9 @@ async def test_a_private_answer_that_fills_top_k_above_its_unjudged_rows_is_not_
 def test_a_candidate_past_a_full_legs_limit_that_may_reach_the_hit_is_a_cut_of_its_kind(
     unseen: tuple[float | None, float | None], score: float, cuts: tuple[bool, bool]
 ) -> None:
-    ranked = past_time._Ranked([], [], unseen_private=unseen[0], unseen_shared=unseen[1])
+    ranked = past_time._Ranked(
+        [], [], unseen_private=unseen[0], unseen_shared=unseen[1], horizon_s=None
+    )
     hit = past_time._MemorySearchHit.model_construct(rank_score=score)
     assert past_time._cuts(ranked, [hit], 1, False) == cuts
 

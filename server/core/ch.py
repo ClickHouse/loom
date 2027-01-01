@@ -339,7 +339,7 @@ def caller_shaped_read_deadline_s() -> float:
     """The deadline this client sends with one attempt of a caller-shaped read, in
     seconds: the smaller of the read class's (`class_timeout_s`) and the caller-shaped
     ceiling (`ch_caller_shaped_max_execution_s`), each where it is positive; 0 where it
-    sends neither. A 0 is no bound ClickHouse keeps to: a read run as the reader user
+    sends neither, which does not leave the read unbounded: one run as the reader user
     (`ch_reader_user`) is still capped by the `loom_reader` profile."""
     bounds = (class_timeout_s("read"), float(settings.ch_caller_shaped_max_execution_s))
     return min((bound for bound in bounds if bound > 0), default=0.0)

@@ -1846,7 +1846,7 @@ async def _searched(
             instants,
             search,
             rule,
-            past_search._Ranked(candidates, candidates, None, None),
+            past_search._Ranked(candidates, candidates, None, None, horizon_s=None),
             int(_NOW.timestamp()),
         )
     coverage = read.coverage(

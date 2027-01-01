@@ -109,10 +109,8 @@ _RRF_K = 60.0
 # The most candidates of a kind one search judges: what one read of keys walks at once.
 # not a setting: bounds the versions one search holds in this process
 _JUDGED_MAX = 4096
-# The least margin past the second the as-of set is built at which it tests the
-# retention window (`_heads_today_by`): where no deadline, or a short one, bounds a leg,
-# the search's time would otherwise outrun a margin of that deadline on most attempts.
-# Not a setting: only the refusal holds the guarantee, the margin only its rate.
+# not a setting: the deadline settings set the margin (`_heads_today_by`); this covers
+# their 0, where the shipped loom_reader profile caps a leg at 30 s, and a shorter one
 _HORIZON_FLOOR_S = 30
 # The kinds memory.search and memory.ask return with no time field and not with one:
 # none. Shared copies are returned at the time asked.
@@ -589,7 +587,7 @@ class _Ranked:
     unseen_shared: float | None
     # The second the set of the namespace's own rows tested the retention window at, which
     # the guards refuse to read past (`read_ranked`); None where it tested none.
-    horizon_s: int | None = None
+    horizon_s: int | None
 
     def of(self, key: KeyId) -> _Fused:
         """The judged candidate of `key`."""
