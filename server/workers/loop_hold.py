@@ -65,9 +65,11 @@ def watch(loop: asyncio.AbstractEventLoop, bound_s: float) -> threading.Event:
 
 def may_have_held(seconds: float) -> bool:
     """Whether a step may have held the loop long enough to cut a renewal within the last
-    `seconds`: the watch saw such a hold, or no watch runs to tell, as under ClickHouse-only,
-    where a step that keeps the GIL starves the Keeper renewal thread."""
-    if _watching is None or _watching.is_set():
+    `seconds`: the watch saw such a hold, or no watch ran to tell, as under ClickHouse-only,
+    where a step that keeps the GIL starves the Keeper renewal thread. A watch that ended
+    (`leader.keep_lease`'s end, where a shutdown's lapse is judged) still answers for the
+    holds it saw: only those before its end count, and it saw them."""
+    if _watching is None:
         return True
     at = _held_at
     return at is not None and time.monotonic() - at <= seconds
