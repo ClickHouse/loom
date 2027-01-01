@@ -458,6 +458,42 @@ def test_doctor_closes_the_postgres_pool_of_its_own_loop(
         assert health_mod.POSTGRES_LIMITATION in detail
 
 
+def test_doctor_closes_the_pool_when_the_client_close_runs_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The journal answers at once under a 0.5 s bound and the client's close takes a
+    second: the line is the journal's, the close runs to its end and the pool of the read's
+    loop is closed after it. Fails with 'not checked: TimeoutError', the close cut and the
+    pool left open."""
+    from server.cli import doctor
+    from tests.unit.test_cli_doctor import slow_doctor_close
+
+    closed: list[asyncio.AbstractEventLoop] = []
+    loops: list[asyncio.AbstractEventLoop] = []
+
+    async def close_pool() -> None:
+        closed.append(asyncio.get_running_loop())
+
+    async def health(**_: Any) -> health_mod.JournalHealth:
+        loops.append(asyncio.get_running_loop())
+        return _journal_health()
+
+    async def setup(_kind: str) -> list[tuple[str, str]]:
+        return [("PASS", "append-only triggers present")]
+
+    monkeypatch.setattr(pg, "close_pool", close_pool)
+    monkeypatch.setattr(health_mod, "health", health)
+    monkeypatch.setattr(health_mod, "store_setup", setup)
+    monkeypatch.setattr(journal_store, "configured", lambda: "postgres")
+    closes = slow_doctor_close(monkeypatch, 1.0)
+    monkeypatch.setattr(doctor, "_GOVERNANCE_JOURNAL_READ_S", 0.5)
+    name, grade, detail = doctor._doctor_governance_journal_check()
+    assert (name, grade) == ("governance_journal", "PASS")
+    assert "append-only triggers present" in detail
+    assert closes == ["closed"]
+    assert closed == loops
+
+
 def _journal_health(**over: Any) -> health_mod.JournalHealth:
     values: dict[str, Any] = {
         "store": "postgres",

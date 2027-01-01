@@ -1623,6 +1623,208 @@ def test_a_probe_statement_quoted_in_the_doctors_line_shows_no_password(
     assert "sha256_password BY '…'" in detail and "Aa1-" not in detail
 
 
+def slow_doctor_close(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[str]:
+    """The doctor's client as a stand-in whose connect does nothing and whose close
+    (`doctor.disconnect`) takes `seconds`. The list answered gets 'closed' when the close
+    ends, or 'cut' when it is cancelled."""
+    from server.cli import doctor
+    from server.core import ch as ch_module
+
+    closes: list[str] = []
+
+    async def connect(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def disconnect(_client: Any) -> None:
+        try:
+            await asyncio.sleep(seconds)
+        except asyncio.CancelledError:
+            closes.append("cut")
+            raise
+        closes.append("closed")
+
+    monkeypatch.setattr(doctor, "connect_declared", connect)
+    monkeypatch.setattr(doctor, "disconnect", disconnect)
+    monkeypatch.setattr(ch_module, "get_client", lambda: object())
+    return closes
+
+
+@pytest.mark.parametrize("line", ["sql_surface", "session_search", "postgres_read"])
+def test_a_close_past_the_reads_bound_ends_and_the_line_is_the_reads(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    """A read that answers at once under a 0.5 s bound, then a close that takes a second:
+    the line is the read's answer and the close runs to its end. sql_surface and the
+    Postgres read serve the Postgres mode, session_search ClickHouse-only too. Fails with
+    'not checked: TimeoutError' (the Postgres read raising it) and the close cut."""
+    import contextlib
+    import time
+    from collections.abc import AsyncIterator
+
+    from server.cli import doctor
+    from server.core import pg
+    from server.insights.api.models_ops import OpsHealthCheck
+
+    closes = slow_doctor_close(monkeypatch, 1.0)
+    run: Callable[[], Any]
+    if line == "sql_surface":
+        from server.insights.app import sql_surface_pg
+
+        answered = [("sql_surface", doctor.PASS, "the surface answers")]
+
+        async def surface(_client: Any) -> list[tuple[str, str, str]]:
+            return answered
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(sql_surface_pg, "doctor_checks", surface)
+        monkeypatch.setattr(doctor, "_SQL_SURFACE_READ_S", 0.5)
+        run, expected = doctor._sql_surface_checks, answered
+    elif line == "session_search":
+        from server.insights.app import ops
+
+        check = OpsHealthCheck(name="session_search", status="ok", detail="sessions search")
+
+        async def checks(_client: Any, **_k: Any) -> list[OpsHealthCheck]:
+            return [check]
+
+        monkeypatch.setattr(ops, "session_search_checks", checks)
+        monkeypatch.setattr(doctor, "_SESSION_SEARCH_READ_S", 0.5)
+        run = doctor._doctor_session_search_checks
+        expected = [("session_search", doctor.PASS, "sessions search")]
+    else:
+
+        @contextlib.asynccontextmanager
+        async def dedicated(**_k: Any) -> AsyncIterator[Any]:
+            yield object()
+
+        async def read(_conn: Any) -> int:
+            return 7
+
+        monkeypatch.setattr(pg, "dedicated", dedicated)
+        # A 0.5 s bound: the statement's 0.25 s and 0.25 s to open the session.
+        monkeypatch.setattr(doctor, "_DOCTOR_PG_READ_S", doctor._DOCTOR_PG_STATEMENT_S + 0.25)
+        run, expected = (lambda: doctor._doctor_pg_read(read, statement_s=0.25)), 7
+    started = time.monotonic()
+    assert run() == expected
+    assert closes == ["closed"]
+    assert time.monotonic() - started < 5
+
+
+def test_a_read_past_its_bound_is_not_checked_and_its_close_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that never answers: the line is not checked, naming the bound, and the close
+    after it still runs to its end, as it always did."""
+    from server.cli import doctor
+    from server.core import pg
+    from server.insights.app import sql_surface_pg
+
+    closes = slow_doctor_close(monkeypatch, 0.1)
+
+    async def never(_client: Any) -> list[tuple[str, str, str]]:
+        await asyncio.Event().wait()
+        raise AssertionError("the event is never set")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(sql_surface_pg, "doctor_checks", never)
+    monkeypatch.setattr(doctor, "_SQL_SURFACE_READ_S", 0.2)
+    assert doctor._sql_surface_checks() == [
+        ("sql_surface", doctor.WARN, "not checked: TimeoutError: no answer within 0.2 s")
+    ]
+    assert closes == ["closed"]
+
+
+class _Pool:
+    """A Postgres pool whose close takes `seconds`: how many closes started and ended."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.started = self.ended = 0
+
+    async def close(self) -> None:
+        self.started += 1
+        await asyncio.sleep(self.seconds)
+        self.ended += 1
+
+    def terminate(self) -> None:
+        raise AssertionError("a close that ends terminates nothing")
+
+
+def test_a_pool_close_past_the_reads_bound_ends_and_the_next_line_closes_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority, a read that opened its loop's pool, whose close takes a
+    second, under a 0.5 s bound; then another line's read on a loop of its own. The real
+    `disconnect` closes each pool to its end and forgets it. Fails with the first line's
+    TimeoutError, the second's ProcessStopping ('Another event loop still owns Postgres
+    state') and the first pool left on its closed loop."""
+    import contextlib
+    from collections.abc import AsyncIterator
+
+    from server.cli import doctor
+    from server.core import ch as ch_module
+    from server.core import pg
+
+    class Client:
+        async def disconnect(self) -> None:
+            return None
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_k: Any) -> AsyncIterator[Any]:
+        yield object()
+
+    async def connect(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(doctor, "connect_declared", connect)
+    monkeypatch.setattr(ch_module, "get_client", Client)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(doctor, "_DOCTOR_PG_READ_S", doctor._DOCTOR_PG_STATEMENT_S + 0.25)
+    pools = {1: _Pool(1.0), 2: _Pool(0.0)}
+
+    def opening(n: int) -> Callable[[Any], Any]:
+        async def read(_conn: Any) -> int:
+            pg._pools[asyncio.get_running_loop()] = pools[n]
+            return n
+
+        return read
+
+    assert [doctor._doctor_pg_read(opening(n), statement_s=0.25) for n in pools] == [1, 2]
+    assert [(pool.started, pool.ended) for pool in pools.values()] == [(1, 1), (1, 1)]
+    assert not pg._pools and not pg._closing
+
+
+def test_no_doctor_line_bounds_its_close() -> None:
+    """No doctor line runs `asyncio.run(asyncio.wait_for(...))`: that bound covers the close
+    in the read's `finally` too, and a close it cuts leaves the loop's Postgres pool behind
+    for every later line's close to refuse. A line bounds its connect and read
+    (`_doctor_client_read`, or `asyncio.timeout` inside its coroutine) and closes after.
+    Fails naming each such call."""
+    import ast
+    from pathlib import Path
+
+    def named(node: ast.expr, attr: str) -> bool:
+        return (
+            isinstance(node, ast.Attribute)
+            and node.attr == attr
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "asyncio"
+        )
+
+    cli = Path(__file__).resolve().parents[2] / "server" / "cli"
+    found = [
+        f"{path.name}:{node.lineno}"
+        for path in sorted([cli / "doctor.py", *cli.glob("doctor_*.py")])
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and named(node.func, "run")
+        and node.args
+        and isinstance(node.args[0], ast.Call)
+        and named(node.args[0].func, "wait_for")
+    ]
+    assert found == []
+
+
 REQUIRED = "audit_reads_required"
 
 
