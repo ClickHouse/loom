@@ -3500,13 +3500,17 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    [upgrade procedure](#upgrade-procedure). Leave a refusal that waits for a pending file,
    as step 2 there describes, until after step 5: no 1.4 process may serve on the new
    build's schema. From 1.4, migration 272's rebuild of `operator_edges` needs the column
-   migration 257 adds, and the command migration 200's check names past a million turns
-   needs the table migration 199 creates. After step 5, clear each with step 2's
-   `loom migrate --target` from the new build, then run the dry run again until it passes.
-   Size the stop first: past a million turns, which this counts as migration 200's check
-   does, the stop also lasts `loom lexical-stats-rebuild --backfill`, about 180 minutes
-   per 100 million turns, and the first boot copies the document chunks' vectors into
-   their coded copy ([document vectors stored in the coded
+   migration 257 adds, the command migration 200's check names past a million turns
+   needs the table migration 199 creates, and the command migration 557's check names past
+   ten million document rows needs the table migration 556 creates. After step 5, clear
+   each with step 2's `loom migrate --target` from the new build, then run the dry run
+   again until it passes.
+   Size the stop first: past a million turns, which the first query below counts as
+   migration 200's check does, the stop also lasts `loom lexical-stats-rebuild --backfill`,
+   about 180 minutes per 100 million turns; past ten million rows in `loom.documents`,
+   which the second counts, `loom document-label-heads-fill`, about 10 minutes per 100
+   million rows however many namespaces hold them; and the first boot copies the document
+   chunks' vectors into their coded copy ([document vectors stored in the coded
    copy](#document-vectors-stored-in-the-coded-copy)). Put the database
    `LOOM_CH_DATABASE` sets in place of `<LOOM_CH_DATABASE>`:
 
@@ -3514,6 +3518,12 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    SELECT sum(rows) FROM system.parts
    WHERE active AND database = '<LOOM_CH_DATABASE>'
      AND table IN ('conversations', 'memory_evidence')
+   ```
+
+   ```sql
+   SELECT sum(rows) FROM system.parts
+   WHERE active AND database = '<LOOM_CH_DATABASE>'
+     AND table = 'documents'
    ```
 
    Under the Postgres authority, also list the unfinished erasures whose scope is a
@@ -4640,6 +4650,47 @@ previous build completes meanwhile leaves its pages, upstream rows and the calls
 them, and reports no residue: that build's erasure has no step for the table. Request each
 such erasure again once the newer build serves alone
 ([live broker](../architecture/live-broker.md#rolling-upgrades), rule 591).
+
+A namespace or user erasure the previous build completes once the label heads exist
+(migration 556), during the rollout or after a rollback, leaves the rows of its scope in
+`loom.document_label_heads`: addresses, versions, label columns and writers, no text, and
+reports no residue. So does the erasure of a label namespace, at the documents of other
+namespaces it takes whole because their newest row carries the label and its plan admits
+that row, and a release of the documents a legal hold kept from an erasure, when the
+previous build runs either. Once the newer build serves alone, run
+`loom erasure-re-verify --completed-since <the rollout's start> --resume`: it finds each
+erasure whose steps name no `document_label_heads.delete` and deletes the head rows its
+scope left, and for each whose steps name `label_reached.erase` the head rows of those
+documents, and reads the hold waits (`loom.erasure_hold_waits`) whose release finished
+since that time and deletes the head rows each left at its document's address (a user's
+rows alone, for a user's erasure). A wait is kept 90 days after its release finished,
+whether or not its erasure's ledger row, which expires 90 days after the request, is still
+there, so a run within 90 days of the rollout's start finds every release since
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 1384). Once the label heads
+exist, during the rollout and after a rollback, run `loom erasure-re-verify --resume`
+with this build's CLI alone: the previous build's run of it takes whole documents of
+other namespaces written since an erasure's census and leaves heads no later run finds
+([erasure](maintenance.md#erasure)).
+
+Migration 557 copies every row `loom.documents` held before the label heads existed, in
+a statement that stops after 240 seconds. Before it runs, the migration
+runner counts the rows of `loom.documents` from part metadata (every row, deleted ones
+included). Past ten million it refuses the boot with a message naming the command below,
+and the previous build keeps serving. Run it with this build's CLI against the same
+database:
+
+```bash
+loom document-label-heads-fill
+```
+
+It copies namespaces of up to ten million rows together, thousands to a statement, and
+a larger namespace a month at a time, and prints `k/N batches` as it goes. A row the
+table already holds is left out, so a stopped run resumes where it stopped. It ends by
+writing the mark the migration reads; migrate again, and the migration then reads
+nothing and is recorded. Allow about 10 minutes per 100 million rows: on two CPUs it took
+3.4, and a large namespace that spans more months takes longer. The number of namespaces
+adds little: 960,000 rows in 20,000 namespaces over 24 months took 7 statements and 3
+seconds.
 
 Do not roll back past the build that adds the label columns (migration 350) while a row
 carries a label or a `reach_removed` entry, or a namespace's label settings name a default
