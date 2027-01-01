@@ -196,6 +196,37 @@ async def test_singleton_noop_proves_local_durability_without_turnover(coordinat
     assert "directory-" + action in events
 
 
+TRACKER_ORG = value(orgs=("tracker-org",))
+
+
+# The upgrade guide's tracker step tells the operator to read these fields.
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        (value(), {"next": None, "changed_fields": [], "rollout": "complete"}),
+        (
+            TRACKER_ORG,
+            {
+                "next": cell.digest(TRACKER_ORG["fields"]),
+                "changed_fields": ["configured_orgs"],
+                "rollout": "reserved; roll out the target configuration before finish",
+            },
+        ),
+    ],
+)
+async def test_a_config_answer_names_whether_it_reserved_a_fingerprint(
+    coordinator, target, expected
+):
+    run, _ = coordinator
+    run.row["next_fp"] = None
+    run.state = replace(run.state, current=run.row["current_fp"], pending=None)
+    run.args.config, run.target = Path("target"), target
+    answer = await run.configuration()
+    assert {name: answer[name] for name in expected} == expected
+    assert run.state.pending == (None if expected["next"] is None else target)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["config", "finish"])
 async def test_scim_on_refuses_before_generation_claim_or_acceptance(

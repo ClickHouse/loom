@@ -1378,20 +1378,20 @@ involved. Upgrade in this order:
    entry. An older replica ignores the key.
 2. On a cell, stage the new configuration fingerprint before the rollout. A cell's
    configured orgs count the orgs operator namespace entries name in place of
-   `LOOM_TRACKER_ORG`, so the fingerprint changes when no entry or other setting names
-   the former tracker org, as with self-service sources alone. Run the new release's
-   `loom doctor` with the new configuration. When it reports a changed fingerprint,
-   reserve it as the cell's next value with that release's `loom cell update --config`
-   ([update a cell's configuration](cell-update.md)): a replica whose fingerprint
-   matches neither of the cell's values answers 503 to every request but its health
-   probes. An attaching later cell's configured orgs are fixed at registration, so there
-   keep the former tracker org named by an operator namespace entry, which may read that
-   org's self-service source by its name.
+   `LOOM_TRACKER_ORG`, so the fingerprint changes when no entry or other setting names the
+   former tracker org, as with self-service sources alone. Run the new release's
+   `loom cell update --config` with the new configuration
+   ([update a cell's configuration](cell-update.md)): when the fingerprint changes, it
+   reserves the new one as the cell's next value and prints a `next` digest, with
+   `configured_orgs` among its `changed_fields`; when it does not, it reserves nothing and
+   prints `"next": null`. A replica whose fingerprint matches neither of the cell's values
+   answers 503 to every request but its health probes. An attaching later cell's configured
+   orgs are fixed at registration, so there keep the former tracker org named by an operator
+   namespace entry, which may read that org's self-service source by its name.
 3. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
    release logs it as an unknown setting.
-4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 reserved
-   a fingerprint, run `loom cell update --finish` once every replica runs the new
-   release.
+4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 printed a
+   `next` digest, run `loom cell update --finish` once every replica runs the new release.
 5. Add namespace entries of other orgs only once no older replica runs: an older replica
    serves every entry under its `LOOM_TRACKER_ORG` and registers its directory rows
    there.
