@@ -189,7 +189,7 @@ def card_lines(card: Mapping[str, Any], *, lint: bool) -> list[str]:
     one line per finding."""
     computed = (card.get("mode") or {}).get("computed")
     documents = card.get("documents")
-    # A count withheld because some of the copies may be hidden from the caller says so.
+    # Withheld where the caller's labels may hide a document of the namespace, or could not be read.
     if card.get("counts_withheld") is True:
         counted = "documents withheld"
     else:

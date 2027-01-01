@@ -39363,9 +39363,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       count is withheld** (no migration, no setting, no stored form, no wire field;
       `CatalogueCard`, `loom.cli_catalog.card_lines`). Both builds answer a card whose
       counts are withheld with `documents` null and `counts_withheld: true`. The dashboard
-      of N shows its documents as "Withheld: some of its documents may be hidden from
-      you", and N's CLI prints `documents withheld`; those of N-1 show a dash, as for a
-      source whose copies were not counted yet. Both builds' cards carry the same fields,
+      of N shows its documents as "Withheld: your labels may hide documents of this
+      namespace, or could not be read.", and N's CLI prints `documents withheld`; those of
+      N-1 show a dash, as for a source whose copies were not counted yet. Both builds' cards carry the same fields,
       so what a caller sees follows the dashboard or CLI it runs, not the build that
       answered. A rollback needs no step. `frontend/src/views/CatalogueCard.test.tsx` and
       `tests/unit/test_sdk_cli_catalog.py` check N's side; the mixed-version gate does not

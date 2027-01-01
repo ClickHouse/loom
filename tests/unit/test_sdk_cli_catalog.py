@@ -321,10 +321,15 @@ def test_field_names_match_the_generated_ops() -> None:
         spec.output
     )
     card = {"namespace", "name", "kind", "type", "state", "documents", "description", "mode"}
-    card |= {"counts_withheld"}
-    assert card | {"card_lint", "continued", "cost_30d", "rate", "probe", "items"} <= _keys(
-        "CatalogCard"
-    )
+    assert card | {
+        "card_lint",
+        "continued",
+        "cost_30d",
+        "counts_withheld",
+        "rate",
+        "probe",
+        "items",
+    } <= _keys("CatalogCard")
     assert "key" in _keys("CatalogItem")
     assert {"embedding_usd", "extraction_usd", "includes_mirrors", "window_days"} <= _keys(
         "CostView"
