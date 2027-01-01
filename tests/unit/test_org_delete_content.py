@@ -1631,15 +1631,18 @@ async def test_a_database_drop_runs_under_its_own_query_id_with_no_limit_on_the_
         ([{"running": 1, "queued": 0}], True),
         # The drop ended, killed or past a limit, while a reader still holds a table.
         ([{"running": 0, "queued": 2}], True),
+        # A removal that failed, queued again a few seconds ahead.
+        ([{"running": 0, "queued": 1}], True),
     ],
 )
 async def test_a_drop_is_read_on_every_replica_by_its_query_id_and_its_due_tables(
     monkeypatch: pytest.MonkeyPatch, cluster: str, rows: list[dict[str, int]], dropping: bool
 ) -> None:
     """Fails when the read misses a replica the drop still runs on or a table it left queued
-    for removal, or counts a table that is not due yet, as a shard's migrations queue the
-    tables they drop for the server's delay before removal: the step would wait that long
-    with no drop under way."""
+    for removal, a removal that failed and was queued again a few seconds ahead among them,
+    or counts a table due more than a minute ahead, as a shard's migrations queue the tables
+    they drop for the server's delay before removal: the step would wait that long with no
+    drop under way."""
     monkeypatch.setattr(settings, "ch_cluster", cluster)
     c = _Service()
     c.rows = rows
@@ -1648,7 +1651,7 @@ async def test_a_drop_is_read_on_every_replica_by_its_query_id_and_its_due_table
     assert "system.processes WHERE query_id = {query_id:String}" in read
     assert (
         "system.dropped_tables WHERE database = {database:String} "
-        "AND table_dropped_time <= now()" in read
+        "AND table_dropped_time <= now() + 60" in read
     )
     assert ("clusterAllReplicas({cluster:String}" in read) is bool(cluster)
     assert params == {

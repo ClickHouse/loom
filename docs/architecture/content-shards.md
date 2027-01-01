@@ -2523,14 +2523,17 @@ and Loom Lite have no content shard:
    left the catalog. So while the drop still runs on a replica (`system.processes`), or a
    table it queued for removal is still listed (`system.dropped_tables`), as a table a
    reader holds stays once the drop ended, the step waits and sends no second drop. A
-   migration's `DROP TABLE` queues its table due only after the server's delay, so the read
-   counts only the tables that are due. The step reads again after a drop returns: the
-   client's resend on a fresh connection can reach a replica that answers at once. This
-   wait has no bound and warns with the drop's query id; the client still stops waiting at
-   its DDL deadline. Then, where Loom backs the shard up rather than a ClickHouse Cloud
-   service, its backups are deleted once no backup of it runs and no backup look holds the
-   shard's lease. The caches are dropped again and must read back empty. At any call of this
-   step (`org_delete_content._reaching`), a shard, a service or the lease store that cannot
+   removal that fails is queued again a few seconds ahead, while a migration's `DROP TABLE`
+   queues its table due only after the server's delay, so the read counts a table from a
+   minute before it is due. After a restart, a table the drop had not removed is queued due
+   that delay after its metadata was last written, so it too counts only from a minute
+   before then. The step reads again after a drop returns: the client's resend on a fresh
+   connection can reach a replica that answers at once. This wait has no bound and warns
+   with the drop's query id; the client still stops waiting at its DDL deadline. Then, where
+   Loom backs the shard up rather than a ClickHouse Cloud service, its backups are deleted
+   once no backup of it runs and no backup look holds the shard's lease. The caches are
+   dropped again and must read back empty. At any call of this step
+   (`org_delete_content._reaching`), a shard, a service or the lease store that cannot
    answer now is a wait: it does not answer, or answers with a state of its own that clears
    by itself (`ch_errors.store_wide`: Keeper lost, too many queries, a busy pool); a lease
    lost while the backups are deleted is one too. The next pass repeats the step: ids kept
