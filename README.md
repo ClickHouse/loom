@@ -164,6 +164,14 @@ unless `LOOM_ADOPTION_TELEMETRY_ENABLED=true`.
 [Local memory server without Docker](./docs/guides/local-memory-server-without-docker.md) ·
 [Loom Lite architecture](./docs/architecture/loom-lite.md)
 
+Homebrew installs Python and the `loom` CLI with Lite on Apple silicon (macOS 14 or later) and Linux (x86_64 or arm64, glibc 2.28 or later).
+
+```bash
+brew tap clickhouse/loom https://github.com/ClickHouse/loom.git
+brew install clickhouse/loom/clickhouse-loom-lite
+loom lite
+```
+
 **Try in the browser (nothing installed):**
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/ClickHouse/loom?quickstart=1)

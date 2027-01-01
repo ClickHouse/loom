@@ -80,6 +80,7 @@ REGISTRIES = {
     "pypi",
     "pypi-server",
     "pypi-lite",
+    "homebrew",
     "npm",
     "npm-lite",
     "npm-n8n",
@@ -193,11 +194,11 @@ def test_a_final_requires_a_tested_lite_before_publication(
 
 
 @pytest.mark.parametrize("failed", ["pypi-server", "pypi-lite"])
-def test_a_failed_lite_upload_holds_both_clients_that_install_it(failed: str) -> None:
+def test_a_failed_lite_upload_holds_the_clients_that_install_it(failed: str) -> None:
     ran = run(event="push", dry_run=None, published=False, fail=frozenset({failed}))
     assert "pypi-server" in ran
     assert ("pypi-lite" in ran) == (failed == "pypi-lite")
-    assert not ran & {"pypi", "sdk-check", "npm-lite"}
+    assert not ran & {"pypi", "sdk-check", "npm-lite", "homebrew"}
 
 
 def test_n8n_waits_for_the_checked_final_and_keeps_its_own_tag() -> None:

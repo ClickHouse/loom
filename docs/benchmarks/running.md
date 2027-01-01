@@ -2741,6 +2741,20 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   answers left partial, and the hedges are read from it. The leg's searches run on a
   search client of their own with no slot gate, so the one process stands in for a
   fleet's.
+- `exhaustive`: as the first namespace passes each size of the sweep, the load's writes
+  drain and the slice is trained on the rows it holds. The sizes are a quarter, a half, one,
+  two and four times the `content_exhaustive_rows` the build runs with, read before the
+  load, and 10^5 and 10^7 rows, so a setting far off still leaves a size that fits and a
+  larger one that does not. The first `--latency-queries` queries are each searched with the
+  vector leg alone, one at a time, warm after a pass that warms them, uncut and unhedged, on
+  each path: the exhaustive path reading every code row, and the lists as the server plans
+  them. Each path's row records the mark's rows and the slice's, its candidate statements'
+  mean CPU and p50 and p99 from every replica's query log, and its recall@10 against each
+  query's exact top 10 as the recall check ranks it for the reader. The judge picks the
+  largest size whose exhaustive p99 fits the model's scoped p99 with recall@10 at 0.995 or
+  above, needs a larger size measured, which does not fit, and needs the setting the run
+  read to be the size it picked. The leg refuses to start with the setting at 0, which has
+  no sizes around it.
 - The results and the points are saved after the load, each checkpoint and each leg, so a
   run that fails keeps what it measured. On the way out, whether the run ended or failed,
   it logs its spend and stops its services, then deletes them one at a time in the
@@ -2815,6 +2829,33 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
   process of its own, over a share of the held-out queries no other neighbour searches, so
   the victim's searches alone run on the loop that times them.
+- `cost`, after the other legs: each class's queries searched one at a time as the server
+  runs them, over namespaces drawn as the latency leg draws them, by the cost model's
+  reference reader, granted 0.3 of a fixed namespace's groups. A pass of searches by that
+  reader and by the latency leg's reader, which rescores and pages rows the first never
+  reads, fills the caches, unhedged and with no deadline, so each statement reads every list
+  it reaches, and its times are forgotten; warm searches by both then fill each shard's
+  answer times to `content_hedge_min_samples`, so the warm searches after them hedge as a
+  warm server's do and every time kept is a warm one. Then every class is searched warm,
+  then warm by the latency leg's reader, and last with the shards' caches dropped, each
+  search hedging on the warm answer times and setting its cut-offs on the warm stage times,
+  adding none of its own, as a cold search among a warm server's many warm ones does, so its
+  GETs include the ones its hedge repeats. Past a cold share of 1% a server's cut-offs would
+  set aside cold stage times and cut a cold search's candidates sooner, and past 5% its p95
+  would sit among cold answers, so the object-storage requests and the hedged statements are
+  priced above what it would send. From every replica's query log it reads each search's
+  candidate statements' CPU, a hedge's apart by the query id the server sent it under, its
+  rescoring past the first round, a cold search's GETs and the bytes a GET fetched, and the
+  bytes its statements returned. Beside them it reads the search service's vCPU before the
+  load, idle, the inserting service's CPU over the load a chunk row written, the neighbours'
+  copies and the slices' trainings included, and the first namespace's code bytes a live
+  row, the scanned bytes a chunk. Each component is priced a PB-month at the E6 mix from the
+  model file's `cost_rates`, the rates and prices `COST_RATES` in
+  `bench/content_scale_gates.py` names, and the run refuses to start while the model lacks
+  one. A component whose figure the leg could not read, such as the inserting service's CPU
+  once its metric log no longer holds the load's start, is left out, so the judge fails it
+  as not measured. The judge adds the model's other cost lines and needs the total at or
+  below 300,000 dollars a PB-month and the scanned bytes a chunk within 10% of the model's.
 
 #### Rung H3
 
