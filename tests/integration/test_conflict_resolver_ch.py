@@ -2215,8 +2215,11 @@ async def test_a_retirement_clears_the_winners_flag_against_the_retired_row(
         params={"org": org},
     )
     assert [r["status"] for r in status] == ["active"]
-    (acted,) = await _audit(ch, org, "memory.conflict_resolver")
-    assert [(p["action"], p.get("flag_cleared")) for p in acted["pairs"]] == [("retire", True)]
+    # The pass may judge the older row as well, before its retirement lands; that event
+    # names no action.
+    judged = await _audit(ch, org, "memory.conflict_resolver")
+    acted = [p for event in judged for p in event["pairs"] if p["action"] != "nothing"]
+    assert [(p["action"], p.get("flag_cleared")) for p in acted] == [("retire", True)]
 
 
 @pytest.mark.parametrize("cut_times", [1, 2])
