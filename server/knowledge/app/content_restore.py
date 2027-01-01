@@ -288,12 +288,9 @@ async def _pointed(onto: int, backup_started: datetime) -> list[str]:
     restores into.
 
     `content_moves.check_backup` refuses a backup older than the flip of a claimed move
-    onto the lost shard, so each such move flipped by then. It skips a move whose namespace
-    an erasure renumbered after the claim, as it matches a move by its ns id: `claimed_onto`
-    leaves that move out, and the transaction that sets the lost shard `replaced` ends it
-    `dropped` (`content_moves.retarget`). Nothing flips onto the new shard before that
-    transaction commits, so a move that flipped onto it after the backup started is not one
-    the restore pointed."""
+    onto the lost shard, so each such move flipped by then. Nothing flips onto the new shard
+    before the transaction that sets the lost shard `replaced` commits, so a move that
+    flipped onto it after the backup started is not one the restore pointed."""
     return sorted(
         f"{m.org}/{m.namespace}"
         for m in await content_moves.claimed_onto(onto)
@@ -955,12 +952,17 @@ async def _set_back(move: content_moves.Move) -> bool:
     [source] = move.source_shards()
     found = await content_directory.org_entries(move.org, [move.namespace])
     if not found or found[0].ns_id != move.ns_id:
-        # An erasure gave the name a fresh id after the flip, and dropped both copies.
-        await content_moves.finish(move, "dropped")
+        # An erasure gave the name a fresh id after the flip and ended the move in that
+        # transaction, or an org deletion deleted the move, then the row.
         return False
     entry = found[0]
     if move.target not in entry.shard_ids():
-        await content_moves.finish(move, "reverted")
+        # Placed back by an earlier attempt. An erasure may have ended the move since the
+        # row was read.
+        try:
+            await content_moves.finish(move, "reverted")
+        except content_moves.MoveEnded:
+            return False
         return True
     flipped = move.flipped_at
     if flipped is None:
@@ -1080,8 +1082,7 @@ async def restore_shard(
     `source_lost` where not (`content_moves.end_from`): the restore deletes what the backup
     held of such a namespace, which serves from the move's target. Each move onto the shard
     whose drop was claimed goes on from the shard the run restores into, and the report
-    names its namespace, but one whose namespace an erasure renumbered since the claim
-    ends `dropped` (`content_moves.retarget`)."""
+    names its namespace (`content_moves.retarget`)."""
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")

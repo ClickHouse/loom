@@ -37,13 +37,14 @@ from server.knowledge.store.content_postings import DOC_KEY8
 # (`t1`), the flip, the run's claim of the source copy's drop (`claim_drop`), and the drop.
 # A split's flip also records the source's clock under every lease of the namespace
 # (`drop_before`): its drop deletes only originals inserted before it (`drop_blobs`).
-# A move ends `dropped`, `aborted` (a namespace erasure took it, or a run once a restore
-# replaced its target before the flip), `reverted` (its target was lost after the flip,
-# before the drop's claim, and the namespace serves from its source copy again) or
-# `source_lost` (a whole restore of its source ran after the flip, before the drop's claim,
-# and keeps no source copy, so the target holds the only live copy of what it copied, maybe
-# in no backup of the target yet). An aborted move stays open until what it copied to its
-# target is `dropping` there (`end_aborted`).
+# A move ends `dropped` (its drop done, or a namespace erasure gave its namespace a fresh id
+# after the flip, and drops both copies of the old one: `end_renumbered`), `aborted` (a
+# namespace erasure took it, or a run once a restore replaced its target before the flip),
+# `reverted` (its target was lost after the flip, before the drop's claim, and the namespace
+# serves from its source copy again) or `source_lost` (a whole restore of its source ran
+# after the flip, before the drop's claim, and keeps no source copy, so the target holds the
+# only live copy of what it copied, maybe in no backup of the target yet). An aborted move
+# stays open until what it copied to its target is `dropping` there (`end_aborted`).
 STEPS: Final = ("started", "copied", "caught_up", "flipped", "dropping", "dropped")
 ENDS: Final = frozenset({"dropped", "aborted", "reverted", "source_lost"})
 ABORTED: Final = "aborted"
@@ -171,22 +172,23 @@ async def finish(
 ) -> Move:
     """Record that `move` finished `step`, with its watermarks, or the time of its flip on
     the target's clock and a split's `drop_before` on the source's; in the transaction of
-    `conn` when given. MoveEnded when the move ended meanwhile: an erasure aborted it."""
+    `conn` when given. MoveEnded when the move ended meanwhile."""
     args = (move.org, move.move_id, step, t0, t1, flipped_at, sorted(ENDS), drop_before)
     if conn is None:
         row = await pg.fetchrow_in_transaction(_FINISH, *args)
     else:
         row = await conn.fetchrow(_FINISH, *args)
     if row is None:
-        raise _ended(move)
+        raise ended(move)
     return _move(row)
 
 
 class MoveEnded(ShardRefused):
-    """The move's row ended while the run went on: an erasure aborted it."""
+    """The move's row ended while the run went on: an erasure aborted it, or gave its
+    namespace a fresh id after the flip."""
 
 
-def _ended(move: Move) -> MoveEnded:
+def ended(move: Move) -> MoveEnded:
     return MoveEnded(f"the move of {move.quoted()} ended meanwhile")
 
 
@@ -201,7 +203,7 @@ async def sending(move: Move, until: datetime) -> None:
         until,
     )
     if row is None:
-        raise _ended(move)
+        raise ended(move)
 
 
 async def sent(move: Move) -> None:
@@ -235,7 +237,7 @@ async def check_open(move: Move) -> None:
         )
         is not True
     ):
-        raise _ended(move)
+        raise ended(move)
 
 
 async def abort(conn: Any, org: str, namespace: str, ns_id: int) -> None:
@@ -247,6 +249,23 @@ async def abort(conn: Any, org: str, namespace: str, ns_id: int) -> None:
         "UPDATE loom.content_moves SET step = 'aborted' "
         "WHERE org = $1 AND namespace = $2 AND ns_id = $3 AND ended_at IS NULL "
         "AND step IN ('started', 'copied', 'caught_up')",
+        org,
+        namespace,
+        ns_id,
+    )
+
+
+async def end_renumbered(conn: Any, org: str, namespace: str, ns_id: int) -> None:
+    """End `namespace`'s flipped move at `ns_id` `dropped`, its drop claimed or not, if any,
+    in the transaction of `conn` that gives the namespace a fresh id
+    (`content_directory.renumber`): the erasure marked both copies of the old id `dropping`,
+    and the masking passes drop them, so the move has nothing left to do. No other open move
+    meets a renumber: the erasure aborted and ended an unflipped one before its key step,
+    under which none starts."""
+    await conn.execute(
+        "UPDATE loom.content_moves SET step = 'dropped', ended_at = now() "
+        "WHERE org = $1 AND namespace = $2 AND ns_id = $3 AND ended_at IS NULL "
+        "AND step IN ('flipped', 'dropping')",
         org,
         namespace,
         ns_id,
@@ -277,7 +296,7 @@ async def claim_drop(conn: Any, move: Move) -> Move:
         move.move_id,
     )
     if row is None:
-        raise _ended(move)
+        raise ended(move)
     return _move(row)
 
 
@@ -384,24 +403,15 @@ async def flipped_onto(shard: int) -> list[Move]:
     return [_move(r) for r in rows]
 
 
-# The namespace of move `m` still has the id the move started with: a namespace erasure
-# gives it a fresh one and drops both copies of the old one.
-_SAME_ID = (
-    "EXISTS (SELECT 1 FROM loom.content_namespaces n WHERE n.org = m.org "
-    "AND n.namespace = m.namespace AND n.ns_id = m.ns_id)"
-)
-
-
 async def claimed_onto(shard: int) -> list[Move]:
-    """The open moves onto `shard` whose drop a run claimed (`claim_drop`) and whose
-    namespace keeps the id it moved with. A whole restore names those it points at the
-    shard it restores into (`retarget`), read on the lost shard until then and on the new
-    one after. No worker runs a move, so each one's source copy stays, and every erasure
-    batch of its namespace writes it (`draining`), until `loom content move` runs it
-    again."""
+    """The open moves onto `shard` whose drop a run claimed (`claim_drop`). A whole restore
+    names those it points at the shard it restores into (`retarget`), read on the lost shard
+    until then and on the new one after. No worker runs a move, so each one's source copy
+    stays, and every erasure batch of its namespace writes it (`draining`), until
+    `loom content move` runs it again."""
     rows = await pg.fetch(
-        f"SELECT {_COLUMNS} FROM loom.content_moves m WHERE target = $1 "
-        f"AND ended_at IS NULL AND step = 'dropping' AND {_SAME_ID} ORDER BY org, namespace",
+        f"SELECT {_COLUMNS} FROM loom.content_moves WHERE target = $1 "
+        "AND ended_at IS NULL AND step = 'dropping' ORDER BY org, namespace",
         shard,
     )
     return [_move(r) for r in rows]
@@ -462,15 +472,7 @@ async def retarget(conn: Any, lost: int, into: int) -> None:
     """Point every move onto `lost` whose drop a run claimed at `into`, in the transaction
     of `conn` that sets `lost` `replaced`: the whole restore of `lost` brought what such a
     move copied back on `into` from the backup the claim waited for, and its run goes on
-    with the drop from there. One whose namespace an erasure renumbered since the claim
-    ends `dropped` instead, as its next run would end it (`content_move.move`): the erasure
-    drops both copies of the old id, and the restore deletes the rows its backup holds of
-    that id."""
-    await conn.execute(
-        "UPDATE loom.content_moves m SET step = 'dropped', ended_at = now() "
-        f"WHERE ended_at IS NULL AND step = 'dropping' AND target = $1 AND NOT {_SAME_ID}",
-        lost,
-    )
+    with the drop from there."""
     await conn.execute(
         "UPDATE loom.content_moves SET target = $2 "
         "WHERE ended_at IS NULL AND step = 'dropping' AND target = $1",

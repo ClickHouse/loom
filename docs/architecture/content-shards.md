@@ -2066,11 +2066,12 @@ each namespace of the scope that has a directory row, its shadow and mirrors amo
    `active` one, read back: no head of the old id lands from here, and no read serves it.
 4. Under the claim again, one Postgres transaction reads the holds again, gives the name a
    fresh `ns_id`, `active`, with released lease rows and `key_step` cleared (`renumber`),
-   for the scope's last namespace records the step in the erasure's ledger row, deletes the
-   namespace's [permission feed](document-sources.md#permission-feeds) rows, and deletes its
-   source keys, last. The fresh id's `active` `placement` rows go in after it; a write that
-   comes first is refused by the head-insert guard and retried. The namespace is writable
-   and empty at once.
+   ends a flipped or claimed move of the old id `dropped` ([moving a
+   namespace](#moving-a-namespace)), for the scope's last namespace records the step in the
+   erasure's ledger row, deletes the namespace's [permission
+   feed](document-sources.md#permission-feeds) rows, and deletes its source keys, last. The
+   fresh id's `active` `placement` rows go in after it; a write that comes first is refused
+   by the head-insert guard and retried. The namespace is writable and empty at once.
 
 The old id's rows, sealed and unsealed, stay under its `dropping` row until the masking pass
 drops them ([the masking pass](#the-masking-pass)), and so do its lease rows. A namespace
@@ -3337,8 +3338,8 @@ the namespace as any: the key step reads the row under the leases, refuses one t
 `moving` since, which the saga runs again, and takes the shards and generation of a move
 that flipped while it waited for the leases; a move refuses to start while the key step is
 marked. After the flip, until the drop, the erasure marks both copies `dropping`, and the
-run then ends the move. A target that still drops a copy refuses a move to it until its
-masking pass.
+key step's transaction ends the move `dropped`; a run started after it starts a new move. A
+target that still drops a copy refuses a move to it until its masking pass.
 
 **An org deletion during a move.** The deletion's content key step aborts an unflipped move
 and drops what its target holds, as a namespace erasure does, and marks a flipped move's
@@ -3391,24 +3392,21 @@ refuses a backup that started before the flip of such a move when it writes its 
 while the namespace serves from the shard (`content_moves.check_backup`): only the target
 and its backups since the flip hold what the move copied. A whole restore points a claimed
 move at the shard it restored into, in the transaction that sets the target `replaced`
-(`content_moves.retarget`), and the run goes on with the drop from there. That transaction
-ends `dropped` each claimed move whose namespace an erasure renumbered since the claim, as
-the move's next run would: the erasure drops both copies of the old id, and the restore
-deletes what its backup holds of that id. No worker runs a move, so the restore's report
-and its dry run name the namespace of each move it points (`moves_to_finish`): its source
-copy stays, and every erasure batch of it writes there, until `loom content move` runs the
-move again. They read the claimed moves on the shard the move points at, so a run stopped
-after that transaction and started again names it too, and keep those that flipped by the
-time the backup started, so neither names a move that flipped onto the new shard after that
-transaction. A run that finds the namespace set back, or being set back, writes nothing on
-the source copy. A restore of one org ends there when every namespace it had on the shard
-was set back, without restoring the backup. A backup of the target taken before a flip holds
-what the move had copied and no `placement` row of it, so a whole restore of the target also
-deletes the rows of every id that no `placement` row there names, without reading the move's
-row, which an org's deletion deletes. A move onto a target a whole restore closed does not
-flip; once the restore replaced the target, a move onto it that had not flipped ends at its
-next run, which aborts it under the namespace's leases and starts a new one, or at a
-namespace erasure, and neither reaches the lost shard.
+(`content_moves.retarget`), and the run goes on with the drop from there. No worker runs a
+move, so the restore's report and its dry run name the namespace of each move it points
+(`moves_to_finish`): its source copy stays, and every erasure batch of it writes there,
+until `loom content move` runs the move again. They read the claimed moves on the shard the
+move points at, so a run stopped after that transaction and started again names it too, and
+keep those that flipped by the time the backup started, so neither names a move that flipped
+onto the new shard after that transaction. A run that finds the namespace set back, or being
+set back, writes nothing on the source copy. A restore of one org ends there when every
+namespace it had on the shard was set back, without restoring the backup. A backup of the
+target taken before a flip holds what the move had copied and no `placement` row of it, so a
+whole restore of the target also deletes the rows of every id that no `placement` row there
+names, without reading the move's row, which an org's deletion deletes. A move onto a target
+a whole restore closed does not flip; once the restore replaced the target, a move onto it
+that had not flipped ends at its next run, which aborts it under the namespace's leases and
+starts a new one, or at a namespace erasure, and neither reaches the lost shard.
 
 **The source lost.** After the flip the namespace serves from the target, but until the drop
 every erasure batch of it also writes on the source copy, so a source that does not answer

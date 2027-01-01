@@ -1242,13 +1242,13 @@ async def test_a_move_whose_drop_was_claimed_ends_after_a_whole_restore_of_its_t
         await _drop(report.target)
 
 
-async def test_a_claimed_move_whose_namespace_was_renumbered_ends_with_a_whole_restore(
+async def test_a_claimed_move_an_erasure_renumbered_is_ended_before_a_whole_restore(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A move flipped onto the lost shard and claimed its drop, then stopped, and an erasure
-    gave its namespace a fresh id. The transaction that sets the lost shard `replaced` ends
-    the move `dropped`, as its next run would, so it holds the namespace no longer, and
-    neither the dry run nor the report names it."""
+    gave its namespace a fresh id, ending the move `dropped` in that transaction. It holds
+    the namespace no longer, and neither a whole restore's dry run nor its report names
+    it."""
     monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.2)
     monkeypatch.setattr(org_lists, "start_check", lambda _entry: None)
     org = unique_org("cr-renumbered")
@@ -1278,7 +1278,7 @@ async def test_a_claimed_move_whose_namespace_was_renumbered_ends_with_a_whole_r
 
     assert await content_erasure.drop_namespaces(org, ["moved"], mark=mark) == 1
     assert (await content_directory.read_for_write(org, "moved")).ns_id != entry.ns_id
-    assert await _moves(org) == {"moved": ("dropping", False)}
+    assert await _moves(org) == {"moved": ("dropped", True)}
     assert (await content_restore.plan(lost))["moves_to_finish"] == []
 
     report = await content_restore.restore_shard(lost)
