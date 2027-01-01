@@ -4581,6 +4581,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["kb/notes.md"],
         ch=c,
     ),
+    # The same under a reader's scope that leaves a row out: the tags of the names whose
+    # heads that scope admits (`documents.served_tags`).
+    "withheld tags under a label scope": lambda c: copy_freshness.kept(
+        Withheld(org="acme", tagged=frozenset({("team", "source:wiki")})),
+        "acme",
+        "team",
+        ["kb/notes.md"],
+        scope=LabelScope(targets=("team",), unheld={"team": ("ops#0:default_label",)}),
+        ch=c,
+    ),
     # A tracker binding's statement over Loom's store while a native withhold applies in a
     # read namespace (`ReadScope.decides`): what it leaves out decides what the caller reads.
     "tracker statement under a native withhold": lambda c: loom_gate.query_rows(
