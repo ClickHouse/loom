@@ -71,6 +71,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.domain import doc_lines
 from server.knowledge.domain.chunk_metadata import read_structure
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as store
 from server.knowledge.store.documents import DocumentRow
 from server.llm.embedding_route import Reads
@@ -361,16 +362,19 @@ async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:
     time names its title and metadata from: the one the request is served under the
     namespace or its derived shadow, as a read of today picks it
     (`source_claims.served_document`), so a document stored in the shadow alone is read
-    by a reader of its label set. None for a withheld copy, which answers as an address
-    that holds nothing, and when the label condition leaves out every head there, which
-    answers as missing at every time: an older ingestion is never served in its place.
+    by a reader of its label set. None for a withheld document, judged as a read of today
+    judges it under the request's label scope of the target (`copy_freshness.hidden`),
+    which answers as an address that holds nothing, and when the label condition leaves
+    out every head there, which answers as missing at every time: an older ingestion is
+    never served in its place.
     The heads read are named by the request's label scope, not by what the address
     holds, so under the ClickHouse authority a hidden document and an empty address send
     the same statements; under the Postgres authority a head ClickHouse does not hold yet
     can add reads (`documents.get_many_by_uris`). Each is read at the read's own
     sequential consistency rather than as an own write."""
     # served: hidden_text.served — only `_exact` serves the head's text (`_get_output`)
-    if await copy_freshness.hidden(org, ns, uri):
+    scope = await documents_repo.judged_scope(org, ns)
+    if await copy_freshness.hidden(org, ns, uri, scope=scope):
         return None
     return await source_claims.served_document(
         org, ns, uri, include_superseded=True, own_write=False
@@ -575,8 +579,10 @@ async def passages_as_served(
     (ingestion stamp, chunk) with chunk -1 for the whole document, as they are stored
     now, by the rules of a document read at a past time: a chunk an erasure stamped,
     a document an unfinished erasure may cover, and a copy of an assigned source nobody
-    verified within the bound are not returned, and answer as passages never stored.
-    A retired ingestion is read: its text is what the run was served. Each document is
+    verified within the bound are not returned, and answer as passages never stored, as
+    is a native source's document withheld past its deletion bound, judged under the
+    request's label scope of the target as `_head` judges it. A retired ingestion is
+    read: its text is what the run was served. Each document is
     judged by the head the request is served under the namespace or its derived shadow,
     a deleted one included, by the rule of a read at a past time (`_head`,
     `source_claims.served_heads`): one with none, hidden by the label condition or never
@@ -587,7 +593,8 @@ async def passages_as_served(
     Under the Postgres authority the read starts once ClickHouse holds what the
     namespace committed, or answers 503 PROJECTION_BEHIND."""
     # served: hidden_text.served
-    served = await copy_freshness.served(org, namespace, list(named))
+    scope = await documents_repo.judged_scope(org, namespace)
+    served = await copy_freshness.served(org, namespace, list(named), scope=scope)
     async with pg_validation.published_reads(org, [namespace]):
         with sequential_reads(), query_tag("knowledge.past_time.as_served"):
             heads = await source_claims.served_heads(org, namespace, served, own_write=False)
@@ -878,9 +885,11 @@ async def _kept(
     and label columns, the live ones `source_claims.served_heads` judges by the rule of
     `_head` and `passages_as_served`, at the read's own consistency, so a document stored
     in the shadow alone is judged by its row there and, under the ClickHouse authority, a
-    hidden head costs no statement an empty address does not. `model` is the embedding
-    model the search legs read. `unread` judges ingestions found under another model
-    (`_left_out`): one with chunks under `model` too is dropped, as the legs read it."""
+    hidden head costs no statement an empty address does not. Unlike `_head`, it judges
+    the withhold with no label scope, by the tags of every row of the target at an address
+    (`copy_freshness.served`). `model` is the embedding model the search legs read.
+    `unread` judges ingestions found under another model (`_left_out`): one with chunks
+    under `model` too is dropped, as the legs read it."""
     org, ns = input.org, input.namespace
     # A source can pass the bound after the legs ranked its copies: such a hit has no
     # head here, so it leaves with the documents that have no row.
