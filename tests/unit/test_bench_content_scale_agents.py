@@ -1,0 +1,372 @@
+"""bench/content_scale_agents.py with no server or provider: the agent runs are fakes, and the
+search tool is served on a local port."""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from bench import agent_command
+from bench import content_scale_agents as agents
+from bench import content_scale_gates as gates
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.observability import cost_accumulator
+from server.settings import settings
+
+MODEL = next(iter(cost_accumulator.PRICE_PER_1K_TOKENS))
+
+
+def test_the_agents_verdict_passes_fails_and_stays_unresolved_under_the_tasks_asked() -> None:
+    n = gates.ANSWER_QUERIES
+    even = [(i % 3 == 0, i % 3 == 0) for i in range(n)]
+    worse = [(i % 3 == 0 and i % 150 != 0, i % 3 == 0) for i in range(n)]
+    lost = [(False, i % 2 == 0) if i < n // 5 else (True, True) for i in range(n)]
+
+    passed = agents.agents_row(even, broken=2, asked=n)
+    assert (passed["verdict"], passed["tasks"], passed["broken"]) == ("pass", n, 2)
+    assert passed["lower"] == 0.0 and passed["shard_success"] == passed["today_success"]
+    assert passed["detail"].startswith(f"lower bound +0.00 points over {n} tasks")
+    assert agents.agents_row(worse, broken=0, asked=n)["verdict"] == "pass"  # two tasks lost
+    failed = agents.agents_row(lost, broken=0, asked=n)
+    assert failed["verdict"] == "fail" and failed["lower"] < gates.ANSWER_MARGIN
+    short = agents.agents_row(even[:-1], broken=0, asked=n)
+    assert short["verdict"] == "unresolved" and short["detail"].startswith("unresolved: ")
+    # Enough tasks paired, but more broken ones than the share of those asked allows.
+    most = int(agents.BROKEN_MAX * 2 * n)
+    assert agents.agents_row(even, broken=most, asked=2 * n)["verdict"] == "pass"
+    shaky = agents.agents_row(even, broken=most + 1, asked=2 * n)
+    assert shaky["verdict"] == "unresolved" and shaky["detail"].startswith("unresolved: ")
+    assert shaky["detail"].endswith(
+        f"{most + 1} left out as broken runs, more than 10% of the {2 * n} asked"
+    )
+    for row, verdict in ((passed, "pass"), (failed, "fail"), (short, "fail"), (shaky, "fail")):
+        results = {"answers": {gates.ANSWER_AGENTS: row}}
+        checks = {c.name: c for c in gates.hosted_answers(results, gates.Model()).checks}
+        assert checks["agents' tasks"].verdict == verdict
+
+
+def _tasks(n: int) -> list[agents.Task]:
+    return [agents.Task("arguana", f"q{i}", f"query {i}", frozenset({"d1"})) for i in range(n)]
+
+
+def _runs(monkeypatch, breaks: set[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Agent runs that rely on the relevant document, but break for each (query, path) of
+    `breaks`; each run as (query, path), in the order they ran."""
+    ran: list[tuple[str, str]] = []
+
+    async def agent_run(task, served, held, args) -> agent_command.CommandResult:
+        path, prefix = served.base_url.rsplit("/", 1)
+        assert prefix == task.query_id.removeprefix("q")  # the task's index in the tasks
+        ran.append((task.query_id, path))
+        if (task.query_id, path) in breaks:
+            return agent_command.CommandResult("agent_error", "agent", 0.1, detail="crashed")
+        relied = [{"kind": "document", "namespace": "beir-arguana", "key": "beir:d1"}]
+        usage = {"calls": 1, "input_tokens": 10, "output_tokens": 1}
+        reply = {"relied_on": relied, "models": [MODEL], "usage": usage}
+        return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    return ran
+
+
+SERVED = {"shard": agents.Served("shard", "s"), "today": agents.Served("today", "t")}
+ARGS: Any = SimpleNamespace(agent_concurrency=2)
+
+
+async def test_a_task_broken_on_either_path_is_replaced_by_the_next_query(monkeypatch) -> None:
+    ran = _runs(monkeypatch, {("q1", "today")})
+    monkeypatch.setattr(agents, "BROKEN_MAX", 0.5)
+    spent: list[float] = []
+
+    row = await agents.paired_runs(_tasks(6), 3, SERVED, ARGS, spent.append)
+
+    assert [t["query"] for t in row["per_task"]] == ["q0", "q1", "q2", "q3"]
+    assert row["per_task"][1] == {"set": "arguana", "query": "q1", "shard": True, "today": None}
+    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    assert counts == [3, 1, 1, 0]
+    assert sorted(ran) == sorted((f"q{i}", p) for i in range(4) for p in agents.PATHS)
+    one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=10, output_tokens=1)
+    assert spent == pytest.approx([one] * 7)
+
+
+async def test_an_agent_broken_past_the_share_starts_no_other_task(monkeypatch) -> None:
+    _runs(monkeypatch, {(f"q{i}", "today") for i in range(6)})
+    monkeypatch.setattr(agents, "BROKEN_MAX", 0.5)
+    one_at_a_time: Any = SimpleNamespace(agent_concurrency=1)
+
+    row = await agents.paired_runs(_tasks(6), 3, SERVED, one_at_a_time, lambda usd: None)
+
+    # Two broken are more than half of the three asked: q2 does not start, in the first
+    # round or after it.
+    assert [t["query"] for t in row["per_task"]] == ["q0", "q1"]
+    assert (row["tasks"], row["broken"], row["verdict"]) == (0, 2, "unresolved")
+
+
+async def test_the_verdict_is_unresolved_past_the_share_whatever_the_tasks_asked(
+    monkeypatch,
+) -> None:
+    _runs(monkeypatch, {("q3", "today"), ("q4", "shard")})
+    monkeypatch.setattr(agents, "ANSWER_QUERIES", 3)
+    monkeypatch.setattr(agents, "BROKEN_MAX", 0.1)
+    one_at_a_time: Any = SimpleNamespace(agent_concurrency=1)
+
+    row = await agents.paired_runs(_tasks(12), 10, SERVED, one_at_a_time, lambda usd: None)
+
+    # Three tasks paired, the least a verdict needs, but two broken are more than a tenth of
+    # the ten asked: q5 does not start, and the pairs decide nothing.
+    assert [t["query"] for t in row["per_task"]] == ["q0", "q1", "q2", "q3", "q4"]
+    assert (row["tasks"], row["broken"], row["verdict"]) == (3, 2, "unresolved")
+
+
+async def test_the_tasks_stop_when_the_queries_run_out(monkeypatch) -> None:
+    _runs(monkeypatch, {("q0", "shard")})
+    monkeypatch.setattr(agents, "BROKEN_MAX", 1.0)
+
+    row = await agents.paired_runs(_tasks(2), 2, SERVED, ARGS, lambda usd: None)
+
+    assert (row["tasks"], row["broken"], len(row["per_task"])) == (1, 1, 2)
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def test_the_tool_reads_a_call_as_todays_transport_and_refuses_a_bad_one() -> None:
+    asked: list[tuple[str, str, int]] = []
+
+    async def search(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
+        if namespace != "beir-arguana":
+            raise KeyError(namespace)
+        asked.append((namespace, query, top_k))
+        return [{"source_uri": "beir:d1", "content": query}]
+
+    app = agents.tool_app(search, "right", "bench")
+    async with agents.serving(app) as url, httpx.AsyncClient(base_url=f"{url}/7") as client:
+
+        async def post(body: Any, token: str = "right") -> httpx.Response:
+            return await client.post("/v1/knowledge.search", json=body, headers=_bearer(token))
+
+        body = {"org": "bench", "namespace": "beir-arguana", "query": "text"}
+        ok = await post(body)
+        # As the op reads a call's body: the numbers a tool call often sends as text or
+        # floats are read as the integers they name.
+        most = settings.search_top_k_max
+        read = [await post({**body, "top_k": k}) for k in (most, "10", True, 2.0)]
+        # As today's transport fills and strips them for a token of the run's org: an org
+        # left out or "-" is the run's, and a padded org or namespace is stripped.
+        filled = [
+            await post(b)
+            for b in (
+                {k: v for k, v in body.items() if k != "org"},
+                {**body, "org": "-"},
+                {**body, "org": " bench ", "namespace": " beir-arguana "},
+            )
+        ]
+        wrong = await post(body, "wrong")
+        other = await post({**body, "namespace": "beir-fiqa"})
+        elsewhere = await post({**body, "org": "another"})
+        refused = [
+            await post(b)
+            for b in (
+                [body],
+                {**body, "org": None},
+                {**body, "namespace": "-"},
+                {**body, "query": " "},
+                *({**body, "top_k": k} for k in (0, most + 1, 2.5, "ten")),
+            )
+        ]
+        broken = await client.post("/v1/knowledge.search", content=b"{", headers=_bearer("right"))
+        unprefixed = await client.post(f"{url}/v1/knowledge.search", json=body)
+    assert ok.json() == {"results": [{"source_uri": "beir:d1", "content": "text"}]}
+    assert [r.status_code for r in [*read, *filled]] == [200] * 7
+    # The op's default page when the agent sends none, else the one it sends.
+    default = KnowledgeSearchInput.model_fields["top_k"].default
+    assert [k for *_, k in asked] == [default, most, 10, 1, 2, default, default, default]
+    assert (wrong.status_code, other.status_code, unprefixed.status_code) == (401, 404, 404)
+    assert elsewhere.status_code == 403
+    assert elsewhere.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert [r.status_code for r in [*refused, broken]] == [422] * 9
+    assert refused[1].json()["detail"]["errors"][0]["loc"] == ["org"]
+    assert refused[2].json()["detail"]["errors"][0]["loc"] == ["namespace"]
+    assert "at most" in refused[5].json()["detail"]["message"]
+    assert app.state.searches == 8
+
+
+def _today() -> Starlette:
+    """Today's server as the relay reaches it: it answers the status each body's `q` names,
+    for the run token "t", with the run id the call carried and a Retry-After, gzipped; a
+    `q` of "slow" is answered after half a second."""
+
+    async def today(request: Request) -> JSONResponse:
+        if request.headers.get("authorization") != "Bearer t":
+            return JSONResponse({"detail": "unauthenticated"}, status_code=401)
+        q = (await request.json())["q"]
+        if q == "slow":
+            await asyncio.sleep(0.5)
+        status = {"ok": 200, "slow": 200, "bad": 422, "busy": 429, "crash": 500, "down": 503}[q]
+        headers = {"X-Run-Seen": request.headers.get("x-loom-run-id", ""), "Retry-After": "2"}
+        return JSONResponse({"results": [], "q": q}, status_code=status, headers=headers)
+
+    route = Route("/v1/knowledge.search", today, methods=["POST"])
+    return Starlette(routes=[route], middleware=[Middleware(GZipMiddleware, minimum_size=1)])
+
+
+async def test_the_relay_answers_as_today_and_notes_the_runs_it_left_unanswered() -> None:
+    with socket.create_server(("127.0.0.1", 0)) as gone:
+        nowhere = f"http://127.0.0.1:{gone.getsockname()[1]}"  # closed: nothing listens there
+
+    sent = {"X-Loom-Run-Id": "r1", **_bearer("t")}
+    async with agents.serving(_today()) as url, httpx.AsyncClient(base_url=url) as up:
+        relay = agents.relay_app(up)
+        async with agents.serving(relay) as relayed, httpx.AsyncClient(base_url=relayed) as c:
+            got = {
+                q: await c.post(f"/{run}/v1/knowledge.search", json={"q": q}, headers=sent)
+                for run, q in enumerate(("ok", "bad", "busy", "crash"))
+            }
+            expired = await c.post("/4/v1/knowledge.search", json={"q": "ok"}, headers=_bearer("x"))
+    assert [r.status_code for r in got.values()] == [200, 422, 429, 500]
+    # Today's reply as it came, with its headers and the call's: the run id it carried, and
+    # the Retry-After of a 429. The body arrives decoded, so its encoding is not handed on.
+    assert got["ok"].json() == {"results": [], "q": "ok"}
+    assert got["ok"].headers["x-run-seen"] == "r1"
+    assert got["busy"].headers["retry-after"] == "2"
+    assert "content-encoding" not in got["ok"].headers
+    assert expired.status_code == 401
+    # A 429, a server error and a 401 to the run's token leave the run unanswered.
+    assert relay.state.unanswered == agents.Unanswered({2, 3, 4})
+
+    async with httpx.AsyncClient(base_url=nowhere) as down:
+        relay = agents.relay_app(down)
+        async with agents.serving(relay) as relayed, httpx.AsyncClient(base_url=relayed) as c:
+            lost = await c.post("/5/v1/knowledge.search", json={"q": "ok"}, headers=sent)
+    assert lost.status_code == 502
+    assert lost.json()["detail"]["message"].startswith("today's knowledge.search: ")
+    assert relay.state.unanswered == agents.Unanswered({5})
+
+
+async def test_a_run_todays_server_left_unanswered_is_broken_and_its_task_replaced(
+    monkeypatch,
+) -> None:
+    async def agent_run(task, served, held, args) -> agent_command.CommandResult:
+        relied = [{"kind": "document", "namespace": "beir-arguana", "key": "beir:d1"}]
+        if served.token == "t":
+            # Today's search, through the relay, fails for q1 and q2, and the agent still
+            # replies, relying on nothing.
+            q = "down" if task.query_id in ("q1", "q2") else "ok"
+            async with httpx.AsyncClient(base_url=served.base_url) as client:
+                sent = _bearer(served.token)
+                got = await client.post("/v1/knowledge.search", json={"q": q}, headers=sent)
+            relied = relied if got.status_code == 200 else []
+        usage = {"calls": 1, "input_tokens": 0, "output_tokens": 0}
+        reply = {"relied_on": relied, "models": [], "usage": usage}
+        return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    monkeypatch.setattr(agents, "BROKEN_MAX", 0.5)
+    async with agents.serving(_today()) as url, httpx.AsyncClient(base_url=url) as up:
+        relay = agents.relay_app(up)
+        async with agents.serving(relay) as relayed:
+            today = agents.Served(relayed, "t", relay.state.unanswered)
+            served = {"shard": agents.Served("shard", "s"), "today": today}
+            row = await agents.paired_runs(_tasks(6), 4, served, ARGS, lambda usd: None)
+
+    assert relay.state.unanswered == agents.Unanswered({1, 2})
+    assert [t["today"] for t in row["per_task"]] == [True, None, None, True, True, True]
+    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    assert counts == [4, 2, 0, 2]
+
+
+async def test_a_run_that_ends_before_today_answers_its_call_is_broken(monkeypatch) -> None:
+    async def agent_run(task, served, held, args) -> agent_command.CommandResult:
+        relied = [{"kind": "document", "namespace": "beir-arguana", "key": "beir:d1"}]
+        if served.token == "t":
+            # Today's server is slow for q1, and the agent's own client gives up first: it
+            # replies relying on nothing while the relayed call is still open.
+            q, gives_up = ("slow", 0.1) if task.query_id == "q1" else ("ok", 5.0)
+            async with httpx.AsyncClient(base_url=served.base_url, timeout=gives_up) as client:
+                sent = _bearer(served.token)
+                try:
+                    await client.post("/v1/knowledge.search", json={"q": q}, headers=sent)
+                except httpx.TimeoutException:
+                    relied = []
+        usage = {"calls": 1, "input_tokens": 0, "output_tokens": 0}
+        reply = {"relied_on": relied, "models": [], "usage": usage}
+        return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    monkeypatch.setattr(agents, "BROKEN_MAX", 0.5)
+    async with agents.serving(_today()) as url, httpx.AsyncClient(base_url=url) as up:
+        relay = agents.relay_app(up)
+        async with agents.serving(relay) as relayed:
+            today = agents.Served(relayed, "t", relay.state.unanswered)
+            served = {"shard": agents.Served("shard", "s"), "today": today}
+            row = await agents.paired_runs(_tasks(4), 3, served, ARGS, lambda usd: None)
+
+    assert [t["today"] for t in row["per_task"]] == [True, None, True, True]
+    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    assert counts == [3, 1, 0, 1]
+    # Today's server answered the call later, with a 200: the run broke while it was open.
+    assert relay.state.unanswered == agents.Unanswered()
+
+
+async def test_todays_search_is_probed_in_each_namespace_and_refused_without_a_page() -> None:
+    pages = {"beir-arguana": [{"source_uri": "beir:d1"}], "beir-scidocs": []}
+    asked: list[tuple[str, str, int]] = []
+
+    async def search(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
+        asked.append((namespace, query, top_k))
+        return pages[namespace]
+
+    # A tool stands in for today's server, reached under run 0's prefix.
+    async with agents.serving(agents.tool_app(search, "agent-token", "bench")) as url:
+        today = agents.Served(f"{url}/0", "agent-token")
+        await agents.today_probe(today, "bench", {"beir-arguana": "a query"})
+        assert asked == [("beir-arguana", "a query", agents.PAGE)]
+        with pytest.raises(SystemExit, match="found nothing in beir-scidocs"):
+            await agents.today_probe(today, "bench", {"beir-arguana": "a", "beir-scidocs": "b"})
+        another = agents.Served(f"{url}/0", "another")
+        with pytest.raises(SystemExit, match="401"):
+            await agents.today_probe(another, "bench", {"beir-arguana": "a"})
+        with pytest.raises(SystemExit, match="in beir-fiqa: .*404"):
+            await agents.today_probe(today, "bench", {"beir-fiqa": "a"})
+
+
+def test_a_reply_is_priced_from_its_usage_and_refused_where_no_price_holds() -> None:
+    one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=10, output_tokens=5)
+    usage = {"calls": 1, "input_tokens": 10, "output_tokens": 5}
+    assert agents.reply_usd({"models": [MODEL], "usage": usage}) == one
+    by_model = {**usage, "by_model": {MODEL: {"input_tokens": 10, "output_tokens": 5}}}
+    assert agents.reply_usd({"models": [MODEL, "other"], "usage": by_model}) == one
+    assert (
+        agents.reply_usd({"models": [], "usage": {**usage, "input_tokens": 0, "output_tokens": 0}})
+        == 0
+    )
+    with pytest.raises(agents.Unpriced, match="no usage by model"):
+        agents.reply_usd({"models": [MODEL, "other"], "usage": usage})
+    with pytest.raises(agents.Unpriced, match="no price"):
+        agents.reply_usd({"models": ["a-model-of-no-price"], "usage": usage})
+
+
+@pytest.mark.parametrize(
+    ("by_model", "kind"),
+    [
+        ({}, "input_tokens"),
+        ({MODEL: {"input_tokens": 9, "output_tokens": 5}}, "input_tokens"),
+        ({MODEL: {"input_tokens": 10, "output_tokens": 4}}, "output_tokens"),
+    ],
+)
+def test_a_usage_by_model_short_of_the_totals_is_refused(by_model, kind) -> None:
+    usage = {"calls": 1, "input_tokens": 10, "output_tokens": 5, "by_model": by_model}
+    with pytest.raises(agents.Unpriced, match=f"holds fewer {kind} than its "):
+        agents.reply_usd({"models": [MODEL], "usage": usage})

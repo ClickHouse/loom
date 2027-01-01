@@ -4,20 +4,21 @@ documents come back by both legs with their passages opened from the shard's seg
 their source keys, never another org's on the same shard, whose documents at the same
 addresses match the query too; the memory stack's read is the page by the vector leg alone,
 as chunk hits, never a document with no vector; a document narrowed to one reader leaves
-everyone else's page at the head check, its stale code and posting rows still in the legs;
-the search sends one candidate statement to the shard; a whole-org search over two shards
-sends one to each, every namespace's lexical reads cut at its own boundary and named, its
-tag naming the namespaces it reads; a candidate statement of both legs over 240 namespaces,
-a copy source withheld in each, runs under the server's default parse limits at the
-cut-ranges setting's default and its cap, with as many words read whole as the plan leaves
-room for beside its pair reads; a hedge's kill of a statement already ended is done on one
-server; and the glossary leg finds a passage that says only another name of a governed
-definition the query names, within the page's quarter and with its name, adds nothing for a
-name two namespaces define differently, never serves a passage the caller cannot read, and
-sends its names in the shard's one candidate statement. The definitions are the term leg's
-match, faked here as it serves them; the cell's glossary tests cover the match. A chunk that
-only the query's pair reaches within the budget is a lexical candidate with pairs, and comes
-first, and none without them."""
+everyone else's page at the head check, its stale code and posting rows still in the legs,
+and so does every superseded, deleted, erased or withdrawn version, whose postings the
+masking pass leaves to its daily step; the search sends one candidate statement to the
+shard; a whole-org search over two shards sends one to each, every namespace's lexical reads
+cut at its own boundary and named, its tag naming the namespaces it reads; a candidate
+statement of both legs over 240 namespaces, a copy source withheld in each, runs under the
+server's default parse limits at the cut-ranges setting's default and its cap, with as many
+words read whole as the plan leaves room for beside its pair reads; a hedge's kill of a
+statement already ended is done on one server; and the glossary leg finds a passage that
+says only another name of a governed definition the query names, within the page's quarter
+and with its name, adds nothing for a name two namespaces define differently, never serves a
+passage the caller cannot read, and sends its names in the shard's one candidate statement.
+The definitions are the term leg's match, faked here as it serves them; the cell's glossary
+tests cover the match. A chunk that only the query's pair reaches within the budget is a
+lexical candidate with pairs, and comes first, and none without them."""
 
 from __future__ import annotations
 
@@ -36,11 +37,17 @@ import pytest
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory
 from server.embedding import content as content_embedding
-from server.knowledge.app import content_glossary, content_search, glossary_search
+from server.erasure.app import content_masking
+from server.knowledge.app import content_erasure, content_glossary, content_search, glossary_search
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain.access_groups import namespace_group, principals
-from server.knowledge.domain.content_batch import Embedded
-from server.knowledge.domain.content_postings import PAIR_READ_WORDS, STATEMENT_WORDS, term_id
+from server.knowledge.domain.content_batch import Embedded, Entry, Op, Read
+from server.knowledge.domain.content_postings import (
+    PAIR_READ_WORDS,
+    STATEMENT_WORDS,
+    doc_key8,
+    term_id,
+)
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.store import content_search as store
 from server.memory.app import stack_knowledge
@@ -50,6 +57,7 @@ from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
 from tests.integration._resources import ch_client_from_env
+from tests.integration.test_content_passes_pg import _fail_heads
 from tests.integration.test_content_writers_pg import _heads, _namespace, _narrow, _write
 from tests.integration.test_vector_leg_pg import CLUSTERS, _group, _query, _values
 from tests.unit.test_content_search import (
@@ -281,6 +289,63 @@ async def test_a_narrowed_document_leaves_every_other_readers_page_at_the_head_c
     found = await _search(entry)
     assert found.hits[0].source_uri == _uri(ZEBRA)
     assert np.isfinite(found.hits[0].score)
+
+
+async def test_the_head_check_keeps_the_postings_of_every_ended_version_off_the_page(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a posting of a superseded, deleted, erased or withdrawn version, which the
+    masking pass leaves to its daily step, reaches a search's page."""
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.001)
+    entry = await _namespace(shards, "cs-ended")
+    org, namespace = entry.org, entry.namespace
+    await _docs(entry, 12)
+    _embeds(monkeypatch, entry)
+    # Each holds the query's words, as the zebra document does.
+    ended = {s: f"doc://ended-{s}" for s in ("superseded", "deleted", "erased", "withdrawn")}
+    writes = [
+        replace(_write(entry, f"a zebra crossing {s}", uri=uri), head={"user_id": "ann"})
+        if s == "erased"
+        else _write(entry, f"a zebra crossing {s}", uri=uri)
+        for s, uri in ended.items()
+        if s != "withdrawn"
+    ]
+    assert await cw.write(org, namespace, 0, writes) == [None] * 3
+    versions = {s: (await _heads(entry, ended[s]))[-1] for s in ("superseded", "deleted")}
+    old, gone = versions["superseded"], versions["deleted"]
+    over = Read(old.content_version, old.head_version)
+    again = _write(entry, "plain words again", over, uri=ended["superseded"])
+    delete = Entry(
+        ended["deleted"],
+        Op.DELETE,
+        over=Read(gone.content_version, gone.head_version),
+        content_version=gone.content_version,
+    )
+    assert await cw.write(org, namespace, 0, [again, delete]) == [None, None]
+    assert await content_erasure.erase_user(org, "ann", ["ann"]) == 1
+    versions["erased"] = (await _heads(entry, ended["erased"]))[-1]
+    withdrawn = _write(entry, "a zebra crossing withdrawn", uri=ended["withdrawn"])
+    await _fail_heads(entry, withdrawn, monkeypatch)
+    versions["withdrawn"] = (await _heads(entry, ended["withdrawn"]))[-1]
+    assert versions["withdrawn"].state == "withdrawn"
+
+    shard_id = entry.shard_of_bucket(0)
+    result = content_masking.Result()
+    await content_masking.mask_shard(shard_id, result)
+    assert result.staged >= len(ended)
+    # The run left every ended version's postings to the daily step.
+    client = await content_directory.writer_client(shard_id)
+    sql = (
+        "SELECT count() AS n FROM postings WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64} "
+        "AND doc_key8 = {k:UInt64} AND content_version = {v:UInt64}"
+    )
+    for s, head in versions.items():
+        key = {"k": doc_key8(doc_address(ended[s])), "v": head.content_version}
+        row = await client.query_one(sql, {"o": entry.org_id, "n": entry.ns_id, **key})
+        assert row and int(row["n"]) > 0, s
+    answer = await _search(entry)
+    assert answer.hits[0].source_uri == _uri(ZEBRA)
+    assert not {h.source_uri for h in answer.hits} & set(ended.values())
 
 
 async def test_a_whole_org_search_sends_one_candidate_statement_to_each_shard(

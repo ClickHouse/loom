@@ -443,6 +443,7 @@ async def _name_leg(
     long_report: bool,
     path_prefix: str,
     scope: SearchScope | None,
+    java_methods: dict[str, tuple[str, str] | None] | None = None,
 ) -> list[dict[str, Any]]:
     """The chunks that define the names of `names`: every name spelled with its owner
     (`Query.clone`), which says which definition is meant, then the first other name
@@ -465,6 +466,8 @@ async def _name_leg(
         qualified=sorted({".".join(name) for name in names if len(name) > 1}),
         per_name=_SYMBOLS_PER_NAME,
     )
+    if java_methods is not None:
+        _java_methods(symbols, java_methods)
 
     def wanted(spelled: list[tuple[str, ...]]) -> list[list[tuple[str, str]]]:
         return named_definitions(
@@ -495,6 +498,26 @@ async def _name_leg(
     rows += next((hit for hit in hits(bare) if hit), [])
     # two spellings of one definition (`save_base`, `Model.save_base`) take one place
     return list({str(row["chunk_id"]): row for row in rows}.values())
+
+
+def _java_methods(
+    symbols: list[dict[str, Any]], methods: dict[str, tuple[str, str] | None]
+) -> None:
+    # Count every language before filtering. At the read limit a method
+    # can have another owner beyond the rows we have.
+    counts: dict[str, int] = {}
+    found: dict[str, tuple[str, str] | None] = {}
+    for row in symbols:
+        name = str(row["name"])
+        counts[name] = counts.get(name, 0) + 1
+        path = str(row["path"])
+        if row.get("kind") == "function" and path.endswith(".java"):
+            found[name] = None if name in found else (path, str(row["qualified_name"]))
+    for name, count in counts.items():
+        if count >= _SYMBOLS_PER_NAME:
+            methods[name] = None
+        elif name in found:
+            methods[name] = found[name]
 
 
 def literal_definitions(literals: list[str], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -602,6 +625,7 @@ async def _definition_leg(
     path_prefix: str,
     scope: SearchScope | None,
     leg_ms: int | None = None,
+    java_methods: dict[str, tuple[str, str] | None] | None = None,
 ) -> list[dict[str, Any]]:
     """The definition leg: the chunks of the definitions a text names, at most
     `_MAX_PLACES`. The text is `report` when the request sends one, else `query`. The
@@ -651,6 +675,7 @@ async def _definition_leg(
                     names,
                     pasted_calls,
                     work=work,
+                    java_methods=java_methods if "=" in prose else None,
                     asks_tests=asks_tests,
                     long_report=long_report,
                     path_prefix=path_prefix,

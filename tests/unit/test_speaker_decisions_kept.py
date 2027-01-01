@@ -71,13 +71,19 @@ async def _person_removed(run: speaker_saga.SpeakerRun) -> int:
     return run.counts["decisions_person_removed"]
 
 
+# The shadow case fails when the judgement of a recorded decision reads its versions under
+# the namespace's name alone: a decision a labelled write stored in the derived shadow is
+# judged as its page found it, quoting, and purged where its current version does not.
+@pytest.mark.parametrize("stored", ["here", "shadow"])
 async def test_a_decision_only_earlier_versions_quote_stays_with_those_versions_scrubbed(
-    world: World,
+    world: World, stored: str
 ) -> None:
     _planning(world)
     d = sw.decision("k1", PLANNING)
     world.quoting[PLANNING] = [d]
     world.judged[d.key] = Judged("scrub_only", scrub={"r1": (2, 3)}, proposals=("p1",))
+    if stored == "shadow":
+        world.decision_stored[d.key] = (f"{NS}~derived", 7)
     run = _run()
     await speaker_saga.step_decisions(run)
     assert world.purged_keys == []

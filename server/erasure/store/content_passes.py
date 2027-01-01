@@ -10,8 +10,14 @@ INSERT … SELECT, then sends one lightweight delete per table that reads them b
 `allow_nondeterministic_mutations`, and nothing changes the run's rows until every delete
 has returned and the run's partition is dropped (`drop_run`). A delete that takes deleted
 versions reads their heads then too, and leaves each one a restore made live again or can
-still make live: a restore inserts its marker before the version's rows (`_RESTORED`), and
+still make live: a restore inserts its marker before the version's rows (`_restored`), and
 a later run stages the version of a marker whose restore can no longer land.
+
+A run sends no delete to the posting tables (`DAILY_MASKED`) for an ended version: once its
+other deletes have returned, a run that staged such a version keeps its partition and hands
+it over in one `handed` row there (`hand_over`). The masking pass's daily step sends one
+delete per posting table that reads the keys of every handed run (`mask_handed`), then drops
+their partitions.
 """
 
 from __future__ import annotations
@@ -25,7 +31,12 @@ from uuid import UUID
 
 from server.core import ch, governance_journal
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
-from server.erasure.store.census import CONTENT_MASKS, CONTENT_MOVED, CONTENT_SHARD_SUBSTRATES
+from server.erasure.store.census import (
+    CONTENT_DAILY_MASKS,
+    CONTENT_MASKS,
+    CONTENT_MOVED,
+    CONTENT_SHARD_SUBSTRATES,
+)
 from server.knowledge.domain.content_batch import RESTORES_RUN, RESTORING
 from server.knowledge.domain.content_metering import STORED_BYTES, marker
 from server.knowledge.domain.content_postings import POSTING_TABLES
@@ -40,17 +51,22 @@ MASKING: Final = "masking"
 TRAINING: Final = "training"
 COMPACTION: Final = "compaction"
 EVIDENCE: Final = "evidence"
-# The `pass_sets` kinds besides the head states: a head row below its version's newest, and
-# a dropped namespace whose every row goes.
+# The `pass_sets` kinds besides the head states: a head row below its version's newest, a
+# dropped namespace whose every row goes, and a run that handed its posting keys to the
+# daily step, one row of org and namespace 0 in the run's own partition.
 HEAD: Final = "head"
 DROPPING: Final = "dropping"
+HANDED: Final = "handed"
 # The one ended state a head change takes back: `knowledge.restore` makes a deleted version
 # live again and writes its code rows, chunk terms and postings again.
 DELETED: Final = "deleted"
 
 # The tables a masking delete reads by kind, by name on the shard, and the states each
-# takes.
+# takes; and those of the daily step, whose keys the hourly runs hand over.
 MASKED: Final = {t.removeprefix("content."): s for t, s in CONTENT_MASKS.items()}
+DAILY_MASKED: Final = {t.removeprefix("content."): s for t, s in CONTENT_DAILY_MASKS.items()}
+# The staged states whose run hands its keys over.
+DAILY_STATES: Final = frozenset(s for states in DAILY_MASKED.values() for s in states)
 # Every table a dropped namespace leaves but its `placement` row, which stays as evidence,
 # and `pass_sets`, whose partitions go by run.
 DROPPED: Final = tuple(
@@ -134,19 +150,25 @@ UNION ALL
 SELECT d.1, d.2, {{run:UInt64}}, '{DROPPING}', toFixedString('', 16), 0, 0, '', ''
 FROM (SELECT arrayJoin({{dropping:Array(Tuple(UInt64, UInt64))}}) AS d)
 """
-# The run's deleted versions a restore made live again or can still make live when a
-# delete reads them, whose rows the delete leaves: those whose newest head is `live`, and
-# those a restore's marker names at their newest head, inserted after `marker_cutoff`. A
-# restore inserts its marker before the version's rows and its head after them, so a delete
-# that could take those rows, which reads its subquery after the rows it may take were
-# inserted, finds one or the other. An older marker's restore has landed or never will.
-# Markers stay until their namespace's drop, so the marker read takes only the run's
-# namespaces, by the key's leading columns.
-_RESTORED = f"""(org_id, ns_id, doc_key, content_version) NOT IN (
+# The rows a delete reads of `pass_sets`: its run's, or the daily step's handed runs'.
+RUN: Final = "run = {run:UInt64}"
+RUNS: Final = "run IN {runs:Array(UInt64)}"
+
+
+def _restored(of_run: str) -> str:
+    """The deleted versions of the runs `of_run` reads that a restore made live again or
+    can still make live when a delete reads them, whose rows the delete leaves: those whose
+    newest head is `live`, and those a restore's marker names at their newest head, inserted
+    after `marker_cutoff`. A restore inserts its marker before the version's rows and its
+    head after them, so a delete that could take those rows, which reads its subquery after
+    the rows it may take were inserted, finds one or the other. An older marker's restore
+    has landed or never will. Markers stay until their namespace's drop, so the marker read
+    takes only the runs' namespaces, by the key's leading columns."""
+    return f"""(org_id, ns_id, doc_key, content_version) NOT IN (
     SELECT org_id, ns_id, doc_key, content_version FROM heads
     WHERE (org_id, ns_id, doc_key, content_version) IN (
         SELECT org_id, ns_id, doc_key, content_version FROM pass_sets
-        WHERE run = {{run:UInt64}} AND kind = '{DELETED}')
+        WHERE {of_run} AND kind = '{DELETED}')
     GROUP BY org_id, ns_id, doc_key, content_version
     HAVING toString(argMax(state, head_version)) = 'live'
         OR (org_id, ns_id, doc_key, content_version, max(head_version)) IN (
@@ -154,8 +176,10 @@ _RESTORED = f"""(org_id, ns_id, doc_key, content_version) NOT IN (
             WHERE run = {RESTORES_RUN} AND kind = '{RESTORING}'
               AND (org_id, ns_id) IN (
                   SELECT org_id, ns_id FROM pass_sets
-                  WHERE run = {{run:UInt64}} AND kind = '{DELETED}')
+                  WHERE {of_run} AND kind = '{DELETED}')
               AND ins_time > {{marker_cutoff:DateTime64(3)}}))"""
+
+
 _STAGED = (
     "/* content:masking_staged */ SELECT kind, count() AS n FROM pass_sets "
     "WHERE run = {run:UInt64} GROUP BY kind"
@@ -197,27 +221,40 @@ def delete_key(table: str) -> tuple[str, str]:
     return f"({cols})", cols
 
 
-def mask_sql(table: str, states: Collection[str], dropping: bool, marker: str = "masking") -> str:
+def mask_sql(
+    table: str, states: Collection[str], dropping: bool, marker: str = "masking", of_run: str = RUN
+) -> str:
     """The run's one delete on `table`: the rows of the staged versions of `states`, but
     those of a deleted version a restore made live again or can still make live, and with
-    `dropping` every row of the run's dropped namespaces; `marker` names the pass."""
-    return f"/* content:{marker} */ DELETE FROM {table} WHERE {named_sql(table, states, dropping)}"
+    `dropping` every row of the run's dropped namespaces; `marker` names the pass, and
+    `of_run` the runs whose rows it reads (`named_sql`)."""
+    named = named_sql(table, states, dropping, of_run)
+    return f"/* content:{marker} */ DELETE FROM {table} WHERE {named}"
 
 
-def mask_params(run: int, states: Collection[str], cutoff: datetime) -> dict[str, Any]:
-    """The parameters of `run`'s delete (`mask_sql`), which counts the restore markers
-    inserted after `cutoff`."""
-    return {"run": run, "states": sorted(states), "marker_cutoff": utc(cutoff)}
+def mask_params(
+    states: Collection[str],
+    cutoff: datetime,
+    *,
+    run: int | None = None,
+    runs: Sequence[int] | None = None,
+) -> dict[str, Any]:
+    """The parameters of a delete (`mask_sql`) that reads the keys of `run` (`RUN`) or of
+    the daily step's `runs` (`RUNS`), which counts the restore markers inserted after
+    `cutoff`."""
+    of_run = {"run": run} if runs is None else {"runs": list(runs)}
+    return {**of_run, "states": sorted(states), "marker_cutoff": utc(cutoff)}
 
 
-def named_sql(table: str, states: Collection[str], dropping: bool) -> str:
-    """Where a row of `table` is one the run's delete on it names (`mask_sql`)."""
+def named_sql(table: str, states: Collection[str], dropping: bool, of_run: str = RUN) -> str:
+    """Where a row of `table` is one the run's delete on it names (`mask_sql`): the staged
+    rows of the run (`RUN`), or of the daily step's runs (`RUNS`)."""
     terms = []
     if states:
         key, read = delete_key(table)
-        staged = "run = {run:UInt64} AND kind IN {states:Array(String)}"
+        staged = f"{of_run} AND kind IN {{states:Array(String)}}"
         if DELETED in states:
-            staged += f" AND {_RESTORED}"
+            staged += f" AND {_restored(of_run)}"
         named = f"{key} IN (SELECT {read} FROM pass_sets WHERE {staged})"
         if table in _VERSION_INDEXED:
             versions = f"SELECT content_version FROM pass_sets WHERE {staged}"
@@ -386,7 +423,51 @@ async def mask(
     table of `PATCHED`, a mask every replica has applied on any other. It counts the restore
     markers inserted after `cutoff` (`marker_cutoff`)."""
     sql = mask_sql(table, states, dropping)
-    params = mask_params(run, states, cutoff)
+    params = mask_params(states, cutoff, run=run)
+    with governance_journal.not_journalled("content.masking"):
+        await c.execute(sql, params, settings=mask_settings(table))
+
+
+# -- the daily step ------------------------------------------------------------------------
+
+# The runs that handed their keys over, whose partitions are left until the daily step.
+_HANDED_RUNS = (
+    "/* content:handed_runs */ SELECT DISTINCT run FROM pass_sets "
+    f"WHERE org_id = 0 AND ns_id = 0 AND kind = '{HANDED}' ORDER BY run"
+)
+
+
+async def hand_over(c: ch.ContentShardClient, run: int) -> None:
+    """Hand run `run`'s keys of `DAILY_STATES` to the daily step: its `handed` row, of org
+    and namespace 0, in the partition the run keeps, which the step drops."""
+    row = {
+        "org_id": 0,
+        "ns_id": 0,
+        "run": run,
+        "kind": HANDED,
+        "doc_key": bytes(16),
+        "content_version": 0,
+        "org": "",
+        "namespace": "",
+    }
+    await c.insert("pass_sets", [row])
+
+
+async def handed_runs(c: ch.ContentShardClient) -> list[int]:
+    """The runs that handed their keys over, in order."""
+    return [int(r["run"]) for r in await c.query_all(_HANDED_RUNS)]
+
+
+async def mask_handed(
+    c: ch.ContentShardClient, table: str, runs: Sequence[int], *, cutoff: datetime
+) -> None:
+    """The daily step's one delete on `table`, a posting table: the rows of the versions of
+    `runs` in the states it takes (`DAILY_MASKED`), but those of a deleted version a restore
+    made live again or can still make live, counting the restore markers inserted after
+    `cutoff`; returned once every replica has applied its mask."""
+    states = DAILY_MASKED[table]
+    sql = mask_sql(table, states, dropping=False, marker="postings_mask", of_run=RUNS)
+    params = mask_params(states, cutoff, runs=runs)
     with governance_journal.not_journalled("content.masking"):
         await c.execute(sql, params, settings=mask_settings(table))
 
@@ -829,9 +910,11 @@ GROUP BY p.org_id
 
 
 # The pass marks of a shard's compaction cadence, under org and namespace 0: when its masked
-# parts were last rewritten (`REWRITE`) and when its space pass last ran (`SPACE`).
+# parts were last rewritten (`REWRITE`), when its space pass last ran (`SPACE`) and when the
+# masking pass's daily step last ran (`POSTINGS`).
 REWRITE: Final = "rewrite"
 SPACE: Final = "space"
+POSTINGS: Final = "postings"
 # The sealed table the space pass rewrites, whose masked rows no compaction does.
 SPACE_TABLE: Final = "segments"
 
@@ -858,7 +941,7 @@ class Share:
 
 
 def shard_mark_row(pass_: str, at: datetime) -> dict[str, Any]:
-    """The shard's `pass_` mark (`REWRITE`, `SPACE`) at `at`."""
+    """The shard's `pass_` mark (`REWRITE`, `SPACE`, `POSTINGS`) at `at`."""
     return mark_row(0, 0, {"org": "", "namespace": ""}, pass_, at, UUID(int=0))
 
 
