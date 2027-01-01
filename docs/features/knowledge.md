@@ -3060,13 +3060,14 @@ least `viewer`.
 
 When a full listing of a source shown to every reader of its namespace completes, Loom
 reads the fields its copies carry, the copies that listing left, without holding up the
-listing. Every reader of the namespace is shown the same fields, so a copy under a removal
-entry, which a reader who lacks the entry is not served, adds none. A field an example
-relies on that none of them carries is missing and flags the card. An incremental turn reads only what changed, so it changes no verdict, and a field
-only a few copies carry is not missing. A `github` source lists each repository whole at
-its own times, so its fields are read after a turn that ends one of those listings, once
-every repository has had one. A mirrored source's fields are not read, since they would
-come from its mirror.
+listing. Every reader of the namespace is shown the same fields, so a copy under a
+removal entry, which a reader who lacks the entry is not served, adds none. A field an
+example relies on that none of them carries is missing and flags the card. An incremental
+turn reads only what changed, so it changes no verdict, and a field only a few copies
+carry is not missing. A `github` source lists each repository whole at its own times, so
+its fields are read after a turn that ends one of those listings, once every repository
+has had one. A mirrored source's fields are not read, since they would come from its
+mirror.
 
 `knowledge.catalog` with the `probe` part answers the card's `examples`, the last run in
 `probe` (`ran_at`, `failing`, `hit_at_1`, and each example's `outcome`, `card_rank` and

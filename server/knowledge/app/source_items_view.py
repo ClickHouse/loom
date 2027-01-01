@@ -249,11 +249,12 @@ async def update_view(
     admin may read a listing at all (`source_access.admin_reads_listing`), on a request
     that can be marked. An update narrowed to an audience is shown the channels as a
     reader who is no admin is; a mirrored source's still marks its request. The walk
-    figures of a source whose copies live in the namespace go to that admin only where its
-    label scope keeps every row of the namespace (`source_passes.counts_decided`), as list
-    and inspect decide; an answer that carries none of them (`figures` False, as
-    `apply_items` reads the items' visibility alone) makes no decision, loads no scope
-    and is shown none."""
+    figures of a source whose copies live in the namespace go to that admin where the
+    count decision lets them (`source_passes.counts_decided`, as list and inspect decide),
+    which is made for a source `passes.counts_shown` names, a shared or assigned one, and
+    reads that admin's label scope for it; an answer that carries none of them (`figures`
+    False, as `apply_items` reads the items' visibility alone) makes no decision, loads no
+    scope and is shown none."""
     narrowed = reach.narrowed()
 
     async def admin(s: KnowledgeSource) -> bool:

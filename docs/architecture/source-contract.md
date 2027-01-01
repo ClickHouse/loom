@@ -845,13 +845,13 @@ repository's full listing once every repository has had one: `TurnResult.listed_
 source's live copies and keeps them in its fields row, so neither the commit's answer
 nor the sync turn waits for the read. The row is shown to every reader of the namespace,
 so it reads only the copies that carry no removal entry, as the document set counts do
-([counts over every document](labels.md#counts-over-every-document)). After such a listing those copies are the
-documents it listed, the unchanged ones a worker did not send included, so a field only
-unchanged documents carry is never flagged as missing. An example field outside that set
-is missing. When it changes the verdict, or the last probe flags the card, the examples
-run again, so a card flagged before its source's first listing clears once that listing
-ends. A mirrored source's fields are not read: the governance figures are public and
-nothing of a mirror leaves it.
+([counts over every document](labels.md#counts-over-every-document)). After such a
+listing those copies are the documents it listed, the unchanged ones a worker did not
+send included, so a field only unchanged documents carry is never flagged as missing. An
+example field outside that set is missing. When it changes the verdict, or the last
+probe flags the card, the examples run again, so a card flagged before its source's
+first listing clears once that listing ends. A mirrored source's fields are not read:
+the governance figures are public and nothing of a mirror leaves it.
 
 A probe row that flags its card is an `ops.incidents` incident of kind `source_contract`
 with reason `card_probe_failing`, in the same statement as `deletion_lag`

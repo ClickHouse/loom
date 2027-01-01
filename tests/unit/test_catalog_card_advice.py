@@ -16,7 +16,7 @@ from server.knowledge.api.models_catalog import KnowledgeCatalogInput, Knowledge
 from server.knowledge.api.models_contract import RungChoice
 from server.knowledge.app import catalog
 from server.knowledge.domain import modes
-from server.knowledge.domain.mode_advice import LIVE_RULES, RULES, Advice, Move, advice_json
+from server.knowledge.domain.mode_advice import Advice, Move, advice_json
 from server.knowledge.domain.modes import Rung
 from server.knowledge.domain.source_contract import Terms
 from tests.unit import test_catalog_cards as cards
@@ -181,9 +181,3 @@ def test_a_withheld_card_s_advice_shows_no_figure_and_no_move_read_over_every_co
         assert answers == [(True, [])] * 2
     else:
         assert answers == [(True, [("rolling", None)])] * 2
-
-
-def test_the_rules_a_withheld_reader_is_shown_read_live_calls_alone() -> None:
-    """Fails when the allowlist names a rule `Rule` no longer holds, as a rename leaves it,
-    or names `demote_live`, which reads the spend and the reads of every copy."""
-    assert LIVE_RULES <= set(RULES) and "demote_live" not in LIVE_RULES

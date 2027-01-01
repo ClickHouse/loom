@@ -692,11 +692,10 @@ class CatalogCard(BaseModel):
     # for a source whose copies live in the namespace, which are counted whole, a hidden
     # one's included, and the request fills a part that reads such a figure (`items` or
     # `mode_advice`, both filled by default, `progress`, or `cost_30d` to a namespace
-    # admin): `documents`, each
-    # item's `documents`, `oldest_at` and `newest_at`, and `cost_30d` are null, `progress`
-    # names no figure, as knowledge.source.list answers, and `mode_advice` carries no
-    # `signals` and no move that reads the spend or the reads of the copies. Left out when
-    # false.
+    # admin): `documents`, each item's `documents`, `oldest_at` and `newest_at`, and
+    # `cost_30d` are null, `progress` names no figure, as knowledge.source.list answers,
+    # and `mode_advice` carries no `signals` and no move that reads the spend or the reads
+    # of the copies. Left out when false.
     counts_withheld: bool = False
     # The tag prefixes the source's copies carry, the facets a search filters on, such as
     # created: and author:; [] for a worker source.

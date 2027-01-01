@@ -39246,7 +39246,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       missing fields every reader's card shows and whose probe flag follows them, over the
       copies that carry no removal entry, where N-1 keeps it over every copy; while both
       builds write, a card shows the fields row the last complete listing wrote, by
-      either build.
+      either build, and a row N-1 wrote stays until the source's next complete listing
+      under N.
       `knowledge.source.list_org`, `knowledge.source.sync_now`'s `requeued`, and in
       `knowledge.source.update` the channels, a re-derivation's counts and a profile
       preview's backfill `items` decide the same, and each holds back the request's
