@@ -11,9 +11,6 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import handler as search_handler
 from server.memory.app.search import scope
 
-# The pre-check's namespace names, as the arm binds them (`label_scope.key_sql`).
-_NAMES = "namespace IN {lk_n:Array(String)}"
-
 
 def _input() -> MemorySearchInput:
     return MemorySearchInput(
@@ -394,7 +391,6 @@ _KEY_QUESTION = "what is the user's task worktree path"
 def _key_match_reads(monkeypatch: pytest.MonkeyPatch, *, block: bool) -> Any:
     """A client that counts the key-match pre-check, which never answers under `block`."""
     import server.core.ch as ch_mod
-    from server.memory.app.search.sql import key_match_precheck_sql
     from tests.unit.memory_search_fakes import _FakeCH, install_search_fakes
 
     state = install_search_fakes(monkeypatch)
@@ -402,7 +398,8 @@ def _key_match_reads(monkeypatch: pytest.MonkeyPatch, *, block: bool) -> Any:
 
     class _CH(_FakeCH):
         async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
-            if sql != key_match_precheck_sql(_NAMES):
+            # the pre-check is the one statement that selects `any_key`
+            if "AS any_key" not in sql:
                 return []
             state.reads += 1
             state.reading.set()

@@ -3,6 +3,7 @@ digest descent): each arm's identity predicates and its statement text."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from server.core import label_scope
@@ -257,15 +258,37 @@ def named_gap_sql(q: SearchQuery, source: str) -> str:
     """
 
 
-def key_match_precheck_sql(names: str) -> str:
-    """Can any key in the namespace (`names`, its names alone: `label_scope.key_sql`)
-    satisfy the arm's stem predicate? Keys only — no FINAL,
+def key_match_precheck_where(input: Any, params: dict[str, Any]) -> list[str]:
+    """The key-match arm's terms on the identity of a row, over bare columns, their values
+    bound in `params`: the agent's own rows with the shared rows when the search names an
+    agent (`agent_or_shared_predicate`), and the read's user, session and session set
+    (`user_session_bounds`), as `_key_match_where` spells them. Each is read off the input
+    itself: an input that holds no such field fails here instead of answering for every
+    agent's, user's or session's keys. Agent, user, session and scope lead the table's
+    sort key, so every version of a row answers them alike; the run, the statuses and the
+    other terms of the arm can differ between versions and stay with the wide statement."""
+    terms = []
+    if agent := agent_filter(input.agent):
+        terms.append(agent_or_shared_predicate(""))
+        params["agent"] = agent
+    return terms + user_session_bounds(
+        input.user_id, input.session_id, list(input.session_ids), params, alias=""
+    )
+
+
+def key_match_precheck_sql(names: str, reach: Sequence[str]) -> str:
+    """Can any key in the namespace (`names`, its names alone: `label_scope.key_sql`),
+    among the rows the arm may reach (`reach`: `key_match_precheck_where`), satisfy the
+    arm's stem predicate? Keys only — no FINAL,
     no vector column, no per-stem weights — stopping at the first row. `(matched >= 2 OR
     (matched >= 1 AND matched = key_parts))` is the wide statement's own qualification
-    computed from `memory_key` alone, and every version of a row carries the same key, so an
-    empty answer here means the wide statement (`key_match_sql`) would return nothing under any
-    version rule; a row here says nothing about the strength filter, and the wide statement
-    runs as usual."""
+    computed from `memory_key` alone, and every version of a row carries the same key and
+    the same identity, so an empty answer here means the wide statement (`key_match_sql`)
+    would return nothing under any version rule; a row here says nothing about the strength
+    filter, and the wide statement runs as usual. A key held only by rows of another
+    agent, user or session answers nothing here, so the pre-check tells a bounded reader
+    nothing about them."""
+    reached = "".join(f" AND {term}" for term in reach)
     return f"""
         SELECT 1 AS any_key
         FROM (
@@ -275,7 +298,7 @@ def key_match_precheck_sql(names: str) -> str:
                 SELECT arrayMap(t -> stem(t, 'en'),
                                 {KEY_PARTS}) AS key_stems
                 FROM loom.memory_embeddings
-                WHERE org = {{org:String}} AND {names}
+                WHERE org = {{org:String}} AND {names}{reached}
             )
         )
         WHERE matched >= 2 OR (matched >= 1 AND matched = key_parts)
