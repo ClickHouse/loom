@@ -678,8 +678,9 @@ async def waiting_for_worklist(
     """The `change_request` kind of `namespace.worklist`: the cards as
     `memory.change_requests` counts them, and the first `limit` in its order. An entry
     names the memory, the newest change asked for and when, and none of its text. The
-    answer leaves out what its statements cost, as the list's does."""
-    request_work.withhold_store_parts()
+    answer leaves out what its statements cost where the org may hold a labelled row: only
+    there can an ask be hidden from the caller."""
+    await request_work.withhold_store_parts_in(org)
     waiting = await _cards(org, namespace)
     return len(waiting), False, [_entry(c) for c in waiting[:limit]]
 

@@ -24,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -375,6 +376,8 @@ async def test_a_decision_on_a_hidden_change_sends_the_store_figures_of_one_on_n
             assert (said.decided, said.state) == (False, "")
             timings.append(server_timing_header(5, narrowed=False))
     assert timings == ["app;dur=5", "app;dur=5"]
+    # The worklist asks whether the org may hold a labelled row, as this one does.
+    monkeypatch.setattr(label_scope, "_labels_possible", AsyncMock(return_value=True))
     for listed in (
         app.list_cards(ChangeRequestsInput(org=ORG, namespace=NS)),
         app.waiting_for_worklist(ORG, NS, 10, None),  # type: ignore[arg-type]
