@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 376 tables + 8 views + 29 materialized views.
+-- Counts: 377 tables + 8 views + 30 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (376)
+-- Tables (377)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3308,6 +3308,30 @@ CREATE TABLE IF NOT EXISTS loom.document_facets
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, field, value, source_uri)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.document_label_heads
+CREATE TABLE IF NOT EXISTS loom.document_label_heads
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `version` UInt64,
+    `revision` UInt64 DEFAULT 0,
+    `superseded_at` Nullable(DateTime),
+    `ingested_at` DateTime DEFAULT now(),
+    `input_namespaces` Array(String) DEFAULT [],
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `derived_from_run` String DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT ''
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_uri)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.document_link_targets
 CREATE TABLE IF NOT EXISTS loom.document_link_targets
@@ -10644,7 +10668,7 @@ GROUP BY
     kind;
 
 -- ======================================================================
--- Materialized views (29)
+-- Materialized views (30)
 -- ======================================================================
 
 -- loom.address_alias_owners_mv
@@ -11426,6 +11450,45 @@ AS SELECT
     source_class,
     version
 FROM loom.document_facets;
+
+-- loom.document_label_heads_mv
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom.document_label_heads_mv TO loom.document_label_heads
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `version` UInt64,
+    `revision` UInt64,
+    `superseded_at` Nullable(DateTime),
+    `ingested_at` DateTime,
+    `input_namespaces` Array(String),
+    `label_set_id` UInt64,
+    `reach_removed` Array(String),
+    `derived_from_run` String,
+    `agent` LowCardinality(String),
+    `user_id` String,
+    `session_id` String,
+    `actor` String,
+    `source_class` LowCardinality(String)
+)
+AS SELECT
+    org,
+    namespace,
+    source_uri,
+    version,
+    revision,
+    superseded_at,
+    ingested_at,
+    input_namespaces,
+    label_set_id,
+    reach_removed,
+    derived_from_run,
+    agent,
+    user_id,
+    session_id,
+    actor,
+    source_class
+FROM loom.documents;
 
 -- loom.document_link_targets_mv
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.document_link_targets_mv TO loom.document_link_targets

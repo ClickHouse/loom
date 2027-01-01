@@ -12911,6 +12911,7 @@ type KnowledgeBulkEntryOutcome struct {
 	Written             bool                            `json:"written"`
 	Conflict            *bool                           `json:"conflict,omitempty"`
 	Current             Optional[DocumentCurrent]       `json:"current,omitempty"`
+	Note                *string                         `json:"note,omitempty"`
 	Refused             Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
 	DraftID             *string                         `json:"draft_id,omitempty"`
 	ContentSHA256       *string                         `json:"content_sha256,omitempty"`

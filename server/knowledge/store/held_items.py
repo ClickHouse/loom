@@ -16,22 +16,18 @@ from datetime import datetime
 from itertools import accumulate
 from typing import Any, Final
 
-from clickhouse_connect.driver.exceptions import DatabaseError
-
 from server.core import ch_params, label_scope, naming
 from server.core.ch import decision_settings, query_tag, sequential_reads
-from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_writes import encodable_row
 from server.core.invisible_chars import escape_invisible
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
-from server.knowledge.domain import screen
+from server.knowledge.domain import label_heads, screen
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.screen import Decision, SecretSpan
 from server.knowledge.store.documents import DocumentRow
 from server.memory.domain.sensitivity import mask_high
-from server.settings import settings
 
 TABLE: Final = "loom.knowledge_held_items"
 PREVIEW_CHARS: Final = 300  # not a setting: the characters a preview keeps around a placeholder
@@ -504,36 +500,6 @@ async def retire_absent(
             )
 
 
-class HeldScanTooLarge(Exception):
-    """A read of held rows that judges their documents' labels passed
-    `knowledge_source_held_max_rows_to_read`."""
-
-
-async def _read(
-    client: _CHClient, sql: str, params: dict[str, Any], *, budgeted: bool
-) -> list[dict[str, Any]]:
-    """The rows of `sql`. A `budgeted` statement, one that carries a label term, reads at
-    most `knowledge_source_held_max_rows_to_read` rows and raises `HeldScanTooLarge`
-    past them, so it never answers from part of its rows. The term reads a granule of
-    `loom.documents` for each held address in every month partition, up to the
-    namespace's documents, and the count runs on every source list."""
-    if not budgeted:
-        return await client.query_all(sql, params=params)
-    try:
-        return await client.query_all(
-            sql,
-            params=params,
-            settings={
-                "max_rows_to_read": settings.knowledge_source_held_max_rows_to_read,
-                "read_overflow_mode": "throw",
-            },
-        )
-    except DatabaseError as e:
-        if error_code(e) == TOO_MANY_ROWS_CODE:
-            raise HeldScanTooLarge from e
-        raise
-
-
 async def listed(
     org: str,
     namespace: str,
@@ -547,8 +513,7 @@ async def listed(
     """Up to `limit` held rows of the source's documents in key order after `after`, a
     (source_uri, match_hmac) position, less the rows of a document the request's `scope`
     of the namespace hides (`_label_admitted_term`): what the held list shows of each,
-    never the sealed value. Raises `HeldScanTooLarge` where that term's statement would
-    read more than `knowledge_source_held_max_rows_to_read` rows."""
+    never the sealed value."""
     client = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -565,16 +530,14 @@ async def listed(
         "source_name = {name:String} AND source_uri >= {after_uri:String}",
     )
     with query_tag("knowledge.held.list"):
-        rows = await _read(
-            client,
+        rows = await client.query_all(
             "SELECT item_id, source_uri, match_hmac, kind, revision, chunk_idx, preview, held_at "
             f"FROM {TABLE} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} AND source_name = {name:String} "
             "AND state = 'held' AND removed = 0 "
             "AND (source_uri, match_hmac) > ({after_uri:String}, {after_key:String})"
             f"{admitted} ORDER BY source_uri, match_hmac LIMIT {{limit:UInt32}}",
-            params,
-            budgeted=bool(admitted),
+            params=params,
         )
     return [dict(r) for r in rows]
 
@@ -594,21 +557,24 @@ def _label_admitted_term(
     The term adds two reads to the statement. A pass over the namespace's held rows that
     match `candidates`, unmerged, collects their addresses: the key holds no source, so it
     reads every source's rows in the key range `candidates` bounds and keeps the source's.
-    The documents at those addresses are then read by key and merged, their key, version
-    and label columns alone. `loom.documents` is partitioned by month, so each address
-    costs a granule in every partition, and once the held documents outnumber a
-    partition's granules the read covers the namespace's documents. It reads past a hidden
-    document's held rows and its row, and neither reaches the statement's answer or how
-    many rows it answers. An address with no row in `loom.documents` keeps none of its
-    held rows: under the Postgres authority a document whose head is committed and not
-    yet published there is left out until it is."""
+    Each document's newest row at those addresses is then read by key and merged from
+    `loom.document_label_heads`, one row a document with no partition key, its key,
+    version and label columns alone: the granules of those addresses, whatever months
+    the document's versions were written in. So the term reads the held rows again and a
+    granule for each document they are of, up to the namespace's rows there. It reads
+    past a hidden document's held rows and its row, and neither reaches the statement's
+    answer or how many rows it answers. An address with no row there keeps none of its held
+    rows: under the Postgres authority a document whose head is committed and not yet
+    published to `loom.documents` is left out until it is, and so is one whose newest row
+    a delete took until `document_label_heads.refresh` or its next write writes its row
+    again."""
     if not scope.leaves_out(namespace):
         return ""
     names = label_scope.namespaces_sql(label_scope.without_shadows(scope), params, prefix="lh")
     # Unmerged, the held rows' addresses are a superset of those of the merged rows the
     # statement keeps: the version FINAL keeps is one of them.
     return (
-        " AND source_uri IN (SELECT source_uri FROM loom.documents FINAL"
+        f" AND source_uri IN (SELECT source_uri FROM {label_heads.TABLE} FINAL"
         f" WHERE org = {{org:String}} AND {names} AND source_uri IN"
         " (SELECT source_uri FROM loom.knowledge_held_items"
         " WHERE org = {org:String} AND namespace = {ns:String} AND state = 'held'"
@@ -742,8 +708,7 @@ async def held_counts(
     """{source_name: held rows, at most `cap`} of the sources whose documents hold a held
     value, less the rows of a document the request's `scope` of the namespace hides
     (`_label_admitted_term`); one grouped statement for each list of names a parameter
-    carries. Raises `HeldScanTooLarge` where that term's statement would read more than
-    `knowledge_source_held_max_rows_to_read` rows."""
+    carries."""
     client = ch or _default_client()
     out: dict[str, int] = {}
     for part in ch_params.chunks(sorted(set(source_names))):
@@ -758,14 +723,12 @@ async def held_counts(
             scope, namespace, params, "source_name IN {names:Array(String)}"
         )
         with query_tag("knowledge.held.count"):
-            rows = await _read(
-                client,
+            rows = await client.query_all(
                 f"SELECT source_name, least(count(), {{cap:UInt32}}) AS n FROM {TABLE} FINAL "
                 "WHERE org = {org:String} AND namespace = {ns:String} "
                 "AND source_name IN {names:Array(String)} AND state = 'held' AND removed = 0"
                 f"{admitted} GROUP BY source_name LIMIT {{limit:UInt32}}",
-                params,
-                budgeted=bool(admitted),
+                params=params,
             )
         out |= {str(r["source_name"]): int(r["n"]) for r in rows}
     return out
