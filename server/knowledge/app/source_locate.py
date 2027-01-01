@@ -526,12 +526,13 @@ async def _served(
     scope of the namespace's target (`documents.label_hidden`), is dropped, so its address
     answers as one Loom holds nothing at, and a stored-link match without a head does not
     stand. So is the tombstone a labelled write left when it moved the document into the
-    derived shadow under a set the scope does not read (`moved`), which the shadow's row
-    outranks. A standing stored-link match whose live document the
-    withhold bound leaves out (`copy_freshness.withheld_for`, then `_judge`) is dropped:
-    such a document answers `withheld` only at an address its entry gives, and a retired
-    one keeps its `retired` state whatever the bound. A withhold state that was not read
-    raises StampsUnread for a live match it would judge, which answers 503."""
+    derived shadow under a set the scope does not read, which the shadow's row outranks
+    (`documents.label_hidden` with `deleted_heads`). A standing stored-link match whose
+    live document the withhold bound leaves out (`copy_freshness.withheld_for`, then
+    `_judge`) is dropped: such a document answers `withheld` only at an address its entry
+    gives, and a retired one keeps its `retired` state whatever the bound. A withhold state
+    that was not read raises StampsUnread for a live match it would judge, which answers
+    503."""
     home, heads = view.namespace, found.heads
     named = sorted({f for ms in candidates for m in ms if m.namespace == home for f in m.forms})
     for uri in await documents_repo.label_hidden(
