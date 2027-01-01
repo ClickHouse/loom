@@ -142,7 +142,8 @@ async def test_the_batch_sends_a_fixed_number_of_statements(
         refusals._PG_CANDIDATES,
     ]
     (sizes,) = conn.of(refusals._PG_SIZES)
-    assert sizes == ("o", "ns", users, 11, ANCHOR)
+    # The scopes are read under both names the namespace's keys are held under.
+    assert sizes == ("o", ["ns", "ns~derived"], users, 11, ANCHOR)
     assert "erasure_ledger" not in refusals._PG_SIZES
     candidates = conn.of(refusals._PG_CANDIDATES)[0]
     identity = _identity_leg(candidates)
@@ -261,15 +262,17 @@ def _legs(sql: str, between: str) -> list[str]:
 
 
 def test_the_candidate_statement_looks_up_the_identity_scopes_by_the_whole_key() -> None:
-    """A user's own scopes are an equality on every column of the primary key, compared
-    in the columns' own collations, which the primary key holds."""
+    """A user's own scopes are an equality on every column of the primary key, under
+    each name the namespace's keys are held under ($2), compared in the columns' own
+    collations, which the primary key holds."""
     identity, _, _ = _legs(refusals._PG_CANDIDATES, "UNION ALL")
+    assert "CROSS JOIN unnest($2::text[]) AS v" in identity
     lookup = identity[identity.index("CROSS JOIN LATERAL") :]
     assert lookup.endswith("LIMIT 1) AS hit")
     for column, bound in [
         ("org", "$1"),
         ("scope_kind", "t.scope_kind"),
-        ("scope_value", "$2"),
+        ("scope_value", "v"),
         ("user_id", "t.user_id"),
         ("kind", "t.kind"),
         ("units", "t.units"),
@@ -286,7 +289,8 @@ def test_the_user_id_leg_binds_the_scope_value_not_the_user() -> None:
     _, everywhere, namespace = _legs(refusals._PG_CANDIDATES, "UNION ALL")
     assert "r.scope_kind COLLATE \"C\" = 'user_id'" in everywhere
     assert 'r.scope_value COLLATE "C" = t.scope_value' in everywhere
-    assert 'r.scope_value COLLATE "C" = $2' in namespace
+    assert "CROSS JOIN unnest($2::text[]) AS v" in namespace
+    assert 'r.scope_value COLLATE "C" = v' in namespace
     for leg in (everywhere, namespace):
         assert "user_id =" not in leg and "r.user_id" not in leg
         for column in ("kind", "digest"):
@@ -343,7 +347,7 @@ async def test_a_write_whose_checked_scopes_hold_nothing_sends_only_the_policy_r
     assert not await refusals._matches_postgres(
         conn, key, [inspect(note)], erasure_only=erasure_only
     )
-    args = ("o", "ns", ["u1"], 11, ANCHOR, refusals._ERASURE_ROWS, "ns")
+    args = ("o", ["ns", "ns~derived"], ["u1"], 11, ANCHOR, refusals._ERASURE_ROWS, "ns")
     assert conn.sent == [(refusals._PG_POLICY, args)]
     assert refusals._PG_SIZES in refusals._PG_POLICY
 
