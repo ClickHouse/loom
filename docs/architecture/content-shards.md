@@ -748,19 +748,18 @@ from the reads where the built statement puts them (`content_search.WordSizes`).
 statement's shape leaves open until it is built, such as which ranges short of the setting's
 several namespaces share, is counted at its most, and a part the count leaves out, such as a
 definition's names, keeps its size with every term, which fewer terms never pass. So the
-statement the search then builds holds the limits, one more build for a shard past one;
-should one still pass, the commonest kept term is dropped until it holds. A dropped term is
-handled as a term over the cap is: the leg reads none of its postings and its IDF stays in
-the statistics, so the leg's candidates are those of the plan with the dropped terms over
-the cap. The search's ledger row counts the dropped terms, the query's and a definition's
-names', in `out_lexical_words_dropped` and names the limit that bound first, `ast`, `text`,
-`fields` or `value`, in `out_lexical_words_limit`. A shard whose vector leg alone passes the
-count, or whose statement passes a measured limit with no term read, is sent none, as
-dropping terms cannot bring it under: its part of the answer is lost and named in the
-coverage as a shard the candidate stage's cut-off left unanswered, and the other shards
-answer. So is a shard whose vector leg fits but not beside the lexical leg, once the other
-shards read terms; with no other shard, the plan reads none and the shard is sent its vector
-leg.
+search builds each shard's statement once more, and it holds the limits; should one still
+pass, the commonest kept term is dropped until it holds. A dropped term is handled as a term
+over the cap is: the leg reads none of its postings and its IDF stays in the statistics, so
+the leg's candidates are those of the plan with the dropped terms over the cap. The search's
+ledger row counts the dropped terms, the query's and a definition's names', in
+`out_lexical_words_dropped` and names the limit that bound first, `ast`, `text`, `fields` or
+`value`, in `out_lexical_words_limit`. A shard whose vector leg alone passes the count, or
+whose statement passes a measured limit with no term read, is sent none, as dropping terms
+cannot bring it under: its part of the answer is lost and named in the coverage as a shard
+the candidate stage's cut-off left unanswered, and the other shards answer. So is a shard
+whose vector leg fits but not beside the lexical leg, once the other shards read terms; with
+no other shard, the plan reads none and the shard is sent its vector leg.
 
 Over one namespace with no cut read, a query of 1,000 words keeps every one: the terms read
 whole are one condition and those read to a limit one branch. With every word cut there,

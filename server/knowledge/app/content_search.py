@@ -676,11 +676,6 @@ def _sizes(statement: _Built) -> store.Sizes:
     return store.statement_sizes(sql, params, _run_settings(run_with, "-"))
 
 
-def _passed(statement: _Built) -> str:
-    """The first limit `statement` passes, by name, '' for none."""
-    return _sizes(statement).passed()
-
-
 def _fitted(
     plan: LexicalPlan,
     held: Mapping[int, Sequence[int]],
@@ -787,11 +782,13 @@ def _fit(
             reads[s].setdefault(r.term, []).append(r)
     rest: dict[int, store.Sizes] = {}
     sizes: dict[int, store.WordSizes] = {}
+    counts: dict[int, store.WordCounts] = {}
     crowded: dict[int, str] = {}
     for s, (_, params, _) in full.items():
         rest[s] = measured[s].less(store.words_part(held[s], params, measured[s]))
         sizes[s] = store.WordSizes(held[s], plan.summed.idfs, synonyms)
-        if limit := rest[s].plus(sizes[s].sizes()).passed():
+        counts[s] = sizes[s].bare()
+        if limit := rest[s].plus(sizes[s].sizes(counts[s])).passed():
             crowded[s] = limit
     fits = [s for s in full if s not in crowded]
     if not fits and not others:
@@ -800,11 +797,11 @@ def _fit(
     kept: list[int] = []
     first = ""
     for w in plan.kept:
-        grown = {s: sizes[s].grown(parts[s][w]) for s in fits}
-        limits = [rest[s].plus(g.sizes()).passed() for s, g in grown.items()]
+        grown = {s: sizes[s].grown(counts[s], parts[s][w]) for s in fits}
+        limits = [rest[s].plus(sizes[s].sizes(g)).passed() for s, g in grown.items()]
         if not any(limits):
             kept.append(w)
-            sizes.update(grown)
+            counts.update(grown)
         elif not first:
             first = next(limit for limit in limits if limit)
     return kept, set(crowded), first

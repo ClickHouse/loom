@@ -23,7 +23,6 @@ passages the names alone found, beside its best `keep` others.
 
 from __future__ import annotations
 
-import copy
 import heapq
 import itertools
 from collections import Counter
@@ -771,15 +770,33 @@ class WordPart:
     limited: frozenset[int]
 
 
+@dataclass(frozen=True)
+class WordCounts:
+    """What the words taken so far, and the definition's words the statement scores, add to
+    a shard's candidate statement, as `WordSizes` counts them: the bytes of the elements
+    they add to each value, the sets of namespaces a word is read whole in, the words with
+    cut reads and those reads, the words cut in several namespaces, the widest term cut, and
+    the namespaces read to a limit and the bytes of their bitmap check."""
+
+    values: Counter[str]
+    groups: frozenset[tuple[int, ...]] = frozenset()
+    cut_words: int = 0
+    cut_reads: int = 0
+    shared: int = 0
+    widest: int = 0
+    limited: frozenset[int] = frozenset()
+    limited_text: int = 0
+
+
 class WordSizes:
     """What the words the lexical leg reads add to a shard's candidate statement over the
     namespaces `ns_ids` there, scoring with `idfs` and the glossary leg's `synonyms`, as
     `words_part` counts the statement `lexical_sql` builds, or more (`sizes`): each word's
-    part is counted once (`part`) and the words are taken one by one (`grown`). What the
-    statement's shape leaves open until it is built is counted at its most: short of the
-    setting's ranges, as many ranges of cut reads as the reads can fill count as read by
-    several namespaces, and as the last ones, and each range a term's reads are split into
-    past its first as holding the widest term."""
+    part is counted once (`part`) and the words are taken one by one (`grown`) from a
+    statement that reads none (`bare`). What the statement's shape leaves open until it is
+    built is counted at its most: short of the setting's ranges, as many ranges of cut reads
+    as the reads can fill count as read by several namespaces, and as the last ones, and
+    each range a term's reads are split into past its first as holding the widest term."""
 
     def __init__(
         self, ns_ids: Sequence[int], idfs: Mapping[int, float], synonyms: Synonyms | None
@@ -792,14 +809,15 @@ class WordSizes:
         # A definition's words are scored whatever the statement reads.
         self._scored = frozenset(t for t in words if t in idfs)
         self._ranges = settings.knowledge_content_lexical_cut_ranges
-        self._values: Counter[str] = Counter()
+
+    def bare(self) -> WordCounts:
+        """A statement's counts with no word read: the definition's words it scores."""
+        width = ch_params.rendered_width
+        values: Counter[str] = Counter()
         for t in self._scored:
-            self._values["x_terms"] += ch_params.rendered_width(t)
-            self._values["x_idfs"] += ch_params.rendered_width(float(idfs[t]))
-        self._groups: frozenset[tuple[int, ...]] = frozenset()
-        self._cut_words = self._cut_reads = self._shared = self._widest = 0
-        self._limited: frozenset[int] = frozenset()
-        self._limited_text = 0
+            values["x_terms"] += width(t)
+            values["x_idfs"] += width(float(self._idfs[t]))
+        return WordCounts(values)
 
     def part(self, reads: Iterable[TermRead]) -> WordPart | None:
         """What one word's `reads` add on their own, as `lexical_sql` sorts them: None when
@@ -830,52 +848,58 @@ class WordSizes:
         whole_bytes = 2 + sum(map(width, whole))
         return WordPart(values, whole, whole_bytes, len(cut), frozenset(r.ns_id for r in limited))
 
-    def grown(self, part: WordPart | None) -> WordSizes:
-        """These words and the one of `part`."""
+    def grown(self, counts: WordCounts, part: WordPart | None) -> WordCounts:
+        """`counts` with the word of `part` too."""
         if part is None:
-            return self
-        out = copy.copy(self)
-        out._values = self._values + Counter(part.values)
-        if part.whole and part.whole not in self._groups:
-            out._groups = self._groups | {part.whole}
-            out._values["x_whole_terms"] += 2
-            out._values["x_whole_ns"] += part.whole_bytes
-        if part.cut:
-            out._cut_words += 1
-            out._cut_reads += part.cut
-            out._shared += part.cut > 1
-            out._widest = max(self._widest, part.values["x_run_term"])
-        if not part.limited <= self._limited:
-            out._limited = self._limited | part.limited
-            out._limited_text = len(vector_codes.readable_term(self._ns_ids, out._limited))
-        return out
+            return counts
+        values = counts.values + Counter(part.values)
+        groups = counts.groups
+        if part.whole and part.whole not in groups:
+            groups = groups | {part.whole}
+            values["x_whole_terms"] += 2
+            values["x_whole_ns"] += part.whole_bytes
+        limited, limited_text = counts.limited, counts.limited_text
+        # The bitmap check is rendered only when its namespaces grow, not for every word.
+        if not part.limited <= limited:
+            limited = limited | part.limited
+            limited_text = len(vector_codes.readable_term(self._ns_ids, limited))
+        return WordCounts(
+            values=values,
+            groups=groups,
+            cut_words=counts.cut_words + (part.cut > 0),
+            cut_reads=counts.cut_reads + part.cut,
+            shared=counts.shared + (part.cut > 1),
+            widest=max(counts.widest, part.values.get("x_run_term", 0)),
+            limited=limited,
+            limited_text=limited_text,
+        )
 
-    def sizes(self) -> Sizes:
-        """What these words add to the statement, no less than `words_part` counts of it."""
+    def sizes(self, counts: WordCounts) -> Sizes:
+        """What `counts` adds to the statement, no less than `words_part` counts of it."""
         # Past the setting's ranges a term is one range; short of them its reads are split
         # until there are as many ranges as the setting or each holds one read (`_runs`),
         # and no more ranges hold several reads than there are reads past one a range.
-        runs = max(self._cut_words, min(self._ranges, self._cut_reads))
-        shared = self._shared
-        if self._cut_words < self._ranges:
-            shared = runs - max(0, 2 * runs - self._cut_reads)
-        v = self._values
+        runs = max(counts.cut_words, min(self._ranges, counts.cut_reads))
+        shared = counts.shared
+        if counts.cut_words < self._ranges:
+            shared = min(runs, counts.cut_reads - runs)
+        v = counts.values
         values = {
             "x_terms": _list_bytes(v["x_terms"]),
             "x_idfs": _list_bytes(v["x_idfs"]),
             "x_whole_terms": _list_bytes(v["x_whole_terms"]),
             "x_whole_ns": _list_bytes(v["x_whole_ns"]),
-            "x_run_term": _list_bytes(v["x_run_term"] + (runs - self._cut_words) * self._widest),
+            "x_run_term": _list_bytes(v["x_run_term"] + (runs - counts.cut_words) * counts.widest),
         }
         # Each range's reads are one array of each.
         for name in ("x_run_ns", "x_run_level", "x_run_key"):
             values[name] = _list_bytes(v[name] + 2 * runs)
         if self._plain is not None:
             values["x_plain"] = _list_bytes(v["x_plain"])
-        if self._limited:
+        if counts.limited:
             values["x_limited"] = _list_bytes(v["x_limited"])
-        text = _ranges_bytes(len(self._groups), runs, shared) + self._limited_text
-        return Sizes(text, 2 if self._limited else 0, values)
+        text = _ranges_bytes(len(counts.groups), runs, shared) + counts.limited_text
+        return Sizes(text, 2 if counts.limited else 0, values)
 
 
 def _list_bytes(elements: int) -> int:
@@ -1232,6 +1256,7 @@ __all__ = [
     "PageKey",
     "ShardAnswer",
     "Sizes",
+    "WordCounts",
     "WordPart",
     "WordSizes",
     "answer",

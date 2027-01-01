@@ -1040,7 +1040,7 @@ def test_words_cut_and_read_to_a_limit_everywhere_keep_each_value_in_bounds_and_
     # One word more of either kind passes a limit.
     for next_word in (limited[len(some)], cut[len(more)]):
         trial = postings.unpaired(planned, {*plan.kept, next_word})
-        assert app._passed(build(1, trial))
+        assert app._sizes(build(1, trial)).passed()
     assert widest_value(build(1, planned)[1]) > ch_params.FIELD_BYTES
 
 
@@ -1073,7 +1073,7 @@ def test_commoner_words_read_whole_stay_beside_the_rare_cut_words_a_value_holds(
     some = [w for w in plan.kept if w in rare]
     assert plan.kept == (*some, *common) and some == rare[: len(some)]
     assert (plan.dropped, plan.bound) == (30 - len(some), "value") and 0 < len(some) < 30
-    assert not app._passed(statements[1]) and len(built) == 2
+    assert not app._sizes(statements[1]).passed() and len(built) == 2
 
 
 class _Statements:
@@ -1110,10 +1110,10 @@ def test_words_of_mixed_reads_keep_what_a_build_a_word_keeps_in_two_builds() -> 
     planned = make(None)
     assert planned.kept == tuple(words)
     plan, statements = app._fitted(planned, {1: ns_ids}, build, make, None)
-    assert len(build.built) == 2 and not app._passed(statements[1])
+    assert len(build.built) == 2 and not app._sizes(statements[1]).passed()
     kept: list[int] = []
     for w in planned.kept:
-        if not app._passed(build(1, postings.unpaired(planned, {*kept, w}))):
+        if not app._sizes(build(1, postings.unpaired(planned, {*kept, w}))).passed():
             kept.append(w)
     assert plan.kept == tuple(kept) and plan.bound == "value"
     # A word that did not fit comes before others that do.
@@ -1152,11 +1152,12 @@ def test_what_the_search_counts_a_word_adds_is_never_short_of_the_statement_buil
     held = {"x_names", "x_sought", "x_run_term"}
     for share in (0.1, 0.5, 0.9, 1.0):
         chosen = set(planned.kept[: max(1, int(share * len(planned.kept)))])
-        counted = store.WordSizes(ns_ids, planned.summed.idfs, leg)
+        sizes = store.WordSizes(ns_ids, planned.summed.idfs, leg)
+        counts = sizes.bare()
         for w in planned.kept:
             if w in chosen:
-                counted = counted.grown(counted.part(reads[w]))
-        found, got = rest.plus(counted.sizes()), app._sizes(statement(chosen))
+                counts = sizes.grown(counts, sizes.part(reads[w]))
+        found, got = rest.plus(sizes.sizes(counts)), app._sizes(statement(chosen))
         assert found.fields == got.fields and found.text >= got.text
         assert all(found.values[k] == v for k, v in got.values.items() if k not in held)
         assert all(found.values[k] >= v for k, v in got.values.items())
@@ -1176,21 +1177,21 @@ def test_a_statement_past_a_limit_the_count_missed_drops_the_commonest_words_unt
     make = functools.partial(app._lexical_plan, stats, words, [], None, {}, access)
     planned = make(None)
     assert planned.dropped == 0
-    monkeypatch.setattr(store.WordSizes, "sizes", lambda self: store.Sizes(0, 0, {}))
+    monkeypatch.setattr(store.WordSizes, "sizes", lambda self, counts: store.Sizes(0, 0, {}))
     plan, statements = app._fitted(planned, {1: ns_ids}, build, make, None)
     count = len(plan.kept)
-    assert not app._passed(statements[1]) and plan.bound == "value"
+    assert not app._sizes(statements[1]).passed() and plan.bound == "value"
     assert plan.kept == planned.kept[:count] and plan.dropped == 80 - count > 0
-    assert app._passed(build(1, postings.unpaired(planned, planned.kept[: count + 1])))
+    assert app._sizes(build(1, postings.unpaired(planned, planned.kept[: count + 1]))).passed()
 
 
 def test_a_shard_that_cannot_hold_the_lexical_leg_is_lost_once_the_others_read_words(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Shard 1 holds one namespace and shard 2 200, with the text's limit just past shard 2's
-    # statement with no word read, its vector leg alone: beside the lexical leg it passes
-    # the limit whatever the words, so it is sent none, and shard 1 reads every word. Alone,
-    # shard 2 reads none and is sent its statement with no word read.
+    # statement with no word read: beside the lexical leg it passes the limit whatever the
+    # words, so it is sent none, and shard 1 reads every word. Alone, shard 2 reads none and
+    # is sent its statement with no word read.
     one, many = [NS], list(range(NS + 1, NS + 201))
     words = _words("word", 5)
     whole = TermStats(1, ((0, 0, 10),))
@@ -1216,7 +1217,7 @@ def test_a_shard_that_cannot_hold_the_lexical_leg_is_lost_once_the_others_read_w
     monkeypatch.setattr(store, "_TEXT_BYTES", len(bare[0]) + 1)
     plan, statements = app._fitted(planned, shards, build, make, None)
     assert list(statements) == [1] and plan.kept == planned.kept == tuple(words)
-    assert not app._passed(statements[1])
+    assert not app._sizes(statements[1]).passed()
     make = planner(many)
     plan, statements = app._fitted(make(None), {2: many}, build, make, None)
     assert statements == {2: bare} and not plan.reads

@@ -517,7 +517,7 @@ def unpaired(plan: LexicalPlan, words: Collection[int]) -> LexicalPlan:
 
 # The nodes a shard's candidate statement's syntax tree may hold: 90% of ClickHouse's
 # default `max_ast_elements`, 50,000. The search measures the statement's other limits on
-# the statement it builds (`content_search.limit_shares`).
+# the statement it builds (`content_search.statement_sizes`).
 # not a setting: the server's default sets it
 STATEMENT_NODES = 45_000
 # What each part of a shard's candidate statement adds to its syntax tree, its nodes as
