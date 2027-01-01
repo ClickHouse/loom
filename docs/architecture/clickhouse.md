@@ -4853,7 +4853,9 @@ address, the replaces edges and their declaring namespaces read inside a request
 reads below that take in other principals' rows, and the lookup of the namespaces that hold
 an id an op is addressed by, with each holder's reach check:
 `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
-`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`, and
+`past_time.namespaces_of_id` for a read at a past time, and the reads of the content
+refusals a write checks or a read of the past, a restore mark or a change request
+mirrors (`refusals`, `past_time.ledger_and_sizes`); `ch.uncounted_in_request`, and
 for a document write's effects on other documents, and its wave that holds a derived
 shadow's document, `context.uncounted_apart` in `document_effects`; for a
 links read's pages and the reads that find its starting items, `knowledge.links.read`,

@@ -122,6 +122,7 @@ async def place_related(
     query: str,
     duplicates: list[CodeUnit],
     *,
+    allow_callback: bool = True,
     verify_factory: VerifyFactory | None = None,
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
@@ -142,7 +143,7 @@ async def place_related(
         selected = await select_decorator(ranked, query, duplicates, verify_factory)
     if not selected:
         return ranked
-    if ranked[0].path.endswith(".go"):
+    if allow_callback and ranked[0].path.endswith(".go"):
         extended = await extend_callback(ranked, selected, duplicates, st.result.budget)
         if extended != selected:
             order = _place(st, ranked, query, duplicates, extended, priority=selected)

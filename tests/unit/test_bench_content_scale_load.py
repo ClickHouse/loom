@@ -816,6 +816,46 @@ async def test_ending_a_version_deletes_its_live_head_through_its_buckets_writer
             assert (e.op, e.over, e.content_version) == (load.Op.DELETE, Read(4, 9), 4)
 
 
+async def test_live_versions_read_each_documents_head_on_the_shard_of_its_bucket(
+    monkeypatch,
+) -> None:
+    entry = replace(
+        _entry(writer_buckets=4),
+        shards=(content_directory.ShardRange(0, 1, 3), content_directory.ShardRange(2, 3, 5)),
+    )
+    index = {doc_address(corpus.uri_of(d)): d for d in range(12)}
+    asked: dict[str, list[int]] = {}
+
+    async def heads_of(shard: str, org_id: int, ns_id: int, keys: list[bytes]):
+        asked[shard] = sorted(index[k] for k in keys)
+        # Document d's head: live when d % 3 is 0, deleted when it is 1, none when it is 2.
+        return [
+            SimpleNamespace(
+                doc_key=k,
+                content_version=index[k] + 100,
+                state="deleted" if index[k] % 3 else "live",
+            )
+            for k in keys
+            if index[k] % 3 != 2
+        ]
+
+    async def writer_client(shard: int) -> str:
+        return f"shard-{shard}"
+
+    monkeypatch.setattr(load.shard_writes, "heads_of", heads_of)
+    monkeypatch.setattr(load.content_directory, "writer_client", writer_client)
+
+    found = await load.live_versions(entry, range(12))
+
+    assert found == {d: d + 100 for d in range(0, 12, 3)}
+    # One read a shard, of the documents whose buckets it holds.
+    on = {d: entry.shard_of(k) for k, d in index.items()}
+    assert asked == {
+        f"shard-{s}": [d for d in range(12) if on[d] == s] for s in sorted(set(on.values()))
+    }
+    assert len(asked) == 2
+
+
 def _keys(*versions: tuple[int, int, bool]) -> list[Any]:
     """Page keys of (document, chunk, wanted), each document at version 4."""
     return [

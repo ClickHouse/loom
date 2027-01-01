@@ -27,11 +27,13 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import leases
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods, vector_centroids
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.app import saga_steps
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import census as erasure_census
@@ -45,6 +47,7 @@ from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store import vector_recentre
 from server.memory.domain.vector_index import INDEX_SPECS
 from server.workers import registry
+from tests.unit import clickhouse_local
 
 S = index_state.sql(DOCUMENT_INDEX)
 
@@ -73,19 +76,245 @@ _A, _B = "043f26609d5709f21cfcebdd4a4c0d07", "c710c13928c84fa5333df81d2afde458"
 
 def test_the_drop_carries_the_size_limit_setting() -> None:
     """ClickHouse refuses a partition drop above `max_partition_size_to_drop` unless the
-    statement lifts the limit; the id is bound, never rendered."""
+    statement lifts the limit; the id is bound, never rendered. Fails too when the drop
+    answers once the replica it reached dropped the partition (`alter_sync` 1, the
+    default), while another replica still serves its rows, or when it waits for an
+    inactive replica (`replication_wait_for_inactive_replica_timeout`, 120 s by default)."""
     ch = _StubCH([(_A, 3)])
     n = asyncio.run(steps.drop_partitions_by_namespace("o", "ns", ch=ch))
     assert n == 3
     assert ch.executed == [
         (
             "ALTER TABLE loom.chunk_vectors DROP PARTITION ID {partition_id:String} "
-            "SETTINGS max_partition_size_to_drop = 0",
+            "SETTINGS max_partition_size_to_drop = 0, alter_sync = 2, "
+            "replication_wait_for_inactive_replica_timeout = 0",
             {"partition_id": _A},
         )
     ]
     # nothing of the scope is in the statement text
     assert "ns" not in ch.executed[0][0].split() and "'" not in ch.executed[0][0]
+
+
+async def _on_a_cluster(_ch: Any) -> str:
+    """The cluster a Replicated Loom database is named after."""
+    return "loom"
+
+
+def test_the_index_builds_drops_answer_for_the_replica_they_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The build drops copies it no longer needs: an inactive replica would fail each
+    drop that waits for every replica. Fails when a drop hook of the build lists or waits
+    for them, or an erasure's drop of the same tables does not. The drop of the index rows
+    a knowledge write left beside an erasure (`drop_chunk_vectors_without_index`, which
+    the write runs before it answers) is an erasure's."""
+    ch = _StubCH([(_A, 3)])
+    monkeypatch.setattr(steps, "_default_client", lambda: ch)
+    monkeypatch.setattr(steps.mutations, "replica_cluster", _on_a_cluster)
+
+    async def build() -> None:
+        await saga_steps.drop_chunk_vectors_of_build("o", "ns")
+        await saga_steps.drop_memory_vectors_of_build("o", "ns")
+        await saga_steps.drop_memory_chunk_vectors_of_build("o", "ns")
+        for cls in CLASS_INDEXES:
+            await saga_steps.drop_class_vectors_of_build(cls, "o", "ns")
+        await saga_steps.drop_vector_partitions_of_build("o", "ns", steps.CHUNK_TABLE, ())
+
+    asyncio.run(build())
+    built = [sql for sql, _ in ch.executed]
+    assert built and set(built) <= set(steps._DROPS.values())
+    assert not any("clusterAllReplicas" in sql for sql, _ in ch.reads)
+    ch.executed.clear()
+    asyncio.run(steps.drop_index_by_namespace("o", "ns", ch=ch))
+    asyncio.run(saga_steps.drop_chunk_vectors_without_index("o", "ns"))
+    erasure = (steps.CHUNK_STAGING, *steps.GRAPH_TABLES_OF[steps.CHUNK_TABLE])
+    request = steps.GRAPH_TABLES_OF[steps.CHUNK_TABLE]
+    every_active_replica = ", alter_sync = 2, replication_wait_for_inactive_replica_timeout = 0"
+    assert [sql for sql, _ in ch.executed] == [
+        steps._DROPS[table] + every_active_replica for table in (*erasure, *request)
+    ]
+
+
+class _HeldByAnother(_StubCH):
+    """Replica 1, which the statement reaches, dropped the partition; replica 2 still
+    holds its 3 rows. A listing of every replica finds it, the connected one's alone
+    does not."""
+
+    async def query_all(
+        self, sql: str, params: Any = None, settings: Any = None
+    ) -> list[dict[str, Any]]:
+        self.reads.append((sql, params or {}))
+        assert settings == {"use_query_condition_cache": 0}
+        return [{"partition_id": _A, "n": 3}] if "clusterAllReplicas" in sql else []
+
+
+def test_a_run_again_drops_the_partition_another_replica_still_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A drop whose wait for every replica did not end (UNFINISHED, at once while a replica
+    is inactive, or the client's timeout) leaves the partition on a replica that has not
+    run it. Fails when the run again lists the replica it reaches
+    alone and finds nothing to drop: the step would be recorded while the other replica
+    serves the rows."""
+    monkeypatch.setattr(steps.mutations, "replica_cluster", _on_a_cluster)
+    ch = _HeldByAnother([])
+    assert asyncio.run(steps.drop_partitions_by_namespace("o", "ns", ch=ch)) == 3
+    ((sql, params),) = ch.reads
+    assert "FROM clusterAllReplicas({c:String}, view(SELECT _partition_id" in sql
+    assert sql.endswith("SETTINGS skip_unavailable_shards = 0") and params["c"] == "loom"
+    assert ch.executed == [(steps.DROP_PARTITION + steps.EVERY_REPLICA, {"partition_id": _A})]
+
+
+def test_a_replica_that_does_not_answer_the_listing_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the listing answers for the replicas that did, or the one the statement
+    reaches alone, and the step is recorded while the silent one may hold the rows. The
+    failure is an outage (`ReplicaUnreachable`), which gives the saga's attempt back."""
+    monkeypatch.setattr(steps.mutations, "replica_cluster", _on_a_cluster)
+
+    class _Silent(_StubCH):
+        """Replica 2 does not answer: a listing that asks it fails, and one that skips it
+        or reads replica 1 alone finds nothing."""
+
+        async def query_all(
+            self, sql: str, params: Any = None, settings: Any = None
+        ) -> list[dict[str, Any]]:
+            if "clusterAllReplicas" in sql and "skip_unavailable_shards = 0" in sql:
+                raise DatabaseError(
+                    "Code: 279. All connection tries failed. (ALL_CONNECTION_TRIES_FAILED)"
+                )
+            return []
+
+    ch = _Silent([])
+    with pytest.raises(steps.mutations.ReplicaUnreachable) as raised:
+        asyncio.run(steps.drop_partitions_by_namespace("o", "ns", ch=ch))
+    assert ch.executed == [] and isinstance(raised.value.__cause__, DatabaseError)
+
+
+class _Inactive(_StubCH):
+    """Replica 2 is inactive: it lost its Keeper session, still answers the listing of
+    each table with the partitions it holds, and never applies a drop, so each drop sent
+    to wait for every replica answers UNFINISHED. Keeps each error it raised."""
+
+    def __init__(self, partitions: list[tuple[str, int]] | None = None) -> None:
+        super().__init__(partitions or [(_A, 3)])
+        self.errors: list[DatabaseError] = []
+
+    async def execute(self, sql: str, params: Any = None) -> None:
+        self.executed.append((sql, params or {}))
+        self.errors.append(
+            DatabaseError(
+                "Code: 341. DB::Exception: Timeout exceeded while waiting for replicas "
+                f"['r2'] to process entry log-{len(self.errors):010d}. Probably some "
+                "replicas are inactive. (UNFINISHED)"
+            )
+        )
+        raise self.errors[-1]
+
+
+@pytest.mark.parametrize("left_s", [float("inf"), 300.0], ids=["outside-a-pass", "inside-a-pass"])
+def test_a_drop_an_inactive_replica_leaves_unfinished_gives_the_attempt_back(
+    monkeypatch: pytest.MonkeyPatch, left_s: float
+) -> None:
+    """ClickHouse waits for an inactive replica 120 s by default, for each in turn, and
+    for ever under a profile's -1, which inside a worker pass could hold the pass past its
+    deadline. Fails when an erasure's drop, inside a pass or outside one, is sent without
+    `replication_wait_for_inactive_replica_timeout = 0`, or when the UNFINISHED it then
+    answers counts the saga's attempt: every erasure of a namespace with vector
+    partitions would end abandoned after its attempts while a replica is down, where a
+    read that replica does not answer gives the attempt back."""
+    from server.erasure.app import saga
+
+    monkeypatch.setattr(steps.mutations, "replica_cluster", _on_a_cluster)
+    monkeypatch.setattr(steps.mutations, "cut_left", lambda: left_s)
+    ch = _Inactive()
+    with pytest.raises(steps.DropUnfinished) as raised:
+        asyncio.run(steps.drop_partitions_by_namespace("o", "ns", ch=ch))
+    ((sql, _),) = ch.executed
+    assert sql.endswith(", alter_sync = 2, replication_wait_for_inactive_replica_timeout = 0")
+    assert raised.value.__cause__ is ch.errors[0]
+    failed = saga_steps.ErasureStepError("chunk_vectors.drop", raised.value)
+    assert saga._gives_back_attempt(failed)
+
+
+def test_every_drop_goes_while_an_inactive_replica_leaves_them_unfinished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The listing is sorted, and an inactive replica leaves every drop unfinished. Fails
+    when the step stops at the first such drop: each run again would drop that partition
+    alone, and the other partitions and tables would keep serving the erased rows from the
+    active replicas until the inactive one is back. The step raises the first drop's
+    error once, after the last drop, and gives the attempt back."""
+    from server.erasure.app import saga
+
+    monkeypatch.setattr(steps.mutations, "replica_cluster", _on_a_cluster)
+    ch = _Inactive([(_A, 3), (_B, 2)])
+    with pytest.raises(steps.DropUnfinished) as raised:
+        asyncio.run(steps.drop_index_by_namespace("o", "ns", ch=ch))
+    tables = (steps.CHUNK_STAGING, *steps.GRAPH_TABLES_OF[steps.CHUNK_TABLE])
+    assert ch.executed == [
+        (steps._DROPS[table] + steps.EVERY_REPLICA, {"partition_id": partition_id})
+        for table in tables
+        for partition_id in (_A, _B)
+    ]
+    assert raised.value.__cause__ is ch.errors[0]
+    failed = saga_steps.ErasureStepError("chunk_vectors.drop", raised.value)
+    assert saga._gives_back_attempt(failed)
+
+
+def test_no_drop_starts_past_its_pass_s_cut(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a drop starts once its worker pass's cut is reached, where it could hold
+    the pass past its deadline, or when the drop it does not send counts the attempt."""
+    from server.erasure.app import saga
+
+    monkeypatch.setattr(steps.mutations, "replica_cluster", _on_a_cluster)
+    monkeypatch.setattr(steps.mutations, "cut_left", lambda: 0.0)
+    ch = _Inactive()
+    with pytest.raises(steps.mutations.WaitCut) as raised:
+        asyncio.run(steps.drop_partitions_by_namespace("o", "ns", ch=ch))
+    assert ch.executed == []
+    assert saga._gives_back_attempt(saga_steps.ErasureStepError("chunk_vectors.drop", raised.value))
+
+
+def test_a_refused_knowledge_write_waits_for_no_inactive_replica(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A knowledge write an erasure refused drops the index rows it left before it answers
+    (`drop_chunk_vectors_without_index`, through `chunk_writes.reset_after_erasure`).
+    Fails when that drop waits for an inactive replica, which holds the write's answer
+    for ClickHouse's 120 s per replica, or for ever under a profile's -1, though the
+    answer does not depend on it; when it stops at the first drop the inactive replica
+    leaves unfinished; or when it raises that, so the write does not read the state
+    again (`test_vector_index_writes.py`)."""
+    ch = _Inactive([(_A, 3), (_B, 2)])
+    monkeypatch.setattr(steps, "_default_client", lambda: ch)
+    monkeypatch.setattr(steps.mutations, "replica_cluster", _on_a_cluster)
+    asyncio.run(saga_steps.drop_chunk_vectors_without_index("o", "ns"))
+    assert ch.executed == [
+        (steps._DROPS[table] + steps.EVERY_REPLICA, {"partition_id": partition_id})
+        for table in steps.GRAPH_TABLES_OF[steps.CHUNK_TABLE]
+        for partition_id in (_A, _B)
+    ]
+    assert all(
+        sql.endswith("replication_wait_for_inactive_replica_timeout = 0") for sql, _ in ch.executed
+    )
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_listing_of_every_replica_runs_on_the_index_table() -> None:
+    """The listing of every replica, with its cluster read as one replica's `view()`, on
+    the production table. Fails on a statement ClickHouse refuses, such as an aggregate
+    aliased to the column it reads."""
+    sql = steps._PARTITIONS_ON_REPLICAS.format(table=steps.CHUNK_TABLE, where=steps.ORG_NS)
+    one = sql.replace("clusterAllReplicas({c:String}, view(", "view(").replace(
+        "_partition_id)) GROUP BY", "_partition_id) GROUP BY"
+    )
+    assert one != sql
+    rows = clickhouse_local.run(
+        [clickhouse_local.ddl("chunk_vectors")], one, {"org": "o", "ns": "ns", "c": "loom"}
+    )
+    assert rows == []
 
 
 def test_the_partitions_are_read_under_the_scopes_own_predicate() -> None:
@@ -180,7 +409,10 @@ def test_a_namespace_erasure_reads_and_drops_in_every_graph_table() -> None:
     assert asyncio.run(steps.drop_index_by_namespace("o", "ns", ch=ch)) == 4
     read = [sql.split(" FROM ", 1)[1].split()[0] for sql, _ in ch.reads]
     assert read == [steps.CHUNK_STAGING, *steps.GRAPH_TABLES_OF[steps.CHUNK_TABLE]]
-    assert [sql for sql, _ in ch.executed] == [steps.DROP_PARTITION, steps.DROP_PARTITION_3]
+    assert [sql for sql, _ in ch.executed] == [
+        steps.DROP_PARTITION + steps.EVERY_REPLICA,
+        steps.DROP_PARTITION_3 + steps.EVERY_REPLICA,
+    ]
 
 
 def test_an_empty_table_issues_no_alter() -> None:
@@ -307,8 +539,8 @@ class _SagaCH:
     async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
         kind = {
             S.write_reset: "reset",
-            steps._DROPS[self.placed]: "drop",
-            steps.STAGING_DROP_PARTITION: "staging_drop",
+            steps._DROPS[self.placed] + steps.EVERY_REPLICA: "drop",
+            steps.STAGING_DROP_PARTITION + steps.EVERY_REPLICA: "staging_drop",
         }[sql]
         self.events.append((kind, dict(params or {})))
 

@@ -565,7 +565,8 @@ async def _run_docs(
     such statement before it deletes anything (`saga_steps.wait_out_fill`), so the second
     read finds what they wrote, in the staging table or, past the build's swap, the index
     table. Steps or a second read that fail after a first read with no vector ask for the
-    rebuild unread."""
+    rebuild unread. The residue is read once every replica has finished each command the
+    erasure sent (`saga_steps.every_replica_done`)."""
     from server.erasure.app import saga_steps
 
     keys = await steps_held.release_keys(org, namespace, docs, user_id=user_id)
@@ -593,6 +594,10 @@ async def _run_docs(
         if released and not seen:
             note_index_due(namespace)
         raise
+    # The count reads one replica: a run again after a wait that failed finds nothing left
+    # on a replica that finished the first run's deletes, and sends nothing.
+    with saga_scope(erasure_id):
+        await saga_steps.every_replica_done()
     scope: str = user_id or namespace
     spellings = await saga_steps.folded_spellings(org, user_id) if user_id else []
     # Neither a graph table nor the staging table is counted: a vector of the documents in
@@ -884,7 +889,7 @@ async def _run_page(
     if _ends(run, stop_at):
         return False
     try:
-        attempt = await _attempt(org, namespace, runner, erasure_id, page)
+        attempt = await _attempt(org, namespace, runner, erasure_id, page, stop_at=stop_at)
     except FilterOverflow:
         if len(page) == 1:
             # No later call fits it either: it waits, logged, without holding the leg.
@@ -919,15 +924,22 @@ async def _attempt(
     runner: ReleaseRunner,
     erasure_id: str,
     page: Sequence[Mapping[str, Any]],
+    *,
+    stop_at: float | None = None,
 ) -> tuple[set[str], bool] | None:
     """One run of `page`: the documents its runner left and whether it asked for an
     index rebuild; None when the runner failed, which leaves every row waiting.
-    FilterOverflow passes through."""
+    FilterOverflow passes through. Each wait for a mutation in the run ends at `stop_at`,
+    the leg's share of the pass, or before the pass's own end (`saga_steps.pass_cut`), so
+    a replica that never lists a command leaves the page waiting without holding the
+    pass's other legs."""
+    from server.erasure.app import saga_steps
+
     docs = [str(r["source_uri"]) for r in page]
     with index_due() as due:
         try:
             # The erasure's record covers what its release deletes, as it covers its saga's.
-            with governance_journal.journalled_by("erasure.request"):
+            with governance_journal.journalled_by("erasure.request"), saga_steps.pass_cut(stop_at):
                 await runner.run(org, namespace, docs, erasure_id=erasure_id, rows=page)
             left: set[str] = set()
         except ReleaseLeft as e:

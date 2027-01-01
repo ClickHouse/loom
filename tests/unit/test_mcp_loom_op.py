@@ -30,6 +30,7 @@ from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
 from server.transport import mcp_op
+from server.transport.lean_results import STRUCTURED_POINTER
 from server.transport.mcp_tools import _tools_descriptor
 
 
@@ -78,6 +79,45 @@ def test_help_lists_matching_ops_name_matches_first_and_never_a_hidden_one() -> 
     assert listed and not (listed & _MCP_HIDDEN_OPS)
     flaky = next(r for r in mcp_op.catalog("tracker.flaky")["ops"])
     assert flaky["required"] == ["namespace", "test_name"] and flaky["purpose"]
+
+
+@pytest.mark.parametrize(
+    ("client_name", "headers", "meta", "pointer"),
+    [
+        ("codex-mcp-client", {}, {}, True),
+        ("codex", {}, {}, True),
+        ("codex-mcp-client", {"x-loom-caller-type": "sdk"}, {}, False),
+        ("codex-mcp-client", {}, {"loom": {"caller_type": "sdk"}}, False),
+        ("other-client", {}, {}, False),
+    ],
+)
+def test_help_sends_the_catalog_once_to_a_single_channel_client(
+    monkeypatch: pytest.MonkeyPatch,
+    client_name: str,
+    headers: dict[str, str],
+    meta: dict[str, Any],
+    pointer: bool,
+) -> None:
+    call = _call("help", query="tracker.flaky")
+    call["params"]["clientInfo"] = {"name": client_name}
+    call["params"]["_meta"] = meta
+    response = _client(monkeypatch, authed=False).post("/mcp", json=call, headers=headers)
+    result = response.json()["result"]
+    assert result["structuredContent"] == mcp_op.catalog("tracker.flaky")
+    if pointer:
+        assert result["content"] == [{"type": "text", "text": STRUCTURED_POINTER}]
+    else:
+        assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+
+
+def test_a_single_channel_client_keeps_the_help_refusal_in_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call = _call("help", query="memory " * 300)
+    call["params"]["clientInfo"] = {"name": "codex-mcp-client"}
+    result = _client(monkeypatch, authed=False).post("/mcp", json=call).json()["result"]
+    assert result["isError"] and result["structuredContent"]["code"] == "VALIDATION_FAILED"
+    assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
 
 
 def test_loom_op_runs_the_target_through_the_listed_tool_path(

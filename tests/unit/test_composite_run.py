@@ -871,6 +871,30 @@ def test_an_entry_weighs_each_result_with_its_times_at_their_widest() -> None:
     assert left_out == [[False, True]] * 2
 
 
+def test_an_entry_weighs_a_query_part_s_result_with_its_cells_fenced() -> None:
+    """A `query` part's result is a query result, whose every string cell the MCP text
+    block fences. `fit_entry` measures the entry as that block writes it: under the
+    budget of a transport that fences copied text, an entry 200 characters under its
+    share as its parts answered it is over it by its markers, leaves the query result
+    out and then fits as it is sent. The same share of a transport that fences nothing
+    keeps the result. Fails when the entry is measured with its cells as written: the
+    reply then keeps the result and is sent over its budget."""
+    searched, queried = _timed_entry(7, {}).parts or ()
+    columns = [{"name": name, "type": "string"} for name in ("team", "note")]
+    rows = [[f"team {at}", f"note {at}"] for at in range(10)]
+    result = {"columns": columns, "rows": rows, "complete": True}
+    queried = queried.model_copy(update={"kind": "query", "result": result})
+    entry = _timed_entry(7, {}).model_copy(update={"parts": [searched, queried]})
+    chars = composite_run._measure(entry, ReplyBudget()) + 200
+    fencing = ReplyBudget(chars=chars, fences_copied_text=True)
+    assert composite_run._measure(entry, fencing) > chars
+    assert composite_run.fit_entry(entry, ReplyBudget(chars=chars)) is entry
+    fitted = composite_run.fit_entry(entry, fencing)
+    assert [p.result is None for p in fitted.parts or ()] == [False, True]
+    assert fitted.cut is not None and (fitted.cut.reason, fitted.cut.dropped) == ("reply_budget", 1)
+    assert composite_run._measure(fitted, fencing) <= chars
+
+
 async def test_an_entry_over_its_share_with_every_result_left_out_is_refused(
     world: World, live: ScriptedReach, monkeypatch: pytest.MonkeyPatch
 ) -> None:
