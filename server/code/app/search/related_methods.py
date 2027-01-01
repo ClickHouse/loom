@@ -214,6 +214,16 @@ def place_python_operations(
         r"\1 runs ",
         query,
     )
+    if not selected and "`" in query and len(st.definition_rows) == 1:
+        from server.code.app.search.python_instances import select_instance
+
+        budget = st.result.budget
+        if budget is not None and not budget.left_ms():
+            return ranked
+        resolved = str(st.definition_rows[0]["chunk_id"])
+        selected = select_instance(ranked, query, duplicates, resolved)
+        if budget is not None and not budget.left_ms():
+            return ranked
     if not selected:
         budget = st.result.budget
         if (
