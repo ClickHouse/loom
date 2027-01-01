@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from server.core import bm25
+from server.core import bm25, request_work
 from server.core.ch import get_client
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import bm25 as bm25_app
@@ -45,7 +45,10 @@ async def recall_page(
     (`match="all"`) or any; no token reads by the other filters alone. `matched` on a row
     is how many of `tokens` it holds. A filter left None reads every value. A turn
     outside `scope`, the request's read scope, or one that stores `exclude_class`, is
-    neither a row of the page nor counted."""
+    neither a row of the page nor counted. The page and the count scan the namespace's
+    turns by name, so the read holds the request's store figures back where the org may
+    hold a labelled row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     filters = TurnFilter(
         org=org,
         namespaces=[namespace],

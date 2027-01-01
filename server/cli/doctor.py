@@ -2171,11 +2171,14 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     # 4d. The SQL surface's grants in Postgres, read through ClickHouse (Postgres only).
     if settings_ok and ch_ok:
         checks += _sql_surface_checks()
-    # 4e. The content warehouses' backups, deleted orgs' warehouses and the orgs due for
-    # dedicated shards (Postgres only).
+    # 4e. The content warehouses' backups, deleted orgs' warehouses, the orgs due for
+    # dedicated shards and the shards whose rewrite waits past its bound (Postgres only).
     if settings_ok:
         checks += (
-            _content_backups_checks() + _deleted_org_warehouse_checks() + _content_capacity_checks()
+            _content_backups_checks()
+            + _deleted_org_warehouse_checks()
+            + _content_capacity_checks()
+            + _content_compaction_checks()
         )
 
     # 5. LLM provider resolution: what extraction runs on and
@@ -2313,6 +2316,64 @@ def _content_capacity_checks() -> list[tuple[str, str, str]]:
         "have a shard under its target size to start on"
     )
     return _findings_line("content_capacity", content_capacity.findings, passed)
+
+
+def _content_compaction_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `content_compaction` line: a WARN for each serving
+    content shard whose rewrite waits for a writer replica past its compaction bound, naming
+    its warehouse, and one for the shards the cursor had no room to name, read from the
+    compaction worker's cursor; nothing under ClickHouse-only."""
+    import asyncio
+
+    from server.core import pg
+    from server.settings import settings
+
+    if not pg.enabled():
+        return []
+    from server.core import content_directory
+    from server.erasure.workers import content_compaction
+
+    async def waiting(client: Any) -> tuple[dict[int, tuple[float, str]], int]:
+        late, left = await content_compaction.waiting_past_bound(client)
+        # A shard the registry no longer serves has nothing left to rewrite; the worker's
+        # next look drops it from the cursor.
+        shards = (await content_directory.registry()).shards
+        serving = {
+            s: (hours, shards[s].warehouse)
+            for s, hours in late.items()
+            if s in shards and shards[s].state != content_directory.REPLACED
+        }
+        return serving, left
+
+    read = _doctor_client_read("loom doctor reads the content compaction's cursor", waiting)
+    try:
+        late, left = asyncio.run(asyncio.wait_for(read, timeout=_CONTENT_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return [("content_compaction", WARN, f"not checked: {_read_failure(e, _CONTENT_READ_S)}")]
+    if not late and not left:
+        passed = "no content shard's rewrite waits for a writer replica past its bound"
+        return [("content_compaction", PASS, passed)]
+    interval = settings.content_compaction_interval_hours
+    lines = [
+        (
+            "content_compaction",
+            WARN,
+            f"content shard {shard}'s rewrite has waited for a writer replica {hours:.1f} h "
+            f"past its compaction bound; it runs on the replicas that answer once {interval} h "
+            f"past the bound: bring warehouse {warehouse}'s writer replicas back, or record "
+            "the least its writer service keeps (`loom content warehouse set "
+            f"--warehouse {warehouse} --writer-replicas <n> --apply`)",
+        )
+        for shard, (hours, warehouse) in sorted(late.items())
+    ]
+    if left:
+        text = (
+            f"the compaction's cursor had no room to name {left} more content shards whose "
+            "run failed or whose rewrite waits for a writer replica: the next pass over "
+            "every shard runs them, and this line checks none of them"
+        )
+        lines.append(("content_compaction", WARN, text))
+    return lines
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:

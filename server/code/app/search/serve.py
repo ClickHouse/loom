@@ -94,6 +94,7 @@ async def _serve_page(
     bodies: str,
     track_path: str,
     embedder: Any,
+    question: str = "",
 ) -> int:
     """Settle the route, pay for the history section, fill the page's
     bodies within the budget and track the named path; returns the
@@ -117,6 +118,22 @@ async def _serve_page(
             section_tokens = int(history_section.get("tokens", 0))
             result.history = history_section
     with code_span("search.bodies", route=result.route):
+        from server.code.app.search.function_question import called_body
+        from server.code.app.search_fanout import FANOUT_MEMBER
+
+        prefer = (
+            question
+            and bodies == "auto"
+            and token_budget
+            and not FANOUT_MEMBER.get()
+            and not result.page_offset
+            and not constrained
+            and not st.reranked
+            and not history_rows
+            and not history_section
+            and not result.abstain
+            and not result.partial
+        )
         await fill_page(
             repo,
             org,
@@ -127,6 +144,7 @@ async def _serve_page(
             bodies=bodies,
             token_budget=token_budget,
             section_tokens=section_tokens,
+            preferred_body=called_body(question, ranked, page_size=top_k) if prefer else None,
         )
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)

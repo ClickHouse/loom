@@ -476,9 +476,11 @@ async def _pinned_past(
 
 async def _peer_label(params: Mapping[str, Any], label_set_id: int) -> label_scope.LabelScope:
     """The label scope a write's peers are read under: the request's over the write's
-    namespace, narrowed to the rows a write of `label_set_id` is judged beside
-    (`label_scope.beside_write`)."""
-    scope = await label_scope.scope(params["org"], [params["ns"]])
+    namespace, that of no principal for a write with no caller that binds it
+    (`label_scope.peers_judged_as`), narrowed to the rows a write of `label_set_id` is
+    judged beside (`label_scope.beside_write`)."""
+    with label_scope.judging_peers():
+        scope = await label_scope.scope(params["org"], [params["ns"]])
     return label_scope.beside_write(scope, label_set_id)
 
 

@@ -45,7 +45,13 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from server.core import ch_params, governance_journal
-from server.core.ch import decision_reads, query_tag, sequential_reads, statement_timeout
+from server.core.ch import (
+    decision_reads,
+    mutate_org,
+    query_tag,
+    sequential_reads,
+    statement_timeout,
+)
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.prechecks import LABEL_HEADS_COPIED, LABEL_HEADS_COPY_MAX_ROWS
 from server.knowledge.domain.label_heads import COLUMNS, TABLE
@@ -70,9 +76,11 @@ async def clear(
             governance_journal.not_journalled("knowledge.label_heads"),
             decision_reads(),
         ):
-            await client.execute(
+            await mutate_org(
+                [org],
                 f"DELETE FROM {TABLE} WHERE {_AT}{_SYNC}",
                 {"org": org, "ns": namespace, "uris": part},
+                client=client,
             )
         sent += 1
     return sent

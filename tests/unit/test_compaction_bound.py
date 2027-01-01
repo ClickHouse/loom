@@ -1,6 +1,7 @@
 """The compaction bound of a content shard (`server/erasure/domain/compaction_bound.py`,
 docs/architecture/content-shards.md#the-compaction-bound): an org's bound from its metered
-bytes, a shard's from its orgs', and when a pass rewrites."""
+bytes, a shard's from its orgs', when a pass rewrites, and when it rewrites with a writer
+replica down."""
 
 from __future__ import annotations
 
@@ -81,3 +82,16 @@ def test_a_rewrite_is_due_one_interval_before_the_bound(
     every masked row's wait within it."""
     last = NOW - timedelta(hours=since_h)
     assert bound.due(last, NOW, bound_h, 24) is due
+
+
+@pytest.mark.parametrize(
+    ("bound_h", "since_h", "overdue"),
+    [(24, 47, False), (24, 48, True), (100, 123, False), (100, 124, True), (720, 744, True)],
+)
+def test_a_rewrite_is_overdue_one_interval_past_the_bound(
+    bound_h: int, since_h: int, overdue: bool
+) -> None:
+    """Past it the rewrite runs with a writer replica down: at the default interval a bound
+    of one interval would otherwise let a down replica hold no rewrite back at all."""
+    ends = NOW - timedelta(hours=since_h) + timedelta(hours=bound_h)
+    assert bound.overdue(ends, NOW, 24) is overdue

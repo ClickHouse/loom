@@ -1044,7 +1044,8 @@ async def _evaluate(
     # Under the Postgres authority ClickHouse holds what both namespaces committed, the
     # destination's shadow included, where a labelled copy is stored, or the call fails:
     # no answer comes from a projection that is behind, and a run's bound is exact for
-    # what is published.
+    # what is published. Every revision, whatever the caller reads: the evaluation decides
+    # over every row of the destination and its shadow.
     async with pg_validation.published_reads(org, [source, namespace, naming.shadow_of(namespace)]):
         read = await repo.candidates(
             org,
