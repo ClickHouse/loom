@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence, Set
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
-from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
+from typing import Any, Final, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
@@ -905,6 +905,35 @@ async def label_judged(
         return {}, set()
     kept, hidden = await _by_label(org, namespace, source_uris, scope, ch, own_write, moved=moved)
     return {uri: rows[0] for uri, rows in kept.items()}, hidden
+
+
+async def moved_away(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    scope: label_scope.LabelScope | None,
+    *,
+    own_write: bool = False,
+) -> set[str]:
+    """`label_hidden` with `moved` of `source_uris` under `scope`, for a write or a delete
+    that decides over the namespace's head at each address: a tombstone a labelled write
+    left there when it stored the document in the derived shadow reads as no document to
+    a request that does not read the row it moved, and the head itself is judged by the
+    write's own label checks. The caller passes every address where it is served no live
+    document, whatever it holds, so the request sends the same statements over such a
+    tombstone as over an address that never held a document. Empty, with no read, without
+    a scope, under a reserved name, or in an org that holds no labelled row
+    (`label_scope.may_hold_labelled_rows`), where no shadow row can outrank a tombstone."""
+    if (
+        scope is None
+        or not source_uris
+        or is_reserved_name(namespace)
+        or not await label_scope.may_hold_labelled_rows(org)
+    ):
+        return set()
+    return await label_hidden(
+        org, namespace, list(source_uris), own_write=own_write, scope=scope, moved=True
+    )
 
 
 async def label_split(
@@ -3005,7 +3034,12 @@ async def list_deleted(
 
 
 def _judged_sql(
-    params: dict[str, Any], namespace: str, prefixes: str, label: label_scope.LabelScope
+    params: dict[str, Any],
+    namespace: str,
+    prefixes: str,
+    label: label_scope.LabelScope,
+    *,
+    moved: str = "",
 ) -> str:
     """' AND …' keeping a row of `namespace`'s target or its derived shadow only when it is
     the deleted row its address is judged by (`label_scope.judged_rows`): of each name's
@@ -3016,15 +3050,23 @@ def _judged_sql(
     a row at are judged; a row of the target at any other one is its address's only row.
     The rows are read whatever label they carry: the read it is added to applies the
     request's label condition to the judged row. `prefixes` is the read's address filter
-    (`prefixes_sql`), its values already in `params`."""
-    target = key_names(namespace)[0]
-    params["jd_names"] = key_names(namespace)
-    params["jd_shadow"] = params["jd_names"][1]
+    (`prefixes_sql`), its values already in `params`.
+
+    With `moved`, a term that holds for a row of the read that answers from the target's
+    deleted document at its address (`moved_and`), it keeps every other row, and such a row
+    where the address's judged rows, so chosen, hold one the condition keeps, as
+    `label_judged` with `moved` judges the address: it leaves the row out where the
+    target's newest row is deleted and the shadow's newest row outranks it, live, or
+    deleted at its version or past it, and the condition leaves that row out. A labelled
+    write that stored the document in the shadow left such a tombstone under the target,
+    which carries no label."""
+    target, shadow = key_names(namespace)
+    params["jd_names"], params["jd_shadow"] = key_names(namespace), shadow
     unkept = label_scope.unkept_and(label, target, params)
     if not unkept:
         # The request reads no set of the shadow, so every kept set the loader found there
         # is another person's.
-        kept = sorted(label.kept.get(params["jd_shadow"], frozenset()))
+        kept = sorted(label.kept.get(shadow, frozenset()))
         sets, bound = ch_params.one_of_unfolded("label_set_id", kept, "jd_kept", of="UInt64")
         params |= bound
         unkept = f" AND NOT (namespace = {{jd_shadow:String}} AND {sets})"
@@ -3032,12 +3074,26 @@ def _judged_sql(
         "SELECT source_uri FROM loom.documents"
         f" WHERE org = {{org:String}} AND namespace = {{jd_shadow:String}}{prefixes}"
     )
+    columns, judged = "superseded_at, label_set_id", "source_uri, max((version, namespace))"
+    keep = (
+        f"source_uri NOT IN ({in_shadow})\n               OR (source_uri, (version, namespace)) IN"
+    )
+    having = "countIf(superseded_at IS NULL) = 0"
+    if moved:
+        params["jd_target"] = target
+        admitted = label_scope.namespaces_sql(label, params, prefix="jdl")
+        columns, judged = f"{columns}, {admitted} AS admitted", "source_uri"
+        keep = f"namespace != {{jd_target:String}} OR NOT ({moved}) OR source_uri NOT IN"
+        having = """countIf(namespace = {jd_target:String} AND superseded_at IS NOT NULL) = 1
+                     AND countIf(namespace = {jd_shadow:String} AND NOT admitted) = 1
+                     AND (countIf(namespace = {jd_shadow:String} AND superseded_at IS NULL) = 1
+                          OR maxIf(version, namespace = {jd_shadow:String})
+                             >= maxIf(version, namespace = {jd_target:String}))"""
     return f"""
-          AND (source_uri NOT IN ({in_shadow})
-               OR (source_uri, (version, namespace)) IN (
-                   SELECT source_uri, max((version, namespace))
+          AND ({keep} (
+                   SELECT {judged}
                    FROM (
-                       SELECT source_uri, namespace, version, superseded_at, label_set_id
+                       SELECT source_uri, namespace, version, {columns}
                        FROM loom.documents
                        WHERE org = {{org:String}} AND namespace IN {{jd_names:Array(String)}}
                          AND source_uri IN ({in_shadow})
@@ -3045,7 +3101,38 @@ def _judged_sql(
                        LIMIT 1 BY namespace, source_uri)
                    WHERE 1{unkept}
                    GROUP BY source_uri
-                   HAVING countIf(superseded_at IS NULL) = 0))"""
+                   HAVING {having}))"""
+
+
+# The term a document row that answers from a deleted document holds (`moved_and`).
+DELETED_ROW: Final = "superseded_at IS NOT NULL"
+
+
+async def moved_and(
+    params: dict[str, Any],
+    org: str,
+    namespace: str,
+    *,
+    where: str = "",
+    deleted: str = DELETED_ROW,
+) -> str:
+    """' AND …' for a read of `namespace`'s rows under the request's label condition that
+    answers from the target's deleted documents, as a count of them or a report of one: it
+    leaves out, of the rows the term `deleted` holds for (a deleted document row, or any
+    chunk row of the address for `1`), those at an address where a labelled write left a
+    tombstone under the target when it stored the document in the derived shadow, and the
+    request does not read the row that outranks it there, as `label_hidden` with `moved`
+    leaves such an address out (`_judged_sql`). `where` narrows the addresses it judges,
+    its values already in `params`. The term reads the shadow's rows whatever label they
+    carry, so the request's store figures are held back first
+    (`request_work.withhold_store_parts`). '' under a reserved name, and in an org that
+    holds no labelled row (`label_scope.may_hold_labelled_rows`), where no shadow row can
+    outrank a tombstone and the figures are kept."""
+    if is_reserved_name(namespace) or not await label_scope.may_hold_labelled_rows(org):
+        return ""
+    request_work.withhold_store_parts()
+    label = await label_scope.scope(org, [target_of(namespace)])
+    return _judged_sql(params, namespace, where, label, moved=deleted)
 
 
 class DirectoryEntry(NamedTuple):

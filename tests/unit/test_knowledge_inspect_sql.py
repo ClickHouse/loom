@@ -254,39 +254,109 @@ def test_newest_documents_fill_their_page_past_the_rows_left_out() -> None:
     assert none == whole[:3]
 
 
+_SHADOW = "ns~derived"
+_MOVED = "docs/moved.md"
+
+
+def _reads(monkeypatch: pytest.MonkeyPatch, *sets: int) -> None:
+    """The request reads the namespace and the shadow's label `sets`, in an org that may
+    hold labelled rows."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={_SHADOW: sets})
+
+    async def possible(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+
+
 def test_one_document_is_the_newest_live_row_the_reader_is_served(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A labelled write over an unlabelled document leaves the target's tombstone beside
     the derived shadow's live row at one address. Fails when the read answers whichever row
-    it meets first: a reader of the label would be told the document is deleted. With both
-    rows deleted the newest version answers, and a reader who does not read the label is
-    answered the tombstone, as if the shadow's row were not there."""
-    from server.core import label_scope, naming
-    from server.core.label_scope import LabelScope
+    it meets first: a reader of the label would be told the document is deleted. Fails too
+    when a reader who does not read the label is answered the tombstone while the shadow's
+    row outranks it, live or deleted after it: the address holds nothing for that reader,
+    as one that never held a document. A deleted row of the shadow older than the
+    tombstone leaves the tombstone to answer, and so does the tombstone alone."""
+    from server.core import naming
 
-    shadow = naming.shadow_of("ns")
-
-    def reads(*sets: int) -> None:
-        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-            return LabelScope(targets=targets, shadows={shadow: sets})
-
-        monkeypatch.setattr(label_scope, "_loader", load)
-
-    uri = "docs/moved.md"
-    tombstone = _doc(uri, 3, superseded_at="2026-01-05 00:00:00")
-    live = _doc(uri, 2, ns=shadow, label_set_id=7)
-    deleted = _doc(uri, 2, ns=shadow, label_set_id=7, superseded_at="2026-01-04 00:00:00")
+    assert naming.shadow_of("ns") == _SHADOW
+    tombstone = _doc(_MOVED, 3, superseded_at="2026-01-05 00:00:00")
+    live = _doc(_MOVED, 2, ns=_SHADOW, label_set_id=7)
+    deleted = _doc(_MOVED, 2, ns=_SHADOW, label_set_id=7, superseded_at="2026-01-04 00:00:00")
+    gone_after = _doc(_MOVED, 4, ns=_SHADOW, label_set_id=7, superseded_at="2026-01-06 00:00:00")
 
     def one(*rows: str) -> list[tuple[int, bool]]:
-        found = _go(store.one_document("o", "ns", uri, ch=LocalCH(ddl("documents"), *rows)))
+        found = _go(store.one_document("o", "ns", _MOVED, ch=LocalCH(ddl("documents"), *rows)))
         return [(int(r["version"]), r["superseded_at"] is None) for r in found]
 
-    reads(7)
+    _reads(monkeypatch, 7)
     assert one(tombstone, live) == [(2, True)]
     assert one(tombstone, deleted) == [(3, False)]
-    reads(8)
-    assert one(tombstone, live) == one(tombstone) == [(3, False)]
+    assert one(tombstone, gone_after) == [(4, False)]
+    _reads(monkeypatch, 8)
+    assert one(tombstone, live) == one(tombstone, gone_after) == one() == []
+    assert one(tombstone, deleted) == one(tombstone) == [(3, False)]
+
+
+def _moved_world(moved: bool) -> list[str]:
+    """A namespace with one live document and, when `moved`, a document a labelled write
+    moved into the derived shadow under set 7: its tombstone under the namespace at its
+    second revision, its first version's chunks retired by that tombstone, and its row
+    and chunk in the shadow."""
+    rows = [
+        ddl("documents"),
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _doc("docs/a.md", 1),
+        _chunk("docs/a.md", 1, 0, "kept"),
+    ]
+    if moved:
+        rows += [
+            _doc(f"docs/a.md#{_MOVED}", 1, revision=1),
+            _doc(f"docs/a.md#{_MOVED}", 3, revision=2, superseded_at="2026-01-05 00:00:00"),
+            _doc(f"docs/a.md#{_MOVED}", 2, ns=_SHADOW, revision=3, label_set_id=7),
+            _chunk(f"docs/a.md#{_MOVED}", 1, 0, "moved"),
+            "INSERT INTO loom.chunk_supersessions (org, namespace, embedding_model, source_uri, "
+            f"doc_version, superseded_at) VALUES ('o', 'ns', '{MODEL}', 'docs/a.md#{_MOVED}', "
+            "1, now())",
+        ]
+    return rows
+
+
+def _report(moved: bool) -> tuple[Any, ...]:
+    """What the namespace reports of its documents and their retired versions, and the
+    documents that extend docs/a.md, in the world `moved` picks."""
+    ch = LocalCH(*_moved_world(moved))
+    groups = _go(store.document_groups("o", "ns", ch=ch))
+    retired = _go(store.retired_versions("o", "ns", ch=ch))
+    longer = _go(store.longer_document_uris("o", "ns", ["docs/a.md"], ch=ch))
+    return groups, retired, longer
+
+
+def test_a_moved_documents_tombstone_counts_nowhere_for_a_reader_of_no_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace's document counts, its retired versions or the documents
+    that extend a listed one, read by a request that does not read the set a labelled
+    write moved a document into the derived shadow under, count the tombstone that write
+    left under the namespace, its revisions or the chunks it retired: the report differs
+    from the one of a namespace where the address never held a document. A reader of the
+    set counts the moved document live and the tombstone deleted, as before."""
+    _reads(monkeypatch, 8)
+    assert _report(True) == _report(False)
+    _reads(monkeypatch, 7)
+    groups, retired, longer = _report(True)
+    assert [(int(g["live"]), int(g["deleted"]), int(g["earlier_revisions"])) for g in groups] == [
+        (2, 1, 3)
+    ]
+    assert (retired, longer) == (1, [f"docs/a.md#{_MOVED}"])
 
 
 def test_document_chunks_measure_the_live_chunks_of_the_listed_documents() -> None:

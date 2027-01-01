@@ -29,6 +29,7 @@ from server.knowledge.domain.ingest_states import OPEN_STATES, TURN_MAP_RETRYING
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.media import Waits
 from server.knowledge.domain.screen import HELD_UNEMBEDDED
+from server.knowledge.store import documents as documents_store
 from server.knowledge.store.ingestions import CANCELS, INGESTIONS, UNEXPIRED
 
 # The most format and scheme pairs the grouping returns.
@@ -97,9 +98,13 @@ async def document_groups(
     """(doc_format, source_scheme, live, deleted, newest live ingest, earlier revisions,
     unnumbered rows) per pair, at most MAX_GROUPS + 1: one more than MAX_GROUPS means the
     pairs were cut. A row's `revision` numbers its published revisions (1, 2, ...), so
-    `revision - 1` earlier ones were published; a row no write numbered reads 0."""
+    `revision - 1` earlier ones were published; a row no write numbered reads 0. A
+    tombstone a labelled write left when it moved its document into the derived shadow
+    counts nowhere for a request that does not read the moved row
+    (`documents.moved_and`)."""
     params: dict[str, Any] = {"org": org, "cap": MAX_GROUPS + 1}
     docs = await _docs(params, org, namespace)
+    docs += await documents_store.moved_and(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
@@ -131,12 +136,15 @@ async def _retired_chunks(
     readable shadow included (`label_scope.read_names`), bound as `nss`; `narrowed` is a
     further term both sides take. The chunks are matched on the retirement's whole key,
     whose first three columns are the chunks' sort key after `org`, so the primary index
-    prunes by address."""
+    prunes by address. The chunks of a document a labelled write moved into the derived
+    shadow, at the address of the tombstone it left under the namespace, count nowhere for
+    a request that does not read the moved row (`documents.moved_and`)."""
     scope = await label_scope.scope(org, [namespace])
     params["nss"] = label_scope.read_names(scope)
     names = label_scope.namespaces_sql(scope, params, prefix="lr")
+    moved = await documents_store.moved_and(params, org, namespace, where=narrowed, deleted="1")
     return (
-        f"FROM loom.chunks WHERE org = {{org:String}} AND {names}{narrowed}"
+        f"FROM loom.chunks WHERE org = {{org:String}} AND {names}{narrowed}{moved}"
         " AND (namespace, embedding_model, source_uri, doc_version) IN ("
         "SELECT namespace, embedding_model, source_uri, doc_version"
         " FROM loom.chunk_supersessions"
@@ -378,9 +386,13 @@ async def one_document(
     The label condition may admit a row under the target and one under its derived shadow
     (a labelled write over an unlabelled document leaves the target's tombstone beside
     the shadow's live row): the newest live one answers, else the newest deleted one, as
-    `source_claims.served_document` chooses."""
+    `source_claims.served_document` chooses. Such a tombstone answers for no request that
+    does not read the shadow's row (`documents.moved_and`): the address holds nothing."""
     params: dict[str, Any] = {"org": org, "uri": source_uri}
     docs = await _docs(params, org, namespace)
+    docs += await documents_store.moved_and(
+        params, org, namespace, where=" AND source_uri = {uri:String}"
+    )
     return await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri, title, toString(source_class) AS source_class, version,
@@ -507,15 +519,18 @@ async def longer_document_uris(
     """The documents, live or deleted, whose source_uri extends one of `source_uris` with
     `#` (`doc#v2` for `doc`), at most MAX_LONGER + 1 (one more means cut): a citation of
     `doc#v2#Intro` names `doc#v2`, not `doc`, as `loom decisions extract` reads it. Reads
-    the sort-key column."""
+    the sort-key column. A tombstone a labelled write left when it moved its document into
+    the derived shadow names none for a request that does not read the moved row
+    (`documents.moved_and`)."""
     if not source_uris:
         return []
     params: dict[str, Any] = {"org": org, "uris": source_uris, "cap": MAX_LONGER + 1}
+    longer = " AND arrayExists(u -> startsWith(source_uri, concat(u, '#')), {uris:Array(String)})"
     docs = await _docs(params, org, namespace)
+    docs += await documents_store.moved_and(params, org, namespace, where=longer)
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT DISTINCT source_uri {docs}
-          AND arrayExists(u -> startsWith(source_uri, concat(u, '#')), {{uris:Array(String)}})
+        SELECT DISTINCT source_uri {docs}{longer}
         ORDER BY source_uri
         LIMIT {{cap:UInt32}}
         """,

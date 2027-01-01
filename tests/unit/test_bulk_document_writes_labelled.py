@@ -843,6 +843,9 @@ class Shelf:
     # The target's heads, under the Postgres authority, that ClickHouse does not hold, by
     # address: the read of the document leaves them out.
     above: dict[str, documents_repo.DocumentHead] = field(default_factory=dict)
+    # Each label read of the addresses under one name, a deleted row included: the
+    # namespace, the addresses (`documents._newest_rows`).
+    labels_read: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
 
     def put(self, doc: DocumentRow, chunks: int = 0) -> None:
         self.rows[(doc.namespace, doc.source_uri)] = doc
@@ -929,6 +932,12 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
     async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
         return 0, ()
 
+    async def newest_rows(
+        org: str, namespace: str, uris: list[str], *_: Any, **__: Any
+    ) -> dict[str, dict[str, Any]]:
+        s.labels_read.append((namespace, tuple(uris)))
+        return {u: s.rows[(namespace, u)].model_dump() for u in uris if (namespace, u) in s.rows}
+
     monkeypatch.setattr(documents_repo, "get_many_by_uris", get_many_by_uris)
     monkeypatch.setattr(documents_repo, "get_one", get_one)
     monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", mark_doc_superseded)
@@ -941,6 +950,7 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
     monkeypatch.setattr(legal_holds, "assert_not_held", assert_not_held)
     monkeypatch.setattr(kh, "_heads_above", heads_above)
     monkeypatch.setattr(write_labels, "items_of_set", no_items)
+    monkeypatch.setattr(documents_repo, "_newest_rows", newest_rows)
     monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
     _rules(monkeypatch)
     return s

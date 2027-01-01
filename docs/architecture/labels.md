@@ -5184,6 +5184,25 @@ addresses hold, the shadow's uncounted in the request; in an org that holds no l
 row, while the scope leaves no row of the namespace out, it sends neither. A read of
 live heads alone needs none of this: the tombstone serves it nothing.
 
+The writes and deletes of an address judge such a tombstone the same way. Where the caller
+is served no live document at the address, `knowledge.delete`, `knowledge.bulk_delete`,
+`knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry send that label
+read whatever the address holds (`documents.moved_away`), and a tombstone whose moved row
+the caller does not read is a head it is not served. The delete answers, counts and files
+as at an address that holds nothing: the tombstone, the chunks left below it and its
+dataset snapshots stay. The write carries none of the tombstone's state, such as its
+original or its links, and answers as over no document, its revision still numbered past
+it as past any hidden head. The legal hold check before a delete reads such a tombstone
+as none, so a hold on a source it carries refuses no delete its caller is not served. As
+at any address that holds a hidden document, the delete and a single write still remove
+the moved document as private work; a bulk write reads the namespace alone and leaves it.
+`knowledge.inspect` leaves such a tombstone out of its one-document read, its deleted
+count and earlier revisions, its retired versions and the longer addresses it names
+(`documents.moved_and`, the judged-rows rule as a term of the read), and holds the
+request's store figures back first in an org that may hold a labelled row, since the term
+reads the shadow's rows whatever label they carry. A reader of the set is answered as
+before, and an org that holds no labelled row sends none of these reads.
+
 A legal hold op loads the caller's label scope of its namespace before it reads a
 document or writes, its store figures held back first where the org may hold a labelled
 row. For a caller whose scope leaves rows of the namespace out, a document target is
@@ -7730,7 +7749,9 @@ tombstoned one included.
   statement for all such heads. `knowledge.delete` deletes the served document, then the
   other name's. With none served it runs as for a missing document: a head under the
   namespace the call names that the caller is not served, live or deleted, reads as none,
-  and the chunks at the address there are that head's, not orphans, so these steps retire
+  as does a tombstone a labelled write left there when it moved the document into the
+  derived shadow under a set the caller does not read ([reading a
+  shadow](#reading-a-shadow)), and the chunks at the address there are that head's, not orphans, so these steps retire
   none of them. The delete sends the statements a missing document's sends, the head check
   under Postgres included, but for the confirm reads the Postgres authority sends for a
   head in its state, and answers as for one. Under Postgres a head there above the row the
@@ -7767,8 +7788,9 @@ tombstoned one included.
   live document answers as a missing one, judging, deleting and counting nothing of a
   hidden document, and is read, checked for a head ClickHouse does not hold and counted as
   a missing one is, its figures dropped. The target's deleted head at such an address is
-  judged by the request's scope too, and one the caller is not served reads as no
-  document: the call does not delete it again, so the chunks left below its tombstone are
+  judged by the request's scope too, and one the caller is not served, or one a labelled
+  write left whose moved row the caller does not read, reads as no document: the call
+  does not delete it again, so the chunks left below its tombstone are
   neither retired nor answered, its datasets stay, and its governance record goes as for
   an empty address. Under the Postgres authority a head of the target above the row the
   call's read of the address answered, one ClickHouse does not hold, is judged by the
