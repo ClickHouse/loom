@@ -9548,6 +9548,7 @@ type DocSetReport struct {
 	Form        *string             `json:"form,omitempty"`
 	Truncated   *bool               `json:"truncated,omitempty"`
 	Cut         Optional[DocSetCut] `json:"cut,omitempty"`
+	Tested      *bool               `json:"tested,omitempty"`
 	ResolveMs   *int64              `json:"resolve_ms,omitempty"`
 }
 

@@ -91,6 +91,15 @@ class Report:
     def reads_documents(self) -> bool:
         return bool(self.sets) or (self.table is not None and self.table.name == "documents")
 
+    @property
+    def tested(self) -> frozenset[str]:
+        """The sets a categorisation tests, other than the one after FROM. A document
+        such a set lost is counted under a later label, so once it is cut a count can be
+        too high as well as too low. The language has no other test of a set: no filter
+        or negation reads one, and a comparison counts each set on its own."""
+        tested = {name for field in self.fields for name, _ in field.cases}
+        return frozenset(tested - set(self.sets[:1]))
+
 
 def _invalid() -> ValidationError:
     return ValidationError(

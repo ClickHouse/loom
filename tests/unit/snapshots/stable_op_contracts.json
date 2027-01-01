@@ -334,6 +334,7 @@
       "too_many_series",
       "too_many_charts",
       "rows_cut",
+      "counts_misassigned",
       "screened"
      ],
      "required": true,
@@ -6526,6 +6527,12 @@
      "required": false,
      "type": [
       "integer"
+     ]
+    },
+    "doc_sets[].tested": {
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "doc_sets[].truncated": {
@@ -39177,6 +39184,7 @@
       "too_many_series",
       "too_many_charts",
       "rows_cut",
+      "counts_misassigned",
       "screened"
      ],
      "required": true,
@@ -41418,6 +41426,7 @@
       "too_many_series",
       "too_many_charts",
       "rows_cut",
+      "counts_misassigned",
       "screened"
      ],
      "required": true,

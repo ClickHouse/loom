@@ -11509,6 +11509,7 @@ class ChartDropped(TypedDict, total=False):
             "too_many_series",
             "too_many_charts",
             "rows_cut",
+            "counts_misassigned",
             "screened",
         ]
     ]
@@ -24168,6 +24169,7 @@ class DocSetReport(TypedDict, total=False):
     form: NotRequired[Literal["external", "parameter"]]
     truncated: NotRequired[bool]
     cut: NotRequired[Optional["DocSetCut"]]
+    tested: NotRequired[bool]
     resolve_ms: NotRequired[int]
 
 

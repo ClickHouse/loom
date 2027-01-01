@@ -59,7 +59,9 @@ class QueryReceipt:
     it (a `knowledge.query` result's is the host's, shown as `loom_receipt`), its columns,
     how each reads (`kinds`, one per column) and its rows, each the width of the columns.
     `lower_bound`: a document set or a dataset read was cut, so a count is at least the
-    one shown. `rows_cut`: not every row of the result is in `rows`."""
+    one shown. `rows_cut`: not every row of the result is in `rows`. `misassigned`: a set
+    a categorisation tests was cut, so a document it lost is counted under a later label
+    and a count can be too high as well as too low; such a result is no lower bound."""
 
     digest: str
     columns: tuple[str, ...]
@@ -67,6 +69,7 @@ class QueryReceipt:
     rows: tuple[tuple[Any, ...], ...]
     lower_bound: bool
     rows_cut: bool
+    misassigned: bool = False
 
 
 def bare(digest: str) -> str:
@@ -109,17 +112,21 @@ def _insights(_arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
     if rows is None:
         return ()
     sets = result.get("doc_sets")
-    cut_sets = isinstance(sets, list) and any(
-        isinstance(s, Mapping) and s.get("truncated") is True for s in sets
-    )
+    cut = [
+        s
+        for s in (sets if isinstance(sets, list) else ())
+        if isinstance(s, Mapping) and s.get("truncated") is True
+    ]
+    misassigned = any(s.get("tested") is True for s in cut)
     return (
         QueryReceipt(
             digest=digest,
             columns=tuple(name for name, _ in columns),
             kinds=tuple(_clickhouse_kind(kind) for _, kind in columns),
             rows=rows,
-            lower_bound=cut_sets,
+            lower_bound=bool(cut) and not misassigned,
             rows_cut=_cut(result),
+            misassigned=misassigned,
         ),
     )
 

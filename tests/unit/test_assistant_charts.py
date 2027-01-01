@@ -49,6 +49,7 @@ def _receipt(
         "rows": rows,
         "lower_bound": False,
         "rows_cut": False,
+        "misassigned": False,
     }
     return QueryReceipt(**(fields | changes))
 
@@ -202,6 +203,11 @@ def test_a_lower_bound_marks_the_title() -> None:
 
 def test_cut_rows_are_refused() -> None:
     assert _reason(_decl(), _receipt(rows_cut=True)) == "rows_cut"
+
+
+def test_counts_a_cut_tested_set_may_have_misassigned_are_refused() -> None:
+    # Such a count can be too high as well as too low: neither a chart nor its lower bound.
+    assert _reason(_decl(), _receipt(misassigned=True)) == "counts_misassigned"
 
 
 def test_a_column_the_receipt_lacks_is_refused_by_exact_name() -> None:

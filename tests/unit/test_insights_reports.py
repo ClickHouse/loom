@@ -154,6 +154,20 @@ def test_a_categorisation_binds_its_labels_and_reads_only_request_slots() -> Non
     )
 
 
+def test_a_categorisation_tests_each_set_but_the_one_it_reads_from() -> None:
+    # A document a tested set lost falls to a later label; one the set after FROM lost is
+    # in no row, so testing that set moves no document.
+    assert parse(_FIRST_MATCH).tested == frozenset({"red", "blue"})
+    own = parse(
+        "SELECT multiIf(source_uri IN docs_all, 'all', source_uri IN docs_red, 'red', 'x') "
+        "AS c, count() AS n FROM docs_all GROUP BY c"
+    )
+    assert own.tested == frozenset({"red"})
+    compared = parse("SELECT (SELECT count() FROM docs_red), (SELECT count() FROM docs_blue)")
+    assert compared.tested == frozenset()
+    assert parse("SELECT count() FROM docs_red WHERE title LIKE 'a%'").tested == frozenset()
+
+
 def test_a_categorisation_reads_only_the_sets_the_call_defines() -> None:
     def checked(names: list[str]) -> list[str]:
         query = InsightsQueryInput(
@@ -189,6 +203,13 @@ def test_a_categorisation_reads_only_the_sets_the_call_defines() -> None:
         "SELECT multiIf('b') AS c FROM docs_c",
         "SELECT multiIf(source_uri IN (SELECT 1), 'a', 'b') AS c FROM docs_c",
         "SELECT toString(multiIf(source_uri IN docs_a, 'a', 'b')) AS c FROM docs_c",
+        # A set is read only after FROM, in a comparison or in a categorisation's test:
+        # no filter or negation tests one, so a cut set can raise no other count.
+        "SELECT count() FROM docs_a WHERE source_uri IN docs_b",
+        "SELECT count() FROM docs_a WHERE source_uri NOT IN docs_b",
+        "SELECT count() FROM docs_a WHERE NOT source_uri IN docs_b",
+        "SELECT multiIf(source_uri NOT IN docs_a, 'a', 'b') AS c FROM docs_c",
+        "SELECT multiIf(NOT source_uri IN docs_a, 'a', 'b') AS c FROM docs_c",
     ],
 )
 async def test_unsupported_requests_never_start_a_read(

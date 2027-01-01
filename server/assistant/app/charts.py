@@ -191,9 +191,10 @@ def check(
     """The chart `decl` declares over `receipt`, the one its reference names
     (`receipts.find_receipt`, None for none), when the answer already holds `taken`
     charts, or the first reason it is refused, in this order: the answer holds its most
-    charts; no receipt is named; the receipt's rows were cut; a named column is not the
-    receipt's; the y column holds no number, or a value that is not one (an arc's, one
-    below zero); more rows than one chart plots; more series than one chart draws."""
+    charts; no receipt is named; the receipt's rows were cut; a set its query tests for a
+    label was cut (`QueryReceipt.misassigned`); a named column is not the receipt's; the
+    y column holds no number, or a value that is not one (an arc's, one below zero); more
+    rows than one chart plots; more series than one chart draws."""
 
     def drop(reason: DropReason) -> ChartDropped:
         return ChartDropped(title=decl.title, reason=reason)
@@ -205,6 +206,9 @@ def check(
     if receipt.rows_cut:
         # A chart missing groups misleads: the model aggregates further instead.
         return drop("rows_cut")
+    if receipt.misassigned:
+        # A count can be too high as well as too low, so no chart and no lower bound.
+        return drop("counts_misassigned")
     named = [decl.x, decl.y] if decl.color is None else [decl.x, decl.y, decl.color]
     if not set(named) <= set(receipt.columns):
         return drop("missing_column")
@@ -404,6 +408,11 @@ REFUSALS: Final[Mapping[DropReason | None, str]] = {
     "rows_cut": (
         "The query result was cut, so a chart would miss rows. Aggregate further so every "
         "row is returned."
+    ),
+    "counts_misassigned": (
+        "A set the query tests for a label was cut, so a document it lost is counted under "
+        "a later label and a count can be too high. Give each tested set the filters of the "
+        "set after FROM so that it is not cut, or chart a result that tests no cut set."
     ),
     None: "The declaration does not match the loom_chart schema.",
 }

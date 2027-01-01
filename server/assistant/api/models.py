@@ -720,6 +720,7 @@ DropReason = Literal[
     "too_many_series",
     "too_many_charts",
     "rows_cut",
+    "counts_misassigned",
     "screened",
 ]
 
@@ -775,8 +776,10 @@ class ChartDropped(BaseModel):
     reason: DropReason = Field(
         description=(
             "Why it was left out: unknown_receipt, missing_column, non_numeric, "
-            "too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the "
-            "outbound screen masked something in it, for an audience wider than the asker)."
+            "too_many_points, too_many_series, too_many_charts, rows_cut, counts_misassigned "
+            "(a set the query tests for a label was cut, so a count can be too high), or "
+            "screened (the outbound screen masked something in it, for an audience wider "
+            "than the asker)."
         )
     )
 

@@ -755,6 +755,8 @@ def test_the_corpus_block_names_the_counting_tools_it_offers_and_no_statement() 
     assert "use loom_insights_query with doc_sets for other document aggregations" in both
     assert "compare filters in one call" in both
     assert 'say the count is a lower bound ("at least N")' in both
+    # A set a categorisation tests moves the documents it lost to a later label.
+    assert "unless a truncated set reports tested: then say no count is a bound" in both
     facets = _flat(instructions.corpus_block({**base, "knowledge.query": "kq"}))
     assert "Count documents by text or URI prefix with kq using kind documents" in facets
     assert "break documents down by facet with kq" in facets

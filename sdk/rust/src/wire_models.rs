@@ -17485,6 +17485,8 @@ pub enum ChartDroppedReason {
     TooManyCharts,
     #[serde(rename = "rows_cut")]
     RowsCut,
+    #[serde(rename = "counts_misassigned")]
+    CountsMisassigned,
     #[serde(rename = "screened")]
     Screened,
     #[serde(other)]
@@ -61604,6 +61606,8 @@ pub struct DocSetReport {
     pub truncated: bool,
     #[serde(default = "default_doc_set_report_cut")]
     pub cut: Option<DocSetCut>,
+    #[serde(default = "default_doc_set_report_tested")]
+    pub tested: bool,
     #[serde(default = "default_doc_set_report_resolve_ms")]
     pub resolve_ms: Integer,
 }

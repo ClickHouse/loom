@@ -88,6 +88,10 @@ class DocSetReport(BaseModel):
     truncated: bool = False
     # Why it holds fewer; null when it holds every match.
     cut: DocSetCut | None = None
+    # A categorisation tests the set and reads another after FROM: while it is
+    # `truncated`, a document it lost is counted under a later label, so no count is a
+    # lower bound.
+    tested: bool = False
     # How long the set took to resolve, in milliseconds.
     resolve_ms: int = 0
 

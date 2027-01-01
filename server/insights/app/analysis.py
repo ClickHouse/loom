@@ -958,7 +958,7 @@ async def _run(input: InsightsQueryInput, report: Report) -> InsightsQueryOutput
     sets = None
     if specs:
         sets = await doc_sets.resolve(
-            input.org, input.namespace, specs, form=_doc_set_form_for_call()
+            input.org, input.namespace, specs, form=_doc_set_form_for_call(), tested=report.tested
         )
     query, params = reports.statement(
         report, store.target_database(), input.org, input.namespace, label

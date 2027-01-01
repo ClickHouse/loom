@@ -407,8 +407,8 @@ export interface AssistantChart {
 export interface ChartDropped {
   /** The title it was declared with. */
   title: string;
-  /** Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the outbound… */
-  reason: "unknown_receipt" | "missing_column" | "non_numeric" | "too_many_points" | "too_many_series" | "too_many_charts" | "rows_cut" | "screened";
+  /** Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts, rows_cut, counts_misassigned (a set the… */
+  reason: "unknown_receipt" | "missing_column" | "non_numeric" | "too_many_points" | "too_many_series" | "too_many_charts" | "rows_cut" | "counts_misassigned" | "screened";
 }
 
 export interface Clarification {
@@ -9822,6 +9822,7 @@ export interface DocSetReport {
   form?: "external" | "parameter";
   truncated?: boolean;
   cut?: DocSetCut | null;
+  tested?: boolean;
   resolve_ms?: number;
 }
 

@@ -122,6 +122,29 @@ def test_a_cut_insights_result_says_so(
     assert (receipt.rows_cut, receipt.lower_bound) == (rows_cut, lower_bound)
 
 
+@pytest.mark.parametrize(
+    ("cut", "lower_bound", "misassigned"),
+    [
+        ((), False, False),
+        (("all",), True, False),
+        (("red",), False, True),
+        (("all", "blue"), False, True),
+    ],
+)
+def test_a_cut_set_a_categorisation_tests_makes_no_count_a_lower_bound(
+    cut: tuple[str, ...], lower_bound: bool, misassigned: bool
+) -> None:
+    # A categorisation of docs_all that tests docs_blue and docs_red: a document a tested
+    # set lost is counted under a later label, whose count can then be too high.
+    sets = [
+        {"name": name, "truncated": name in cut, "tested": name != "all"}
+        for name in ("all", "blue", "red")
+    ]
+    (receipt,) = query_receipts("insights.query", {}, _insights(doc_sets=sets))
+    assert receipt.lower_bound is lower_bound
+    assert receipt.misassigned is misassigned
+
+
 def test_a_knowledge_query_result_is_one_receipt_with_the_host_digest() -> None:
     arguments = {"datasets": [{"alias": "t"}], "limit": 100}
     (receipt,) = query_receipts("knowledge.query", arguments, _knowledge())

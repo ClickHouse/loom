@@ -39112,6 +39112,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pipeline_actor_sensitivity_gauges.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1451. **An assistant answer gives no lower bound and draws no chart for an
+      `insights.query` result whose categorisation tests a document set that was cut**
+      (no migration, no setting, no stored form; one wire field added, `tested` on each
+      entry of `insights.query`'s `doc_sets`, and one value added to `charts_dropped`'s
+      `reason`, `counts_misassigned`; `receipts._insights`, `charts.check`). N reports
+      `tested: true` for each set a `multiIf` tests other than the one after `FROM`
+      (`Report.tested`), since a document such a set lost is counted under a later
+      label. An answer reads the results of its own process's calls, so N's answer
+      refuses a chart over a result with a cut tested set as `counts_misassigned`, and
+      its instructions say that no count of it is a bound. N-1 sends no `tested`, which
+      a client reads as false, and its answer titles such a chart " (lower bound)" and
+      tells the model the count is at least the one shown. While both serve, the same
+      question can get that chart on N-1 and none on N. An N-1 dashboard or chat app
+      shows `counts_misassigned` as a chart that could not be drawn, the words of a
+      reason it does not know. Nothing is stored in another shape, and a rollback needs
+      no step. `tests/unit/test_assistant_receipts.py` and
+      `tests/unit/test_insights_doc_sets.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

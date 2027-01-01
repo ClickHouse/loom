@@ -867,6 +867,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   too_many_series: "it had more series than one chart may draw",
   too_many_charts: "the answer already had its most charts",
   rows_cut: "the query's rows were cut, so it would have missed some",
+  counts_misassigned: "a set the query tested for a label was cut, so some counts would have been wrong",
   screened: "it showed something your organization keeps out of shared conversations",
 };
 
