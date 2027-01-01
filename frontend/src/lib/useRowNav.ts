@@ -19,8 +19,8 @@ export interface RowNavOptions {
   local?: boolean;
   /** A detail panel that takes focus on selection. Its own controls keep their keys. */
   detail?: RefObject<HTMLElement>;
-  /** The view places the focus a row held when it leaves, in an effect of its own: the hook
-   *  hands the row's place on and moves no focus. */
+  /** The view places the focus a row held when it leaves, in an effect that can run after
+   *  the commit that takes the row out: the hook hands the row's place on and moves no focus. */
   viewPlacesFocus?: boolean;
 }
 
@@ -41,13 +41,15 @@ export interface RowNavOptions {
  * (a click) makes its row the current one. The checkboxes are never tab stops: `Space`
  * reaches them.
  *
- * A current row that leaves the list while other rows stay hands its place to the row after
- * it, or to the row before it when it was the last. That row takes the focus too when the
- * row that left held it and nothing else took it, so the focus does not fall to the page.
- * Rows that are all replaced, and a row that stays without its open button, start at the
- * first row with no focus moved: the view that changed them places it. A view that places
- * the focus of a row that leaves in an effect that waits for a read passes `viewPlacesFocus`:
- * the effect may run after the hook, and moves only a focus it finds on the page.
+ * A current row that leaves the list while other rows stay hands its place to the first row
+ * after it that stays, or to the nearest before it when none after it does. That row takes
+ * the focus too when the row that left held it and nothing else took it, so the focus does
+ * not fall to the page. Rows that are all replaced, and a row that stays without its open
+ * button, start at the first row with no focus moved: the view that changed them places it.
+ * A view that places the focus of a row that leaves does it in a layout effect of the commit
+ * that takes the row out, which runs before the hook. A view whose effect can run after that
+ * commit (a passive effect, or one that waits for a later read) passes `viewPlacesFocus`:
+ * the hook moves no focus, and the effect moves only a focus it finds on the page.
  */
 export function useRowNav({
   enabled = true,
@@ -96,35 +98,34 @@ export function useRowNav({
 
   useEffect(() => {
     if (!list) return;
-    held.current = false;
-    roveTo(stop.current);
     // Focus on a row's open button or one of its controls makes that row the current one.
-    const onFocusIn = (e: FocusEvent) => {
-      const at = e.target instanceof Element ? e.target : null;
-      const open = at?.closest<HTMLElement>(OPEN) ?? at?.closest(ROW)?.querySelector<HTMLElement>(OPEN);
+    const focusIsAt = (at: EventTarget | null) => {
+      const el = at instanceof Element && list.contains(at) ? at : null;
+      const open = el?.closest<HTMLElement>(OPEN) ?? el?.closest(ROW)?.querySelector<HTMLElement>(OPEN);
       held.current = !!open;
       if (open && open !== stop.current) roveTo(open);
     };
-    // The focus left the rows, unless it left with its row: a browser may say that the focus
-    // left an element it is taking out, and the element is out of the page once the task ends.
-    // A window that loses the focus keeps the element as the active one.
+    roveTo(stop.current);
+    // A view's effect can focus a row before these listeners attach.
+    focusIsAt(document.activeElement);
+    const onFocusIn = (e: FocusEvent) => focusIsAt(e.target);
+    // The focus left the rows, unless it left with its row or is in the list once the task
+    // ends: a browser may say that the focus left an element it is taking out, which is out
+    // of the page by then, and a window that loses the focus keeps the element as the active
+    // one.
     const onFocusOut = (e: FocusEvent) => {
       const from = e.target;
       const to = e.relatedTarget;
       if (!(from instanceof Node) || (to instanceof Node && list.contains(to))) return;
       queueMicrotask(() => {
-        if (from.isConnected && document.activeElement !== from) held.current = false;
+        if (from.isConnected && !list.contains(document.activeElement)) held.current = false;
       });
     };
-    // The current row left and other rows stay: the nearest of them is current, the one after
-    // it first, and takes the focus the row held unless something else has it or the view
-    // places it. A row that stays without its open button, and rows that are all replaced,
-    // start at the first row.
     const follow = () => {
       const was = stop.current;
       const { row, order } = place.current;
       const all = rows();
-      if (!was || all.includes(was) || !row || list.contains(row)) {
+      if (!was || all.includes(was) || list.contains(row)) {
         // A control that left a row that stays took the focus off the rows with it.
         if (!list.contains(document.activeElement)) held.current = false;
         return roveTo(was);

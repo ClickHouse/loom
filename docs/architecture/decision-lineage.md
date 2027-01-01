@@ -1407,6 +1407,9 @@ decision keeps the digests of its last record. The record history
 (`records.decision_record_history`) reads each record's latest row and answers the newest
 record: the active one, else the one said latest (its `valid_at`, else when it was
 written), then the one first written latest, with the version it was first written at.
+It answers one row a key across the namespace and its derived shadow, and the caller's
+label scope judges that newest record, so a hidden newest record hides the key and never
+brings back an older record stored under the other name.
 A rewrite in place keeps that version, and keeps the ordinal unless it changes the
 record's stored `revision`. Liveness and departures follow the
 upstream rule (`server/memory/domain/upstream.py`), the one memory notes use: a row that
@@ -1423,19 +1426,29 @@ identity's than the row the reader holds, and no older text is served in its pla
 Each decision a caller may read goes to the run's record beside the reply's own rows
 (`request_work.note_served_aside`): the rows in its read scope that make the key readable
 and name its last writer, and the record whose text is served, each under the name it is
-stored in and with its label columns. Under the Postgres authority an active record's
-label columns are those of its writer's memory row at the key, which the head is judged by
-(`pg_records.kind_heads`). So a `knowledge.get` whose Rests on list or decision marks name
-a decision of another namespace records that namespace, and a decision stored in a derived
-shadow records its label set, whatever rows of its own the get notes. A decision the
-caller cannot read notes nothing of its own, and the successor of a get's departed Rests
-on key is read only once that key reads readable, the one case its entry serves it; a
-write's `not_live` key, which the write found a row of its writer's at, reads its
-successor whatever its view. A readable view its caller reads is noted whether or not the
-reply serves it, which over-records the run's record and never under-records it: a page
-reads a decision part's successor in the same round as the part, a get whose answer cuts
-its frontmatter reads every entry of its parse record, a write's warnings read every part
-of the open mark, and a confirm reads the views it is judged by and serves none of them.
+stored in and with its label columns. The read of the active records also takes the
+label columns of each record's writer's memory row at the key, whatever that row's type,
+when the caller's label scope admits the row (`active_decision_records` with
+`writer_labels`), and the view notes that row beside the record: a `memory.set` can
+rewrite the row under another type, and the decision rows the view reads then do not
+hold it. On ClickHouse a scope that leaves rows out by a removal, by a summary it cannot
+read or by reading shadows alone (`LabelScope.narrows`) judges the record by that row
+too (`record_writers.writer_hidden`), so the row noted is the row judged; under any
+other scope the record is judged by its own label, and a writer's row the caller cannot
+read, such as one in a shadow set it does not read, is not noted. Under the Postgres
+authority an active record's label columns are those of its writer's memory row at the
+key, which the head is judged by (`pg_records.kind_heads`). So a `knowledge.get` whose
+Rests on list or decision marks name a decision of another namespace records that
+namespace, and a decision stored in a derived shadow records its label set, whatever
+rows of its own the get notes. A decision the caller cannot read notes nothing of its
+own, and the successor of a get's departed Rests on key is read only once that key reads
+readable, the one case its entry serves it; a write's `not_live` key, which the write
+found a row of its writer's at, reads its successor whatever its view. A readable view
+its caller reads is noted whether or not the reply serves it, which over-records the
+run's record and never under-records it: a page reads a decision part's successor in the
+same round as the part, a get whose answer cuts its frontmatter reads every entry of its
+parse record, a write's warnings read every part of the open mark, and a confirm reads
+the views it is judged by and serves none of them.
 
 How a decision left and which decision superseded it come from the rows the caller reads.
 A document's Rests on list and a write's `decisions` warnings read them with
@@ -1582,13 +1595,20 @@ address) and, for a team, its group's entity address. A basis says how the field
 (sent with no support), `reviewed` (sent by a person signed in) or `self` (the writing
 agent, for the decision maker only). A read (`decision_people.read_people`) serves a
 decision maker equal to the extractor (`loom-decisions`) as no one, one equal to the
-writing agent with no stored basis as `self`, and a ref it cannot parse as the name alone.
-The record reads (`memory.record.query`, at any time, and `memory.record.history`) serve
-such a decision's record with an empty maker and no maker basis or ref, each of those
-fields `absent` (`decision_people.served_record`). `memory.record.conflicts` leaves out
-the maker, maker basis and maker ref rows of a fold whose prior or incoming record names
-the extractor (`decision_people.served_conflicts`): as served, that record holds no maker,
-and an empty field disagrees with nothing.
+writing agent with no stored basis as `self`, and a ref it does not read as the stored
+name alone, with no person key and no group. A read takes a person's name, keys and group
+from a ref only when its text is of a form the read and the stored people-field match
+(`record_rewrites.ref_holds`), which reads a ref's `keys` in ClickHouse, cannot read
+apart: a JSON object that names no member twice, whose members are each a text or a list
+of texts, with no unpaired surrogate in a member name or a text and no character around it
+but the spaces JSON allows. Every ref a decision write stores is such a text; a record
+write can store another text as a ref, which a read does not read. The record reads
+(`memory.record.query`, at any time, and `memory.record.history`) serve the record of a
+decision whose maker is the extractor with an empty maker and no maker basis or ref, each
+of those fields `absent` (`decision_people.served_record`). `memory.record.conflicts`
+leaves out the maker, maker basis and maker ref rows of a fold whose prior or incoming
+record names the extractor (`decision_people.served_conflicts`): as served, that record
+holds no maker, and an empty field disagrees with nothing.
 
 An older build stored the extractor as the decision maker of every decision it mined. Once
 every live server runs the build that never stores the extractor as a maker

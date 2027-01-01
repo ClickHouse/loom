@@ -1076,16 +1076,46 @@ async def revision_page(shares: Sequence[pg_memory.LinkShare]) -> pg_memory.Link
 LinkedMemory = tuple[str, str, str, str, str, str]
 
 
-def linked_memory(a: LinkRow) -> LinkedMemory:
-    """The memory link `a` was made from, as `heads_by_identity` reads it."""
+def linked_memory(a: Mapping[str, Any]) -> LinkedMemory:
+    """The memory link or ref `a` was made from, as `heads_by_identity` reads it."""
     return (
-        a["namespace"],
-        a["agent"],
-        a["user_id"],
-        a["session_id"],
-        a["memory_key"],
-        a["memory_id"],
+        str(a["namespace"]),
+        str(a["agent"]),
+        str(a["user_id"]),
+        str(a["session_id"]),
+        str(a["memory_key"]),
+        str(a["memory_id"]),
     )
+
+
+# Where the link table tells a memory's rows apart: the name a row is stored under, then
+# its id. The sort keys of the links and the refs hold no writer, user, session or key, so
+# the rows of one id under one name (a copy restored into the namespace under another
+# agent) share their links, while a person's kept version in the derived shadow holds its
+# own.
+StoredAt = tuple[str, str]
+
+
+def stored_at(row: Mapping[str, Any]) -> StoredAt:
+    """The (namespace, memory id) a link or a ref (its `memory_id`), or a stored row (its
+    `mid`), is stored at."""
+    return str(row["namespace"]), str(row["mid"] if "mid" in row else row["memory_id"])
+
+
+def by_stored[R: Mapping[str, Any]](rows: Iterable[R]) -> dict[StoredAt, list[R]]:
+    """`rows` by where they are stored (`stored_at`)."""
+    out: dict[StoredAt, list[R]] = defaultdict(list)
+    for r in rows:
+        out[stored_at(r)].append(r)
+    return out
+
+
+def other_name(at: StoredAt) -> StoredAt:
+    """The same id under the other name of its namespace: a target's derived shadow, or a
+    shadow's target."""
+    namespace, mid = at
+    [other] = (n for n in naming.key_names(namespace) if n != namespace)
+    return other, mid
 
 
 async def heads_by_identity(
@@ -1266,14 +1296,14 @@ async def link_states(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live links of these memories of `namespaces`, the names their rows live in (a
-    shadow row's links carry the shadow's), each as its `mid`, code_namespace,
-    qualified_name, state and inputs_hash."""
+    shadow row's links carry the shadow's), each as its `namespace` and `mid` (where it is
+    stored, `stored_at`), code_namespace, qualified_name, state and inputs_hash."""
     if not memory_ids:
         return []
     return await query_all_sliced(
         ch or _default_client(),
         # `mid`, not `memory_id`: an alias of that name would shadow the column below
-        "SELECT toString(memory_id) AS mid, code_namespace, qualified_name, "
+        "SELECT namespace, toString(memory_id) AS mid, code_namespace, qualified_name, "
         f"CAST(state AS String) AS state, inputs_hash {_LIVE}"
         + _by_index(
             "org = {org:String} AND namespace IN {ns:Array(String)}"

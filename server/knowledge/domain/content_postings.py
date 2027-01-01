@@ -30,6 +30,10 @@ from server.knowledge.domain.hidden_text import HELD, ChunkMark
 # The term of a namespace's corpus row in `term_df` and of each chunk's corpus posting;
 # `term_id` never returns it.
 CORPUS_TERM = 0
+# The tables of a chunk's postings, of its words and of its kept-term pairs, which share a
+# key: keyed by term, they carry no insert time, so a move copies them by ranges of their
+# key and replays their logged rows, and they name a document by `doc_key8`.
+POSTING_TABLES = ("postings", "pair_postings")
 # Impact levels of a term's postings, 10 bits, 0 the heaviest.
 # not a setting: stored levels use it
 LEVELS = 1024
@@ -527,6 +531,7 @@ __all__ = [
     "CORPUS_TERM",
     "LAST_TERM",
     "LEVELS",
+    "POSTING_TABLES",
     "REFERENCE_LENGTH",
     "Chunk",
     "Crossings",
