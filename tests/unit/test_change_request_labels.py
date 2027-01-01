@@ -679,6 +679,42 @@ async def test_a_read_cut_into_slices_answers_as_one_read_whatever_rows_it_hides
     assert max(slices) > alone > 1
 
 
+async def test_each_row_of_a_change_is_read_at_its_newest_version(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read of the open changes judges or shows a row at a version older than
+    its newest, as FINAL never does: a session that asks again after a decision closed the
+    change replaces its own ask, so the change waits again, asked at its new time with its
+    new reason. Both versions of the ask sit in one part, as before a merge joins them."""
+    memory_id = await _pinned(store)
+    ask = _asked_by_an_older_build(memory_id, _version(store))
+    closed = {**ask, "requester": "", "suggested_value": "", "asked_by": "", "asked_agent": "",
+              "state": "closed", "decided_by": "process:sa:helper",
+              "decided_at": datetime(2026, 12, 1, 9, 30)}  # fmt: skip
+    again = {**ask, "reason": "asked again", "asked_at": datetime(2026, 12, 1, 10), "version": 2}
+    columns = ", ".join(ask)
+    rows = "\n".join(json.dumps(r, default=str) for r in (ask, closed, again))
+    await table.execute(
+        f"INSERT INTO loom.memory_change_requests ({columns}) SETTINGS optimize_on_insert = 0"
+        f" SELECT {columns} FROM format(JSONEachRow, $${rows}$$)"
+    )
+    _bot_reads(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    listed = await app.list_cards(ChangeRequestsInput(org=ORG, namespace=NS))
+    (card,) = listed.cards
+    (shown,) = card.suggestions
+    assert (shown.reason, shown.asked_at.replace(tzinfo=None), shown.asked) == (
+        "asked again",
+        datetime(2026, 12, 1, 10),
+        1,
+    )
+    assert await app._shown_total(ORG, NS) == 1
+    stored = (
+        "SELECT version FROM loom.memory_change_requests WHERE requester != '' ORDER BY version"
+    )
+    assert [r["version"] for r in await table.query_all(stored)] == [1, 2]
+
+
 @pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "unlabelled"])
 async def test_a_person_kept_to_a_user_is_judged_by_every_ask_of_the_change_they_decide(
     store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch, labelled: bool
