@@ -858,7 +858,7 @@ Set the org's default retention.
 
 ## `org.sso.delete`
 
-Remove one of the org's OIDC sign-in connections; a platform admin, or an org admin on a token of their own, may call it.
+Remove one of the org's OIDC sign-in connections; an org admin on a token of their own may call it.
 
 `POST /v1/org.sso.delete` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 

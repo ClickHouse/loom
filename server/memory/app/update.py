@@ -74,7 +74,7 @@ from server.memory.app.edge_links import (
     owes_undeclared_drop,
     project_revised_edges,
 )
-from server.memory.app.high_fence import fence_high, fenced_once_committed
+from server.memory.app.high_fence import fence_high, fenced_once_committed, may_have_landed
 from server.memory.app.projection_errors import ProjectionScope
 from server.memory.app.set_commit import pinned_peer_refusal
 from server.memory.app.set_entities import (
@@ -1564,19 +1564,27 @@ async def _land_revision(
     own: bool,
     label: LabelSet | None = None,
 ) -> pg_lease.PublicationPending | None:
-    """Write the revision over `existing`, the head it was built from, record it
-    (`record`: its audit row and announcement) and fence a 'high' one. The set and
-    removal entries of the `label` it stores in place of the head's are stored first
-    (`labels.record_write`, 503 `derivation_pending` with nothing written when that
-    fails), as memory.set stores them right before its row. A head another
-    write moved since the read refuses it with nothing written (503
-    `ADMISSION_CONTENDED`, raised as `ContendedBeforeCommitError`). Under Postgres a
-    committed revision whose publication failed returns its PublicationPending, so the
-    caller's follow-ups still run; any other failure raises. `own`: the revision is the
-    caller's, which the request's idempotency key commits with it under Postgres. Once it
-    lands, the open publication requests of
-    a kept head are withdrawn (`publish_requests.withdraw_on_revision`): their holders were
-    asked about the version this replaced."""
+    """Write the revision over `existing`, the head it was built from, record it (`record`:
+    its audit row and announcement) and fence a 'high' one. The set and removal entries of
+    the `label` it stores in place of the head's are stored first (`labels.record_write`,
+    503 `derivation_pending` with nothing written when that fails), as memory.set stores
+    them right before its row. A head another write moved since the read refuses it with
+    nothing written (503 `ADMISSION_CONTENDED`, raised as `ContendedBeforeCommitError`).
+    Under Postgres a committed revision whose publication failed returns its
+    PublicationPending, so the caller's follow-ups still run; any other failure raises.
+    `own`: the revision is the caller's, which the request's idempotency key commits with it
+    under Postgres. Once it lands, the open publication requests of a kept head are
+    withdrawn (`publish_requests.withdraw_on_revision`): their holders were asked about the
+    version this replaced. A revision that drops the head's kept entry, a share's
+    (`share.prepare`), retires the head's links to the turns stored beside it in the shadow
+    (`labels.retire_narrowed_links`) before it lands, where a retirement that fails raises
+    with nothing written, and again once its row may be in, its insert or commit sent,
+    whatever followed, for a capture's link written between the two
+    (`labels.retire_narrowed_links_landed`); that one records a failure for repair when it
+    fails or the version row is not confirmed in. A refusal before anything was written
+    (`ContendedBeforeCommitError`), and under Postgres a commit that raised before it was
+    confirmed, which wrote nothing unless its answer was lost (`may_have_landed`: a
+    protected memory's or a moved policy's refusal), leave nothing to retire again."""
     from server.memory.app import publish_requests
 
     if label is not None:
@@ -1584,22 +1592,58 @@ async def _land_revision(
         await labels.record_write(
             memory_row["org"], target_of(existing.namespace), label, actor=actor
         )
+    # The revision lands over `existing`, at its identity and name.
+    hidden = await labels.retire_narrowed_links(memory_row, existing, existing)
+    sent = confirmed = False
+
+    def on_sent() -> None:
+        nonlocal sent
+        sent = True
+
+    def on_confirmed() -> None:
+        nonlocal confirmed
+        confirmed = True
+
     pending = None
-    if pg.enabled():
-        pending = await _land_committed(
-            existing, memory_row, emb_rows, policy, ch, high=high, record=record, op=op, own=own
-        )
-    else:
-        await _land_inserted(
-            existing,
-            memory_row,
-            emb_rows,
-            ch,
-            retire_vectors=not searchable,
-            high=high,
-            record=record,
-        )
-    await publish_requests.withdraw_on_revision(memory_row["org"], existing, memory_row)
+    try:
+        if pg.enabled():
+            pending = await _land_committed(
+                existing,
+                memory_row,
+                emb_rows,
+                policy,
+                ch,
+                high=high,
+                record=record,
+                op=op,
+                own=own,
+                on_sent=on_sent,
+                on_confirmed=on_confirmed,
+            )
+        else:
+            await _land_inserted(
+                existing,
+                memory_row,
+                emb_rows,
+                ch,
+                retire_vectors=not searchable,
+                high=high,
+                record=record,
+                on_sent=on_sent,
+                on_confirmed=on_confirmed,
+            )
+        await publish_requests.withdraw_on_revision(memory_row["org"], existing, memory_row)
+    except BaseException as e:
+        if isinstance(e, ContendedBeforeCommitError) or (
+            pg.enabled() and not confirmed and not may_have_landed(e)
+        ):
+            sent = False  # refused before the row was sent, or by a commit that wrote nothing
+        raise
+    finally:
+        if sent:
+            await labels.retire_narrowed_links_landed(
+                memory_row, hidden, confirmed=confirmed, op=op
+            )
     return pending
 
 
@@ -1612,18 +1656,25 @@ async def _land_inserted(
     retire_vectors: bool,
     high: bool,
     record: Callable[[], Awaitable[None]],
+    on_sent: Callable[[], None],
+    on_confirmed: Callable[[], None],
 ) -> None:
-    """On ClickHouse: recorded once the version row is in, the first failure raised."""
+    """On ClickHouse: recorded once the version row is in, the first failure raised.
+    `on_sent` is called as the version row's insert is sent, which may land whatever
+    answers it, and `on_confirmed` once that insert answers, before the search document,
+    the vectors or the record can fail."""
     sent = False
     inserted = False
 
     def on_send() -> None:
         nonlocal sent
         sent = True
+        on_sent()
 
     def on_inserted() -> None:
         nonlocal inserted
         inserted = True
+        on_confirmed()
 
     async def follow() -> None:
         await record()
@@ -1664,18 +1715,24 @@ async def _land_committed(
     record: Callable[[], Awaitable[None]],
     op: str,
     own: bool,
+    on_sent: Callable[[], None],
+    on_confirmed: Callable[[], None],
 ) -> pg_lease.PublicationPending | None:
     """Under Postgres: a commit refused before it ran raises with nothing in; a committed
     revision is recorded, and the first failure after it is returned as pending. A fence
     that fails once the revision may be in is recorded, never the answer: the revision
-    stands."""
+    stands. `on_sent` is called as the commit is sent, which may land whatever answers
+    it, and `on_confirmed` once it answers, before the publication or the record can
+    fail."""
 
     def _fence() -> list[tuple[Any, int]]:
         return [(identity_key(existing), int(memory_row["version"]))] if high else []
 
     async with fenced_once_committed(_fence, op=op, ch=ch) as answer:
+        on_sent()
         committed = await _commit_revision(existing, memory_row, emb_rows, policy, own=own)
         answer.mark_committed()
+        on_confirmed()
         try:
             return await _publish_revision(committed)
         finally:

@@ -1953,7 +1953,7 @@ describe("the token form", () => {
     render(<Setup />);
     expect(
       await screen.findByText(
-        "Every namespace and repository you are a member of, including ones you join later. It reads and writes where you do, and administers nothing unless you are an org or platform admin; to let it administer a namespace, pick that namespace with Admin under Only what you choose.",
+        "Every namespace and repository you are a member of, including ones you join later. It reads and writes where you do. It administers only the namespaces you hold an admin grant on, and only if you are an org admin; to let it administer a namespace, pick that namespace with Admin under Only what you choose.",
         undefined,
         WAIT,
       ),
