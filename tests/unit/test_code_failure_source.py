@@ -260,6 +260,48 @@ def test_a_method_can_also_raise_the_error() -> None:
     assert _helpers(rows, _QUESTION, []) == ()
 
 
+@pytest.mark.parametrize("call", ["Router(address)", "Router().dispatch(address)"])
+def test_a_local_class_takes_precedence_over_a_sibling_class(call: str) -> None:
+    rows = _pool()
+    path = "parcel/api.py"
+    rows[0] = _unit("route", 10, f"def route(address):\n    return {call}\n", path=path)
+    method = "dispatch" if ".dispatch" in call else "__init__"
+    rows.append(
+        _unit(f"Router::{method}", 45, f"    def {method}(self, item):\n        validate(item)\n")
+    )
+    assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
+    local = _unit(
+        "Router", 5, "class Router(NamedTuple):\n    code: str\n", path=path, kind="class_skeleton"
+    )
+    assert _helpers([*rows, local], _QUESTION, []) == ()
+    assert _helpers(rows, _QUESTION, [local]) == ()
+
+
+@pytest.mark.parametrize("handled", ["PostalCodeError", "ValueError"])
+def test_a_handler_can_import_the_error_or_its_parent_under_an_alias(handled: str) -> None:
+    rows = _pool()
+    path = "parcel/api.py"
+    rows[0] = _unit(
+        "route",
+        10,
+        "def route(address):\n    try:\n        return validate(address)\n"
+        "    except BadCode:\n        return None\n",
+        path=path,
+    )
+    module = ".rules" if handled == "PostalCodeError" else "builtins"
+    header = _unit(
+        "",
+        1,
+        f"from .rules import validate\nfrom {module} import {handled} as BadCode\n",
+        kind="file_header",
+        path=path,
+    )
+    assert _helpers([*rows, header], _QUESTION, []) == ()
+    assert _helpers(rows, _QUESTION, [header]) == ()
+    header.body = header.body.replace(handled, "KeyError")
+    assert _helpers([*rows, header], _QUESTION, []) == (4, 3, 2)
+
+
 def test_follow_returned_wrappers_through_a_constructor() -> None:
     rows = _pool()
     rows[0] = _unit(
@@ -703,8 +745,10 @@ async def test_a_package_name_can_also_be_a_function_in_the_results() -> None:
     result = await place_related(state, rows, query, [])
     assert result[:5] == [rows[i] for i in (0, 7, 6, 5, 4)]
     assert state.body_group == tuple(rows[i].unit_id for i in (7, 6, 5))
-    assert group_subject(query, result[:5], state.body_group)
-    assert not group_subject(query + " Which file defines it?", result[:5], state.body_group)
+    assert state.supporting_ids == (rows[4].unit_id,)
+    ids = state.body_group + state.supporting_ids
+    assert group_subject(query, result[:5], ids)
+    assert not group_subject(query + " Which file defines it?", result[:5], ids)
     for other in ("parcel()", "the `parcel` function"):
         assert (
             await place_related(_state(), rows, query.replace("parcel use", f"{other} use"), [])

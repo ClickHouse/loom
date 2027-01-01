@@ -13,7 +13,7 @@ from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _source_mention, is_generated_file
 from server.code.app.search.python_bindings import binding_counts
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
-from server.code.domain.anchor import bare_name
+from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.py_layouts import is_vendored
@@ -167,6 +167,30 @@ def _caught_by(ranked: list[CodeUnit], cls: CodeUnit) -> set[str]:
     return set()
 
 
+def _caught_in(
+    ranked: list[CodeUnit], path: str, fn: ast.FunctionDef, caught: set[str]
+) -> set[str]:
+    """A handler can name a local alias of the exception or any of its parents."""
+    if not any(isinstance(node, ast.ExceptHandler | ast.withitem) for node in ast.walk(fn)):
+        return caught
+    scopes: list[ast.AST] = [fn]
+    for row in ranked:
+        if row.path != path or row.kind not in {"other", "file_header"} or "as" not in row.body:
+            continue
+        name = next((n for n in sorted(caught) if n in row.body), None)
+        if not name:
+            continue
+        if len(scopes) > _MAX_CANDIDATES or not (module := _module_chunk(row, name)):
+            return set()
+        scopes.append(module)
+    return caught | {
+        node.asname
+        for scope in scopes
+        for node in ast.walk(scope)
+        if isinstance(node, ast.alias) and node.name in caught and node.asname
+    }
+
+
 def _catches(expr: ast.AST, caught: set[str]) -> bool:
     return any(
         (isinstance(n, ast.Name) and n.id in caught)
@@ -176,6 +200,8 @@ def _catches(expr: ast.AST, caught: set[str]) -> bool:
 
 
 def _can_propagate(nodes: list[ast.AST], error: str, caught: set[str]) -> bool:
+    if not caught:
+        return False
     for node in nodes:
         if isinstance(node, ast.Try | ast.TryStar) and any(
             isinstance(s, _EXITS) and not _reraises(s, error) for s in node.finalbody
@@ -417,7 +443,7 @@ def _reaches(
     seen = {entry.symbol}
     remaining = _MAX_CANDIDATES
     for source, fn in pending:
-        calls = _calls(fn, error, caught)
+        calls = _calls(fn, error, _caught_in(ranked, source.path, fn, caught))
         for name, unit in definitions.items():
             if name not in calls or not unit or unit.symbol in seen:
                 continue
@@ -431,8 +457,13 @@ def _reaches(
                 return False
             remaining -= 1
             owner = name.partition("::")[0]
-            if source.path != unit.path and not _imports(ranked, source.path, unit.path, owner):
-                continue
+            if source.path != unit.path:
+                local = f"{module_scope(source.path)}::{owner}"
+                if any(
+                    u.path == source.path and unnumbered(u.symbol) == local
+                    for u in [*ranked, *duplicates]
+                ) or not _imports(ranked, source.path, unit.path, owner):
+                    continue
             if unit is target:
                 return True
             seen.add(unit.symbol)
@@ -680,7 +711,13 @@ def select_failure(
         return None
     # The attribute must add evidence beyond the words in the type name.
     terms = words.difference(code_tokens(error))
-    match = _site(fn, error, caught, terms, unit.end_line - unit.start_line + 1)
+    match = _site(
+        fn,
+        error,
+        _caught_in(ranked, unit.path, fn, caught),
+        terms,
+        unit.end_line - unit.start_line + 1,
+    )
     if (
         not match
         or match.field.casefold() not in code_tokens(cls.body)
