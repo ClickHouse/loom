@@ -42,9 +42,11 @@ from server.knowledge.app import content_holds, content_writer, org_lists
 from server.knowledge.app import content_restore as restore
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.content_holds import NO_HOLDS, ShardHolds
+from server.knowledge.domain.content_postings import TermCount
 from server.knowledge.domain.content_replay import Batch
 from server.knowledge.store import batch_logs, content_moves, shard_holds, shard_writes
 from server.knowledge.store import content_backups as backup_store
+from server.knowledge.store import content_postings as postings_store
 from server.knowledge.store import content_restores as store
 from server.knowledge.store.batch_logs import Log
 from server.settings import settings
@@ -538,6 +540,7 @@ async def test_the_hold_rule_follows_the_epochs_and_the_recount_the_rebuilt_bitm
         report,
         lost=5,
         into=5,
+        slots=asyncio.Semaphore(1),
     )
     assert order.index("vectors") < order.index("recount") < order.index("serves")
     assert order.index("epochs") < order.index("unembedded") < order.index("serves")
@@ -550,6 +553,229 @@ async def test_the_hold_rule_follows_the_epochs_and_the_recount_the_rebuilt_bitm
     assert order.index("hold_rule") < order.index("queue")
     assert order.index("hold_rule") < order.index("documents")
     assert ruled == [("shard", [0, 1])] and report.rows == 2
+
+
+class _Steps:
+    """A restore's namespaces brought back with every step faked, passed as the shard
+    client: each replay, each recount's plan and each of its range reads is a statement,
+    which `running` counts while it runs (`most`, the most at once). Statements can be held
+    on an event (`holds`, by statement and namespace), and the nth of a namespace's can fail
+    (`failing`, by statement, namespace and n). `log` records the statements, the recounts'
+    inserts, each namespace's term statistics and when it serves, in order. A namespace has
+    `ranges` term ranges, 1 by default, and each range writes one correction."""
+
+    def __init__(self, entries: Sequence[Entry]) -> None:
+        self.names = {e.ns_id: e.namespace for e in entries}
+        self.ranges: dict[str, int] = {}
+        self.holds: dict[tuple[str, str], asyncio.Event] = {}
+        self.failing: set[tuple[str, str, int]] = set()
+        self.log: list[tuple[str, str]] = []
+        self.running = 0
+        self.most = 0
+
+    async def statement(self, what: str, namespace: str) -> None:
+        self.running += 1
+        self.most = max(self.most, self.running)
+        try:
+            self.log.append((what, namespace))
+            nth = self.log.count((what, namespace))
+            if (what, namespace) in self.holds:
+                await self.holds[what, namespace].wait()
+            for _ in range(3):
+                await asyncio.sleep(0)
+            if (what, namespace, nth) in self.failing:
+                self.log.append(("failed", namespace))
+                raise RuntimeError("MEMORY_LIMIT_EXCEEDED")
+        finally:
+            self.running -= 1
+
+    async def plan(self, org_id: int, ns_id: int, span: int) -> postings_store.Plan:
+        await self.statement("plan", self.names[ns_id])
+        return postings_store.Plan(self.ranges.get(self.names[ns_id], 1) * span, {})
+
+    async def recount(
+        self, org_id: int, ns_id: int, lo: int, hi: int, heavy: Sequence[int]
+    ) -> list[TermCount]:
+        await self.statement("read", self.names[ns_id])
+        return [TermCount(org_id, ns_id, lo + 1, 0, 1, 1)]
+
+    async def insert_term_counts(self, rows: Sequence[TermCount], token: str) -> None:
+        self.log.append(("insert", self.names[rows[0].ns_id]))
+
+    def seen(self, what: str) -> list[str]:
+        return [namespace for done, namespace in self.log if done == what]
+
+
+def _at_once(
+    monkeypatch: pytest.MonkeyPatch, count: int, concurrency: int, pool: int = 64
+) -> tuple[_Steps, list[Entry], restore._Leases]:
+    """`count` namespaces on shard 5, `n0` the smallest, each holding its writer leases,
+    brought back `concurrency` statements at once within a pool of `pool`."""
+    entries = [
+        Entry("acme", f"n{i}", 7, 100 + i, (ShardRange(0, 1, 5),), "restoring", 3, 2)
+        for i in range(count)
+    ]
+    steps = _Steps(entries)
+    leases = restore._Leases()
+    for e in entries:
+        leases.held[e.org, e.namespace] = contextlib.AsyncExitStack()
+    monkeypatch.setattr(settings, "knowledge_content_recount_now_concurrency", concurrency)
+    monkeypatch.setattr(settings, "knowledge_content_recount_range_postings", 100)
+    monkeypatch.setattr(settings, "ch_pool_maxsize", pool)
+    for name in ("plan", "recount", "insert_term_counts"):
+        monkeypatch.setattr(postings_store, name, getattr(_Steps, name))
+
+    async def sizes(_c: Any, pairs: Any) -> dict[tuple[int, int], int]:
+        return {(e.org_id, e.ns_id): i for i, e in enumerate(entries)}
+
+    async def replay(_c: Any, entry: Entry, *_a: Any) -> restore._Replayed:
+        await steps.statement("replay", entry.namespace)
+        return restore._Replayed()
+
+    async def nothing(*_a: Any, **_kw: Any) -> int:
+        await asyncio.sleep(0)
+        return 0
+
+    async def term_stats(_c: Any, entry: Entry, *_a: Any, **_kw: Any) -> None:
+        steps.log.append(("term_stats", entry.namespace))
+
+    async def end_restore(_w: Any, entry: Entry, *_a: Any, **_kw: Any) -> None:
+        steps.log.append(("serves", entry.namespace))
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[object]:
+        yield object()
+
+    monkeypatch.setattr(store, "sizes", sizes)
+    monkeypatch.setattr(restore, "_replay", replay)
+    for name in ("_since", "_next_epochs", "spaces_whole", "settle_queue", "count_unembedded"):
+        monkeypatch.setattr(restore, name, nothing)
+    monkeypatch.setattr(restore, "_count_documents", nothing)
+    monkeypatch.setattr(restore.content_holds, "rule_after_restore", nothing)
+    monkeypatch.setattr(restore.content_masking, "start_over", nothing)
+    monkeypatch.setattr(restore.mirrors, "stale_listings", nothing)
+    monkeypatch.setattr(restore.permission_feeds, "mark_restored", nothing)
+    monkeypatch.setattr(restore.content_term_stats, "refresh_namespace", term_stats)
+    monkeypatch.setattr(restore.content_placement, "insert", nothing)
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "end_restore", end_restore)
+    return steps, entries, leases
+
+
+def _bring_back_all(
+    steps: _Steps, entries: Sequence[Entry], leases: restore._Leases
+) -> asyncio.Task[None]:
+    report = restore.Report("r", 5)
+    c: Any = steps
+    return asyncio.create_task(
+        restore._bring_back_all(c, _run(), entries, leases, report, lost=5, into=5)
+    )
+
+
+async def _settle() -> None:
+    """Let every task that can run do so until it waits on something the test holds."""
+    for _ in range(300):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize(
+    ("held", "concurrency", "pool", "at_once"),
+    [
+        ("read", 3, 64, 3),
+        ("read", 8, 2, 2),
+        ("replay", 3, 64, 3),
+    ],
+)
+async def test_the_namespaces_of_a_restore_share_one_bound_of_statements(
+    monkeypatch: pytest.MonkeyPatch, held: str, concurrency: int, pool: int, at_once: int
+) -> None:
+    """A shard of 10 namespaces of one range each runs as many statements at once as the
+    setting, within a bounded pool: their recounts' range reads, or their replays."""
+    steps, entries, leases = _at_once(monkeypatch, 10, concurrency, pool)
+    release = asyncio.Event()
+    steps.holds = {(held, e.namespace): release for e in entries}
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.running == at_once
+    assert sorted(steps.seen(held)) == [e.namespace for e in entries[:at_once]]
+    release.set()
+    await run
+    assert steps.most == at_once
+    assert sorted(steps.seen("serves")) == sorted(e.namespace for e in entries)
+    assert sorted(steps.seen("insert")) == sorted(steps.seen("read")) and leases.held == {}
+
+
+@pytest.mark.parametrize(
+    ("concurrency", "ranges", "held", "at_once"),
+    [
+        # 5 with n1's and n2's steps outside the slots.
+        (3, 3, "replay", 3),
+        # 3 with n1's plan outside them.
+        (2, 2, "plan", 2),
+    ],
+)
+async def test_a_namespaces_steps_hold_slots_another_namespaces_ranges_wait_for(
+    monkeypatch: pytest.MonkeyPatch, concurrency: int, ranges: int, held: str, at_once: int
+) -> None:
+    """With as many namespaces as slots, n0's held range reads get only the one slot that
+    the others' held replays, or n1's held plan, leave, so the run never sends more
+    statements at once than the setting."""
+    steps, entries, leases = _at_once(monkeypatch, concurrency, concurrency)
+    steps.ranges["n0"] = ranges
+    release = asyncio.Event()
+    steps.holds = {("read", "n0"): release} | {(held, e.namespace): release for e in entries[1:]}
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.running == at_once and steps.seen("read") == ["n0"]
+    release.set()
+    await run
+    assert steps.most == at_once and steps.seen("read").count("n0") == ranges
+    assert sorted(steps.seen("serves")) == sorted(e.namespace for e in entries)
+
+
+async def test_a_namespace_serves_once_its_own_steps_end_while_others_go_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At 3 at a time, n1's two ranges read at once and wait, and n0 and n2 come back on the
+    slot left and hand back their leases meanwhile."""
+    steps, entries, leases = _at_once(monkeypatch, 3, 3)
+    steps.ranges["n1"] = 2
+    release = asyncio.Event()
+    steps.holds[("read", "n1")] = release
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.seen("read").count("n1") == 2 and steps.running == 2
+    assert sorted(steps.seen("serves")) == ["n0", "n2"] and not run.done()
+    assert list(leases.held) == [("acme", "n1")]
+    release.set()
+    await run
+    assert steps.seen("serves")[-1] == "n1" and steps.seen("insert").count("n1") == 2
+
+
+async def test_a_failed_step_fails_only_its_own_namespace(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """At 3 at a time, the read of n1's 2nd range fails: no range of n1 starts after it, and
+    n1 gets no term statistics and does not serve, while n0, n2 and n3, which starts only
+    once a namespace has ended, come back; n1's failure is logged as it happens, and the run
+    raises its error once they are back."""
+    steps, entries, leases = _at_once(monkeypatch, 4, 3)
+    steps.ranges = dict.fromkeys(("n0", "n1", "n2", "n3"), 3)
+    steps.failing.add(("read", "n1", 2))
+    with caplog.at_level(logging.WARNING, logger=restore.__name__):
+        with pytest.raises(RuntimeError, match="MEMORY_LIMIT_EXCEEDED"):
+            await _bring_back_all(steps, entries, leases)
+    [logged] = [r.getMessage() for r in caplog.records if "failed" in r.getMessage()]
+    assert logged == "content restore: 'acme/n1' failed: MEMORY_LIMIT_EXCEEDED"
+    failed = steps.log.index(("failed", "n1"))
+    assert ("read", "n1") not in steps.log[failed:]
+    assert "n1" not in steps.seen("term_stats") + steps.seen("serves")
+    assert sorted(steps.seen("serves")) == ["n0", "n2", "n3"]
+    assert ("serves", "n3") in steps.log[failed:]
+    for namespace in ("n0", "n2", "n3"):
+        assert steps.seen("insert").count(namespace) == 3
+    # Its leases go back when the run ends, the others' as each served.
+    assert list(leases.held) == [("acme", "n1")]
 
 
 async def test_queue_rows_the_drain_has_nothing_to_send_for_are_deleted_a_page_at_a_time(

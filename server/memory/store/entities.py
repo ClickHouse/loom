@@ -493,10 +493,15 @@ async def row_entities(
     request's label condition admits on this table (the reader's own rows of a shadow whose
     sets it reads on its own rows alone included, as the fact leg reads them). One keyed
     statement per form field's worth of keys, up to four at once (`query_all_sliced`): a
-    search's pool of long keys passes one field."""
+    search's pool of long keys passes one field. A key without its writer is no prefix of
+    the sort key past the namespace, so the read scans the namespaces by their names and
+    holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     scoped = scope_and(scope, params)
-    names = await label_scope.where(params, org=org, targets=namespaces, table=EMBEDDINGS)
+    label = await label_scope.scope(org, namespaces)
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table=EMBEDDINGS)
     rows = await query_all_sliced(
         ch,
         f"""

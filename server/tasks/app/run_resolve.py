@@ -2,8 +2,8 @@
 `X-Loom-Run-Id` header claims, in the call's namespace.
 
 A run id is an address: a run that is absent, outside the caller's read scope, or one of
-the server's own (an MCP session's, a curator's) answers as missing, with one message,
-so an answer never confirms that a run the caller cannot reach exists. The header is a
+the server's own (an MCP session's, a curator's or a pipeline's) answers as missing, with
+one message, so an answer never confirms that a run the caller cannot reach exists. The header is a
 claim, not an address: `resolve_run` takes it only for an active run of the caller's
 namespace, and any other claimed run answers `RUN_REQUIRED`. `claimed_active_run` holds
 only for the caller's own active run, and is False for any other.
@@ -41,8 +41,8 @@ class ResolvedRun:
 
 
 def refuse_reserved(run_id: str) -> None:
-    """NotFoundError for an id the server reserves (an MCP session's run, a curator's),
-    which no caller addresses: the refusal reads nothing."""
+    """NotFoundError for an id the server reserves (an MCP session's run, a curator's, a
+    pipeline's), which no caller addresses: the refusal reads nothing."""
     if is_reserved_run_id(run_id):
         raise NotFoundError(NO_RUN, run_id=run_id)
 

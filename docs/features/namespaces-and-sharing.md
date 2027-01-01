@@ -2330,7 +2330,13 @@ The `stale_section` kind lists the namespace's document sections with an open ma
 alarms: code the section is anchored to changed, moved or went, or a document it was
 built from changed ([living documents](./living-documents.md#the-stale-list)). A mark
 whose open parts are all back to the text the section was written against is not listed.
-Every viewer is listed the same sections, the oldest mark first. Each one is an entry:
+Only the marks of the namespace's own documents that your labels let you read are counted
+and listed: a document that carries a removal you do not hold is left out as if it held
+no mark, and when your removals could not be read, so is every document carrying a removal
+entry you do not hold.
+A labelled document's marks, stored in the namespace's derived shadow, are listed by the
+stale list of `knowledge.list`, not here. Viewers whose labels read the same documents are
+listed the same sections, the oldest mark first. Each one is an entry:
 its `target_key` is the document's address, `ref` the mark's id, `state` the mark's
 worst state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
 `knowledge.get`'s `stale_sections` names it (at most 120 characters), or

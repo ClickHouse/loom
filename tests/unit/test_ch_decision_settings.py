@@ -5992,6 +5992,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["loom.memory"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # A live shared copy at a key no memory row holds decides whether a trace's hit that
+    # names no row is served.
+    "live shared keys a name judgment reads": lambda c: shared_repo.live_keys(
+        "acme",
+        "team",
+        ["k1", "k2"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "session digests named by served links": lambda c: _through(
         link_ends,
         link_ends.withheld_digests("acme", "team", ["summary:s1"], scope=WHOLE_NAMESPACE),

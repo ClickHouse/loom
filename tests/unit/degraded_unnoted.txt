@@ -131,7 +131,6 @@ server/code/app/review_brief.py::_mark_found_nothing::1                         
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
 server/code/app/risk.py::RiskPrefetch._run::1                                          full_answer_fallback
 server/code/app/risk.py::RiskPrefetch.start::1                                         full_answer_fallback
-server/code/app/search/connectivity.py::_bounded_ranking::timeout::1                   deadline  # cut at the walk's time bound; the search keeps its baseline ranking and connectivity_gap names the deadline
 server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # the bound names nothing, as the leg's design says; the run counts it (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)
 server/code/app/search/handler.py::_embedding_model_name::1                            full_answer_fallback
 server/code/app/search/preview_index.py::prepare::1                                    cache_fallback  # the embedded engine's kept postings of a repeated preview: a preparation that fails serves the request from the regular reads

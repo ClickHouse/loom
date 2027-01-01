@@ -1124,8 +1124,11 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
     shown.servedKey === servedKey &&
     shown.servedKind === servedKind &&
     !shown.coverage;
-  // The item's receipts name more runs than the list keeps: the server's sentence says so.
+  // The item's receipts name more runs than the list keeps, or whether you may read the item
+  // was not checked, so none of its receipts was read: the server's sentence says which.
   const partial = servedKey !== "" && error === null && answered && shown?.coverage?.complete === false;
+  // An item not checked lists no run, whether or not one read it.
+  const unchecked = partial && (shown?.coverage?.gaps ?? []).some((g) => g.reason === "access_unchecked");
   const capped = local && shown !== null && !unanswered && shown.runs.length >= LOCAL_LIMIT;
   const rows = unanswered
     ? []
@@ -1425,9 +1428,10 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
         <ListState
           kind="filtered"
           things={hideConn ? "runs with reported memory use or writes" : "runs"}
-          // A fold whose lists were not read may have left out a run that matches: the row
-          // says that nothing is shown, not that nothing matches (`FOLD_UNREAD`).
-          lead={foldUnread ? "Nothing shown for" : undefined}
+          // A fold whose lists were not read, or a served item not checked, may have left out
+          // a run that matches: the row says that nothing is shown, not that nothing matches
+          // (`FOLD_UNREAD`).
+          lead={foldUnread || unchecked ? "Nothing shown for" : undefined}
           // The typed words alone; with a status, grade or agent picked too, "the filters in force".
           filter={(!filter && !grade && !agent && !servedKey && q) || undefined}
           onClear={clearFilters}

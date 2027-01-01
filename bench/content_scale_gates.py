@@ -42,7 +42,7 @@ import numpy as np
 
 from bench import content_scale_fit as fits
 from bench.content_scale_fit import PlanningLine
-from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS, KnowledgeSettings
 
 Verdict = Literal["pass", "fail", "recorded", "held"]
 Results = Mapping[str, Any]
@@ -229,6 +229,40 @@ VARIANTS = ("idle threads", "busy threads")
 NEIGHBOUR_COUNTS = (1, 2, 4, 8)  # neighbour orgs whose whole-org load a victim org meets
 ORG_SIZES_PB = (20.0, 50.0)  # the org sizes whose classes the model derives, recorded
 RESTORE_SERVING_S = 4 * 3600.0
+# The pooled shard the restore gate judges, restored as the runbook says: a full shard's
+# rows in namespaces of 10^5 chunks, at the recount's default settings, on the runbook's
+# writer replicas. Each namespace is one range, so its recount gains only from the restore's
+# namespaces at once.
+POOLED_RUN = {
+    "namespaces": 10**4,
+    "range_postings": KnowledgeSettings.model_fields[
+        "knowledge_content_recount_range_postings"
+    ].default,
+    "concurrency": KnowledgeSettings.model_fields[
+        "knowledge_content_recount_now_concurrency"
+    ].default,
+}
+# The most word postings a namespace may hold: its recount reads them in ranges of
+# `range_postings` (`recount_steps`), so up to this many it is one range.
+POOLED_NAMESPACE_POSTINGS = POOLED_RUN["range_postings"]
+RECOVERY_VCPU = 64  # the runbook's writer replicas for a recount, 2 x 32 vCPU, in all
+POOLED_RUNBOOK = (
+    f"{FULL_SHARD_ROWS:,} chunks or more in {POOLED_RUN['namespaces']:,} namespaces of at "
+    f"most {POOLED_NAMESPACE_POSTINGS:,} word postings, ranges of "
+    f"{POOLED_RUN['range_postings']:,} postings, {POOLED_RUN['concurrency']} at once, on "
+    f"{RECOVERY_VCPU} vCPU or more"
+)
+POOLED_AGAIN = "the pooled shard restored again as the runbook says"
+RESTORE_FITS = "content_shard_target_bytes falls until the restore fits"
+# What runs more of a restore's recount statements at once: the setting bounds them across
+# the namespaces it brings back, whose other steps take the same slots. Its default, since
+# `_pooled_run` holds the run to it.
+RECOUNT_LEVER = "a higher default knowledge_content_recount_now_concurrency, on the same vCPU"
+# A pooled shard's steps besides its recount: the copy, then each namespace's own.
+POOLED_STEPS = (
+    "its copy, and each namespace's replay, holds, masking, bitmaps, settle, counts and term "
+    "statistics"
+)
 REPLICA_SERVING_S = 600.0
 RECOVERY_HOURS = 24.0
 # Rung H3's lines: the longest a namespace's writes may wait across its move, the control
@@ -237,6 +271,11 @@ RECOVERY_HOURS = 24.0
 # must reach the real corpus's at H1's checkpoints within `BYTES_BAND`, and the rig's checks
 # the generator gate records, by the key each is under.
 MOVE_PAUSE_S = 300.0
+# The longest a split's moved buckets' writes may wait: its pause holds its range's
+# `term_df` recount, and half a full shard, 3.7e10 word postings, takes about 39 minutes at
+# 1.6e7 a second, 8 ranges at once on writer replicas of 2 x 32 vCPU. An erasure the pause
+# meets runs again without counting its attempt (`MoveHoldsWriters`).
+SPLIT_PAUSE_S = 3600.0
 CONTROL_CELL = ("unwraps", "lease renewals", "batch statements")
 ORG_DELETION_TIMES = (
     ("unreadable_s", "unreadable at the key commit"),
@@ -1877,16 +1916,19 @@ def _org_sizes(model: Model) -> list[Check]:
 def restore(results: Results, model: Model) -> GateResult:
     """A service of the rung's shards restored and a day of batch log replayed while
     erasures and ingestion go on: serving again within `RESTORE_SERVING_S` of the restore's
-    start, each class then within its cold target, no acknowledged write lost and no erased
-    row back; with two replicas lost at once, a lost replica serving within
+    start, a full pooled shard restored as the runbook says serving within it too
+    (`_pooled_shard`), each class then within its cold target, no acknowledged write lost
+    and no erased row back; with two replicas lost at once, a lost replica serving within
     `REPLICA_SERVING_S`."""
     section = results.get("restore")
     if not section:
         return outcome("restore", [_missing("the restore")])
+    pooled, then = _pooled_shard(section.get("pooled") or {})
     checks = [
         _measured_against(
             section.get("serving_s"), RESTORE_SERVING_S, "serving again", " s", above=False
-        )
+        ),
+        *pooled,
     ]
     cold = section.get("cold_p99_ms") or {}
     for cls in CLASSES:
@@ -1907,7 +1949,97 @@ def restore(results: Results, model: Model) -> GateResult:
             above=False,
         )
     )
-    return outcome("restore", checks, ["content_shard_target_bytes falls until the restore fits"])
+    if any(c.verdict == "fail" for c in checks if c not in pooled):
+        then.append(RESTORE_FITS)
+    return outcome("restore", checks, then)
+
+
+POOLED_FIGURES = (
+    "serving_s",
+    "recount_range_s",
+    "concurrency",
+    "recount_postings",
+    "recount_vcpu",
+    "recount_thread_postings_per_s",
+)
+POOLED_SETUP = ("chunks", "largest_namespace_postings", "recount_vcpu", *POOLED_RUN)
+
+
+def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
+    """One full pooled shard the leg restores (`pooled`), run as the runbook says
+    (`_pooled_run`), serving again within `RESTORE_SERVING_S` of its restore's start, and
+    its remedies. Its recount's ranges share the restore's `concurrency` slots with its
+    namespaces' other steps, so the recount's share of the time is its ranges' summed
+    seconds (`recount_range_s`) over `concurrency`, and its other steps take `serving_s`
+    less that share. The detail sets the recount's rate in its share beside the rate its
+    word postings need in what the other steps leave of the bound, and the vCPU in all that
+    rate takes at the measured rate a thread. A run set up otherwise is to be run again. A
+    late shard's remedy names the part that overran: more statements at once when the vCPU
+    the recount ran on give the needed rate, and otherwise the other steps, which no recount
+    on the runbook's compute makes up for."""
+    run = _pooled_run(pooled)
+    name = "a full pooled shard serving again"
+    if any(not pooled.get(k) for k in POOLED_FIGURES):
+        return [run, _missing(name)], [POOLED_AGAIN] if run.verdict == "fail" else []
+    serving_s = pooled["serving_s"]
+    recount_s = pooled["recount_range_s"] / pooled["concurrency"]
+    postings, vcpu = pooled["recount_postings"], pooled["recount_vcpu"]
+    per_thread = pooled["recount_thread_postings_per_s"]
+    other_s = serving_s - recount_s
+    left = RESTORE_SERVING_S - other_s
+    detail = (
+        f"{serving_s:,.1f} s against {RESTORE_SERVING_S:,.1f} s; its recount "
+        f"{postings / recount_s:,.0f} postings a second"
+    )
+    needed_vcpu = math.inf
+    if left > 0:
+        needed = postings / left
+        needed_vcpu = math.ceil(needed / per_thread)
+        detail += (
+            f" against {needed:,.0f} needed: its {postings:,.0f} postings in the {left:,.0f} s "
+            f"its other steps leave; at {per_thread:,.0f} postings a second a thread that "
+            f"takes {needed_vcpu:,} vCPU in all, and the recount ran on {vcpu:g}"
+        )
+    else:
+        detail += f" on {vcpu:g} vCPU, but its other steps take {other_s:,.0f} s"
+    check = _check(name, serving_s <= RESTORE_SERVING_S, detail)
+    if run.verdict == "fail":
+        then = [POOLED_AGAIN]
+    elif check.verdict == "pass":
+        then = []
+    elif needed_vcpu <= vcpu:
+        then = [f"more of the recount's statements at once: {RECOUNT_LEVER}", RESTORE_FITS]
+    else:
+        steps = f"{other_s:,.0f} s of {RESTORE_SERVING_S:,.0f} s: {POOLED_STEPS}"
+        then = [f"find which of the pooled shard's other steps run long, {steps}", RESTORE_FITS]
+    return [run, check], then
+
+
+def _pooled_run(pooled: Mapping[str, Any]) -> Check:
+    """The pooled shard's chunks at least a full shard's, none of its namespaces over
+    `POOLED_NAMESPACE_POSTINGS` word postings, its recount on `RECOVERY_VCPU` or more, and
+    its namespaces and recount settings `POOLED_RUN`'s: run another way, the layout or the
+    compute would decide its serving check."""
+    name = "a pooled shard restored as the runbook says"
+    if any(not pooled.get(k) for k in POOLED_SETUP):
+        return _missing(name)
+    namespaces = pooled["namespaces"]
+    detail = (
+        f"{pooled['chunks']:,.0f} chunks in {namespaces:,.0f} "
+        f"namespace{'' if namespaces == 1 else 's'} of at most "
+        f"{pooled['largest_namespace_postings']:,.0f} word postings, ranges of "
+        f"{pooled['range_postings']:,.0f} postings, {pooled['concurrency']:,.0f} at once, on "
+        f"{pooled['recount_vcpu']:g} vCPU"
+    )
+    ok = (
+        pooled["chunks"] >= FULL_SHARD_ROWS
+        and pooled["largest_namespace_postings"] <= POOLED_NAMESPACE_POSTINGS
+        and pooled["recount_vcpu"] >= RECOVERY_VCPU
+        and all(pooled[k] == v for k, v in POOLED_RUN.items())
+    )
+    if ok:
+        return Check(name, "pass", detail)
+    return Check(name, "fail", f"{detail}, where the runbook says {POOLED_RUNBOOK}")
 
 
 def _nothing_lost(section: Mapping[str, Any]) -> list[Check]:
@@ -1954,30 +2086,53 @@ def backup(results: Results, model: Model) -> GateResult:
 
 # --- rung H3 ------------------------------------------------------------------------------
 def moves(results: Results, model: Model) -> GateResult:
-    """Rung H3's moves section: the write pause against `MOVE_PAUSE_S`, and the move cases'
-    losses and waits."""
+    """Rung H3's moves section: a whole namespace's write pause against `MOVE_PAUSE_S`; a
+    split's against `SPLIT_PAUSE_S`, its recount's rate recorded and every erasure its pause
+    met finished; and the move cases' losses and waits."""
     section = results.get("moves")
     if not section:
         return outcome("moves", [_missing("the moves")])
     target = section.get("target_lost") or {}
     org = section.get("org_move") or {}
-    checks = [
-        _measured_against(
-            section.get("write_pause_s"), MOVE_PAUSE_S, "write pause", " s", above=False
-        ),
+    recount = section.get("split_recount_postings_per_s")
+    pause = _measured_against(
+        section.get("write_pause_s"),
+        MOVE_PAUSE_S,
+        "a whole namespace's write pause",
+        " s",
+        above=False,
+    )
+    split_pause = _measured_against(
+        section.get("split_pause_s"), SPLIT_PAUSE_S, "a split's write pause", " s", above=False
+    )
+    erasures = _zero(
+        "erasures during a split's pause left unfinished", section.get("split_erasures_unfinished")
+    )
+    cases = [
         _zero("a move, then its target lost and restored", target.get("acknowledged_lost")),
         _zero("an org move across the authority switch", org.get("acknowledged_lost")),
         _zero("held versions after the org move", org.get("held_versions_lost")),
         _true("a per-org restore during step 9 waits it out", section.get("restore_waited")),
     ]
-    return outcome(
-        "moves",
-        checks,
-        [
+    rate = (
+        _missing("a split's recount rate")
+        if recount is None
+        else Check("a split's recount rate", "recorded", f"{recount:,.0f} postings a second")
+    )
+    then: list[str] = []
+    if split_pause.verdict == "fail":
+        then.append(
+            "the split's target given writer replicas of 2 x 32 vCPU before its step 4, and "
+            "its move run with knowledge_content_recount_now_concurrency at its default 8"
+        )
+    if erasures.verdict == "fail":
+        then.append("find why an erasure during the split's pause did not finish")
+    if any(c.verdict == "fail" for c in (pause, *cases)):
+        then += [
             "another delta pass before the leases",
             "the source copy is kept until the target's next verified backup",
-        ],
-    )
+        ]
+    return outcome("moves", [pause, split_pause, rate, erasures, *cases], then)
 
 
 def org_deletion(results: Results, model: Model) -> GateResult:
