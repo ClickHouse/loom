@@ -338,7 +338,7 @@ def _is(node: ast.AST, names: frozenset[str]) -> bool:
     """`node` is the caught exception (`names` holds its name and the handler's aliases
     of it), or an attribute, item, unpacking or walrus of it (`e.stderr`, `e.args[0]`,
     `*e.args`), or picks it (`e.__cause__ or e`, `e if x else ""`, `getattr(e, "msg")`,
-    `map(str, e.args)`, `ch_errors.shard_cause(e)`)."""
+    `map(str, e.args)`)."""
     while isinstance(node, ast.Attribute | ast.Subscript | ast.Starred | ast.NamedExpr):
         node = node.value
     if isinstance(node, ast.BoolOp):
@@ -347,9 +347,6 @@ def _is(node: ast.AST, names: frozenset[str]) -> bool:
         return _is(node.body, names) or _is(node.orelse, names)
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
         if node.func.id in ("getattr", "map", "list", "tuple", "sorted"):
-            return any(_is(a, names) for a in node.args)
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-        if node.func.attr == "shard_cause":
             return any(_is(a, names) for a in node.args)
     return isinstance(node, ast.Name) and node.id in names
 
