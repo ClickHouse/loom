@@ -213,6 +213,20 @@ def test_a_logged_batch_comes_back_as_inserted() -> None:
     assert found[0].size == len(logged.payload) > 0
 
 
+def test_a_logged_batchs_pair_rows_come_back_as_inserted_and_replay_by_their_key() -> None:
+    hv = cb.head_version(1, 1)
+    posting = {"org_id": 7, "ns_id": 9, "term": 3, "level": 1, "doc_key8": 99}
+    posting |= {"content_version": hv, "chunk": 0, "term_count": 2, "hidden_passage": 0}
+    pair = {**posting, "term": 4}
+    rows = {"postings": [posting], "pair_postings": [pair], "heads": [_head(DOC_A, hv, hv)]}
+    found = replay.batches([_log(1, 1, rows=rows), _log(1, 1, replay.CLOSING)])
+    assert found[0].rows["pair_postings"] == [pair]
+    pairs = replay.TABLES["pair_postings"]
+    assert replay.candidates(pairs, found) == [pair]
+    assert replay.missing(pairs, [pair], {replay.present_key(pairs, posting)}) == [pair]
+    assert replay.missing(pairs, [pair], {replay.present_key(pairs, pair)}) == []
+
+
 # -- what a restored table lacks ----------------------------------------------------------
 
 
