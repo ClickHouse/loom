@@ -332,7 +332,10 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
 
     One statement reads every section. Under `own` and `none`, when the shadow holds a
     label set that carries items, a read of the sets its sections carry comes first
-    (`_checked_scope`).
+    (`_checked_scope`). The statement scans the namespace by name and applies the label
+    condition after the merge, so the render holds the request's store figures back by the
+    scope and the org (`request_work.withhold_store_parts_under`), and the sets' read,
+    which takes every set of the shadow, by the org (`withhold_store_parts_in`).
 
     Sections that carry per-item content are served as the request's per-item scope says
     (`per_item_scope.current`): the statement reads every section the caller's per-item
@@ -390,6 +393,7 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
             label = await _checked_scope(
                 ch, input.org, input.namespace, f"{agent_clause} {user_clause}", params
             )
+            await request_work.withhold_store_parts_under(input.org, label)
             # The section a call ago appended to.
             with own_write_reads():
                 rows = await ch.query_all(
@@ -490,6 +494,9 @@ async def _checked_scope(
         or not await _shadow_carries_items(org, namespace)
     ):
         return await label_scope.scope(org, [namespace])
+    # The sets' read takes every set of the shadow whatever the caller reads, and the scope
+    # below is loaded for the sets it finds, so the org check decides the hold.
+    await request_work.withhold_store_parts_in(org)
     sets = await _section_sets(ch, org, namespace, filters, params)
     if sets is not None and not sets:
         return await label_scope.scope(org, [namespace])
