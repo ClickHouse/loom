@@ -668,8 +668,9 @@ async def _admit(
     """The search overlay's gap read (`overlay.admit`), then the term leg's launch. The
     rest of the pass reads sequentially when the read found an unconfirmed marker or
     waited. A namespace past the cap and holding an owed delivery waits as at the barrier
-    instead, and one whose rows the caller's label scope may leave out waits for the
-    revisions the caller reads, a re-entrant pass (a fallback, a re-read) no longer than its
+    instead, one whose rows the caller's label scope may leave out waits for the revisions
+    the caller reads, and a derived shadow the scope reads a label set of waits for the
+    caller's own revisions, a re-entrant pass (a fallback, a re-read) no longer than its
     parent's time left, a first pass the barrier's own bound; a parked delivery is named in
     `degraded`."""
     cap_s = search_budget.wall_left_s() if getattr(input, "_pass_depth", 0) else None

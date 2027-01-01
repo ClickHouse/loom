@@ -2771,7 +2771,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`counts` above zero, the keys that `rose` against the previous stored day, those "
         "whose `rule_changed`, and those `not_run`. A day with no stored row is absent, "
         "never zero. `not_shown` names worklist kinds whose count the caller is not shown. "
-        "`scheduled: false`: no count is stored from now on."
+        "`counts_withheld: true`: your labels may hide a row the pass counted, so no day, "
+        "code or kind is answered. `scheduled: false`: no count is stored from now on."
     ),
     "namespace.summary": (
         "One namespace at a glance: memory counts by type, top entities, "
