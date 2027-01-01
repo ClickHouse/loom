@@ -37380,7 +37380,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reliance_keys.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1393. **A draft is served by the label it records, and an erasure of a label namespace
+1402. **A draft is served by the label it records, and an erasure of a label namespace
       takes each draft that carries its removal** (no migration; `drafts.label_served`,
       `document_drafts._served`, `drafts._hidden_from`, `code_drafts.code_draft_states`,
       `code_drafts.write_code_draft`, `code_drafts.refuse_held`,
