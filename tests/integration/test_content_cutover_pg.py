@@ -20,9 +20,11 @@ a row of every per-document table, the catalog as Postgres serves it, the sealed
 the holds and a user erasure's wait of a populated cell, and drops and truncates only after
 every shard's backup verified: a killed run resumes, step 9 refuses before the copy ended
 for every org or with a shard with no verified backup and is not held by a namespace made
-since, a namespace erasure's wait refuses its namespace, a ClickHouse-only cell keeps its
-rows, and a shard lost before its backup verified is rebuilt from main's tables with what
-was written since replayed."""
+since, a namespace main took documents into after the copy is copied, with every shard
+backed up again, before step 9 drops, a namespace erasure's wait refuses its namespace
+before it is placed, a ClickHouse-only cell keeps its rows, and a shard lost before its
+backup verified, found by a connected process or one that connects first, is rebuilt from
+main's tables with what was written since replayed."""
 
 from __future__ import annotations
 
@@ -1483,14 +1485,14 @@ def _backups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Step 8's backups, each complete once started, and step 9's truncations, recorded in
     the order they run: the cell is every test's, so none is emptied."""
     events: list[str] = []
-    taken: set[int] = set()
+    taken: dict[int, datetime] = {}
 
     async def back_up(shard: Shard, _dest: Any, _result: Any, _since: datetime) -> None:
         events.append(f"backup {shard.shard}")
-        taken.add(shard.shard)
+        taken[shard.shard] = datetime.now(UTC)
 
-    async def backed_up_since(shard: int, _since: datetime) -> bool:
-        return shard in taken
+    async def backed_up_since(shard: int, since: datetime) -> bool:
+        return shard in taken and taken[shard] > since
 
     async def truncate(table: str) -> None:
         events.append(f"truncate {table}")
@@ -1717,10 +1719,12 @@ async def _check_originals(entry: Entry, carried: Carried) -> None:
         assert content_seal.open_original(bytes.fromhex(row["data"]), key, at) == HELD
 
 
-async def _one_document(org: str, uri: str = "doc://only", text: str = "only text\n") -> None:
+async def _one_document(
+    org: str, uri: str = "doc://only", text: str = "only text\n", ns: str = NS
+) -> None:
     v = time.time_ns()
-    await _main_version(org, uri, v, text, revision=1)
-    await _main_head(org, uri, v, text, revision=1, chunks=v)
+    await _main_version(org, uri, v, text, revision=1, ns=ns)
+    await _main_head(org, uri, v, text, revision=1, chunks=v, ns=ns)
 
 
 async def test_a_killed_run_resumes_past_what_it_verified(
@@ -1747,9 +1751,11 @@ async def test_a_killed_run_resumes_past_what_it_verified(
     copied: list[str] = []
     copy_one = content_cutover.copy_namespace
 
-    async def spied(c: ch.ContentShardClient, entry: Entry, shard: int) -> None:
+    async def spied(
+        c: ch.ContentShardClient, entry: Entry, shard: int, waiting: Sequence[Mapping[str, Any]]
+    ) -> None:
         copied.append(entry.org)
-        await copy_one(c, entry, shard)
+        await copy_one(c, entry, shard, waiting)
 
     monkeypatch.setattr(content_cutover, "cutover_namespace", copy)
     monkeypatch.setattr(content_cutover, "copy_namespace", spied)
@@ -1807,10 +1813,53 @@ async def test_a_namespace_made_after_the_copy_does_not_hold_step_9(
     assert await store.verified(org) == {NS}
 
 
+async def test_a_namespace_main_took_documents_into_after_the_copy_is_copied_before_step_9(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once the copy ended and every shard's backup verified, main takes a document into a
+    new namespace, as the previous release serving again does, and the org's marks are
+    cleared: step 9 refuses, the next run copies every namespace of the org again, verifies
+    every shard's backup again and only then drops main's tables, and the new document
+    reads on its shard."""
+    org = unique_org("cutover-again")
+    await _one_document(org)
+    events = _backups(monkeypatch)
+
+    class Stop(Exception):
+        pass
+
+    async def stopped() -> None:
+        raise Stop
+
+    finish = content_cutover_run.finish
+    monkeypatch.setattr(content_cutover_run, "finish", stopped)
+    with pytest.raises(Stop):
+        await content_cutover_run.run()
+    monkeypatch.setattr(content_cutover_run, "finish", finish)
+    backups = [e for e in events if e.startswith("backup")]
+    assert backups and await store.record(store.COPIED)
+    first = len(events)
+
+    await _one_document(org, "doc://later", "written on main since\n", ns="later")
+    await pg.execute(
+        "DELETE FROM loom.cursors WHERE org = $1 AND consumer = $2", org, store.CONSUMER
+    )
+    with pytest.raises(content_cutover_run.CutoverRefused, match="'[^']*/later'"):
+        await content_cutover_run.finish()
+    assert await pg.fetchval("SELECT to_regclass('loom.knowledge_heads') IS NOT NULL")
+
+    report = await content_cutover_run.run()
+    assert report.copied == [quoted_scope(org, NS), quoted_scope(org, "later")]
+    assert report.finished
+    assert set(backups) <= {e for e in events[first:] if e.startswith("backup")}
+    later = await _entry(org, "later")
+    assert (await _current(later, "doc://later")).state == "live"
+
+
 async def test_a_namespace_erasure_waiting_on_a_hold_refuses_the_copy(shards: Shards) -> None:
     """A namespace erasure's wait on a held document, whose step is no user erasure and
-    which no shard's release leg runs: the namespace does not verify, no wait is carried,
-    and main's row stays waiting."""
+    which no shard's release leg runs: the namespace is neither placed nor copied, no wait
+    is carried, and main's row stays waiting."""
     org = unique_org("cutover-scoped-wait")
     await _one_document(org)
     await _hold(org, 1, Target("document", "doc://only"))
@@ -1833,9 +1882,7 @@ async def test_a_namespace_erasure_waiting_on_a_hold_refuses_the_copy(shards: Sh
     )
     with pytest.raises(content_cutover.CutoverMismatch, match=r"by scope: \{'namespace': 1\}"):
         await content_cutover.cutover_namespace(org, NS)
-    entry = await _entry(org)
-    waits = "SELECT count() AS n FROM hold_waits WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
-    assert int((await _shard_rows(entry, waits))[0]["n"]) == 0
+    assert NS not in (await content_directory.resolve(org, [NS])).placed
     assert not await store.done(org, NS)
     [wait] = await store.waiting(org, NS)
     assert str(wait["erasure_id"]) == str(erasure)
@@ -1899,6 +1946,10 @@ async def test_a_shard_lost_before_its_backup_verified_is_rebuilt_and_replayed(
     [lost] = entry.shard_ids()
     await _drop(lost)
     _backups(monkeypatch)
+    with pytest.raises(content_cutover_run.ShardLost, match="content_cutover_run.rebuild"):
+        await content_cutover_run.run()
+    # As a process that reaches the shard first, such as a run at the next boot, finds it.
+    await ch.disconnect_content_shard_clients()
     with pytest.raises(content_cutover_run.ShardLost, match="content_cutover_run.rebuild"):
         await content_cutover_run.run()
 

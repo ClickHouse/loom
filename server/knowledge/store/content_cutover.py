@@ -33,8 +33,8 @@ from server.knowledge.store.pg_documents import decode_row
 # The cutover's progress: a namespace's position under this consumer reads `DONE` once its
 # copy verified (`pg_cursors.copy_position`).
 CONSUMER: Final = "content_cutover"
-# The run's own records: when steps 1-7 ended for every org (an ISO time), each shard's
-# verified backup (`DONE` under the shard's number) and step 9's end (`DONE`).
+# The run's own records: when steps 1-7 last ended for every org (an ISO time), each shard's
+# verified backup (that time, under the shard's number) and step 9's end (`DONE`).
 COPIED: Final = "content_cutover.copied"
 BACKED_UP: Final = "content_cutover.backed_up"
 FINISHED: Final = "content_cutover.finished"
@@ -196,6 +196,26 @@ async def verified(org: str) -> set[str]:
         pg_cursors.DONE,
     )
     return {str(r["namespace"]) for r in rows}
+
+
+# The namespaces a document head or a member of a source's sync state names, whose rows
+# step 9 drops, with no verified copy.
+_UNVERIFIED = """
+SELECT d.org, d.namespace FROM (
+    SELECT DISTINCT org, namespace FROM loom.knowledge_heads
+    UNION SELECT DISTINCT org, namespace FROM loom.cursor_entries WHERE consumer = $1
+) d
+WHERE NOT EXISTS (SELECT 1 FROM loom.cursors c WHERE c.org = d.org AND c.consumer = $2
+    AND c.namespace = d.namespace AND c.scope = '' AND c.value = $3)
+ORDER BY 1, 2
+"""
+
+
+async def unverified() -> list[tuple[str, str]]:
+    """Each (org, namespace) that a document head or a sync member of main names and whose
+    copy has not verified, in name order."""
+    rows = await pg.fetch(_UNVERIFIED, SYNC_STATE_CONSUMER, CONSUMER, pg_cursors.DONE)
+    return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
 class PageHead(NamedTuple):
@@ -874,6 +894,7 @@ __all__ = [
     "tally_embedded",
     "tally_versions",
     "truncate",
+    "unverified",
     "uploaders",
     "vectors",
     "verified",
