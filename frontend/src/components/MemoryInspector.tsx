@@ -1022,7 +1022,6 @@ export function MemoryInspector({
   const restoreReason = why("memory.restore");
   const lockReason = why(detail?.lock_mode ? "memory.unlock" : "memory.lock");
   const rejectReason = why("memory.reject");
-  const shareReason = why("memory.promote");
   const unshareReason = why("memory.demote");
   // The server also refuses a definition past its expiry or one whose value reads medium.
   const namespaceWide = [detail?.agent, detail?.user_id, detail?.session_id].every((v) => !v || v === "-");
@@ -1035,13 +1034,14 @@ export function MemoryInspector({
     (detail?.status ?? "active") === "active" &&
     detail?.sensitivity !== "medium";
   const governed = isDefinition || underDefinitionKey;
-  // The shared layer carries no expiry, so the server refuses a row whose expiry anonymizes it.
-  const anonymizes = Boolean(detail?.expires_at) && detail?.on_expire === "anonymize";
   const shareable =
-    detail?.memory_type !== "profile" &&
-    detail?.sensitivity !== "high" &&
-    !anonymizes &&
-    (!governed || definitionShareable);
+    detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
+  // The shared layer carries no expiry, so the server refuses a row whose expiry anonymizes
+  // it. The item stays listed with that reason: the drawer shows nothing else of what an
+  // expiry does.
+  const anonymizes = !!detail?.expires_at && detail?.on_expire === "anonymize";
+  const shareReason =
+    why("memory.promote") ?? (anonymizes ? "A memory whose text is removed when it expires cannot be shared." : null);
   const redactReason = why("memory.redact");
   // Shown only to a role that can send it: the form is a rare, deliberate write.
   const mayAmend = !repository && why("memory.amend") === null;

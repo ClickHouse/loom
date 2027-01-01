@@ -402,7 +402,7 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
   });
 
-  it("lets an admin alone share, and offers no share of a profile, a high memory or one whose expiry anonymizes it", async () => {
+  it("lets an admin alone share, and offers no share of a profile or a high memory", async () => {
     await open("writer");
     const list = await menu();
     for (const name of ["Share with every agent here", "Stop sharing"])
@@ -418,18 +418,30 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(items).toContain("Stop sharing");
     cleanup();
 
-    // The shared layer carries no expiry: a memory whose expiry anonymizes it is not shared,
-    // and one whose expiry tombstones it is.
+    await open("admin", { ...LIVE, memory_type: "profile" });
+    expect(within(await menu()).queryByRole("menuitem", { name: "Share with every agent here" })).toBeNull();
+  });
+
+  it("keeps Share listed with its reason for a memory whose text its expiry removes", async () => {
     const due = "2099-01-01T00:00:00Z";
+    const share = async () => within(await menu()).getByRole("menuitem", { name: "Share with every agent here" });
     await open("admin", { ...LIVE, expires_at: due, on_expire: "anonymize" });
-    const anonymized = within(await menu())
-      .getAllByRole("menuitem")
-      .map((i) => i.textContent);
-    expect(anonymized).not.toContain("Share with every agent here");
+    const held = await share();
+    expect(held).toHaveAttribute("aria-disabled", "true");
+    expect(held).toHaveAccessibleDescription("A memory whose text is removed when it expires cannot be shared.");
+    await userEvent.click(held);
+    expect(lc.shareMemory).not.toHaveBeenCalled();
     cleanup();
 
-    await open("admin", { ...LIVE, expires_at: due, on_expire: "tombstone" });
-    expect(within(await menu()).getByRole("menuitem", { name: "Share with every agent here" })).toBeInTheDocument();
+    // The action with no expiry, and an expiry that removes the memory, hold nothing.
+    for (const detail of [
+      { ...LIVE, on_expire: "anonymize" },
+      { ...LIVE, expires_at: due, on_expire: "tombstone" },
+    ]) {
+      await open("admin", detail);
+      expect(await share()).not.toHaveAttribute("aria-disabled");
+      cleanup();
+    }
   });
 
   it("says an outcome was not recorded", async () => {
