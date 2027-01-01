@@ -2412,8 +2412,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   own record, such as its `rung` and `loaded` sections, is read by no gate and left out
   (`RUN_RECORD` in `bench/content_scale.py`). `--section NAME=FILE` reads a section whole
   from a report another harness wrote, such as rung `H1`'s embedder section from
-  `bench/embedder_cost.py`'s report. A hosted rung's spend, summed over the runs whose
-  results it reads, is recorded beside its line.
+  `bench/embedder_cost.py`'s report, in place of the files' own, which are not merged. A
+  hosted rung's spend, summed over the runs whose results it reads, is recorded beside its
+  line.
 - At rung `L` the gates that read a recall, the rows scanned for one, scan work or term
   statistics are load: `end_to_end`, `latency`, `cold`, `exhaustive`, `cost` and `lexical`.
   `judge` runs their lines and records those figures' checks, each detail starting with
@@ -2421,13 +2422,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   gates. Their checks that read no neighbourhood are judged as written: the writer ingesting
   throughout at the reference rate, the one-namespace class probing its lists, and no
   whole-org cold answer short with no coverage note. A figure their sections do not hold is
-  recorded as not measured, as is a load gate whose line gives no check, but a missing
-  figure still fails a check they judge. The hosted rungs judge those figures, and there a
-  missing section fails: `exhaustive` and `latency` at `H1`, `latency`, `lexical` and `cost`
-  at `H2`, on real vectors. The other gates judge as written. `transitions` judges a recall
-  against the target, so its section comes from real vectors, not from rung `L`'s corpus.
-  `vector_growth` judges the fit, which pools the generator's points only if its check
-  passed.
+  recorded as not measured, but a missing figure still fails a check they judge. The hosted
+  rungs judge those figures, and there a missing section fails: `exhaustive` and `latency`
+  at `H1`, `latency`, `lexical` and `cost` at `H2`, on real vectors. The other gates judge
+  as written. `transitions` judges a recall against the target, so its section comes from
+  real vectors, not from rung `L`'s corpus. `vector_growth` judges the fit, which pools the
+  generator's points only if its check passed.
 
 #### Rung L's answers
 
@@ -2489,8 +2489,9 @@ names the services it stops and deletes through the ClickHouse Cloud API (`--clo
 and, for the filtered leg, the model file (`--model`). It also refuses until rung `L`
 passes: `--rung-l` names each of rung `L`'s results files and `--rung-l-section NAME=FILE`
 each section read whole, which are judged with `--model` as `judge --rung L` judges its
-`--results` and `--section`, and the refusal names each gate that fails with its failing
-checks. A fault rung `L` can find costs nothing there and hosted days here.
+`--results` and `--section`. It refuses without `--model`, and names each gate that fails
+with its failing checks and their details. A fault rung `L` can find costs nothing there
+and hosted days here.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \

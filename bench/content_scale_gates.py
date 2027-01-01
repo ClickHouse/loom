@@ -12,11 +12,10 @@ gate, and gives its verdict: `pass`, `fail` with what follows the fail, or `reco
 a figure the rung measures and does not judge. A gate measured otherwise on a hosted rung
 has its line there (`RUNG_LINES`), and a hosted rung's spend, summed over its runs, is
 recorded beside its line. A figure a line needs and no section holds fails as not measured.
-Rung L's corpus is the generator's, which is load, not evidence: a gate whose figures read
-a recall, the rows scanned for one, scan work or term statistics is load there
-(`Gate.load`), and those figures' checks are recorded, never judged, measured or not; a
-load gate whose line gives no check is recorded as not measured. Its checks that read no
-neighbourhood (`Gate.judged`) judge as written, and a figure no section holds fails them
+Rung L's corpus is the generator's, which is load, not evidence: a gate whose figures read a
+recall, the rows scanned for one, scan work or term statistics is load there (`Gate.load`),
+and those figures' checks are recorded, never judged, measured or not. Its checks that read
+no neighbourhood (`Gate.judged`) judge as written, and a figure no section holds fails them
 as not measured, as it fails the other gates. The load gates' figures are judged on the
 hosted rungs, on real vectors, where a missing section fails: exhaustive at H1, latency at
 H1 and H2, lexical and cost at H2. A gate that judges a recall at rung L, `transitions`,
@@ -2252,10 +2251,10 @@ def judge(rung: Rung, results: Results, model: Model) -> list[GateResult]:
 def as_load(found: GateResult, judged: Collection[str] = ()) -> GateResult:
     """A load gate's line. Every check is recorded with the verdict its line gave, after
     `LOAD`, so its figures never fail the rung, measured or not; the checks `judged` names,
-    which read no neighbourhood, keep their verdict. A line that gives no check is recorded
-    as not measured. The line's remedies follow its figures' fails, so none follows here."""
+    which read no neighbourhood, keep their verdict. The line's remedies follow its figures'
+    fails, so none follows here."""
     checks = [c if c.name in judged else _load_check(c) for c in found.checks]
-    return outcome(found.gate, checks or [_load_check(_missing(found.gate))])
+    return outcome(found.gate, checks)
 
 
 def _load_check(c: Check) -> Check:

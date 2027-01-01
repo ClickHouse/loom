@@ -1927,10 +1927,14 @@ def test_at_rung_l_a_load_gates_figure_no_section_holds_is_recorded(monkeypatch)
     assert gates.rung_verdict(list(found.values())) == "pass"
 
 
-def _cold_rows_left_out(cls: str) -> Any:
+def _rows_left_out(cls: str, cache: str | None = None) -> Any:
+    """Takes out the searches of `cls`, of `cache` alone when given."""
+
     def change(results: dict[str, Any]) -> None:
         results["searches"] = [
-            r for r in results["searches"] if (r["class"], r["cache"]) != (cls, "cold")
+            r
+            for r in results["searches"]
+            if r["class"] != cls or (cache is not None and r["cache"] != cache)
         ]
 
     return change
@@ -1940,7 +1944,8 @@ def _cold_rows_left_out(cls: str) -> Any:
     ("gate", "check", "change"),
     [
         ("end_to_end", gates.INGESTING, lambda results: results.pop("ingest")),
-        ("cold", gates.COLD_ORG, _cold_rows_left_out("org")),
+        ("end_to_end", gates.LISTS_PROBED, _rows_left_out("one")),
+        ("cold", gates.COLD_ORG, _rows_left_out("org", "cold")),
     ],
 )
 def test_at_rung_l_a_judged_check_no_section_holds_still_fails_as_not_measured(
@@ -1965,27 +1970,12 @@ def test_at_rung_l_a_figure_a_load_gate_does_not_judge_is_recorded_when_missing(
     monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
     model = gates.Model.from_json(passing_model())
     results = passing_results()
-    _cold_rows_left_out("one")(results)
+    _rows_left_out("one", "cold")(results)
 
     found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], results, model)}
 
     assert gates.Check("cold one", "recorded", NOT_MEASURED_AS_LOAD) in found["cold"].checks
     assert found["cold"].verdict == "pass"  # on the whole org's coverage notes
-    assert gates.rung_verdict(list(found.values())) == "pass"
-
-
-def test_at_rung_l_a_load_gate_whose_line_gives_no_check_is_recorded(monkeypatch) -> None:
-    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
-    no_check = gates.outcome("exhaustive", [])
-    assert no_check.verdict == "fail"
-    monkeypatch.setitem(gates.LINES, "exhaustive", lambda results, model: no_check)
-    model = gates.Model.from_json(passing_model())
-
-    found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], passing_results(), model)}
-
-    assert found["exhaustive"] == gates.GateResult(
-        "exhaustive", "recorded", (gates.Check("exhaustive", "recorded", NOT_MEASURED_AS_LOAD),)
-    )
     assert gates.rung_verdict(list(found.values())) == "pass"
 
 

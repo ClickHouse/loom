@@ -1,23 +1,24 @@
 """bench/content_scale.py and bench/content_scale_run.py: the plan of each rung, a hosted
 rung refused before anything is created, and on a build without its needs before its corpus
 is read, rung H3 refused on a generator whose rows are lighter than real ones or of another
-spec, rung H1 refused until rung L's results pass, rung L refused without a rig or a spec
-and run as load on a generator whose check failed or never ran, its generator saved apart
-from the growth file's, its results saved after each row and kept by a resumed run of the
-same draw, the vector-growth leg on small real and generated vectors over its calibration
-grid, its measurements kept and read back only by a run of the same queries, seed and
-settings, its check alone, and the generator's filtered check on the held-out vectors alone,
-rung H1's results and points saved as it measures them, kept services dropped with their
-hours in the spend, the growth fit over every file's points with the generator section rung
-H3 reads, its checkpoints' bytes among it, refused over generator points of another spec
-than the rig's, the judge's exit codes on merged results files and sections read whole, its
-refusal of two files that hold one section with different values, a run's own record left
-out, and rung H3's generator gate the same beside rung L's results in either order, and rung
-L's share grants, truth chunks, result rows from stubbed searches, its scheduled writer, its
-timed writes of one document beside the batches, the documents of both drawn off the loop,
-each timed write and step and the write-chain section from them, the rate it reached and the
-process it runs in, and its readers' warm gets. The results saver makes its file's directory
-when it is made. No server and no spend."""
+spec, rung H1 refused until rung L's results pass on the model file's lines, with each
+failing check's detail, rung L refused without a rig or a spec and run as load on a
+generator whose check failed or never ran, its generator saved apart from the growth file's,
+its results saved after each row and kept by a resumed run of the same draw, the
+vector-growth leg on small real and generated vectors over its calibration grid, its
+measurements kept and read back only by a run of the same queries, seed and settings, its
+check alone, and the generator's filtered check on the held-out vectors alone, rung H1's
+results and points saved as it measures them, kept services dropped with their hours in the
+spend, the growth fit over every file's points with the generator section rung H3 reads, its
+checkpoints' bytes among it, refused over generator points of another spec than the rig's,
+the judge's exit codes on merged results files and sections read whole, its refusal of two
+files that hold one section with different values but a section read whole, a run's own
+record left out, and rung H3's generator gate the same beside rung L's results in either
+order, and rung L's share grants, truth chunks, result rows from stubbed searches, its
+scheduled writer, its timed writes of one document beside the batches, the documents of both
+drawn off the loop, each timed write and step and the write-chain section from them, the
+rate it reached and the process it runs in, and its readers' warm gets. The results saver
+makes its file's directory when it is made. No server and no spend."""
 
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ import contextlib
 import inspect
 import json
 import pickle
+import re
 import threading
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -500,7 +502,7 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     rung_l = _written(tmp_path, "l.json", passing_results())
 
     async def rung(args: Any, save: Any, keep: Any) -> dict[str, Any]:
-        assert hosted.model_of(args).narrowest_draws == 40
+        assert hosted.read_model(args.model).narrowest_draws == 40
         save({"rung": "H1", "loaded": {"documents": 10}})
         assert json.loads(out.read_text())["loaded"] == {"documents": 10}
         keep([(fits.Point(fits.SELF_HOSTED, 1e5, records), {"rows": 99})])
@@ -710,6 +712,18 @@ def test_merged_leaves_out_each_runs_own_record(tmp_path) -> None:
     assert cli.merged(paths) == {"spend": [1, 2]}
 
 
+def test_a_section_read_whole_is_not_merged_from_the_results_files(tmp_path) -> None:
+    a = _written(tmp_path, "a.json", {"embedder": {"correct": False}, "searches": [1]})
+    b = _written(tmp_path, "b.json", {"embedder": {"correct": True}, "searches": [2]})
+    embedder = _written(tmp_path, "embedder.json", {"correct": True})
+    searches = _written(tmp_path, "searches.json", [9])
+
+    with pytest.raises(ValueError, match="different embedder sections"):
+        cli.read_results([a, b])
+    found = cli.read_results([a, b], [f"embedder={embedder}", f"searches={searches}"])
+    assert found == {"embedder": {"correct": True}, "searches": [9]}
+
+
 def test_judge_refuses_results_files_that_hold_one_section_twice(tmp_path, capsys) -> None:
     a = _written(tmp_path, "a.json", {"cost": {"x": 1}})
     b = _written(tmp_path, "b.json", {"cost": {"x": 2}})
@@ -737,15 +751,18 @@ async def test_judge_h3_reads_the_growth_files_generator_beside_rung_ls_results_
         assert "generator: pass" in capsys.readouterr().out.splitlines()
 
 
-def _rung_l_args(tmp_path: Any, results: dict[str, Any] | None, *argv: str) -> Any:
+def _rung_l_args(
+    tmp_path: Any, results: dict[str, Any] | None, *argv: str, model: bool = True
+) -> Any:
     """Rung H1's run, with rung L's `results` in two files as its run and the answers
-    harness write them apart, and none when None."""
-    model = _written(tmp_path, "model.json", passing_model())
+    harness write them apart, and none when None, and with a model file when `model`."""
     files: list[str] = []
     if results is not None:
         answers = _written(tmp_path, "answers.json", {"answers": results.pop("answers")})
         files = ["--rung-l", _written(tmp_path, "l.json", results), "--rung-l", answers]
-    base = ["run", "--rung", "H1", "--out", "h1.json", "--model", model]
+    if model:
+        files += ["--model", _written(tmp_path, "model.json", passing_model())]
+    base = ["run", "--rung", "H1", "--out", "h1.json"]
     return cli.parser().parse_args([*base, *files, *argv])
 
 
@@ -767,21 +784,27 @@ def test_h1_starts_only_on_rung_l_results_that_pass(tmp_path, monkeypatch) -> No
     assert cli.rung_l_refusal(_rung_l_args(tmp_path, None)) == (
         "rung H1 starts once rung L passes: --rung-l names rung L's results files"
     )
+    assert cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), model=False)) == (
+        "rung H1 starts once rung L passes, judged on the model file's lines: --model"
+    )
     assert cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run())) is None
 
     no_transitions = _rung_l_as_run()
     del no_transitions["transitions"]
     assert cli.rung_l_refusal(_rung_l_args(tmp_path, no_transitions)) == (
         "rung H1 starts once rung L passes: it fails transitions ("
-        + "; ".join(gates.TRANSITIONS)
+        + "; ".join(f"{name}: not measured" for name in gates.TRANSITIONS)
         + ")"
     )
     slow = _rung_l_as_run()
     slow["write_chain"]["p99_ms"] = 900.0
     slow["get"][0]["p99_ms"] = 1e6
-    assert cli.rung_l_refusal(_rung_l_args(tmp_path, slow)) == (
-        "rung H1 starts once rung L passes: it fails write_chain (chain p99), "
-        "get (get p99 at f = 1)"
+    # Each failing check with its detail, as the judge prints it.
+    assert re.fullmatch(
+        r"rung H1 starts once rung L passes: it fails "
+        r"write_chain \(chain p99: 900 ms against \d+ over \d+ writes\), "
+        r"get \(get p99 at f = 1: 1000000 ms against \d+, p50 \d+ ms over \d+\)",
+        cli.rung_l_refusal(_rung_l_args(tmp_path, slow)) or "",
     )
     # A section read whole, as judge's --section reads one.
     transitions = _written(tmp_path, "transitions.json", passing_results()["transitions"])
@@ -789,10 +812,11 @@ def test_h1_starts_only_on_rung_l_results_that_pass(tmp_path, monkeypatch) -> No
     del no_transitions["transitions"]
     section = ["--rung-l-section", f"transitions={transitions}"]
     assert cli.rung_l_refusal(_rung_l_args(tmp_path, no_transitions, *section)) is None
-    # The files are merged as `judge` merges them.
-    extra = _written(tmp_path, "extra.json", {"transitions": {}})
-    found = cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), "--rung-l", extra))
-    assert found == f"{tmp_path / 'l.json'} and {extra} hold different transitions sections"
+    # The files are merged as `judge` merges them, a section read whole aside.
+    extra = ["--rung-l", _written(tmp_path, "extra.json", {"transitions": {}})]
+    found = cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra))
+    assert found == f"{tmp_path / 'l.json'} and {extra[1]} hold different transitions sections"
+    assert cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra, *section)) is None
 
 
 def test_rung_ls_results_are_judged_before_h1_starts_and_never_before_h2(

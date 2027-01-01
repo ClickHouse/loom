@@ -24,8 +24,8 @@ Rung L's writer, as its process runs it, timing each of its writes of one docume
 its batches, and the writer's six steps within it in the order the write chain gate names
 them, its upserts landing as new versions over the live ones, and its readers' warm gets by
 address of the documents they read, both sections read by `judge` as measured. Rung L's run
-from a rig output whose generator check failed: its generator section recorded as load, its
-corpus loaded, and its write_chain and get sections judged as measured. And rung H2's legs
+from a rig output whose generator check failed: its load_generator section recorded as load,
+its corpus loaded, and its write_chain and get sections judged as measured. And rung H2's legs
 (`bench/content_scale_hosted.py`) on the two pooled shards: the ladder's namespaces and a
 neighbour org's spread over both, the neighbour holding the first documents the load writes
 and no others; the org leg's whole-org searches reaching both shards complete, each with its
@@ -494,7 +494,7 @@ async def test_rung_l_runs_as_load_on_a_generator_whose_check_failed(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     """Rung L's run on the stack from a rig output whose generator check failed: the corpus
-    loaded, the generator section recorded as load, and the write_chain and get sections
+    loaded, the load_generator section recorded as load, and the write_chain and get sections
     written, judged as measured. The test's ClickHouse keeps its parts on a local disk, so
     the stack's storage is taken as remote; the readers' grants are drawn by hand, since a
     corpus this small reaches no narrow share; the searches, which rung L records as load,
@@ -573,7 +573,7 @@ async def test_rung_l_runs_as_load_on_a_generator_whose_check_failed(
     )
     await asyncio.gather(*tasks)
 
-    assert saved[0]["generator"] == {
+    assert saved[0]["load_generator"] == {
         "spec": asdict(spec),
         "generator_check": failed,
         "filtered_check": [],
