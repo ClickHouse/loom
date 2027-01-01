@@ -36497,7 +36497,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_list_deleted.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1368. **A person's copy rule preview and the owner's run judge a key less the rows their
+1376. **A person's copy rule preview and the owner's run judge a key less the rows their
       caller is not served** (no migration, no stored form, no wire field). N judges a
       candidate of a person's preview or of the owner's run less every row at its key
       the caller is not served. Beside a live row of another identity, or another memory
