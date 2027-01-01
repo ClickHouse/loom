@@ -158,6 +158,10 @@ class RequestWork:
     # of the row the call acts on (`note_row_namespace`); None again once the call
     # answers that the row is not there (`drop_row_namespace`).
     row_namespace: tuple[str, str] | None = None
+    # The subject fields the access rows a call leaves under `row_namespace` carry, where
+    # the row is read through another store (`note_row_item`); None for a row that
+    # namespace holds, and again once another namespace is noted or the pair is dropped.
+    row_item: dict[str, Any] | None = None
     # The (org, namespace) the rows the call leaves are filed in, whatever namespace it
     # names (`file_in`); None for every call that names no private note.
     filed_in: tuple[str, str] | None = None
@@ -595,11 +599,31 @@ def note_row_namespace(org: str, namespace: str) -> None:
     (`authz.row_in_scope`, the lookups of `id_namespace`, the writer check of
     `code.draft_doc` and the admin check of an update in `namespace.register`); a later
     note replaces an earlier one. The namespace also counts as one the reply serves from
-    (`note_served`)."""
+    (`note_served`). A note of another pair drops the fields `note_row_item` kept."""
     note_served(namespace)
     bag = _current.get()
     if bag is not None:
+        if bag.row_namespace != (org, namespace):
+            bag.row_item = None
         bag.row_namespace = (org, namespace)
+
+
+def note_row_item(fields: Mapping[str, Any]) -> None:
+    """Keep `fields` for the `namespace.restricted_access` and `namespace.platform_access`
+    rows the call leaves under the pair `note_row_namespace` kept, whose row is a per-item
+    decision read through that namespace (`decision_mirror.collection_of_id`): the label
+    entry those rows are judged by, so they are listed only to a reader the decision is
+    served to. A later note replaces an earlier one. Nothing without a kept pair, or
+    outside a request."""
+    bag = _current.get()
+    if bag is not None and bag.row_namespace is not None:
+        bag.row_item = dict(fields)
+
+
+def row_item() -> dict[str, Any] | None:
+    """What `note_row_item` kept for the pair `row_namespace` answers; None for none."""
+    bag = _current.get()
+    return dict(bag.row_item) if bag is not None and bag.row_item is not None else None
 
 
 def note_lookup_by_id() -> None:
@@ -816,9 +840,10 @@ def served_items() -> list[ItemRef]:
 
 
 def drop_row_namespace() -> None:
-    """Drop the pair `note_row_namespace` kept. Called where a call addressed by a row's
-    id answers that the row is not there, whether or not a check noted a namespace that
-    holds the id: its ledger row is filed as the row of an id no namespace holds. An
+    """Drop the pair `note_row_namespace` kept, and the fields `note_row_item` kept for it.
+    Called where a call addressed by a row's id answers that the row is not there, whether
+    or not a check noted a namespace that holds the id: its ledger row is filed as the row
+    of an id no namespace holds. An
     answer that serves no row carries no `mirrored` mark, so the call's mark returns to
     what it was before its lookup by the id (`note_lookup_by_id`), and its HTTP request's
     too unless another call of the request marked it since. A call that ran no lookup by
@@ -830,6 +855,7 @@ def drop_row_namespace() -> None:
         return
     withhold_store_parts()
     bag.row_namespace = None
+    bag.row_item = None
     found, bag.marks_at_lookup = bag.marks_at_lookup, None
     if found is None:
         return
@@ -1971,6 +1997,7 @@ __all__ = [
     "note_pg_statement",
     "note_pg_wait",
     "note_platform_access",
+    "note_row_item",
     "note_row_namespace",
     "note_schema_skipped",
     "note_screen",
@@ -1979,6 +2006,7 @@ __all__ = [
     "note_share_wait",
     "note_vector_leg",
     "policy_call",
+    "row_item",
     "row_namespace",
     "summary_int",
     "take_platform_access",

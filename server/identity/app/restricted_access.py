@@ -30,7 +30,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from server.core.background import bounded_gather, register_deferred_task
@@ -98,10 +98,15 @@ async def note_restricted_access(
     namespace: str | None,
     transport: str,
     granted_to: str = "",
+    row_item: Mapping[str, Any] | None = None,
 ) -> bool:
     """One audit row for a request admitted to a restricted namespace (by the
     op gate, or by a raw route's own check). Returns True when the row was
     written (or, with `restricted_audit_inline` off, scheduled). Never raises.
+    `row_item`: the fields of the row of a call by the id of a per-item decision the
+    namespace was reached through (`request_work.row_item`), the decision's key and the
+    label entry of its item, so the row is listed only to a reader the decision is
+    served to (`audit_label.served`).
 
     By default the row is written and waited for before the answer, so a
     process killed after answering never loses it; the read pays that insert's
@@ -149,6 +154,7 @@ async def note_restricted_access(
                 # a mint: the token subject the namespace was granted to
                 **({"granted_to": granted_to} if granted_to else {}),
                 **({"restricted": str(namespace)} if row_namespace != str(namespace) else {}),
+                **(row_item or {}),
             },
         )
         if settings.restricted_audit_inline:
@@ -167,7 +173,9 @@ async def note_platform_access(auth: AuthorizationClaims | None, *, op: str, tra
     so the org sees each namespace its operator access was used on, by which op: the
     actor is the operator's spelling there (`platform:<subject>`). Written as
     `note_restricted_access` writes its row: waited for unless `restricted_audit_inline`
-    is off. Returns how many rows it wrote or scheduled. Never raises."""
+    is off. Returns how many rows it wrote or scheduled. Never raises. The row of the
+    namespace of the row the call acts on carries what `request_work.row_item` keeps for
+    it, as the call's `namespace.restricted_access` row there does."""
     from server.core import request_work
 
     pairs = request_work.take_platform_access()
@@ -178,13 +186,19 @@ async def note_platform_access(auth: AuthorizationClaims | None, *, op: str, tra
         from server.observability import audit
         from server.settings import settings
 
+        held, row_item = request_work.row_namespace(), request_work.row_item() or {}
         writes = [
             audit.emit(
                 PLATFORM_EVENT_TYPE,
                 org=org,
                 namespace=namespace,
                 actor=actor_in(auth, org),
-                subject={"op": op, "transport": transport, "token_id": auth.token_id},
+                subject={
+                    "op": op,
+                    "transport": transport,
+                    "token_id": auth.token_id,
+                    **(row_item if (org, namespace) == held else {}),
+                },
             )
             for org, namespace in pairs
         ]
