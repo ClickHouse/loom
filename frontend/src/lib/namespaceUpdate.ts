@@ -11,6 +11,7 @@ import { RANK, allows } from "./canCall";
 import {
   adminEverywhere,
   adminOn,
+  administersOrg,
   checkingRoles,
   claimIn,
   hasAdminClaim,
@@ -179,6 +180,13 @@ export function claimGap(
  *  require it. */
 export function holdsOrgAdmin(whoami: WhoAmI | null, org: string): boolean {
   return !!whoami?.authenticated && whoami.org === org && !!whoami.org_reach;
+}
+
+/** The org-wide view of `org` (`authz.org_reach`): `holdsOrgAdmin` with sign-in on, and the
+ *  single user with sign-in off, where the server checks no caller. */
+export function orgWideAdmin(whoami: WhoAmI | null, org: string): boolean {
+  if (!whoami) return false;
+  return whoami.authenticated ? holdsOrgAdmin(whoami, org) : administersOrg(whoami);
 }
 
 /** Whether the caller may write the namespace's guide: a known writer or admin, never a

@@ -89,6 +89,15 @@ describe("Settings › Models & keys", () => {
     expect(screen.getByText("acme")).toBeInTheDocument();
   });
 
+  it("offers a platform admin who opened another org the deployment's models and not that org's endpoint", async () => {
+    // An org admin of ops opens acme from Admin → Orgs: their reach is over ops alone.
+    seed({ org: "ops", roles: ["org_admin", "platform_admin"], org_reach: true });
+    render(<Setup />);
+    expect(await screen.findByRole("heading", { name: "Deployment models" }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Embedding endpoint" })).toBeNull();
+    expect(api.getOrgEmbeddingEndpoint).not.toHaveBeenCalled();
+  });
+
   it("offers no embedding endpoint to an org admin's scoped, delegated or third-party token, which the server refuses", async () => {
     for (const whoami of [
       { roles: ["org_admin"], ns_roles: { team: "admin" }, org_reach: false },

@@ -799,9 +799,9 @@ whether the gate admits the token in its own org past its claim and grants
 org); the dashboard then opens a link to a namespace its list does not hold, and reads an
 admin claim of a token that is not delegated as admin on every namespace. Its `org_reach`
 says whether the token holds an org admin's own reach over its org (`authz.org_reach`); the
-dashboard offers the controls of the ops that check that reach only where it does, so it
-copies none of the rule. `wielded_roles`, `reads_org` and `org_reach` describe the identity
-a call sent with the request's `X-Loom-On-Behalf-Of` runs as.
+dashboard's `holdsOrgAdmin` and `orgWideAdmin` gates read it rather than a copy of the rule.
+`wielded_roles`, `reads_org` and `org_reach` describe the identity a call sent with the
+request's `X-Loom-On-Behalf-Of` runs as.
 
 A refused platform check says why a held role does not count (`authz.UNWIELDED_NOTE`), and
 so does a refusal of another org (`_check_provisioning`, `tenancy.refused_because`,

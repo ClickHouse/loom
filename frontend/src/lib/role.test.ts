@@ -124,6 +124,9 @@ describe("publicGrantAllowed (a grant to public: an admin of the target who is a
     ["a platform admin, not admin on the target", platform, false, false],
     ["an org admin, admin on the target", orgAdmin, true, true],
     ["an org admin, not admin on the target", orgAdmin, false, false],
+    // The org-wide view is of the token's own org: an org admin who opened another org
+    // holds none there.
+    ["an org admin of another org, admin on the target", { ...orgAdmin, org: "ops" }, true, false],
     ["an org admin of org *, admin on the target", { ...noReach, org: "*" }, true, false],
     ["a delegated org admin, admin on the target", { ...noReach, delegated: true }, true, false],
     ["a scoped org admin, admin on the target", { ...noReach, ns_roles: { "team-a": "admin" } }, true, false],
@@ -134,7 +137,7 @@ describe("publicGrantAllowed (a grant to public: an admin of the target who is a
     ["the single user of a server with auth off", authOff, true, true],
     ["an unknown whoami", null, true, false],
   ] as const)("%s", (_case, whoami, adminOnTarget, allowed) => {
-    expect(publicGrantAllowed(whoami, adminOnTarget)).toBe(allowed);
+    expect(publicGrantAllowed(whoami, "dev", adminOnTarget)).toBe(allowed);
   });
 });
 

@@ -1074,7 +1074,7 @@ export function MembersDialog({
           <PublicGrant
             org={org}
             namespace={namespace}
-            allowed={publicGrantAllowed(whoami, canManage)}
+            allowed={publicGrantAllowed(whoami, org, canManage)}
             cut={cut}
             reread={() => {
               load();

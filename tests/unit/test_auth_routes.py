@@ -288,8 +288,23 @@ class _Counter:
         self.calls.append(attributes)
 
 
-def _whoami_as(subject: str, acting_for: str) -> dict[str, object]:
-    token = mint_token(subject=subject, org="o", namespaces=["n"], roles=["viewer"])
+def _whoami_as(
+    subject: str,
+    acting_for: str = "",
+    *,
+    org: str = "o",
+    roles: tuple[str, ...] = ("viewer",),
+    session_id: str | None = None,
+    first_party: bool = False,
+) -> dict[str, object]:
+    token = mint_token(
+        subject=subject,
+        org=org,
+        namespaces=["n"],
+        roles=list(roles),
+        session_id=session_id,
+        first_party=first_party,
+    )
     headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": acting_for}
     r = _client().get("/v1/whoami", headers=headers)
     assert r.status_code == 200, r.text
@@ -326,34 +341,14 @@ def test_whoami_says_whether_the_token_holds_an_org_admins_own_reach(
     monkeypatch.setattr(settings, "trusted_callers", "gateway")
     monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
 
-    def reach(
-        subject: str = "ann",
-        org: str = "o",
-        roles: tuple[str, ...] = ("org_admin",),
-        session_id: str | None = None,
-        first_party: bool = False,
-        acting_for: str = "",
-    ) -> object:
-        token = mint_token(
-            subject=subject,
-            org=org,
-            namespaces=["*"],
-            roles=list(roles),
-            session_id=session_id,
-            first_party=first_party,
-        )
-        headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": acting_for}
-        r = _client().get("/v1/whoami", headers=headers)
-        assert r.status_code == 200, r.text
-        return r.json()["org_reach"]
-
-    assert reach() is True
-    assert reach(session_id="s1", first_party=True) is True
+    admin = ("org_admin",)
+    assert _whoami_as("ann", roles=admin)["org_reach"] is True
+    assert _whoami_as("ann", roles=admin, session_id="s1", first_party=True)["org_reach"] is True
     # A third-party client's session keeps org_admin for the org's other ops, not this.
-    assert reach(session_id="s1") is False
-    assert reach(subject="gateway", acting_for="x") is False
-    assert reach(roles=("writer", "platform_admin")) is False
-    assert reach(org="*") is False
+    assert _whoami_as("ann", roles=admin, session_id="s1")["org_reach"] is False
+    assert _whoami_as("gateway", "x", roles=admin)["org_reach"] is False
+    assert _whoami_as("ann", roles=("writer", "platform_admin"))["org_reach"] is False
+    assert _whoami_as("ann", org="*", roles=admin)["org_reach"] is False
 
 
 def test_whoami_asks_the_memory_plane_whether_a_note_can_be_kept_private(
