@@ -582,22 +582,33 @@ def _status(found: source_probes.Probe, channel: str) -> str:
     return found.statuses.get(channel, "channel_not_found")
 
 
-def require_channels_readable(found: source_probes.Probe, ids: Iterable[str]) -> None:
+def require_channels_readable(
+    found: source_probes.Probe, ids: Iterable[str], *, for_update: bool = False
+) -> None:
     """SOURCE_UNREACHABLE naming each of the channels `ids` that is not readable, with
     the first one's status as `reason`, every one in `channels` and the app's bot name,
-    so a client can say whom to invite."""
-    failing = [(i, found.names.get(i, ""), s) for i in ids if (s := _status(found, i)) != "ok"]
+    so a client can say whom to invite. An update's (`for_update`), on a request narrowed
+    to an audience, names each channel by the id the call sent, in `channels` and in the
+    message."""
+    failing = [
+        {"id": i, "name": found.names.get(i, ""), "reason": s}
+        for i in ids
+        if (s := _status(found, i)) != "ok"
+    ]
     if not failing:
         return
+    named = source_items_view.refusal_channels(failing) if for_update else failing
     words = "; ".join(
-        f"{_label(i, name)}: {s}, {_REFUSED_WORDS.get(s, s)}" for i, name, s in failing[:_NAMED]
+        f"{_label(c['id'], c.get('name', ''))}: {c['reason']}, "
+        f"{_REFUSED_WORDS.get(c['reason'], c['reason'])}"
+        for c in named[:_NAMED]
     )
-    more = f"; and {len(failing) - _NAMED} more" if len(failing) > _NAMED else ""
+    more = f"; and {len(named) - _NAMED} more" if len(named) > _NAMED else ""
     raise ValidationError(
         f"the source could not be listed: {words}{more}",
         code="SOURCE_UNREACHABLE",
-        reason=failing[0][2],
-        channels=[{"id": i, "name": name, "reason": s} for i, name, s in failing],
+        reason=failing[0]["reason"],
+        channels=named,
         bot_name=found.bot_name,
     )
 
@@ -1310,7 +1321,7 @@ async def _change(
         found = await source_probes.probe(
             "slack", config, credential, items=probed, private=domain.private_slack(src)
         )
-    require_channels_readable(found, [i["id"] for i in probed])
+    require_channels_readable(found, [i["id"] for i in probed], for_update=True)
     probe = source_ops._probe_answer(found, len(probed), len(probed))
     return change._replace(adds=True, found=found, probe=probe)
 
@@ -1397,7 +1408,8 @@ async def _require_attested_update(
     notice to post (with the new window) and the channels to post it in: each such channel
     as probed, and with a wider window every kept channel item and followed channel being
     read. One whose channels are all held is refused alike, so the check never writes the
-    removals or switches sent with it."""
+    removals or switches sent with it. On a request narrowed to an audience the refusal
+    names each channel by the id the call sent."""
     if not (change.adds or change.widens) or input.members_notified is True:
         return
     sent = input.mine_decisions
@@ -1409,21 +1421,23 @@ async def _require_attested_update(
         mining=mining,
         audience=audience_of(src.kind_options),
     )
-    channels = [{"id": c.id, "name": c.name, "status": c.status} for c in change.probe.channels]
+    probed = [{"id": c.id, "name": c.name, "status": c.status} for c in change.probe.channels]
+    reading: list[dict[str, Any]] = []
     if change.widens:
         # A wider window reads further back in every channel read: its members are told too.
-        named = {c["id"] for c in channels}
+        named = {c["id"] for c in probed}
         entries = _stored_entries(change.detail)
         shown = [(item["id"], *_entry_of(entries, item)) for item in change.kept]
         # A followed channel's entry is always its own.
         shown += [(cid, entry, True) for cid, entry in change.followed.items()]
-        reading = []
         for cid, entry, current in shown:
             if cid not in named and _shown_status(entry, current) == "ok":
                 reading.append({"id": cid, "name": entry["name"], "status": "ok"})
-        channels = reading + channels
     raise BadConfigError(
-        MEMBERS_NOT_NOTIFIED, reason="members_not_notified", notice=notice, channels=channels
+        MEMBERS_NOT_NOTIFIED,
+        reason="members_not_notified",
+        notice=notice,
+        channels=source_items_view.refusal_channels(probed, beside=reading),
     )
 
 
@@ -1596,7 +1610,8 @@ async def mining_turned_on(src: KnowledgeSource) -> dict[str, Any]:
     source's switch), every read channel whose members were not told that a model reads
     it, as an update that turns a source's mining on does (`_write`), under the sources
     lease the caller holds; and what that update answers of it: its channels, the notice
-    that names mining and, while a channel waits for it, the hint to post it."""
+    that names mining and, while a channel waits for it, the hint to post it; on a
+    request narrowed to an audience, only while a channel its view shows waits."""
     state = await state_of(src)
     detail = domain.json_object(state.get("detail", ""))
     keys = {
@@ -1620,8 +1635,9 @@ async def mining_turned_on(src: KnowledgeSource) -> dict[str, Any]:
     channels = channels_answer(
         src, detail, mines=True, backfill_days=backfill, retention_days=retention, notice=notice
     )
-    unmined = any(c.status == slack_domain.MINING_PENDING_NOTICE for c in channels)
     view = await source_items_view.update_view(src, channels)
+    counted = source_items_view.audience_channels(channels, view)
+    unmined = any(c.status == slack_domain.MINING_PENDING_NOTICE for c in counted)
     return {
         "channels": source_items_view.apply_channels(channels, view),
         "backfill_days": backfill,
@@ -1651,7 +1667,9 @@ async def _confirm(
     (`expected_notice_sha256`), without the attestation (with the notice to post), and
     when a channel no longer waits: another admin confirmed it, a pattern no longer
     matches it or the app left it. A source that holds a propose item waits for its gate
-    too: an older build's turn would clear an offer's confirmation."""
+    too: an older build's turn would clear an offer's confirmation. The answer of a request
+    narrowed to an audience names in `confirmed` and `proposed_channels` the channels its
+    view shows."""
     proposing = propose_item(src.items) is not None
     await source_gates.require_fleet(
         SLACK_NAME_RULES_MIGRATION if proposing else SLACK_FOLLOW_MIGRATION
@@ -1744,8 +1762,9 @@ async def _confirm(
         config={},
         repo=fresh.repo,
         **source_ops.options_shown(fresh),
-        confirmed=ids,
-        proposed_channels=proposed,
+        # A request narrowed to an audience is told of the channels its view shows.
+        confirmed=source_items_view.audience_ids(ids, view),
+        proposed_channels=source_items_view.audience_ids(proposed, view),
         channels=source_items_view.apply_channels(stored, view),
         backfill_days=backfill,
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
@@ -1758,7 +1777,8 @@ def _not_notified(
 ) -> BadConfigError:
     """A confirmation's refusal without the attestation: the `notice` to post and each of
     `ids` with its name and status, from the sync state's `detail`, of a source that
-    mines or not (`mines`)."""
+    mines or not (`mines`). On a request narrowed to an audience it names each channel by
+    the id the call sent."""
     entries = _stored_entries(detail)
     unmined = mining_waiting(src, detail, mines=mines)
     channels = [
@@ -1773,7 +1793,10 @@ def _not_notified(
         for i in ids
     ]
     return BadConfigError(
-        MEMBERS_NOT_NOTIFIED, reason="members_not_notified", notice=notice, channels=channels
+        MEMBERS_NOT_NOTIFIED,
+        reason="members_not_notified",
+        notice=notice,
+        channels=source_items_view.refusal_channels(channels),
     )
 
 
@@ -1824,7 +1847,9 @@ def _require_waiting(
     confirmation (`slack_follow.awaits_confirmation`), so a client confirms the others
     again without them. One confirmed for a notice that changed since (`digest` is the
     current one's hash) still waits, a confirmed offer that waits for the app included;
-    one its item's patterns (`rules`, by the entry's origin) no longer match does not."""
+    one its item's patterns (`rules`, by the entry's origin) no longer match does not.
+    On a request narrowed to an audience the refusal names each channel by the id the
+    call sent."""
     stale = []
     proposed = []
     for cid in ids:
@@ -1849,7 +1874,7 @@ def _require_waiting(
             f"confirm_channels: {len(stale)} of the channels are no longer waiting for their "
             f"notice or proposed ({stale[0]['id']}, ...); confirm the others again without them",
             reason="not_pending",
-            channels=stale,
+            channels=source_items_view.refusal_channels(stale),
         )
     return proposed
 
@@ -1864,7 +1889,9 @@ async def update(
     `members_notified` true, an update naming channels to add or read again, or widening
     the window, answers the notice and writes nothing. Turning mining on waits for every
     live process to hold unmined the read channels whose members were not told of it; its
-    answer lists them with the notice to post, and says so (`hint`)."""
+    answer lists them with the notice to post, and says so (`hint`). On a request narrowed
+    to an audience the probe names and counts, a confirmation names, and the hint is
+    decided over, the channels its view shows."""
     if input.confirm_channels:
         return await _confirm(src, input)
     require_private_unchanged(input)
@@ -1930,10 +1957,14 @@ async def update(
         retention_days=retention,
         notice=notice,
     )
-    unmined = any(c.status == slack_domain.MINING_PENDING_NOTICE for c in channels)
     # The channels the call removed are judged as their items were, by id.
     judged = [*channels, *source_items_view.item_channels(change.removed)]
     view = await source_items_view.update_view(updated, judged)
+    # A request narrowed to an audience is told of the channels its view shows.
+    probed = source_items_view.audience_channels(change.probe.channels, view)
+    unshown = len(change.probe.channels) - len(probed)
+    counted = source_items_view.audience_channels(channels, view)
+    unmined = any(c.status == slack_domain.MINING_PENDING_NOTICE for c in counted)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         items=source_items_view.apply_items(updated.items, view),
@@ -1941,7 +1972,9 @@ async def update(
         config={},
         added=source_items_view.apply_items(shown, view),
         removed=source_items_view.apply_items(change.removed, view),
-        probe=change.probe,
+        probe=change.probe.model_copy(
+            update={"channels": probed, "checked": change.probe.checked - unshown}
+        ),
         repo=updated.repo,
         **source_ops.options_shown(updated),
         channels=source_items_view.apply_channels(channels, view),

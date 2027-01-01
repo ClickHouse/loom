@@ -180,8 +180,9 @@ class _LedgerHidden:
 
 # An input field whose value the call's ledger row keeps nothing of: the addresses a
 # `grants.resolve` call asks about, an alias's person and address, a removal's requester,
-# a rule change's rules, a suite's cases, a crawl's people, a public grant's preview hash,
-# and an id that is an unkeyed hash of such a value (an alias's, `alias_rows.alias_id`).
+# an exclusion's addresses and a document check's address, a rule change's rules, a
+# suite's cases, a crawl's people, a public grant's preview hash, and an id that is an
+# unkeyed hash of such a value (an alias's, `alias_rows.alias_id`).
 # The op's audit row holds an address or a text of such a field only as a hash keyed by
 # the root secret; a principal requester (`user:<id>`) it names in clear, as it names its
 # actor. The ledger row has other readers and a longer life than the records that hold the
@@ -239,7 +240,8 @@ LEDGER_WITHHELD = LedgerWithheld(_always)
 # waits until no process can still be copying what it removes into ClickHouse
 # (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an
 # erasure's two. The worker setup preview's selection proof, up to 242 s inline, takes it
-# too. 300 s is also how long Node's built-in `fetch` waits for headers.
+# too, and so does memory.bulk_set, whose entries written alone can each wait for their
+# publication. 300 s is also how long Node's built-in `fetch` waits for headers.
 # not a setting: the generated TypeScript and Python op tables carry it, out of a setting's reach
 PUBLISHER_WAIT_TIMEOUT_S = 300
 
@@ -283,7 +285,9 @@ class Operation:
             `stores_content`, `stores_lines`, `stores_turns` and this.
         ingest: the op stores content an upstream carries in (a source's documents):
             the same label, with an implicit `labels: []` when the request's run and its
-            token's run recorded no read. An op sets at most one of the two.
+            token's run recorded no read, and a write that per-item reads attribute
+            refused, since a source's copy carries no item. An op sets at most one of
+            the two.
         maturity: ``stable`` | ``experimental`` (MATURITIES).
             Declared per op; the reach census (scripts/codegen/op_reach_census.py,
             tests/unit/test_op_reach_census.py) fails an op that has no

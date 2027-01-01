@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Final
 
-from server.core import audit_label, label_scope, pg
+from server.core import audit_label, label_scope, pg, request_work
 from server.core.ch import decision_reads, sequential_reads
 from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
@@ -31,7 +31,12 @@ from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.filled_pages import filled
 from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
-from server.memory.app.search.named_memories import fill_terms, links_of, rows_term
+from server.memory.app.search.named_memories import (
+    fill_terms,
+    latest_links_sql,
+    memories_sql,
+    rows_term,
+)
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace, fenced_class
 from server.memory.domain.search_types import RowKey, record_row_key, row_key_of
@@ -119,33 +124,30 @@ def evidence_scope(support_type: str, char_start: int, char_end: int, n_links: i
     return scope
 
 
-_LINKS_SQL = """
-    SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type,
-           argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end,
-           min(created_at) AS first_seen, argMax(tombstoned_at IS NULL, created_at) AS live
-    FROM loom.memory_belief_sources
-    WHERE org = {{org:String}} AND namespace IN {{linked:Array(String)}}
-      AND memory_key = {{k:String}} AND memory_id = {{mid:UUID}}
-      AND {judged}
-    GROUP BY evidence_id HAVING live
-    ORDER BY first_seen, evidence_id LIMIT 1000
-"""
+# The columns of a link `memory.evidence` reads, and the links of the asked key under each
+# name a row of it can be stored in.
+_LINK_COLUMNS = (
+    "namespace, memory_key, evidence_id, memory_id, support_type, char_start, char_end,"
+    " created_at, tombstoned_at IS NOT NULL AS tombstoned"
+)
+_LINKS_OF_KEY = (
+    "org = {org:String} AND namespace IN {linked:Array(String)} AND memory_key = {k:String}"
+)
 
 
 async def _belief_links(
     ch: Any, input: MemoryEvidenceInput, memory_id: str, row: RowKey, scope: ReadFilters
 ) -> list[dict[str, Any]]:
     """The belief-source links of `memory_id`, the row `row` the read resolved, stored in
-    `row.namespace`. Versioned, not FINAL: one row per link, latest wins, its liveness
-    included (`argMax` skips NULL values, so the tombstone column alone would read a link
-    written again after its tombstone as gone). Keyed on the key, which another user's row
-    can share, so the read keeps the links of `memory_id` alone, under the namespace the
-    row is in (a labelled row's derived shadow) and under its target, where a consolidation
-    links a summary's sources. A link is kept only while the newest version of the row's
-    identity and key there holds `memory_id` and the request's label condition and read
-    scope admit it, read in the same statement (`named_memories.links_of`), as the deep
-    pass judges a hit's row, at sequential consistency with the decision settings
-    (`apart_turns.retire_links`; docs/architecture/labels.md)."""
+    `row.namespace`, under that namespace (a labelled row's derived shadow) and under its
+    target, where a consolidation links a summary's sources. Not FINAL: the inner query is
+    the merge (`named_memories.latest_links_sql`), the latest row of each name and turn of
+    the key, which another user's row can share. The read then keeps the live links whose
+    latest row names `memory_id`, a turn linked under both names once, with its latest
+    span, while the newest version of the row's identity and key there holds `memory_id`
+    and the request's label condition and read scope admit it (`memories_sql`), read in the
+    same statement, as the deep pass judges a hit's row, at sequential consistency with the
+    decision settings (`apart_turns.retire_links`; docs/architecture/labels.md)."""
     params: dict[str, Any] = {
         "org": input.org,
         "linked": sorted({row.namespace, input.namespace}),
@@ -155,9 +157,21 @@ async def _belief_links(
     }
     in_scope = scope_and(scope, params)
     term = rows_term([(row.agent, row.user_id, row.session_id, row.memory_key)], params)
-    judged = links_of([term], f"{in_scope} AND namespace = {{ns:String}}")
+    served = memories_sql([term], f"{in_scope} AND namespace = {{ns:String}}")
     labels = await label_scope.scope(input.org, [input.namespace])
-    sql = fill_terms(_LINKS_SQL.format(judged=judged), labels, params)
+    await request_work.withhold_store_parts_under(input.org, labels)
+    sql = fill_terms(
+        "SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type, "
+        "argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end, "
+        "min(created_at) AS first_seen "
+        f"FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_KEY)}) "
+        "WHERE memory_id = {mid:UUID} AND NOT tombstoned "
+        f"AND memory_id IN (SELECT mid FROM ({served})) "
+        "GROUP BY evidence_id "
+        "ORDER BY first_seen, evidence_id LIMIT 1000",
+        labels,
+        params,
+    )
     with sequential_reads(), decision_reads():
         links: list[dict[str, Any]] = await ch.query_all(sql, params)
     return links
@@ -191,7 +205,9 @@ async def _key_head(
     identities may hold the key: the row a key read with an open axis serves answers
     (`WILDCARD_KEY_ORDER`)."""
     params: dict[str, Any] = {"o": input.org, "k": input.memory_key}
-    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
     axes = ""
     for column, value in (
         ("agent", input.agent),
@@ -233,7 +249,9 @@ async def _source_memories(
     if not src_ids:
         return {}
     src_params: dict[str, Any] = {"o": input.org, "ids": src_ids}
-    in_label = await label_scope.where(src_params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(
+        src_params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
     src_rows = await ch.query_all(
         "SELECT toString(memory_id) AS eid, memory_key, value, created_at AS observed_at, "
         "source_class FROM loom.memory FINAL "
@@ -357,7 +375,9 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         derived=counts["derived"],
     )
     if trust_row is not None:
-        await apply_page_trust(input.org, [(out, trust_row)])
+        # The value is served, a `high` row's under the audit row above, so its people
+        # and check flags are too.
+        await apply_page_trust(input.org, [(out, trust_row)], serves_high_value=True)
     return out
 
 

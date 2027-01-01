@@ -421,7 +421,12 @@ async def _submit_and_wait(
     """Submit `statement` (its WHERE already carries the tag tautology) and
     wait for ClickHouse to finish it. Inside a saga the tag is deterministic,
     so a re-run step that finds its mutation still pending waits for it rather
-    than submitting a second one."""
+    than submitting a second one. A statement sent inside a saga carries `tag`
+    followed by 32 hexadecimal digits drawn for that send, with no separator
+    (`scripts/ops/table_rebuild.py` reads the hex after the saga as one run),
+    and the wait after the send reads the command that carries them, among
+    every command `tag` lists. The probe before a send reads by `tag` alone,
+    so it finds a pending command of any send."""
     if _SAGA_ID.get():
         pending = await find_pending_mutation(table, tag, ch=ch)
         if pending is not None:
@@ -433,6 +438,9 @@ async def _submit_and_wait(
                 pending.get("parts_to_do"),
             )
             return await wait_for_mutation(table, tag, ch=ch, wait_s=wait_s)
+        # The digits of this send, after the digest: the wait below reads the command
+        # that carries them, among every command the statement's tag lists.
+        tag = f"{tag}{uuid.uuid4().hex}"
     await ch.execute(statement, params={**params, _MUTATION_TAG_PARAM: tag})
     return await wait_for_mutation(table, tag, ch=ch, wait_s=wait_s)
 
@@ -859,11 +867,15 @@ async def tombstone_scoped(
     scope_where: str,
     params: dict[str, Any],
     ch: _CHClient | None,
+    final: bool = True,
 ) -> int:
     """Stamp `tombstoned_at` on the scope's live rows of a version table. An erasure
     deletes every row it reaches; a user erasure stamps the user's `loom.memory` rows
     first so no read serves them while its later steps still find the user's keys in
-    them, and `memory.retire` deletes them."""
+    them, and `memory.retire` deletes them. A row step of a user erasure stamps the rows
+    its stamp names, among those it deletes, before it reads their keys, with
+    `final=False`: its count is of the stored rows the stamp would change, as
+    `delete_scoped` counts its own, and it only decides whether the stamp is sent."""
     where = f"org = {{org:String}} AND tombstoned_at IS NULL AND {scope_where}"
     return await count_then_mutate(
         table,
@@ -871,6 +883,7 @@ async def tombstone_scoped(
         mutation="UPDATE tombstoned_at = {now:DateTime}",
         mutation_where=where,
         params={"org": org, **params},
+        final=final,
         ch=ch,
     )
 

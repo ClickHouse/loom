@@ -820,11 +820,25 @@ def _names(entries: Iterable[str]) -> list[str]:
 RowLabel = tuple[tuple[str, ...], tuple[str, ...]]
 # The label of a target row that names and drops no namespace.
 UNLABELLED: Final[RowLabel] = ((), ())
+# The source_trace of the tombstone a keyed write or a copy leaves on its key's version
+# under the other name (`server.memory.app.labels.supersede_other_name`): the key lives on,
+# with its memory id, in the row under the name the write stored.
+SUPERSEDED_TRACE: Final = "superseded:label"
 
 
 def column(row: Any, name: str, default: Any = None) -> Any:
     """A stored row's column: a mapping's key, or an object's attribute."""
     return row.get(name, default) if isinstance(row, Mapping) else getattr(row, name, default)
+
+
+def left_by_a_move(row: Any) -> bool:
+    """Whether a stored row is the version a write deleted under the other name of its key
+    when it stored the key under this one (`SUPERSEDED_TRACE`): the memory lives on, with
+    its id, in the row under the other name."""
+    return (
+        column(row, "tombstoned_at") is not None
+        and column(row, "source_trace", "") == SUPERSEDED_TRACE
+    )
 
 
 def row_label(row: Any) -> RowLabel:
@@ -903,6 +917,11 @@ class Pair[R]:
         """The versions of `rows`, the pair's own, that the request's label scope admits:
         a write judges each it would remove as it judges the version it is served."""
         return tuple(r for r in rows if not _among(r, self.hidden))
+
+    def hidden_of(self, rows: Sequence[R]) -> tuple[R, ...]:
+        """The versions of `rows`, the pair's own, that the request's label scope does not
+        admit: those `admitted` leaves out."""
+        return tuple(r for r in rows if _among(r, self.hidden))
 
 
 def _among[R](row: R, rows: Sequence[R]) -> bool:
@@ -1083,6 +1102,12 @@ def stored_label(replaced: RowLabel, computed: LabelSet | None) -> LabelSet | No
     )
 
 
+def set_id_of(label: LabelSet | None) -> int:
+    """The label set a row of `label` is stored with (`LabelSet.label_set_id`), 0 for an
+    unlabelled row."""
+    return label.label_set_id if label is not None else 0
+
+
 def refuse_labelled_copy(row: object, op: str, *, into: str | None) -> None:
     """Refuse `op`'s copy of `row` into `into` when the copy would be served wider than
     `row` is, or carry a removal out of its namespace (`label_scope.copy_widens`): the
@@ -1183,3 +1208,31 @@ def declassified(
     }
     left = {r for r in removed if r.rpartition(":")[0] not in drop}
     return tuple(sorted(kept)), tuple(sorted(left))
+
+
+def disclosed_label(label: LabelSet) -> LabelSet:
+    """`label` as a disclosure stores it: its namespace entries and removals, with neither
+    its item set nor a kept entry (`declassified` with `drop_items`)."""
+    entries, removed = declassified(label.entries, label.reach_removed, (), drop_items=True)
+    return LabelSet(
+        entries=entries,
+        reach_removed=removed,
+        writer_rule=label.writer_rule,
+        writer_kind=label.writer_kind,
+        derived_from_run=label.derived_from_run,
+        checked=label.checked,
+    )
+
+
+def disclosed_by_person(
+    entries: Sequence[str], removed: Sequence[str] = (), *, derived_from_run: str = ""
+) -> LabelSet:
+    """The label a disclosure stores a row of the label `entries` and the removals `removed`
+    under, written by a person (`disclosed_label`): a kept row's copy's
+    (`disclosure.copy_label`), and a labelled row's rewritten in place, which keeps the
+    row's run (`declassify.drop_items_label`)."""
+    return disclosed_label(
+        LabelSet(
+            tuple(entries), tuple(removed), "person", "person", derived_from_run=derived_from_run
+        )
+    )

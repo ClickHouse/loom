@@ -41,7 +41,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
 import { repoRoleWord } from "../lib/namespace";
-import { administersAccess, claimGap, holdsAdminGrant, holdsOrgAdmin, restrictedReason } from "../lib/namespaceUpdate";
+import { claimGap, holdsAdminGrant, orgWideAdmin, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows, useRepositoryRoleRead } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -487,7 +487,6 @@ function useJoinActions(onChanged: () => void) {
       failed && `${failed} failed`,
     ].filter((x): x is string => typeof x === "string");
     toast(parts.join(" · ") + (joined || requested ? " · read-only" : ""), failed ? "error" : "ok");
-    invalidateShared("mine:");
     setBusy(null);
     onChanged();
   };
@@ -2660,8 +2659,8 @@ function UnparsedLanguages({ langs }: { langs: CodeTextLanguage[] }) {
   );
 }
 
-// Both actions need the repository's own role. An org or platform admin's reach alone
-// grants neither. A restricted branch also needs the direct grant and a token naming it.
+// Both actions need the repository's own role. An org admin's own reach alone grants
+// neither. A restricted branch also needs the direct grant and a token naming it.
 function useRepoActionReason(
   id: CodeId,
   repo: CodeRepoSummary,
@@ -2697,7 +2696,7 @@ function RepositorySettings({
 }) {
   const reason = useRepoActionReason(id, repo, "code.repo.update");
   // Whether the whole org reads the index is its org admins' call (`authz.org_reach`).
-  const orgAdmin = useStore((s) => isAuthDisabled() || holdsOrgAdmin(s.whoami, id.org));
+  const orgAdmin = useStore((s) => orgWideAdmin(s.whoami, id.org));
   return (
     <SettingsTab
       id={id}
@@ -4034,15 +4033,15 @@ export function AccessTab({
     : null;
   // The role the token holds here by its claim, which the grant list does not carry: a scoped
   // or delegated token's own, or a flat admin claim's where no grant row caps it. Never an
-  // org or platform admin's own reach, which covers no repository: its rows decide, so
-  // they are read under an admin claim too.
+  // org admin's own reach, which covers no repository: its rows decide, so they are read
+  // under an admin claim too.
   const roleRead = useRepositoryRoleRead(id.org, id.namespace);
   const held = roleRead.role;
   const canManage = holdsAdminGrant(whoami, myGrant, held, id.namespace, id.org) && gateReason === null;
   // The readers' controls (requests, Add, Remove, invitations) are also an org admin's own
   // token's, which the server admits to the ops that administer access here and to nothing
-  // else of a maintainer's (`administersAccess`).
-  const canGrant = canManage || administersAccess(whoami, id.org);
+  // else of a maintainer's (`authz._administers_access`).
+  const canGrant = canManage || orgWideAdmin(whoami, id.org);
   // A maintainer's controls stay in view for anyone else once the readers are read, with what
   // they need, named by the repository's label; grants.list is a viewer read.
   const lockedId = useId();

@@ -11,9 +11,9 @@ a test marked `lite_differs(reason)` skips with its reason: it needs what Loom L
 not have by design. A test marked `undeclared` skips there too: Lite boots with mirrored
 sources on, which sets the mirror latch.
 
-A file marked `oldest_clickhouse` asserts behaviour that depends on the ClickHouse
-release. It runs in the ordinary parts, and CI's `integration-oldest` job runs it once
-more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
+A file or case marked `oldest_clickhouse` asserts behaviour that depends on the
+ClickHouse release. It runs in the ordinary parts, and CI's `integration-oldest` job
+runs it once more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
 
 A test marked `replicated_ch` runs against two or three ClickHouse replicas
 (`two_replica_shape`, `two_replica_shape_pg`, `three_replica_shape`) and skips while their
@@ -220,14 +220,15 @@ def require_real_embedder(control_plane_url: str) -> None:
 
 
 @pytest_asyncio.fixture
-async def agent(control_plane_url: str):
-    """A Loom Agent in a unique namespace of `test-org`, authenticated with the
+async def agent(control_plane_url: str, request: pytest.FixtureRequest):
+    """A Loom Agent in a unique namespace of the test module's `ORG`, else of `test-org`
+    (the org of the seeded token), authenticated with the
     `LOOM_API_KEY` the root conftest seeds for every test (or the caller's own)."""
     from loom import Agent
 
     ns = f"test-{os.urandom(4).hex()}"
     async with Agent(
-        org="test-org",
+        org=getattr(request.module, "ORG", "test-org"),
         namespace=ns,
         agent="test-agent",
         base_url=control_plane_url,
@@ -489,17 +490,22 @@ def _no_dependency_held() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _label_scope_loader_put_back() -> Iterator[None]:
-    """An in-process lifespan installs the label scope loader and its bot resolver
-    (`boot.start_token_state`) and leaves them set. A search leg a later test calls with a
-    query no search loaded a scope for is refused while a loader is installed
-    (`search_sql.label_of`), and read with the plain filter without one: each test ends
-    with the pair it started with."""
+    """An in-process lifespan installs the label scope loader, with its check of an org's
+    labelled rows, and its bot resolver (`boot.start_token_state`) and leaves them set. A
+    search leg a later test calls with a query no search loaded a scope for is refused
+    while a loader is installed (`search_sql.label_of`), and read with the plain filter
+    without one; a check left set answers a later in-process call: the one installed with
+    a loader alone says yes for every org, so the call withholds its store figures and
+    step counts. Each test ends with the loader, the check and the resolver it started
+    with."""
     from server.auth import namespace_labels
     from server.core import label_scope
 
-    loader, bot_of = label_scope._loader, namespace_labels._bot_of
+    loader, possible = label_scope._loader, label_scope._labels_possible
+    bot_of = namespace_labels._bot_of
     yield
-    label_scope._loader, namespace_labels._bot_of = loader, bot_of
+    label_scope._loader, label_scope._labels_possible = loader, possible
+    namespace_labels._bot_of = bot_of
 
 
 @pytest.fixture(autouse=True)

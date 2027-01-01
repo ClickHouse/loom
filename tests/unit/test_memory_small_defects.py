@@ -38,7 +38,7 @@ class _ListCH:
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {})))
-        if sql == usage_counters.TOTALS_BY_ID:
+        if sql == usage_counters.TOTALS_BY_NAME:
             return []  # the served rows' usage, read by id
         return list(self.rows)
 
@@ -107,7 +107,7 @@ async def test_list_by_score_drops_the_wildcard_axes_and_keeps_the_named_ones(mo
     assert "agent = {agent:String}" in sql and params["agent"] == "a"
     assert "user_id = {uid:String}" not in sql and "uid" not in params
     assert "session_id = {sid:String}" in sql
-    count_sql = [q for q, _ in ch.calls if q != usage_counters.TOTALS_BY_ID][1]
+    count_sql = [q for q, _ in ch.calls if q != usage_counters.TOTALS_BY_NAME][1]
     assert "agent = {agent:String}" in count_sql, "the total uses the same predicate"
 
 
@@ -335,7 +335,7 @@ def _row(
 def follow_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     from server.memory import store as memory_repo
 
-    e = SimpleNamespace(row=_row(), by_id={}, id_calls=[], canon={}, live=set())
+    e = SimpleNamespace(row=_row(), by_id={}, id_calls=[], canon={}, read=set())
 
     async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
         return e.row
@@ -361,10 +361,10 @@ def follow_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
 
-    async def live_ids_in_scope(
+    async def read_ids_in_scope(
         org: str, nss: list[str], ids: list[str], *, scope: Any = None, ch: Any = None
     ) -> set[str]:
-        return {i for i in ids if i in e.live}
+        return {i for i in ids if i in e.read}
 
     async def no_usage(rows: list[Any], **kw: Any) -> list[Any]:
         # memory.get lays the usage totals over the row it read (`handlers._counted_row`);
@@ -372,7 +372,7 @@ def follow_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return rows
 
     monkeypatch.setattr(memory_repo, "canonical_rows_by_ids", canonical_rows_by_ids)
-    monkeypatch.setattr(memory_repo, "live_ids_in_scope", live_ids_in_scope)
+    monkeypatch.setattr(memory_repo, "read_ids_in_scope", read_ids_in_scope)
     monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", no_usage)
     monkeypatch.setattr("server.memory.app.query._record_read_exposure", lambda *a, **k: None)
     return e
@@ -559,21 +559,29 @@ async def test_get_names_the_canonical_id_to_an_unbounded_read(follow_env) -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bounded", [True, False])
-async def test_get_names_a_successor_only_inside_the_read_scope(
-    follow_env, monkeypatch: pytest.MonkeyPatch, bounded: bool
+@pytest.mark.parametrize(
+    ("bounded", "read"),
+    [(True, False), (False, False), (False, True)],
+    ids=["bounded", "hidden", "read"],
+)
+async def test_get_names_a_successor_only_when_the_caller_reads_it(
+    follow_env, monkeypatch: pytest.MonkeyPatch, bounded: bool, read: bool
 ) -> None:
+    """Fails when memory.get names the id of a successor the read does not resolve inside
+    its scope and its label scope: V's row, outside a scope bounded to U, or a row the
+    caller's labels hide on a read that is not narrowed, which reads as one no row holds."""
     from server.memory.app import handlers as mem
 
     monkeypatch.setattr("server.identity.app.request_scope.request_narrowed", lambda: bounded)
     row = _row("k", "superseded")
-    row.superseded_by = _CANON_ID  # V's row: outside a scope bounded to U
+    row.superseded_by = _CANON_ID
     follow_env.row = row
+    follow_env.read = {_CANON_ID} if read else set()
     out = await mem.handle_memory_get(
         MemoryGetInput(org="o", namespace="n", agent="a", memory_key="k")
     )
     assert out.status == "superseded"
-    assert out.superseded_by == ("" if bounded else _CANON_ID)
+    assert out.superseded_by == (_CANON_ID if read else "")
 
 
 @pytest.mark.asyncio
@@ -588,7 +596,7 @@ async def test_bounded_get_names_an_in_scope_successor_that_is_itself_superseded
     row = _row("k", "superseded")
     row.superseded_by = _CANON_ID
     follow_env.row = row
-    follow_env.live = {_CANON_ID}  # live, but no active canonical row behind it
+    follow_env.read = {_CANON_ID}  # read, but no active canonical row behind it
     out = await mem.handle_memory_get(
         MemoryGetInput(org="o", namespace="n", agent="a", memory_key="k")
     )
@@ -596,9 +604,51 @@ async def test_bounded_get_names_an_in_scope_successor_that_is_itself_superseded
 
 
 @pytest.mark.asyncio
-async def test_live_ids_in_scope_reads_any_status_inside_the_scope() -> None:
+async def test_statuses_name_a_successor_only_when_the_caller_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.statuses names the id of a successor the caller does not read: a
+    row its labels hide, one outside its scope, or one no row holds read alike. The
+    successors of the answer are judged in one read, inside the request's scope."""
+    import server.memory.store as memory_repo
+    from server.memory.api.models_crud import MemoryStatusesInput
+    from server.memory.app import query
+
+    ids = [f"00000000-0000-0000-0000-00000000000{n}" for n in range(1, 6)]
+    stored = [
+        {"memory_id": ids[0], "status": "superseded", "superseded_by": ids[3], "expired": False},
+        {"memory_id": ids[1], "status": "superseded", "superseded_by": ids[4], "expired": False},
+        {"memory_id": ids[2], "status": "active", "superseded_by": "", "expired": False},
+    ]
+
+    async def statuses_by_ids(org: str, ns: str, asked: list[str], **_: Any) -> list[dict]:
+        return stored
+
+    asked: list[tuple[list[str], list[str]]] = []
+
+    async def read_ids_in_scope(
+        org: str, nss: list[str], memory_ids: list[str], *, scope: Any, ch: Any = None
+    ) -> set[str]:
+        asked.append((nss, sorted(memory_ids)))
+        return {ids[3]}
+
+    monkeypatch.setattr(memory_repo, "statuses_by_ids", statuses_by_ids)
+    monkeypatch.setattr(memory_repo, "read_ids_in_scope", read_ids_in_scope)
+    out = await query.handle_memory_statuses(
+        MemoryStatusesInput(org="o", namespace="n", memory_ids=ids[:3])
+    )
+    assert [(r.memory_id, r.status, r.superseded_by) for r in out.rows] == [
+        (ids[0], "superseded", ids[3]),
+        (ids[1], "superseded", ""),
+        (ids[2], "active", ""),
+    ]
+    assert asked == [(["n"], [ids[3], ids[4]])]
+
+
+@pytest.mark.asyncio
+async def test_read_ids_in_scope_read_any_status_live_or_deleted_inside_the_scope() -> None:
     from server.identity.domain.read_scope import ReadFilters
-    from server.memory.store.dedup import live_ids_in_scope
+    from server.memory.store.dedup import read_ids_in_scope
 
     seen: list[tuple[str, dict[str, Any]]] = []
 
@@ -608,8 +658,8 @@ async def test_live_ids_in_scope_reads_any_status_inside_the_scope() -> None:
             return [{"mid": _CANON_ID}]
 
     scope = ReadFilters(scope="own_user", user_id="u", session_id=None)
-    got = await live_ids_in_scope("o", ["n"], [_CANON_ID, "not-a-uuid"], scope=scope, ch=_CH())
+    got = await read_ids_in_scope("o", ["n"], [_CANON_ID, "not-a-uuid"], scope=scope, ch=_CH())
     assert got == {_CANON_ID}
     sql, params = seen[0]
-    assert "status" not in sql and "tombstoned_at IS NULL" in sql
+    assert "status" not in sql and "tombstoned_at" not in sql
     assert params["ids"] == [_CANON_ID] and "u" in params.values()

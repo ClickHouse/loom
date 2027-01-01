@@ -60,6 +60,7 @@ from pydantic.fields import FieldInfo
 
 from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import alias_keys, without_credentials
+from server.core.event_source import STORE_PARTS_WITHHELD
 from server.core.fresh import outcome as fresh_outcome
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
 from server.core.naming import is_reserved_name
@@ -1420,21 +1421,34 @@ def request_work_columns(work: Any) -> dict[str, str]:
     its quality trail among them on its row however the request ends once its checks ran;
     and, when the handler marked stages of its own and the result carries no
     `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns from the
-    bag's partition. Pure; anything odd yields nothing; a bag that recorded nothing yields
+    bag's partition. A bag that holds its store parts back
+    (`request_work.withhold_store_parts`) yields none of its statements' figures, as its
+    `Server-Timing` carries none: no `out_ch_statements`, `out_ch_read_rows`,
+    `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`,
+    `out_pg_elapsed_ms` or `out_pg_wait_ms`. The refusals and the wait grow with the
+    statements: each statement refused adds to the first, each checkout to the second. A
+    namespace's admin reads the row (`erasure.export`), and the bytes read count rows the
+    caller may not be admitted to. The share's longest wait and peak stay. Such a bag's
+    row says so (`STORE_PARTS_WITHHELD`), even when it ran no statement or the rest of
+    its columns cannot be read, so `cost.summary` counts the compute of its statements
+    for an org admin alone (`insights.store.usage_measures.compute_sql`). Pure; anything
+    else odd yields nothing; a bag that recorded nothing and held nothing back yields
     nothing."""
     if work is None:
         return {}
+    held = getattr(work, "store_parts_withheld", False) is True
+    flag = {STORE_PARTS_WITHHELD: "true"} if held else {}
     out: dict[str, str] = {}
     try:
         n = int(getattr(work, "ch_statements", 0) or 0)
-        if n > 0:
+        if n > 0 and not held:
             out[RESULT_PREFIX + "ch_statements"] = str(n)
             out[RESULT_PREFIX + "ch_read_rows"] = str(int(getattr(work, "ch_read_rows", 0) or 0))
             out[RESULT_PREFIX + "ch_read_bytes"] = str(int(getattr(work, "ch_read_bytes", 0) or 0))
             elapsed = float(getattr(work, "ch_elapsed_ms", 0.0) or 0.0)
             out[RESULT_PREFIX + "ch_elapsed_ms"] = f"{elapsed:.1f}"
         refused = int(getattr(work, "ch_refused", 0) or 0)
-        if refused > 0:
+        if refused > 0 and not held:
             out[RESULT_PREFIX + "ch_refused"] = str(refused)
         share_wait = float(getattr(work, "ch_share_wait_ms", 0.0) or 0.0)
         if share_wait > 0:
@@ -1444,7 +1458,7 @@ def request_work_columns(work: Any) -> dict[str, str]:
             out[RESULT_PREFIX + "ch_share_peak"] = str(share_peak)
         pg_statements = int(getattr(work, "pg_statements", 0) or 0)
         pg_wait_ms = float(getattr(work, "pg_wait_ms", 0.0) or 0.0)
-        if pg_statements > 0 or pg_wait_ms > 0:
+        if not held and (pg_statements > 0 or pg_wait_ms > 0):
             out[RESULT_PREFIX + "pg_statements"] = str(pg_statements)
             pg_elapsed_ms = float(getattr(work, "pg_elapsed_ms", 0.0) or 0.0)
             out[RESULT_PREFIX + "pg_elapsed_ms"] = f"{pg_elapsed_ms:.1f}"
@@ -1469,8 +1483,8 @@ def request_work_columns(work: Any) -> dict[str, str]:
             | _vector_leg_columns(work)
         )
     except Exception:  # noqa: BLE001 — telemetry never drops the event
-        return {}
-    return out
+        return flag
+    return out | flag
 
 
 def mcp_request_columns(owner: Any) -> dict[str, str]:
@@ -2309,11 +2323,12 @@ _WRITER_WORD: Final = re.compile(r"[a-z_]{1,32}")
 
 def private_work_columns(columns: dict[str, str]) -> dict[str, str]:
     """What a row whose arguments are withheld keeps of its request's work columns
-    (`request_work_columns`): the numeric counters, waits, stage timings and vector legs a
-    marked row keeps (`marked_request_args`), how its idempotency key answered it, and the
-    writer rule and kind of the label its write computed, each a closed word. Never a
-    section, a table, a cut or an answer fact: a marked or covering section names a
-    document's address, a shadow's among them, before the answer renames it."""
+    (`request_work_columns`): the numeric counters, waits, stage timings, vector legs and
+    held store parts a marked row keeps (`marked_request_args`), how its idempotency key
+    answered it, and the writer rule and kind of the label its write computed, each a
+    closed word. Never a section, a table, a cut or an answer fact: a marked or covering
+    section names a document's address, a shadow's among them, before the answer renames
+    it."""
     kept = marked_request_args(columns)
     replay = columns.get(RESULT_PREFIX + "idempotent_replay")
     if replay in IDEMPOTENT_ANSWERS:
@@ -2326,8 +2341,9 @@ def private_work_columns(columns: dict[str, str]) -> dict[str, str]:
 
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
     """A marked row keeps numeric work, a closed outcome status, the MCP listing the
-    request came from (a closed label), its stage timings (`private_stages`) and its
-    vector legs (`private_vector_legs`), never result identifiers or error prose."""
+    request came from (a closed label), its stage timings (`private_stages`), its vector
+    legs (`private_vector_legs`) and whether its request held its store parts back
+    (`STORE_PARTS_WITHHELD`), never result identifiers or error prose."""
     integer_fields = (
         "out_ch_statements",
         "out_ch_read_rows",
@@ -2358,6 +2374,8 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
             kept[key] = ms
     if args.get("out_status") in PRIVATE_STATUSES:
         kept["out_status"] = args["out_status"]
+    if args.get(STORE_PARTS_WITHHELD) == "true":
+        kept[STORE_PARTS_WITHHELD] = "true"
     if toolset := named_toolset(args.get("toolset")):
         kept["toolset"] = toolset
     return kept | private_stages(args) | private_vector_legs(args)

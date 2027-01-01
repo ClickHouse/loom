@@ -70,6 +70,7 @@ from server.core.logging_config import log_value
 from server.core.naming import not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
+from server.core.tombstone_purge import TOMBSTONE_DAYS
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import access_list, audience_admission, email_thread, rate_budget
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -88,7 +89,7 @@ from server.knowledge.domain.live_chunks import (
 )
 from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_KEY
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
-from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
+from server.knowledge.domain.recording_copies import LINK_PASSES, SUMMARY_FORMAT
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
     MERGED_KIND,
@@ -615,6 +616,34 @@ async def names_by_id(
         params={"org": org, **bound},
     )
     return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in rows]
+
+
+async def registered_source_ids(
+    org: str, namespace: str, kind: str, *, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The id of each source the registry holds for the namespace, active or retired and
+    whatever its access now: of `kind`, no worker source among them, or of every kind when
+    `kind` is '', sorted, `limit` at most. A native source's copy in a mirror is stored at
+    its item's address followed by its source's id (`mirror_uri`); a worker's is stored at
+    an address the server builds (`assigned_source.copy_uri`), never at a link's. On
+    ClickHouse every version row is read, not FINAL's latest alone, so the earlier
+    registration of a name added again counts until a merge folds it; under Postgres one
+    row a name holds the newest; and a registration an owner's erasure deleted is in
+    neither. One statement on the registry's sorting-key prefix (org, namespace)."""
+    if pg.enabled():
+        return await pg_sources.registered_source_ids(org, namespace, kind, limit=limit)
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": limit}
+    of_kind = ""
+    if kind:
+        of_kind = f" AND {MERGED_KIND} = {{kind:String}} AND NOT {WORKER_HISTORY}"
+        params["kind"] = kind
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT toString(source_id) AS source_id FROM {TABLE} "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{of_kind} "
+        "ORDER BY source_id LIMIT {lim:UInt32}",
+        params=params,
+    )
+    return [str(r["source_id"]) for r in rows]
 
 
 async def reads_as_rows(
@@ -3176,6 +3205,16 @@ async def copies_at(
     return {str(r["source_uri"]): bool(r["named"]) for r in rows}
 
 
+class NamedCopy(NamedTuple):
+    """A live copy `copies_named` finds: its title, the host's document id ('' for a copy
+    whose metadata names none), and whether it carries a label column (a label set or a
+    removal entry), so that a reader of its namespace may be one it is not served to."""
+
+    title: str
+    document_id: str
+    labelled: bool
+
+
 async def copies_named(
     org: str,
     namespace: str,
@@ -3183,18 +3222,40 @@ async def copies_named(
     *,
     tag: str = "",
     prefix: str = "",
+    scope: label_scope.LabelScope | None,
     ch: _CHClient | None = None,
-) -> dict[str, tuple[str, str]]:
-    """{address: (title, the host's document id)} of the live documents the sync wrote
-    at `uris` that are one source's own: under `tag` for a source whose documents carry
-    its tag (`domain.home`), inside the key range `prefix` for an assigned source
-    (`assigned_prefix`). The id is '' for a copy whose metadata names none. Points of
-    the documents' sorting key inside `(org, namespace)`; no document's text is read."""
+) -> dict[str, NamedCopy]:
+    """{address: copy} of the live documents the sync wrote at `uris` that are one
+    source's own (`_named_copy_rows`). A copy the request's label scope `scope` leaves out
+    (`label_scope.admits`) is left out, as an address with no copy; None keeps every copy,
+    for a caller that acts on each whatever a reader may see (a retention plan), and for a
+    mirrored source's exclusion, whose mirror copies carry no label column."""
+    rows = await _named_copy_rows(org, namespace, uris, tag=tag, prefix=prefix, ch=ch)
+    return {
+        str(r["source_uri"]): NamedCopy(
+            str(r.get("title") or ""),
+            str(r.get("document_id") or ""),
+            labelled=bool(r.get("label_set_id") or r.get("reach_removed")),
+        )
+        for r in rows
+        if scope is None or label_scope.admits({**r, "namespace": namespace}, scope)
+    }
+
+
+async def _named_copy_rows(
+    org: str, namespace: str, uris: list[str], *, tag: str, prefix: str, ch: _CHClient | None
+) -> list[dict[str, Any]]:
+    """The rows of the live documents the sync wrote at `uris` that are one source's own:
+    under `tag` for a source whose documents carry its tag (`domain.home`), inside the key
+    range `prefix` for an assigned source (`assigned_prefix`), each with its title, the
+    host's document id ('' for none) and its label columns. Points of the documents'
+    sorting key inside `(org, namespace)`; no document's text is read."""
     if not uris:
-        return {}
-    rows = await (ch or _default_client()).query_all(
+        return []
+    return await (ch or _default_client()).query_all(
         "SELECT source_uri, title, "
-        "JSONExtractString(metadata, 'source_document_id') AS document_id "
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, "
+        "label_set_id, reach_removed "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri IN {uris:Array(String)} AND startsWith(source_uri, {prefix:String}) "
@@ -3211,10 +3272,6 @@ async def copies_named(
             "limit": len(set(uris)),
         },
     )
-    return {
-        str(r["source_uri"]): (str(r.get("title") or ""), str(r.get("document_id") or ""))
-        for r in rows
-    }
 
 
 # A reference definition whose destination is a picture's bytes, as a native
@@ -3576,6 +3633,75 @@ async def summaries_moved(
             "transcript_uri": str(r["transcript_uri"]),
             "revision": str(r["revision"]),
             "ingested_at": iso_utc_ms(r["ingested_at"]),
+        }
+        for r in rows
+    ]
+
+
+# not a setting: how long after its text was stored a summary with no live edge is still
+# linked. The purge deletes an edge a person ended TOMBSTONE_DAYS after they ended it, so
+# past this nothing would tell that link from one that was never written. A live edge to an
+# earlier revision tells it at any age: a write that keeps the text keeps the text's time.
+RELINK_DAYS = TOMBSTONE_DAYS - 1
+
+
+async def summaries_unlinked(
+    org: str,
+    namespace: str,
+    tag: str,
+    *,
+    after: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """The live meeting summaries the sync wrote under `tag` whose `derived_from` link to
+    the transcript revision they were built from (`source_transcript_revision`) is missing
+    and no one's choice (`recording_copies.link_settled`), while the transcript holds a
+    live copy at that revision or a later one: each summary's address, its transcript's
+    and that revision (`transcript_revision`), in address order past `after`, at most
+    `limit`. One with no live edge is listed only while its text was stored within
+    RELINK_DAYS. Each read filters on its table's key prefix. Decision statement: a link is
+    written from the answer."""
+    summaries = (
+        f"FROM loom.documents FINAL {_TAGGED_COPIES} "
+        "AND JSONExtractString(metadata, 'ingested_format') = {summary:String} "
+        "AND source_uri > {after:String}"
+    )
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT s.source_uri AS source_uri, s.transcript_uri AS transcript_uri, "
+            "s.built AS built FROM (SELECT source_uri, ingested_at, "
+            "JSONExtractString(metadata, 'source_transcript_uri') AS transcript_uri, "
+            "toUInt64OrZero(JSONExtractString(metadata, 'source_transcript_revision')) AS built "
+            f"{summaries}) AS s INNER JOIN ("
+            f"SELECT source_uri, revision FROM loom.documents FINAL {_TAGGED_COPIES}"
+            ") AS t ON t.source_uri = s.transcript_uri LEFT JOIN ("
+            "SELECT source_uri, countIf(actor NOT IN {passes:Array(String)}) AS chosen, "
+            "groupUniqArrayIf((target_namespace, target_uri), tombstoned_at IS NULL) AS linked, "
+            "maxIf(target_revision, tombstoned_at IS NULL) AS linked_at "
+            "FROM loom.document_links FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+            f"AND source_uri IN (SELECT source_uri {summaries}) AND kind = 'derived_from' "
+            "GROUP BY source_uri) AS e ON e.source_uri = s.source_uri "
+            # A summary with no edge row reads `chosen` and `linked_at` as 0, `linked` as [].
+            "WHERE s.built > 0 AND t.revision >= s.built AND e.chosen = 0 "
+            "AND arrayAll(x -> x = ({ns:String}, s.transcript_uri), e.linked) "
+            "AND e.linked_at < s.built AND (notEmpty(e.linked) "
+            "OR s.ingested_at > now() - INTERVAL {days:UInt32} DAY) "
+            "ORDER BY s.source_uri LIMIT {limit:UInt32}",
+            params={
+                **_revision_params(org, namespace, tag, False),
+                "summary": SUMMARY_FORMAT,
+                "after": after,
+                "days": RELINK_DAYS,
+                "passes": list(LINK_PASSES),
+                "limit": limit,
+            },
+        )
+    return [
+        {
+            "source_uri": str(r["source_uri"]),
+            "transcript_uri": str(r["transcript_uri"]),
+            "transcript_revision": str(r["built"]),
         }
         for r in rows
     ]
@@ -4443,6 +4569,7 @@ __all__ = [
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
     "GapSource",
+    "NamedCopy",
     "PAGE_START",
     "REVISIONS_PAGE",
     "STATES_PAGE",

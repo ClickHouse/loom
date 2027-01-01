@@ -28,6 +28,7 @@ from tests.unit.test_memory_code_rename_plan import (  # noqa: F401 — `listing
     FILES,
     TEXT,
     _head,
+    _holder,
     _read_back,
     listing,
     writer,
@@ -196,8 +197,8 @@ async def test_a_code_rename_refused_by_the_rule_keeps_the_text_and_is_counted_o
     """Fails when the rule's refusal of a rename revision raises (its memory would stay
     due on every pass), is noted as a failure of the pass, is written again inside it,
     or is not counted; and when another 403 is counted as the rule's."""
-    link = EDITED | {"memory_id": "m1", "inputs_hash": "inputs"}
     memory = _head("m1", TEXT, namespace="code")
+    link = EDITED | {"memory_id": "m1", "inputs_hash": "inputs"} | _holder(memory)
     result = PassResult()
     writer["refusal"] = AuthInsufficientError(rp.REVIEW_REQUIRED, reason="review_required")
     ctx = pass_context.begin("memory_code_links")

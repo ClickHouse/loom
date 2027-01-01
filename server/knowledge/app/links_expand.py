@@ -18,15 +18,15 @@ import logging
 import math
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Final
 
 from server.auth import reach
-from server.core import request_work
+from server.auth.fail_closed import private_answer
+from server.core import naming, request_work
 from server.core.background import bounded_gather
 from server.core.ch import plain_reads, query_tag
-from server.core.diagnostics import private_work
 from server.core.errors import LoomServerError, ValidationError, error_code
 from server.core.instances import fleet_at_cached
 from server.core.read_envelope import Applied, LegCoverage, NextCall, audience_marked
@@ -179,17 +179,24 @@ def following(
 
 def _hit_at(hit: Any, namespace: str) -> HitAt:
     """The item a hit names: a search model of a mirrored copy knows where the copy is
-    stored; any other hit only the namespace and address it shows (none: no link names
-    it)."""
+    stored, and so does a hit of a labelled document, which names the derived shadow
+    that stores it until the reply presents its target: it is placed there and shown,
+    as its fetch is, in the target. Any other hit knows only the namespace and address
+    it shows (none: no link names it)."""
     if isinstance(hit, _SearchHit):
-        return HitAt(hit.namespace, hit.source_uri, hit._stored_at)
-    return HitAt(str(hit.get("namespace") or namespace), str(hit.get("source_uri") or ""))
+        ns, uri, stored = hit.namespace, hit.source_uri, hit._stored_at
+    else:
+        ns, uri = str(hit.get("namespace") or namespace), str(hit.get("source_uri") or "")
+        stored = None
+    if naming.is_shadow(ns):
+        return HitAt(naming.target_of(ns), uri, stored or (ns, uri))
+    return HitAt(ns, uri, stored)
 
 
 def _privately() -> AbstractContextManager[None]:
     """Private work once the request reads a mirror, which the scope's source plan may be
     the first read to mark: logs reduced to codes and no instrumentation."""
-    return private_work() if request_work.mirror_marked() else nullcontext()
+    return private_answer(request_work.mirror_marked())
 
 
 def _set(hit: Any, name: str, value: Any) -> None:

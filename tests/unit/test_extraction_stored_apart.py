@@ -161,6 +161,7 @@ def _head(key: str, memory_id: str, version: int) -> SimpleNamespace:
         agent="a",
         user_id="x",
         session_id="s1",
+        tombstoned_at=None,
     )
 
 
@@ -191,12 +192,13 @@ async def test_a_fact_stored_apart_is_linked_under_the_namespace_it_is_stored_in
         linked.append(kw)
 
     async def standing(org: str, ns: str, ids: list[str], **kw: Any) -> dict[str, Any]:
-        """The row stored apart, read again once linked: still at the version stored."""
-        return {i: _head("kept", i, 1) for i in ids}
+        """The row stored apart, read again once linked: still at the version stored, its
+        id's one head."""
+        return {i: [_head("kept", i, 1)] for i in ids}
 
     monkeypatch.setattr(ev, "get_client", Written)
     monkeypatch.setattr(evidence, "link_belief_sources", link)
-    monkeypatch.setattr(evidence, "heads_by_ids_for_write", standing)
+    monkeypatch.setattr(evidence, "heads_of_ids_for_write", standing)
     monkeypatch.setattr(evidence, "memory_rows_by_identity_keys", _none_in_the_target)
     call = SimpleNamespace(org="o", namespace="n", agent="a", user_id="x", session_id="s1")
     n = await ev._link_written_memories_to_evidence(
@@ -273,10 +275,10 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the repair of a failed link of rows stored apart links every live row of
-    their keys in the derived shadow, or any row when the failure names no id or version:
-    another user's row of the same key there would take this call's evidence. The ids are
-    read from the authority, before the link and again after it. A `memory_belief_sources`
-    failure links every live row of its keys."""
+    their keys in the derived shadow, or any row when the failure names no id, which it
+    gives up before any read (`no_rows_named`): another user's row of the same key there
+    would take this call's evidence. The ids are read from the authority, before the link
+    and again after it."""
     import dataclasses
 
     from server.memory.app import evidence
@@ -297,6 +299,10 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
         asked.append(list(ids))
         return {i: _head("k1", i, 3) for i in ids}
 
+    async def every_head(org: str, ns: str, ids: list[str], **kw: Any) -> dict[str, Any]:
+        """The recheck's read: each id's one head."""
+        return {i: [head] for i, head in (await heads(org, ns, ids, **kw)).items()}
+
     linked: list[list[tuple[str, str]]] = []
 
     async def link(**kw: Any) -> None:
@@ -304,7 +310,7 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
 
     monkeypatch.setattr(evidence, "link_belief_sources", link)
     monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", heads)
-    monkeypatch.setattr(evidence, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(evidence, "heads_of_ids_for_write", every_head)
     monkeypatch.setattr(evidence, "memory_rows_by_identity_keys", _none_in_the_target)
     monkeypatch.setattr(
         "server.memory.store.conflict_resolver.under_erasure", AsyncMock(return_value=False)
@@ -328,14 +334,9 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
         },
     )
     no_ids = dataclasses.replace(apart, payload={"evidence_ids": ["e1"], "user_id": "p1"})
-    by_keys = dataclasses.replace(no_ids, projection="memory_belief_sources")
-    retried = [await pf._retry(f, ch=Rows()) for f in (apart, no_ids, by_keys)]
-    assert [(r.resolved, r.reason) for r in retried] == [
-        (True, ""),
-        (False, "version_unrecorded"),
-        (True, ""),
-    ]
-    assert linked == [[("k1", "m2")], [("k1", "m2"), ("k1", "m9")]]
+    retried = [await pf._retry(f, ch=Rows()) for f in (apart, no_ids)]
+    assert [(r.resolved, r.reason) for r in retried] == [(True, ""), (False, pf.NO_ROWS_NAMED)]
+    assert linked == [[("k1", "m2")]]
     assert asked == [["m2"], ["m2"]]
 
 
@@ -374,12 +375,12 @@ async def test_a_record_stored_apart_gets_no_typed_record(
 
     async def extracted(
         bulk: Any, *, attributed: bool
-    ) -> tuple[MemoryBulkSetOutput, frozenset[str]]:
+    ) -> tuple[MemoryBulkSetOutput, frozenset[str], None]:
         assert attributed
         sent.append(bulk)
         row = _BulkSetResult(memory_key="rec1", version=2, memory_id="m1", withheld=KEPT_FOR_P)
         row._stored_label = (5, ())
-        return MemoryBulkSetOutput(written=[row]), frozenset({"rec1"} if apart else ())
+        return MemoryBulkSetOutput(written=[row]), frozenset({"rec1"} if apart else ()), None
 
     async def inline(_input: Any, record: dict[str, Any], *_a: Any, **_k: Any) -> bool:
         projected.append(record)
@@ -583,6 +584,7 @@ async def test_the_chunks_of_turns_stored_apart_carry_their_label_and_name_a_fac
     assert kw["memory_keys"] == ["k1", "k2"]
     assert kw["payload"] == {
         "message_count": 1,
+        "session_id": "s1",
         "label_set_id": 7,
         "reach_removed": [],
         "evidence_ids": ["e1"],
@@ -627,7 +629,7 @@ async def test_a_retry_of_chunks_stored_apart_writes_them_with_their_label(
         agent="a",
         projection=pf.CHUNKS_APART,
         source_operation="memory.set_from_messages",
-        source_resource_id="memory.set_from_messages:s1",
+        source_resource_id="memory.set_from_messages:s1:-",
         memory_keys=["k1"],
         error_type="RuntimeError",
         error_message="insert failed",

@@ -107,7 +107,7 @@ _LIVE_LINKS = """
 """
 # Those of the links' evidence ids that name a turn stored in the shadow, in any version.
 # A link carries neither the user nor the session its turn is stored under, so the read
-# goes by the ids alone, through the `evidence_id_bloom` skip index (migration 533).
+# goes by the ids alone, through the `evidence_id_bloom` skip index.
 _STORED_TURNS = """
     SELECT DISTINCT toString(evidence_id) AS eid
     FROM loom.memory_evidence
@@ -189,7 +189,7 @@ async def retire_links_of(
     apart beside a row, under the label the row had then. A read judges such a turn by the
     label of the memory version whose link it follows, so a write that stores a row's id
     under a label that admits more readers retires them, before its insert and again once
-    the insert is sent (`labels.links_retired`, `labels.retire_kept_links`). With
+    the insert is sent (`labels.links_retired`, `labels.retire_narrowed_links`). With
     `through`, a link whose latest version was written after it stays: the repair of a
     retirement that failed retires the links written before it, not a later capture's of
     a version that stands (`projection_failures.LINKS_RETIRE`). A link to a turn of the

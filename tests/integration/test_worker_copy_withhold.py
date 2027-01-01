@@ -25,6 +25,7 @@ import httpx
 import pytest
 
 from server.core import pg
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import overrides_adopted, within_cache_life
 from tests.integration._resources import past_rate_limit, past_rate_limit_sync
 from tests.integration.test_knowledge_source_expiry import (
@@ -410,7 +411,9 @@ async def test_explain_counts_a_withheld_copy_for_no_reader(
     _left(ch_client, org, "notes", "ok", TWO_DAYS)
     withheld = {"reads": False, "codes": ["namespace_grant", "copy_withheld"]}
     assert await within_cache_life(lambda: explained() == withheld)
-    assert item not in _listed(control_plane_url, _reader(mint_test_token, org), org)
+    reader = _reader(mint_test_token, org)
+    # The list may reach a process that still holds the stamp it read before.
+    assert await within_cache_life(lambda: item not in _listed(control_plane_url, reader, org))
 
 
 @pytest.mark.asyncio
@@ -1151,7 +1154,9 @@ async def test_erasing_the_namespace_removes_withheld_copies(
         )
     assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text[:400]
 
-    steps = {step["step"]: step["rows_affected"] for step in erased.json()["steps"]}
+    erasure_counts.withheld(erased.json())
+    kept, _ = erasure_counts.kept(ch_client, erased.json()["erasure_id"])
+    steps = {name: step["rows_affected"] for name, step in kept.items()}
     assert steps["documents.tombstone"] == 1 and steps["chunks.supersede"] >= 1, steps
     # The inspection's totals count stored rows whatever is withheld: before the
     # erasure they counted the copy and its chunks, and now nothing is live.

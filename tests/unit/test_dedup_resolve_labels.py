@@ -151,7 +151,8 @@ class _Table:
 
         monkeypatch.setattr(label_scope, "_loader", scope)
         monkeypatch.setattr(reads, "live_heads", self.live_heads)
-        monkeypatch.setattr(reads, "heads_by_ids_for_write", self.heads_by_ids_for_write)
+        # The pair's read of the heads it found, by id (`served_heads_by_ids`).
+        monkeypatch.setattr(reads, "_heads_by_ids", self.heads_by_ids_for_write)
         monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", self.heads_for_write)
         monkeypatch.setattr(dedup, "heads_by_ids_for_write", self.heads_for_write)
         for module in (lifecycle, dedup):
@@ -305,6 +306,87 @@ async def test_a_row_rewritten_under_a_set_the_caller_does_not_read_is_left(
     assert out["canonical_tombstoned"] is False
     assert table.written == [(SHADOW, DUP, "active", False)]
     assert table.rows[(SHADOW, CANON)].tombstoned_at is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["keep_canonical", "keep_duplicate", "keep_both"])
+@pytest.mark.parametrize("shared", [DUP, CANON])
+async def test_a_restore_during_the_full_read_cannot_redirect_a_duplicate_decision(
+    monkeypatch: pytest.MonkeyPatch, decision: str, shared: str
+) -> None:
+    """A client without a preview can race a restore under another writer."""
+    from server.memory.store import reads
+
+    table = _Table([_row(CANON), _dup()])
+    table.install(monkeypatch, _scope())
+    original = table.rows[NS, shared]
+
+    async def read_after_restore(*args: Any, **kwargs: Any) -> dict[str, MemoryRow]:
+        # The newer writer wins the lookup by ID. The first writer still holds a live key.
+        table.rows[NS, "first"] = original
+        table.rows[NS, shared] = original.model_copy(update={"agent": "second", "version": 2})
+        return await table.heads_by_ids_for_write(*args, **kwargs)
+
+    monkeypatch.setattr(reads, "_heads_by_ids", read_after_restore)
+    out, _ = await _resolve(table, decision)
+    assert out == (409, "DEDUP_AMBIGUOUS_ID")
+    assert not table.written and not table.announced
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["keep_canonical", "keep_duplicate", "keep_both"])
+@pytest.mark.parametrize("shared", [DUP, CANON])
+async def test_repeated_visible_id_leaves_both_names_alone(
+    monkeypatch: pytest.MonkeyPatch, decision: str, shared: str
+) -> None:
+    """The same ID in a shadow and its target needs an identity the request lacks."""
+    other = _dup(SHADOW) if shared == DUP else _row(CANON, SHADOW)
+    table = _Table([_row(CANON), _dup(), other])
+    table.install(monkeypatch, _scope())
+    out, _ = await _resolve(table, decision)
+    assert out == (409, "DEDUP_AMBIGUOUS_ID")
+    assert not table.written and not table.announced
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["keep_canonical", "keep_duplicate", "keep_both"])
+@pytest.mark.parametrize("how", ["label_set", "requested"])
+async def test_a_hidden_duplicate_with_the_same_id_changes_no_answer_or_statement(
+    monkeypatch: pytest.MonkeyPatch, decision: str, how: str
+) -> None:
+    """A copy held outside the list's scope cannot make a visible pair ambiguous."""
+    from server.memory.store import lifecycle
+
+    # Both runs must issue the same tombstone version for the webhook comparison.
+    monkeypatch.setattr(lifecycle, "next_version", lambda: 42)
+    extra = _dup(SHADOW, label_set_id=HIDDEN)
+    answers = []
+    for rows in ([_row(CANON), _dup(), extra], [_row(CANON), _dup()]):
+        table = _Table(rows)
+        table.install(monkeypatch, _hidden_scope(how))
+        out, noted = await _resolve(table, decision)
+        assert isinstance(out, dict)
+        assert all(name == NS for name, *_ in table.written)
+        answers.append((out, noted, table.statements, table.written, table.announced))
+    assert answers[0] == answers[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["keep_both", "keep_duplicate"])
+@pytest.mark.parametrize(
+    "change",
+    [{"agent": "restored"}, {"user_id": "restored"}, {"session_id": "restored"}, {"version": 2}],
+)
+async def test_rebound_duplicate_cannot_have_its_flag_cleared(
+    monkeypatch: pytest.MonkeyPatch, decision: str, change: dict[str, Any]
+) -> None:
+    """The final write read finds a different copy or version behind the same ID."""
+    table = _Table([_row(CANON), _dup(SHADOW)])
+    table.install(monkeypatch, _scope())
+    table.moves[(SHADOW, DUP)] = _dup(SHADOW, **change)
+    out, _ = await _resolve(table, decision)
+    assert out == _NOT_FOUND
+    assert not table.written and not table.announced
 
 
 @pytest.mark.asyncio

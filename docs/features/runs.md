@@ -43,7 +43,15 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | `code`                             | stored            | `run.progress` and `run.complete`: the commits the run made and the pull requests they resolved to, in `loom.code_run_links` ([commits and pull requests](#commits-and-pull-requests))                                                                                                                                                                                                                                                                                       |
 | `questions`                        | stored            | `question.ask`: the questions the run asked a person, newest first, the 50 newest, each with its status and, once answered, the answer ([questions](tasks-and-decisions.md#questions)); a question in another namespace's inbox only when you read that namespace; when your grant there cannot be read, it is left out and `degraded` names `identity: question_reads_unverified`                                                                                           |
 
-`recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and no `recalled_keys` were sent.
+On `run.get`, `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and none of the
+`recalled_keys` the run's close sent is served to you; on `run.complete`, when the log is off.
+It counts the distinct keys returned by the searches logged under the `run_id` from a minute
+before the run began; a search labelled with the id more than a minute before its `run.begin`
+is not counted. Under the [Postgres memory authority](../architecture/storage-authority.md),
+`run.get` first waits for ClickHouse to hold what the namespace committed and answers 503
+when it lags past the wait, whatever keys the run was served. `run.complete` with the log on
+waits the same way but is never refused for it: when the wait fails, the close is stored as
+usual and answers `recalled: -1`.
 
 Which revision of a memory row or document a read of the run carried is kept apart, in
 `loom.read_receipts` under the run's `run_id`, so it can still be told after the item
@@ -70,8 +78,9 @@ The server also writes `begun_over_mcp`, which says who [closes](#one-close-a-ru
 with a coding plugin's `environment` (`true` when an agent began it over MCP; `false` once
 a `run.begin` is sent again on a run the plugin's hook began; a later begin changes neither,
 and one a client sends is dropped), `role`
-(from `run.begin`), `recalled_keys` (from `run.complete`), `retain` (on every close: the
-mode that close applied, which [rows written later
+(from `run.begin`), `recalled_keys` (from `run.complete`; `run.get` serves them and
+`run.list` leaves them out: [served is not used](#served-is-not-used)), `retain` (on
+every close: the mode that close applied, which [rows written later
 take](#what-happens-to-the-rows-a-run-wrote)), `closed_by` (on a close the server makes
 itself; every close drops the stored one, and one a client sends is dropped) and `closes`
 (on a close after the client's own: how many times the client has closed the run; one a
@@ -1173,9 +1182,26 @@ can say what was used. These lists travel on `run.complete`:
 namespace does not hold, whoever begins or closes the run: its key is taken out of every list above, of
 `metadata.recalled_keys` and of `reflection.evidence`. Such a decision is served only to the
 people its item's list admits, and a run is read by every viewer of the namespace. `run.get`
-and `run.list` serve no such key that a stored row holds unless the namespace holds a row at
-it that you read. The plugins send no key served with `access: "per_item"` in
+serves no such key that a stored row holds unless the namespace holds a row at it that you
+read. The plugins send no key served with `access: "per_item"` in
 `recalled_keys` or `memories_likely_used`.
+
+**Labelled rows.** The search trace log and a run's `recalled_keys` list what a search served
+whoever searched, and a label may have lapsed since. `run.get` serves, and `run.get` and
+`run.complete` count in `recalled`, only the recalled keys whose served row your labels read
+now, as `memory.search_trace_log` lists them ([labels](../architecture/labels.md)). A key
+the log names no row for (a chunk, a digest, a summary, a computed figure, a hit whose row
+the search did not find, a key in the run's row, one an older build logged) is served only
+when your labels hide no row of the namespace, and is left out whatever rows are stored at
+it when they may hide one. A memory key, chunk or summary no row holds any more is left out
+too. A run whose stored `recalled_keys` are all hidden from you answers with no
+`recalled_keys` in its `metadata`, as one that stored none does.
+`run.list` leaves `recalled_keys` out of each run's `metadata`: judging them would read the
+namespace's rows at every key a page of runs stores.
+`run.complete` counts its recalled keys before it writes anything, and what the run wrote
+before it credits the memories you name, so a count that fails fails the call with nothing
+credited, and the call can be sent again. A failed wait for Postgres is the exception: the
+close is stored and `recalled` is `-1`.
 
 **Your private notes.** A run's row names the memories of its namespace alone. A key of your
 own [private notes](namespaces-and-sharing.md#private-notes) is taken out of every list
@@ -1699,9 +1725,10 @@ answers without the session's reads while a rolling upgrade lasts
   an answer carried, and kept catch-up positions. The entries of a list read
   (`memory.list`, `knowledge.list`), a source's copy and a live source's operations and
   hits leave receipts of their own kinds, which it does not read.
-- **A private answer**: a request that runs a mirror leg, an answer made under private
-  work and one that carries an item under a reserved name write their receipts to
-  `loom.read_receipts_private`, which the list does not read
+- **A private answer, or an item under a reserved name**: a request that reads a mirror
+  and an answer made under private work write their receipts to
+  `loom.read_receipts_private`, which the list does not read, and so does any other
+  answer for each item it carried under a reserved name, such as a derived shadow's
   ([the private store](../architecture/read-receipts.md#the-private-store)).
 - **An item of a namespace the call did not name.** A receipt is filed under the
   namespace that holds the item, and the call reads the run's namespace and the ones it
@@ -2705,9 +2732,11 @@ these shapes stores the brief and fills no summary.
 
 `run.grade` on the id of a curator pass or of a request answers the same way, and a grade
 addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a pass's
-row to whoever may read the namespace's runs. Neither curator row is an agent's work, so
-three reads leave both out: `run.list(grade="ungraded")`, the run count of
-`namespace.inventory`, and the runs manifest of a context pack.
+row to whoever may read the namespace's runs, and its figures only to a reader whose
+labels hide no row of the namespace ([withheld figures](#withheld-figures-of-a-pass)).
+Neither curator row is an agent's work, so three reads leave both out:
+`run.list(grade="ungraded")`, the run count of `namespace.inventory`, and the runs
+manifest of a context pack.
 
 ### Curator passes
 
@@ -2741,6 +2770,45 @@ one with no row, and a reference to a run under it, in a report, a suite's origi
 skill's evidence, reads as a reference to no run. The request's state is the `request`
 field of the `opinions` section of `curator.status`, which a namespace's administrators
 read.
+
+#### Withheld figures of a pass
+
+The worker has no caller and reads every row of the namespace, a row that carries a
+removal included, so what a pass's row records counts rows a reader may not be served:
+with a pending proposal the reader is not served, a pass counts one more proposal, asks
+a model about it, pays for the call, names it among its opinions and runs longer.
+`run.get` and `run.list` serve those figures only to a reader whose label scope keeps
+every row of the namespace and of its derived shadow, the rule
+[`curator.status`](../architecture/curator.md#withheld-figures) applies to the newest
+pass. A request with no caller, as under auth off, is served them.
+
+Any other reader, one whose label state cannot be read included, is served a pass's row
+with `completed_at` empty, `duration_ms` 0, `metadata` holding only `mode`, and
+`counts_withheld: true`. The row's id, agent, user, session, goal, environment, status
+and start are served as stored. `run.get` answers `elapsed_seconds` 0 for it. A sort by
+duration places such a pass as a run of 0 ms, so the order of a page says nothing of how
+long a pass ran, and `fields` keeps `counts_withheld` whatever it names. The answer
+holds its store figures back from `Server-Timing` and the request ledger, since they grow
+with the row's metadata. The decision is read from the reader's label state before the
+ledger is read: by `run.list` on every call, and by `run.get` when the id has a pass's
+shape. No other run's row carries `counts_withheld`.
+
+A reader served the figures has the store figures held back too where the org may hold a
+labelled row, and so has a `run.get` of any other id. A request's row sorts beside the
+passes, and the read takes its metadata, the proposals its filer chose, before it leaves
+the row out.
+
+The start and the status are still served, as `curator.status` serves them. A pass
+starts once the earlier requests and passes of the worker's
+[tick](../architecture/curator.md#a-tick) finish, so its start follows how long they
+took. Its status turns from `active` when it closes, so a reader who polls
+`run.list(status="active")` learns when a pass closed, and so how long it ran, to within
+the poll's interval.
+
+`loom runs show` prints a `figures` line under the start of such a pass, `withheld: your
+labels may hide a row of the namespace`, and `withheld` as its elapsed time. In the
+dashboard its duration reads "withheld", and its replay says "Figures withheld: your
+labels may hide a fact or document of this namespace."
 
 ## A link to a run
 
@@ -3011,7 +3079,9 @@ page alone cannot tell it.
 
 The full field lists are in the [operations reference](../reference/operations.md#run).
 `memory.outcome_run` records one helped / hurt outcome for every memory a run's
-searches returned, for callers that grade in bulk rather than naming keys.
+searches returned, for callers that grade in bulk rather than naming keys. Given only a
+`run_id`, it credits the rows the searches' hits came from, as the search trace log names
+them: no other row at their keys, and none for a key the log names no row for.
 
 ## Example
 

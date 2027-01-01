@@ -14,7 +14,9 @@ from server.code.app.search.priors import (
     _STEM_BOOST_CAP,
     _apply_fusion_signals,
     asks_for_docs,
+    asks_for_implementation,
     asks_for_tests,
+    preview_caller_boost_allowed,
 )
 from server.code.domain.units import CodeUnit
 from server.core.diagnostics import public_log
@@ -149,7 +151,30 @@ def test_test_intent_query_is_not_penalized() -> None:
 def test_ci_intent_spares_ci_workflow_paths() -> None:
     hook = _u("ci/jobs/scripts/workflow_hooks/filter_job.py", 0.030)
     out = _apply_fusion_signals([hook], "how does CI skip jobs for changed files")
-    assert out[0].score >= 0.030  # never demoted (ci/ isn't noise-dir anyway)
+    assert out[0].score >= 0.030  # the question names CI, so the workflow is not demoted
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "[CI crash] Parser aborts when opening an empty archive",
+        "Uploads retry locally but stop in CI. Which delay does the client use?",
+    ],
+)
+def test_a_report_can_name_ci_as_the_setting(query: str) -> None:
+    test = _u("tests/transport.py", 0.031)
+    impl = _u("src/transport.py", 0.030)
+    assert asks_for_implementation(query)
+    assert not preview_caller_boost_allowed(query, None)
+    assert _apply_fusion_signals([test, impl], query)[0].path == impl.path
+
+
+def test_ci_in_the_title_of_a_long_report_keeps_the_head_rule(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 4)
+    query = "[CI crash] Client stops during a large upload"
+    assert asks_for_tests(query)
+    assert not asks_for_implementation(query)
+    assert not preview_caller_boost_allowed(query, None)
 
 
 def test_implementation_query_still_demotes_tests() -> None:
@@ -437,3 +462,105 @@ def test_a_template_or_program_is_not_a_published_html_document(path: str) -> No
     from server.code.app.search.priors import is_prose_path
 
     assert not is_prose_path(path)
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["how is the write lock acquired", "how does the writer take a file lock before a flush"],
+)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "Cargo.lock",
+        "uv.lock",
+        "src/test_writer.py",
+        "src/writer.test.ts",
+        ".github/workflows/a.yml",
+    ],
+)
+def test_a_question_about_a_lock_still_demotes_files_beside_the_source(
+    query: str, path: str
+) -> None:
+    source = _u("src/store/writer.py", 0.030)
+    out = _apply_fusion_signals([_u(path, 0.031), source], query)
+    assert [u.path for u in out] == [source.path, path]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "uv.lock",
+        "pdm.lock",
+        "api/Pipfile.lock",
+        "deno.lock",
+        "flake.lock",
+        "mix.lock",
+        "app/pubspec.lock",
+        "Package.resolved",
+        "src/App/packages.lock.json",
+        "gradle.lockfile",
+    ],
+)
+def test_lockfiles_of_other_package_managers_are_demoted_unless_asked_for(path: str) -> None:
+    source = _u("src/client.py", 0.030)
+    lock = _u(path, 0.031)
+    asked = "which version is pinned in the {}"
+    assert _apply_fusion_signals([lock, source], "how are requests sent")[0].path == source.path
+    for words in ("lockfile", "lock file", "lock files"):
+        assert _apply_fusion_signals([lock, source], asked.format(words))[0].path == path
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "how does the server lock a file before writing",
+        "where does the code lock the file",
+        "how does the lock on a lock table reach the file",
+    ],
+)
+def test_a_question_about_locking_a_file_does_not_ask_for_the_lockfile(asked: str) -> None:
+    source = _u("src/storage.py", 0.030)
+    out = _apply_fusion_signals([_u("uv.lock", 0.031), source], asked)
+    assert out[0].path == source.path
+
+
+@pytest.mark.parametrize("name", ["Package.resolved", "gradle.lockfile", "npm-shrinkwrap.json"])
+def test_a_lockfile_named_in_the_question_keeps_its_rank(name: str) -> None:
+    source = _u("src/resolver.py", 0.030)
+    out = _apply_fusion_signals([_u(name, 0.031), source], f"which version does {name} pin")
+    assert out[0].path == name
+
+
+# 26 lexemes in 50 words: over the limit only if repeated words count.
+_REPEATED_WORDS = (
+    "When I change the name of a package and then I change it back I see a change in the {} and "
+    "I want to know why the version is different after I change it back to the same name and run "
+    "the same command in the same directory"
+)
+_FILLER = " ".join(f"detail{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(60))
+
+
+@pytest.mark.parametrize("words", ["lockfile", "lock file", "lock files"])
+@pytest.mark.parametrize(
+    ("report", "asks"),
+    [
+        (_REPEATED_WORDS, True),
+        (f"the {{}} is stale after an upgrade {_FILLER}", True),
+        (f"the resolver stalls after an upgrade {_FILLER} in the {{}}", False),
+    ],
+    ids=["repeated words", "opening of a long report", "end of a long report"],
+)
+def test_each_spelling_of_lockfile_has_the_same_length_limit(
+    report: str, asks: bool, words: str
+) -> None:
+    lock, source = _u("uv.lock", 0.031), _u("src/parser.rs", 0.030)
+    out = _apply_fusion_signals([lock, source], report.format(words))
+    assert out[0].path == (lock if asks else source).path
+
+
+def test_rust_benches_are_demoted_unless_asked_for() -> None:
+    source, bench = _u("src/parser.rs", 0.030), _u("benches/parser.rs", 0.031)
+    out = _apply_fusion_signals([bench, source], "how does the parser read a token")
+    assert out[0].path == source.path
+    out = _apply_fusion_signals([bench, source], "where are the parser benches")
+    assert out[0].path == bench.path

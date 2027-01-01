@@ -389,6 +389,15 @@ such as the mark, and stores any other behind `okf:` (`okf:transcript:sess-a`,
 `okf:curated_doc://handbook`); a chunk sent with none is stored as `okf:import`. A digest is
 stored only where it repeats the current text of the rows it names, so it is as copied as
 those rows.
+The chunks take the label of what the importing request's runs read
+([labels](../../architecture/labels.md#evidence-imports)); the bundle names no label of its
+own. `loom export` and `loom import` are separate runs, so an import carries the export's
+label only when one bot's token makes both calls: when the import's run recorded nothing,
+the reads that token made within `labels_token_run_window_s`, the export's among them,
+label the chunks, which are then stored for the restricted namespace's readers alone. A
+person's run labels the chunks only in a target that labels people's writes. An import
+whose runs read nothing stores its chunks for every reader of the namespace, and chunks
+drawn from restricted documents' per-item reads are refused.
 A token pinned to a user restores concepts, chunks and digests under that user.
 For a bundle with concept links, use `--no-links` because comparing those links requires
 access to the whole namespace. Naming a different user with `--user-id` fails. Without a pin or an explicit user, a raw

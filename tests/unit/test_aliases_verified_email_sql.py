@@ -16,7 +16,16 @@ import pytest
 from server.auth import aliases, sso_links
 from server.core import grant_cache
 from server.identity.store import grants
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    NEWER_CAPITAL,
+    NEWER_CAPITAL_LOWERED,
+    KeptCH,
+    LocalCH,
+    RecordedCH,
+    assert_folds_apart,
+    ddl,
+)
 
 pytestmark = [
     pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed"),
@@ -492,9 +501,16 @@ async def test_the_verified_owner_is_the_accounts_handle_as_stored(
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     for typed in ("Hana.Home@X.Example", "hana@corp.example"):
         assert await aliases.verified_owner(ORG, typed) == "Hana@Corp.Example"
+        assert await aliases.verified_handles(ORG, typed) == ["Hana@Corp.Example"]
     # A handle that is no email first, as canonical_subject picks.
     assert await aliases.verified_owner(ORG, "carol@corp.example") == "u-carol"
     assert await aliases.verified_owner(ORG, "bob@corp.example") is None  # unverified
+    # Both accounts that verified carol's address, which person.remove refuses.
+    assert await aliases.verified_handles(ORG, "carol@corp.example") == [
+        "a.carol@corp.example",
+        "u-carol",
+    ]
+    assert await aliases.verified_handles(ORG, "bob@corp.example") == []
 
 
 @pytest.mark.asyncio
@@ -540,6 +556,35 @@ async def test_the_handles_of_a_name_come_in_order_to_one_past_their_bound(
     assert await aliases.account_handles(ORG, "lee") == (["LEE", "Lee", "lee"], False)
     monkeypatch.setattr(aliases, "WHOLE_TIE_ROWS", 2)
     assert await aliases.account_handles(ORG, "LEE") == (["LEE", "Lee"], True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", ["\u019bEE", "\ua7dcEE"])
+async def test_the_statement_folds_the_name_as_it_folds_the_handles(
+    monkeypatch: pytest.MonkeyPatch, asked: str
+) -> None:
+    """Fails when the statement of `aliases.account_handles` does not answer both the
+    stored handle U+019B `ee` and the stored handle U+A7DC `ee`, in that order, for a name
+    that is either of them in another case: `lowerUTF8` lowers U+A7DC to U+019B, and
+    `str.lower` of Python 3.12 keeps it, so a name folded in Python and a handle folded
+    with `lowerUTF8` would hold the two apart. Past a bound of one the first is answered,
+    and that the directory holds more."""
+    assert_folds_apart()
+    name, capital = "\u019bee", "\ua7dcee"
+    client = RecordedCH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'wide-1', '{name}', '', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'wide-2', '{capital}', '', 'argon2-hash', 1, now(), now())",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.account_handles(ORG, asked) == ([name, capital], False)
+    monkeypatch.setattr(aliases, "WHOLE_TIE_ROWS", 1)
+    assert await aliases.account_handles(ORG, asked) == ([name], True)
+    (_, params, rows) = client.answers[-1]
+    assert params == {"org": ORG, "name": asked, "low": asked.lower()}
+    assert rows == [{"owner_email": name}, {"owner_email": capital}]
 
 
 @pytest.mark.asyncio
@@ -1072,9 +1117,12 @@ async def test_only_a_verified_alias_is_a_spelling_of_its_person(
     reader = await reader_identity.resolve_reader(ORG, "dave", ch=client)
     assert reader is not None
     assert reader.emails == {"dave@corp.example", "dave@acme.example"}
+    # The proved alias's address names its person, as person.remove resolves it.
+    assert await aliases.verified_handles(ORG, "Dave@Acme.example", ch=client) == ["dave"]
     for address in ("d@acme.example", "old@acme.example"):
         assert await _named(client, address) == [address]
         assert await aliases.canonical_subject(ORG, address, ch=client) == address
+        assert await aliases.verified_handles(ORG, address, ch=client) == []
     # A grant is matched under the accounts' spellings alone, as the grant map reads them.
     assert await aliases.read_aliases(ORG, "dave", client) == ["dave", "dave@corp.example"]
     assert await aliases.read_aliases(ORG, "dave@acme.example", client) == ["dave@acme.example"]
@@ -1188,6 +1236,60 @@ async def test_an_alias_of_a_handle_in_capitals_names_the_handle_as_stored(
     assert "i@acme.example" in await _named(client, "Ivy")
     reader = await reader_identity.resolve_reader(ORG, "Ivy", ch=client)
     assert reader is not None and reader.emails == {"ivy@corp.example", "i@acme.example"}
+
+
+@pytest.mark.asyncio
+async def test_an_alias_of_a_handle_holding_a_capital_python_keeps_is_tied_by_the_email(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The alias row keeps its person lowered by `str.lower()`, which keeps U+A7DC; the
+    tie read by the account's verified email reaches the alias through the handle, both
+    folded with `lowerUTF8`. Fails when the person is compared unfolded with the handle
+    folded with `lowerUTF8`, which lowers U+A7DC: the email ties no alias."""
+    handle = "\ua7dcvy"
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'newer-ivy', '{handle}', 'newer-ivy@corp.example', '', 1, now(), now())",
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+        f" ('{ORG}', '{handle.lower()}', 'ni@acme.example', 'admin', 'verified', 'admin',"
+        " now(), 1)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert "ni@acme.example" in await _named(client, "newer-ivy@corp.example")
+
+
+@pytest.mark.asyncio
+async def test_handles_lowerutf8_folds_together_each_tie_their_own_aliases_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two accounts whose handles differ only by U+019B and U+A7DC, which `lowerUTF8` folds
+    together and `str.lower()` keeps apart, each with a verified email and a verified
+    alias. The tie read folds an alias's person with `lowerUTF8`, so it reaches the other
+    account's alias too; each handle still ties its own account's spellings alone. Fails
+    when an alias is kept whose person is neither the subject nor a handle the tie found:
+    each handle names the other account's handle and alias address, and a removal or a
+    grant revoke of one account reaches the other's."""
+    assert_folds_apart()
+    old, newer = f"{NEWER_CAPITAL_LOWERED}vy", f"{NEWER_CAPITAL}vy"
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'old-ivy', '{old}', 'old-ivy@corp.example', '', 1, now(), now()),"
+        f" ('{ORG}', 'newer-ivy', '{newer}', 'newer-ivy@corp.example', '', 1, now(), now())",
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+        f" ('{ORG}', '{old.lower()}', 'oi@acme.example', 'admin', 'verified', 'admin',"
+        " now(), 1),"
+        f" ('{ORG}', '{newer.lower()}', 'ni@acme.example', 'admin', 'verified', 'admin',"
+        " now(), 1)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await _named(client, old) == [old, "old-ivy@corp.example", "oi@acme.example"]
+    assert await _named(client, newer) == [newer, "newer-ivy@corp.example", "ni@acme.example"]
 
 
 @pytest.mark.asyncio

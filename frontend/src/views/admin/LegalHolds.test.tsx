@@ -13,7 +13,7 @@ import {
 } from "../../api/legalHolds";
 import { ToastViewport } from "../../components/Toast";
 import { invalidateSharedCollections } from "../../lib/collectionPlaces";
-import { forgetPlacements } from "../../lib/legalHolds";
+import { COUNTS_WITHHELD, forgetPlacements } from "../../lib/legalHolds";
 import { useStore } from "../../lib/state";
 import { LegalHolds } from "./LegalHolds";
 
@@ -37,12 +37,14 @@ vi.mock("../../api/legalHolds", async (importOriginal) => ({
   placeLegalHold: vi.fn(),
 }));
 
-const admin = (roles: string[]): WhoAmI => ({
+// An org admin's own token holds the org-wide view (`org_reach`).
+const admin = (roles: string[], org_reach = roles.includes("ORG_ADMIN")): WhoAmI => ({
   authenticated: true,
   subject: "ana@acme.com",
   org: "acme",
   roles,
   namespaces: ["eng"],
+  org_reach,
 });
 
 const HOLD: LegalHold = {
@@ -88,6 +90,31 @@ const WAITING: WouldRun = {
   preview_sha256: "c".repeat(64),
 };
 
+// What a caller whose labels may hide a document of the namespace reads: no count.
+const WITHHELD_HOLD: LegalHold = {
+  ...HOLD,
+  coverage: HOLD.coverage.map((c) => ({ ...c, documents: null })),
+  documents: null,
+  deferred_deletions: null,
+  waiting_erasures: null,
+  conflicts: null,
+  counts_withheld: true,
+};
+
+const WITHHELD_RUN: WouldRun = {
+  ...NOTHING,
+  deferred_deletions: null,
+  decisions_deleted: null,
+  decisions_retired: null,
+  decisions_kept: null,
+  erasures: null,
+  still_held: null,
+  documents_let_go: null,
+  let_go_kept: null,
+  preview_sha256: "d".repeat(64),
+  counts_withheld: true,
+};
+
 const list = (holds: LegalHold[], extra: Partial<LegalHoldList> = {}): LegalHoldList => ({
   holds,
   next_cursor: null,
@@ -96,12 +123,12 @@ const list = (holds: LegalHold[], extra: Partial<LegalHoldList> = {}): LegalHold
   ...extra,
 });
 
-function seed(roles: string[] = ["USER"]) {
+function seed(roles: string[] = ["USER"], whoami: WhoAmI = admin(roles)) {
   act(() => {
     useStore.setState({
       authed: true,
       identity: { org: "acme", namespace: "eng", agent: "loom-ui" },
-      whoami: admin(roles),
+      whoami,
       deniedNamespace: null,
       view: "admin:legal_holds",
     });
@@ -231,6 +258,18 @@ describe("the list", () => {
     expect(vi.mocked(getLegalHold)).toHaveBeenCalledTimes(1);
   });
 
+  it("lists only this namespace for an org admin's third-party session that asked for all", async () => {
+    // The session keeps ORG_ADMIN, but not the org-wide view that listing every namespace
+    // takes.
+    seed(["ORG_ADMIN"], admin(["ORG_ADMIN"], false));
+    window.history.replaceState(null, "", "/admin/legal-holds?all=1");
+    vi.mocked(listLegalHolds).mockResolvedValue(list([HOLD]));
+    page();
+    await waitFor(() => expect(vi.mocked(listLegalHolds)).toHaveBeenCalled());
+    expect(vi.mocked(listLegalHolds).mock.calls[0][1]).toMatchObject({ namespaces: [] });
+    expect(screen.queryByRole("button", { name: "All namespaces" })).toBeNull();
+  });
+
   it("names a collection's holds by the collection's title across namespaces", async () => {
     seed(["ORG_ADMIN"]);
     window.history.replaceState(null, "", "/admin/legal-holds?all=1");
@@ -243,6 +282,14 @@ describe("the list", () => {
     expect(await screen.findByRole("button", { name: "Open legal hold H-1 in Handbook" })).toBeInTheDocument();
     expect(screen.getByText("Handbook")).toBeInTheDocument();
     expect(screen.queryByText("col-handbook")).toBeNull();
+  });
+
+  it("says a listed hold withholds its counts", async () => {
+    seed();
+    vi.mocked(listLegalHolds).mockResolvedValue(list([WITHHELD_HOLD]));
+    page();
+    expect(await screen.findByText("Counts withheld")).toHaveAttribute("title", COUNTS_WITHHELD);
+    expect(screen.queryByText(/Covers/)).toBeNull();
   });
 
   it("marks the kept rows busy while a reload reads", async () => {
@@ -402,6 +449,32 @@ describe("a hold", () => {
       hold_id: "H-7",
       confirm: "H-7",
       preview_sha256: "c".repeat(64),
+    });
+  });
+
+  // Fails when a withheld count reads as 0, or a withheld preview releases unconfirmed.
+  it("gives no count where the hold withholds them, and releases it only confirmed", async () => {
+    seed();
+    vi.mocked(getLegalHold).mockResolvedValue({ hold: WITHHELD_HOLD, documents: [], next_cursor: null });
+    vi.mocked(releaseLegalHold)
+      .mockResolvedValueOnce({ released: false, would_run: WITHHELD_RUN, hold: WITHHELD_HOLD })
+      .mockResolvedValueOnce({ released: true, would_run: WITHHELD_RUN, hold: WITHHELD_HOLD });
+    const user = userEvent.setup();
+    page();
+    expect(await screen.findByText(`· ${COUNTS_WITHHELD}`)).toBeInTheDocument();
+    expect(screen.queryByText(/\b0 documents\b/)).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Release…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Release legal hold H-7 · eng · Matter 2026-14?" });
+    expect(await within(dialog).findByText("Its documents are no longer preserved by H-7.")).toBeInTheDocument();
+    const go = within(dialog).getByRole("button", { name: "Release and delete" });
+    expect(go).toBeDisabled();
+    await user.type(within(dialog).getByLabelText("Type H-7 to confirm"), "H-7");
+    await user.click(go);
+    await waitFor(() => expect(vi.mocked(releaseLegalHold)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(releaseLegalHold).mock.calls[1][1]).toEqual({
+      hold_id: "H-7",
+      confirm: "H-7",
+      preview_sha256: "d".repeat(64),
     });
   });
 

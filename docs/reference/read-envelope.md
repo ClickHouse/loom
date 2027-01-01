@@ -393,10 +393,12 @@ the page served, names `knowledge: audience_uncounted` or
 `partial` with `audience` too: the documents leg, the mirrored copies of the namespaces it
 reads, when one of them holds an active mirrored source and the caller's own read would
 serve mirrored copies; the memory leg, the memories of one user (`user_id` other than
-`-`), when a namespace it reads holds one the search would serve. A `code.search` over
-several namespaces or a repository group counts the lexical candidates of the namespaces
-the audience cut, at most 200 each, and its `code` leg is `partial` with `audience`
-whatever comes of the count; it names `code_index: audience_uncounted` in `degraded`
+`-`), when a namespace it reads, or one the audience cut, holds one the search would serve
+that the request reads under its audience's removals, so a row hidden from the caller
+marks nothing. A `code.search` over several namespaces or a repository group counts the
+lexical candidates of the namespaces the audience cut, at most 200 each, and its `code` leg
+is `partial` with `audience` whatever comes of the count; it names
+`code_index: audience_uncounted` in `degraded`
 when the search runs no lexical leg (`legs="vector"`), when a statement of the count
 finds the ClickHouse slots for best-effort work busy, or when the count fails or does
 not finish inside the fan-out's deadline. Except for a symbol-shaped question or a
@@ -669,6 +671,20 @@ stopped ([continuing a cut answer](#continuing-a-cut-answer)), except on the ops
 never replayed, which are cut the same way and name no `next`. An answer that carries its
 own `cut` (`knowledge.catalog`) keeps its `reason`, and its `dropped` and `clipped` add the
 reply budget's.
+
+Over MCP the items a cut keeps are chosen by counting each item as the reply holds it. For
+Claude Code and Codex an item that names its own class or needs none to be fenced is counted
+fenced and with its non-ASCII characters escaped, as the structured content they receive
+holds it. For any other client it is counted as the longer of two forms: fenced, as the text
+holds it, and unfenced with those characters escaped, as the structured content holds it.
+That count is no less than what the text or the structured content sends of the item, so a
+reply can be cut to fewer items than its budget has room for where the text holds part of it
+longer and the structured content holds the rest longer: a list that mixes items that are
+longer in the text with items that are longer in the structured content, or a list of items
+that are longer in the text beside fields that are longer in the structured content. The
+first item of a list is the exception: for such a client the reply that holds it alone is
+measured, and the item is served whole wherever that reply fits. A `loom_search` hit is
+counted fenced only for Claude Code and Codex.
 
 The caller's own [private notes](../architecture/security.md#private-notes) in a
 `memory.search`, `memory.list` or `search.query` answer take only the room the rest of the

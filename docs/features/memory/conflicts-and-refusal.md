@@ -33,7 +33,14 @@ reads and is compared with that user's rows only, so its verdict never merges it
 marks it a duplicate of, or retires or flags another user's row or a shared row (`user_id`
 `-`); another user's or a shared pinned row still refuses it ([pinned facts](#pinned-facts)).
 Same-key supersession under `newest_wins` and the value-update pass read the request's
-scope, so under a namespace-wide token they can retire another user's row. A write is
+scope, so under a namespace-wide token they can retire another user's row. In a write
+made in a request, same-key supersession never retires or flags a row a
+[label removal](../../architecture/labels.md#reading-labelled-rows) hides from the caller,
+and its records never name one: such a row stays live beside the write. A write that runs
+with no caller bound, such as the replay of a queued `memory.set_from_messages` or the
+observe worker's extraction, judges same-key supersession over every row of the key, as its
+conflict check does, so a deferred extraction can still retire or flag a row its caller's
+labels hide. A write is
 compared only with rows of its own scope ([scoped
 memories](../../architecture/memory-architecture.md#scoped-memories)): a write kept for
 one session is compared with that session's rows, one kept for a branch with that
@@ -255,7 +262,8 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
   422 in place of a verdict. It checks against no row whose label carries restricted items
   (a row drawn from per-item reads, [labels](../../architecture/labels.md#outcomes)), so its
   verdict and `peers` leave those rows out; the write itself is checked against every row
-  its caller reads.
+  its caller reads but one carrying a removal entry that lapsed, which some readers of the
+  namespace are not served ([labels](../../architecture/labels.md#storing-a-labelled-write)).
 - The verdict is empty when no check ran: a non-searchable type or a `high` sensitivity
   row.
 - A write an [OKF import](../integrations/okf.md#import) makes (its `source_trace` starts
@@ -267,12 +275,13 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
 
 ### A verdict reached after the answer
 
-`memory.set` of a new key (no live row under it), or under ClickHouse alone of a key's next
-value, of a searchable type and not `high`, with no `relations`, not stored in a derived
-shadow by its label ([labels](../../architecture/labels.md#storing-a-labelled-write)), not
-pinned, not a proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a
-longer one is chunked, and waits) answers once its row is stored, under the Postgres
-authority once it is committed: `conflict_verdict` is `pending`, `peers` and `next` are
+`memory.set` of a new key (no version of it its caller is served), or under ClickHouse alone
+of a key's next value, of a searchable type and not `high`, with no `relations`, not stored
+in a derived shadow by its label
+([labels](../../architecture/labels.md#storing-a-labelled-write)), not pinned, not a
+proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a longer one is
+chunked, and waits) answers once its row is stored, under the Postgres authority once it is
+committed: `conflict_verdict` is `pending`, `peers` and `next` are
 empty, and the row has no search document yet. `memory.get` by key reads it at once. A write
 over a key's live value also stores a stub of its document with no vector, so until its
 document is stored a search serves neither value of the key rather than the replaced one; a
@@ -282,9 +291,21 @@ document is in and, when the step stores none, until the key is written again or
 `memory.reindex` runs with `force`, since the embedding worker passes over a key whose
 document holds the row's content. When the stub cannot be stored the write still answers,
 names `memory.set: replaced_value_served` in `degraded`, and the replaced value serves until
-the document is stored (after a hard stop, see below). The blacklist, the erased-content,
-review-rule, protection and required-suite refusals and a pinned key still answer on the
-request.
+the document is stored (after a hard stop, see below). A key whose only live version, under
+the name the row lands in, is one the caller's
+[labels](../../architecture/labels.md#one-current-version-per-key) hide is a new key to the
+request in either store: the row is stored over that hidden version, and the request sends,
+counts and answers what a write at a new key does, but for a `version` two above the hidden
+one's when that one's writer's clock ran ahead, so that the row replaces it. The step sends
+the stub over the hidden version's document beside the row's embed and before the row's
+document (under the Postgres authority once the row is published), as private work, so a
+stub that fails names nothing in `degraded`. Until it is in, the replaced value serves the
+hidden version's readers, and a stub that is not stored leaves it serving as one that fails
+above does. A hidden version under the key's other name is tombstoned after the answer,
+as the process's work, which the request neither waits for nor counts
+([one current version per key](../../architecture/labels.md#one-current-version-per-key)).
+The blacklist, the erased-content, review-rule, protection and required-suite refusals and
+a pinned key still answer on the request.
 
 Who waits:
 
@@ -439,14 +460,40 @@ A pin is a write-time rule, not a ranking hint:
   the same 409. The row can be the writer's own, the same user's under another agent or
   session, or a shared one. Another user's own pinned row refuses nothing and is never
   named. A pinned row of another agent or session that the caller may not read refuses,
-  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. Another
+  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. A write whose
+  row is labelled ([labels](../../architecture/labels.md#storing-a-labelled-write)) is
+  guarded by the namespace's pinned rows and by the pinned rows of its own label set, which
+  every reader of the write reads, where the caller reads that set, or holds every
+  namespace and person it names now while its label scope leaves the set out unchecked. A
+  set whose items the request's label scope checked and refused is never read. Each of
+  those pinned rows is judged, so a write that says the namespace's pinned text again is
+  still refused beside another text pinned in its own set. A `memory.set` whose own reads
+  gave its label items is guarded by the pins of that set whatever `include_per_item`
+  says, when every item admits the caller, and so is an update whose own reads gave it a
+  label, stored joined with its row's. A restore, and an update that keeps its row's
+  label, store a label whose items the request may not have checked: where the check
+  stopped at a bound, or the request checks no item under a `none` ceiling, it meets none
+  of that set's pins; where the check could not be verified, it is refused 503
+  `label_state_unavailable`. A copy computes its own label, which carries no items. Such a
+  refusal names the row as a namespace's does, unless the request leaves that row out; a
+  pinned row of another label set, which other readers read, guards nothing against it,
+  and an unlabelled write meets no labelled pin. Where the namespace's label sets could
+  not be read, or a grant the write's own set names could not be checked, a labelled write
+  is refused 503 `label_state_unavailable` and nothing is written: resend it. Another
   agent's or session's write is stored beside the pinned row once that row is past its
-  `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a `memory.set`
-  by the row's own agent, user and session, which would replace its text, is still refused.
+  `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a
+  `memory.set` by the row's own agent, user and session, which would replace its text, is
+  still refused.
 - A byte-identical restatement passes: of the writer's own pinned row, which keeps its
-  pin, and of the pinned text by another writer, whose row stands beside it. An update
-  that changes only tags or other fields of a row beside the pin passes as well, unless
-  it moves the row into the pinned row's scope, as new scope tags or
+  pin, and of the pinned text by another writer, whose row stands beside it. A restatement
+  stored for readers its served version did not reach is new to them and is judged as a
+  new text: a labelled revision or a share of the writer's kept row (`memory.update_by_id`
+  with `per_item_outcome` set to `labelled`), and a disclosure, through `memory.set` or of
+  a labelled row by id. A declassification (`governance.declassify`) is not judged beside
+  pinned rows: a person who holds the declassify role rewrites the rows it selects in
+  bulk, confirmed by the hash of a preview, and never selects a row whose label carries
+  items. An update that changes only tags or other fields of a row beside the pin passes
+  as well, unless it moves the row into the pinned row's scope, as new scope tags or
   `memory.apply_everywhere` do, or brings the row's text back to reads, as `revive=true`
   does for an expired row. A head the caller's label scope leaves out, which a read
   answers as missing, restates nothing, so its own value is refused as a changed one is,
@@ -557,7 +604,8 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   team rules without the writer role, for a memory the caller may not read, for a memory
   stored apart from its namespace because of its
   [label](../../architecture/labels.md#one-current-version-per-key), for a text written from
-  a namespace the memory's readers may not read, for a text that no request stores (below),
+  a namespace the memory's readers may not read or stored under a label, the write's own or
+  the one it keeps from the version it replaces, for a text that no request stores (below),
   for a write refused because its text is close to a pinned memory under another key, for
   one memory of a call over many, or before every replica can store a request.
 - **What is refused.** A memory that is neither pinned nor protected answers 409
@@ -591,8 +639,21 @@ the terminal before it sends the decision, and without a terminal sends nothing 
 The op takes the change's `fingerprint` and the memory's `current.version_text`:
 
 - `accept` writes the suggested text as that person's revision and keeps the pin and the
-  protection. It takes `text` alone, and not one that is withheld: any other change is made
-  on the memory, which settles the request.
+  protection. It takes `text` alone, and not one that is withheld: any other change is
+  made on the memory, which settles the request. The text is labelled as that person's
+  `memory.update_by_id` of it would be, and stored or refused as that revision is: what
+  their run read is joined with the memory's label. A shared memory whose new label not
+  every reader of the namespace reads is written as `memory.set` writes the same text,
+  stored apart under the memory's id, while the memory is still the version they read: 409
+  `MEMORY_MOVED`, with the request still open, for one changed since, and not found for
+  one deleted since, which settles the request; a 503 while it is still that version
+  leaves the request open, for the accept to be sent again. The shared version is retired,
+  so the namespace's readers the new label leaves out no longer read the memory at all. A
+  decision, requirement, hypothesis or experiment is refused instead (422
+  `label_too_wide`, cause `record`), since it is kept only in its namespace. A label the
+  memory cannot carry refuses the accept (422), and 503 `derivation_pending` answers while
+  the run's record cannot be read, with nothing written and the request still open
+  ([revisions](../../architecture/labels.md#revisions)).
 - `reject` writes nothing to the memory. Rejects of one change sent together record one
   decision: the one that waited answers `decided: false` with `rejected`, or 503
   `OVERLOADED` with `reason: "change_request_busy"` when the other one is still recording
@@ -959,6 +1020,11 @@ but a `definition` that has a live peer of its type at cosine 0.60 or more, or w
   `action: nothing` and `reason: different_values`.
 - A less certain judgement leaves the pair alone. So does an update or a contradiction
   between two sessions of the anonymous user `-` (an agent's sessions are separate tasks).
+  When the two memories already flag each other, the resolver can record
+  `action: nothing` with a reason. `low_confidence` means the result fell below the
+  threshold. `different_sessions` means the claims may belong to separate tasks.
+  `different_fact` means the comparison did not establish the same subject and
+  property. In **Conflicts**, open the pair to see what to check.
 
 The judge sees when each note's statement holds and which session it comes from.
 A count and a duration can both apply. For example, a service can retry 12 times and
@@ -1064,9 +1130,9 @@ what happened to each memory. It can be waiting for the resolver, still open aft
 or flagged by similarity alone. The card stays hidden when every count is zero.
 The resolver can skip a pinned memory or reach its retry limit. Even when it compared
 two memories, it may have skipped another pair involving the same memory.
-A comparison can also leave no saved decision. If the resolver lacks confidence
-to act, both memories can stay open after the pass. A missing comparison alone
-cannot tell you which of these happened.
+A saved comparison can explain why both memories stayed open. If the model
+omitted a pair, the resolver has no answer to record for it. A missing
+comparison alone cannot tell you what happened.
 
 **Show resolver suggestions** looks for saved comparisons of the loaded pairs.
 If the check finishes with no bulk update, open a pair to see the reason beside
@@ -1105,10 +1171,11 @@ If A names B and you cannot find B in the queue, check the remaining pages.
 B may already be settled. Under Postgres a recent write can also reach the queue
 one memory at a time. Even the count can agree with the shorter list.
 A token limited to one person can list that person's conflicts. Suggestions
-and decisions require a token with namespace access. For advice through HTTP
-or the command line, call `conflicts.propose_revision` with the `memory_id`.
-This operation is unavailable over MCP. It reads the committed versions on
-Postgres and changes nothing.
+and decisions require a token with namespace access. A viewer can ask for
+advice through HTTP, the command line or `loom_op` over MCP. Call
+`conflicts.propose_revision` with the `memory_id` from `conflicts.list`.
+This reads the committed versions on Postgres and changes nothing.
+The advice uses pins and keys. It can differ from a saved resolver judgement.
 It skips sensitive values that require a read by key. To check the queue again,
 start `conflicts.list` on the first page with `fresh=true`. A fresh read still
 shows only published rows. Check that both memories name each other before
@@ -1265,7 +1332,10 @@ already restored shows it restored, and one written or retired since shows "Chan
 since". A row shows as restored only while
 `memory.statuses` reads it no longer retired behind that memory, so the record of an
 Undo whose restore failed still offers Undo, and so does a row whose state could not be
-read: a repeat Undo of a restored row answers restored.
+read: a repeat Undo of a restored row answers restored. `memory.statuses` names a
+successor only to a reader who may read it, so a row retired behind one the reader may
+not read counts as still retired behind that memory and offers Undo, whose restore checks
+the memory it is retired behind (`if_superseded_by`).
 
 A memory the automatic clean-up expired shows its `detail` as the reason and "Nothing
 replaced it" in place of the row it is behind. It offers Undo while `memory.statuses` reads
@@ -1309,8 +1379,8 @@ other memory's value predates it; a new value of either is judged afresh.
 #### Restore from the memory inspector
 
 The memory inspector's **Restore** on a superseded row sends `only_if_superseded`, and
-`if_superseded_by` when it can see the successor: a read narrowed below the namespace
-shows none for a successor outside its scope, and either way a delete since is never
+`if_superseded_by` when it can see the successor: a read shows none for a successor
+outside its scope or one its labels hide, and either way a delete since is never
 undone. When it finds nothing to restore, the inspector re-reads the row and shows it as
 it is now. Either way the list behind the drawer is refreshed, even if the drawer has
 moved to another memory; a failed re-read is reported and leaves the restore's own
@@ -1342,6 +1412,20 @@ row that names it, and the rows before that one stay duplicates. It also re-acti
 that name one another in a ring, as updates that exchange texts at the same moment leave
 them, and takes a ring whole even past its `limit`. `namespace.validate` reports the same
 rows as `orphan_duplicates`.
+
+A restore can leave the same ID under two writers in one namespace.
+`memory.dedup_list` names the affected IDs in `ambiguous_ids` and leaves
+`bulk_revision` empty for that group. The dashboard leaves that group out of cleanup.
+Check the writer, user and session in Memories. If either ID matches
+several live records, or the copy points to itself, `memory.dedup_resolve`
+returns 409 `DEDUP_AMBIGUOUS_ID`. A missing pair returns 404
+`DEDUP_PAIR_NOT_FOUND`.
+
+Pass the selected copy’s `pair_revision` as `if_match_pair` in
+`memory.dedup_resolve` to decide only the two versions you saw. If the
+version, writer, user, session or key changes on either side, the call
+returns 409 `DEDUP_PAIR_CHANGED`. Read the list and compare the pair again. Resolving one copy leaves the other copies’
+revisions usable while the original stays unchanged.
 
 On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
 loaded groups. **Keep the original in each group** keeps the memory that the copies
@@ -1533,11 +1617,19 @@ The sweep of an `org` or `global` pattern puts them last whatever their namespac
 `memory_protection` says. Once protected rows fill its page, it does not reach a row a
 person stands behind in a namespace whose rule is `off`: add the pattern to that namespace
 with `sweep` to remove it. `loom.memory_drops` counts the rows a sweep removed by
-namespace, so `loom drops` shows what it removed. The sweep runs in ClickHouse
-with RE2, the engine the write path uses, and judges each row's current text once more
-before it tombstones it: a row rewritten in between stays when the pattern no longer
-matches it. `tombstoned`, the `memory.tombstoned` events and the drop rows count the rows
-the sweep deleted and no other. A row that changes under each of its tries stays, and
+namespace, so `loom drops` shows what it removed. Under the ClickHouse authority the
+sweep matches in ClickHouse with RE2, the engine the write path uses. Under the Postgres
+authority it matches the authority's live heads with the write path's own matcher, so a
+row ClickHouse does not hold yet, or still holds deleted after a restore of Postgres
+alone, is matched too ([storage authority](../../architecture/storage-authority.md)).
+Either way it judges each row's current text once more before it tombstones it: a row
+rewritten in between stays when the pattern no longer matches it. `tombstoned`, the
+`memory.tombstoned` events and the drop rows count the rows the sweep deleted and no
+other. A match the caller cannot read, such as a labelled row it does not hold, is
+tombstoned too, with no count, event or drop row, and a sweep's `Server-Timing` and
+ledger row carry no statement figures
+([labels](../../architecture/labels.md#one-current-version-per-key)), so neither says
+whether there were such matches. A row that changes under each of its tries stays, and
 `error` says so: call `blacklist.sweep(pattern_id)` again. A `memory.set` or
 `memory.bulk_set` under way while its key is swept is checked against the patterns again
 before it is stored, so a clean value is kept, as a new memory, and one the pattern
@@ -1566,7 +1658,11 @@ generations again once its policy moved, and its commit refuses a change that mo
 ([storage authority](../../architecture/storage-authority.md)). Any other check reloads
 only an org whose generation the replica heard move; a process that hears no notices
 (the workers child, the CLI, a web process whose listener is down) reads the generations
-once per check interval.
+once per check interval. Under either authority the patterns are rows of ClickHouse. The
+patterns a replica's cache loads, the watermark it reads with ClickHouse alone, a pattern a
+remove or a sweep finds by id and the regexes an add counts are read with the query
+condition cache off ([decision
+statements](../../architecture/clickhouse.md#decision-statements)).
 
 Two failures leave a change unseen for longer, and both answer the add or remove an error. A
 change whose notice was not sent reaches a replica that missed it at a memory write in its

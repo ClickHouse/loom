@@ -76,7 +76,8 @@ class _FakeCH:
 
 
 class _Existing:
-    """The live row `write_versions_by_ids` hands the update: identity and confidence."""
+    """The live row `write_versions_by_ids` hands the update: identity, confidence, and
+    the tags and sensitivity its webhook event states."""
 
     def __init__(self, confidence: float) -> None:
         self.confidence = confidence
@@ -84,6 +85,7 @@ class _Existing:
         self.agent, self.user_id, self.session_id = "a", "-", "-"
         self.memory_key = "fact"
         self.tags = ["review"]
+        self.sensitivity = ""
         self.version = 1
 
 
@@ -132,7 +134,9 @@ def test_demote_writes_scaled_confidence_and_mirrors_it(monkeypatch) -> None:
         written.append((ids, _overrides(changed)))
         return len(ids)
 
-    async def fake_mirror(row: Any, *, failed: FailedMirrors, **overrides: Any) -> None:
+    async def fake_mirror(
+        row: Any, *, failed: FailedMirrors, unpublished: bool, **overrides: Any
+    ) -> None:
         # The mirror is a versioned re-emit with the changed columns.
         mirrored.append({**overrides, "key": row.memory_key, "for": failed.source_operation})
 
@@ -188,7 +192,9 @@ def test_expire_sets_expiry_and_demote_post_action(monkeypatch) -> None:
         written.append(_overrides(changed))
         return len(ids)
 
-    async def fake_mirror(row: Any, *, failed: FailedMirrors, **overrides: Any) -> None:
+    async def fake_mirror(
+        row: Any, *, failed: FailedMirrors, unpublished: bool, **overrides: Any
+    ) -> None:
         mirrored.append({**overrides, "for": failed.source_operation})
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)

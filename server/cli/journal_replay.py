@@ -30,9 +30,10 @@ is removed. A selected record is made again in the store that was restored:
   a restored row written before the record and not holding its values, on a ClickHouse
   head or a Postgres head with the ClickHouse table's key and a version column;
 - an erasure through `erasure_replay.replay` under its `erasure.receipt`'s requester and
-  times, then its residue census on a deployment with no Postgres authority, where a
-  speaker erasure finds its decisions again (`discover`) from its preview record; one with
-  no receipt is read as one that did not complete, and is left to the recovery worker
+  times, then its residue census on a deployment with no Postgres authority (none for
+  one the restored ledger shows completed before the point), where a speaker erasure
+  finds its decisions again (`discover`) from its preview record; one with no receipt is
+  read as one that did not complete, and is left to the recovery worker
   (`erasure_replay.requeue`) when its request record was committed less than 88 days
   before the run's start, five for a session erasure (`ledger_sql.resumed`), but for one
   the reconcile names for a new request, which is skipped; a redaction through
@@ -635,17 +636,19 @@ class JournalRun:
 
     async def census(self) -> int:
         """The residue census of each erasure the replay ran, when one is due
-        (`census_due`): 1 when one finds rows in scope or cannot count."""
+        (`census_due`): 1 when one finds rows in scope or cannot count. An erasure
+        `replay.census` answers None for is not counted and has no line in the report."""
         if not self.census_due:
             return 0
         from server.erasure.app import replay as erasure_replay
 
         found = 0
+        point = earliest(self.points)
         for entry in self.erased:
             erasure_id = str(entry["id"])
             try:
                 with query_tag("reconcile.journal.census"):
-                    rows = sum((await erasure_replay.census(entry)).values())
+                    counts = await erasure_replay.census(entry, point)
             except Exception as e:  # noqa: BLE001 — one census's failure must not stop the rest
                 print(
                     f"loom reconcile: the erasure residue census of erasure {erasure_id} "
@@ -654,6 +657,10 @@ class JournalRun:
                 )
                 found = 1
                 continue
+            if counts is None:
+                # Its saga completed before the point: no step of it ran again.
+                continue
+            rows = sum(counts.values())
             self.report.census.append(CensusOut(erasure_id=erasure_id, rows=rows))
             if rows:
                 found = 1
@@ -1410,7 +1417,7 @@ async def _live_head(org: str, memory_id: str, version: int) -> bool:
     target = await memory_repo.find_history_target(org, memory_id, version)
     if target is None:
         return False
-    return curation.refuses_head(await curation.live_head(org, target), version)
+    return curation.refuses_head((await curation.live_heads(org, target)).stored, version)
 
 
 def republished(tables: Iterable[str]) -> bool:

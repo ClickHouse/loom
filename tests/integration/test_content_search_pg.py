@@ -23,6 +23,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime
+from itertools import batched
 from typing import Any
 
 import numpy as np
@@ -46,7 +47,13 @@ from tests.integration._content_shards import Shards, refresh_term_stats, writer
 from tests.integration._resources import ch_client_from_env
 from tests.integration.test_content_writers_pg import _heads, _namespace, _narrow, _write
 from tests.integration.test_vector_leg_pg import CLUSTERS, _group, _query, _values
-from tests.unit.test_content_search import WIDEST, cut_ranges_bounds, widest_reads, widest_scope
+from tests.unit.test_content_search import (
+    LEXICAL,
+    WIDEST,
+    cut_ranges_bounds,
+    widest_reads,
+    widest_scope,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -114,7 +121,7 @@ async def _docs(
 def _embeds(monkeypatch: pytest.MonkeyPatch, entry: content_directory.Entry) -> None:
     """The query's vector: near the zebra document's cluster."""
 
-    async def documents_vector(text: str, model: str) -> list[float]:
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float]:
         assert model == entry.models[0]
         return [float(x) for x in _query(entry, ZEBRA % CLUSTERS, 1)]
 
@@ -144,7 +151,7 @@ async def _search(
 ) -> content_search.ContentAnswer:
     caller = principals() | frozenset(readers)
     return await content_search.search(
-        entry.org, [entry.namespace], "zebra crossing", caller, limit=5
+        entry.org, [entry.namespace], "zebra crossing", caller, limit=5, lexical_weight=LEXICAL
     )
 
 
@@ -217,6 +224,7 @@ async def test_a_whole_org_search_sends_one_candidate_statement_to_each_shard(
             "zebra crossing plain",
             principals(),
             limit=5,
+            lexical_weight=LEXICAL,
             whole_org=True,
         )
     assert (answer.shards, answer.answered) == (2, 2)
@@ -307,8 +315,11 @@ def _defines(monkeypatch: pytest.MonkeyPatch, defined: dict[tuple[str, str], Any
 async def _vectors(entry: content_directory.Entry, texts: dict[int, str]) -> None:
     """Documents `texts` (index to text) written with their vectors, document `i` in cluster
     `i % CLUSTERS`."""
-    writes = [_write(entry, text, uri=_uri(i)) for i, text in texts.items()]
-    assert await cw.write(entry.org, entry.namespace, 0, writes) == [None] * len(writes)
+    # Each document sends a term-count insert alongside the other tables.
+    # Keep the 90-document fixture within the writer's connection pool.
+    writes = (_write(entry, text, uri=_uri(i)) for i, text in texts.items())
+    for batch in batched(writes, 32):
+        assert await cw.write(entry.org, entry.namespace, 0, batch) == [None] * len(batch)
     vectors = []
     for i in texts:
         [head] = await _heads(entry, _uri(i))
@@ -333,6 +344,11 @@ def _far(i: int) -> bool:
     return i % CLUSTERS != ZEBRA % CLUSTERS
 
 
+def _near(count: int) -> list[int]:
+    """The first `count` documents in the query's cluster."""
+    return [i for i in range(count * CLUSTERS) if not _far(i)]
+
+
 async def _glossary_search(
     entry: content_directory.Entry,
     query: str,
@@ -342,8 +358,10 @@ async def _glossary_search(
     **kw: Any,
 ) -> content_search.ContentAnswer:
     caller = principals() | frozenset(readers)
+    # Give both legs equal weight so a glossary-only hit can reach the page
+    # among the near vector matches in these fixtures.
     return await content_search.search(
-        entry.org, [entry.namespace], query, caller, limit=limit, **kw
+        entry.org, [entry.namespace], query, caller, limit=limit, lexical_weight=1.0, **kw
     )
 
 
@@ -353,11 +371,11 @@ async def test_an_alias_finds_a_passage_that_says_only_the_term_within_the_quart
     """A governed definition of Phoenix with the other name `payment migration`: a query for
     payment migration finds a passage that says only Phoenix, glossary-only, with its name,
     and one shard statement carries the name; without the leg it does not. The vector leg
-    fuses only the query's cluster, so a far passage is in neither leg's candidates without
-    the names."""
-    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 3)
+    fuses its 20 best, all in the query's cluster, so a far passage is in neither leg's
+    candidates without the names."""
+    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 20)
     entry = await _namespace(shards, "cs-alias")
-    texts = {i: f"plain text number {i}" for i in range(12)}
+    texts = {i: f"plain text number {i}" for i in _near(20)}
     texts[6] = "Phoenix ships to every region next week"
     assert _far(6)
     await _vectors(entry, texts)
@@ -410,7 +428,7 @@ async def test_a_name_two_namespaces_in_scope_define_differently_adds_nothing(
     _sent(monkeypatch, params)
     answer = await content_search.search(
         org, ["docs", "team"], "how does Atlas work", principals(), limit=5,
-        glossary=True, glossary_namespaces=["docs", "team"],
+        lexical_weight=LEXICAL, glossary=True, glossary_namespaces=["docs", "team"],
     )  # fmt: skip
     assert answer.glossary is not None and answer.glossary.status == "ambiguous"
     assert sorted(d.namespace for d in answer.glossary.definitions) == ["docs", "team"]
@@ -421,11 +439,11 @@ async def test_a_name_two_namespaces_in_scope_define_differently_adds_nothing(
 async def test_a_page_of_twenty_serves_at_most_five_glossary_only_passages(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Thirty far passages say only Phoenix; the vector leg fuses the forty near ones. A
-    page of 20 serves 5 of the thirty, at their fused ranks."""
-    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 40)
+    """Thirty far passages say only Phoenix; the vector leg fuses the sixty near ones, three
+    times the page. A page of 20 serves 5 of the thirty, at their fused ranks."""
+    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 60)
     entry = await _namespace(shards, "cs-quarter")
-    near = [i for i in range(160) if not _far(i)][:40]
+    near = _near(60)
     far = [i for i in range(160) if _far(i)][:30]
     texts = {i: f"plain text number {i}" for i in near}
     texts |= {i: f"Phoenix status report {i}" for i in far}
@@ -445,9 +463,9 @@ async def test_a_page_of_twenty_serves_at_most_five_glossary_only_passages(
 async def test_a_glossary_only_passage_the_caller_cannot_read_is_never_served(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 3)
+    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 20)
     entry = await _namespace(shards, "cs-alias-narrow")
-    texts = {i: f"plain text number {i}" for i in range(12)}
+    texts = {i: f"plain text number {i}" for i in _near(20)}
     texts[6] = "Phoenix ships to every region next week"
     await _vectors(entry, texts)
     _embeds(monkeypatch, entry)

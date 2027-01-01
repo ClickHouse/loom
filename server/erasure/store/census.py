@@ -107,6 +107,7 @@ from server.erasure.store.predicates import (
     SUGGESTION_PERSON,
     UID,
     UID_OR_KEPT_RUN_LINE,
+    USER_CACHE_ROWS,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
@@ -124,7 +125,7 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_CHUNKS,
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
-    USER_WINDOW_KEYS,
+    USER_TARGET_KEYS_SUBQ,
     WINDOW_NS_HAS,
     chunk_source_user,
     table_session_pred,
@@ -189,6 +190,13 @@ _OBJECT_OWNER = "documents.tombstone"
 # The same for the parts of the scope's compiler-tier uploads kept there.
 PART_RESIDUE = "objects.code_scip_parts"
 _PART_OWNER = "code_index.purge"
+# The prefix of a namespace scope's census keys of the rows other namespaces hold that an
+# erasure of one of its label names reaches and its plan admits, each followed by its table
+# (`label_reach.residue`), and the step that erases them: a row stored after the step read
+# what the name reaches, by a write that computed its label before the name's new
+# incarnation, or carries such a label as stored.
+REACHED_RESIDUE = "label_reached:"
+_REACHED_OWNER = "label_reached.erase"
 
 # A user scope's count of the memory versions of any writer that name the user as the
 # principal of an act on the memory (`steps_memory.count_principals`), by census key
@@ -225,9 +233,9 @@ class Substrate:
     ns_pred: str | None = None
     # The rows of the namespace scope its `namespace` column does not name, counted beside
     # those it does: a derived shadow's clusters, which its target holds
-    # (`SHADOW_CLUSTERS_EQ`), and the precedents asked elsewhere whose window names a
-    # memory row of the namespace (`WINDOW_NS_HAS`). The table still holds a namespace's
-    # rows under that column (`namespace_tables`).
+    # (`SHADOW_CLUSTERS_EQ`), and the precedents asked elsewhere that list a row of the
+    # namespace (`WINDOW_NS_HAS`). The table still holds a namespace's rows under that
+    # column (`namespace_tables`).
     ns_also: str | None = None
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
@@ -505,7 +513,7 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.memory_chunk_sources",
-        chunk_source_user(USER_PARENT_KEYS),
+        chunk_source_user(USER_TARGET_KEYS_SUBQ),
         "source_links.tombstone",
         "source_links.tombstone",
     ),
@@ -556,13 +564,15 @@ _CENSUS: tuple[Substrate, ...] = (
         "records.tombstone",
     ),
     Substrate("loom.derived_facts", UID, "derived_facts.delete", "derived_facts.delete"),
-    # The usage fold's side table (keyed by identity + memory_key).
+    # The usage fold's side tables: the one an older build folds into (keyed by identity +
+    # memory_key) and the one this build folds into, one row per memory.
     Substrate(
         "loom.memory_reinforcement",
         UID,
         "memory_reinforcement.delete",
         "memory_reinforcement.delete",
     ),
+    Substrate("loom.memory_folds", UID, "memory_folds.delete", "memory_folds.delete"),
     # The three derived tables reach the user scope through the keys of the window they
     # quote (cache, precedents) or the entities only the user's memories or summaries of
     # them linked (communities) — parent-key predicates, as for the graph links. Read at
@@ -570,7 +580,8 @@ _CENSUS: tuple[Substrate, ...] = (
     # `memory.retire` has deleted the memory rows the predicates read 0, as
     # `USER_CHUNKS` does. The answers that list a row of another step under the row's own
     # key are deleted with the row, by the step the row's census entry reopens
-    # (`memory.retire` for a copy).
+    # (`memory.retire` for a copy). The cache also counts its rows that list no key,
+    # stored up to the recorded second.
     Substrate(
         "loom.entity_communities",
         USER_COMMUNITY_ROWS,
@@ -588,7 +599,7 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.llm_response_cache",
-        USER_WINDOW_KEYS,
+        USER_CACHE_ROWS,
         "llm_response_cache.delete",
         "llm_response_cache.delete",
     ),
@@ -1357,8 +1368,9 @@ _CENSUS: tuple[Substrate, ...] = (
         ns_pred=LABEL_NS,
     ),
     # Agents' held edits of documents: the text, the change note and the author, decider
-    # and token creator. A user's drafts go whole, every version at once. Counted with
-    # sequential consistency.
+    # and token creator, and the label of the author's reads (the head columns: removal
+    # entries and a run id, which name no person). A user's drafts go whole, every
+    # version at once. Counted with sequential consistency.
     Substrate(
         "loom.document_drafts",
         DRAFT_PERSON,
@@ -1669,7 +1681,10 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
 #                                       rollup deleted and counted by the step
 #                                       itself. Not counted here: a namespace
 #                                       erasure keeps the rollup's namespace
-#                                       rows, as it keeps the events.
+#                                       rows, as it keeps the events. A row's
+#                                       `call_tag`, a random id the server
+#                                       mints for the call, names no one and
+#                                       stays, as the request id does.
 #   subject_last_seen.delete         — the newest-call rows of the subjects
 #                                       that name the user: an identifier and a
 #                                       time, no memory content.
@@ -1719,8 +1734,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Writes each erased namespace's new incarnation (loom.namespace_incarnations, which
     # holds no memory content); erases no table.
     "namespace_incarnations.bump": (),
-    # Erases a label namespace's reached rows in other namespaces, whose own census rows
-    # count them; the residue census counts the scope only.
+    # Erases a label namespace's reached rows in other namespaces, outside the scope: the
+    # namespace census counts those its plan admits under `REACHED_RESIDUE` keys, and a row
+    # the plan leaves stays outside it.
     "label_reached.erase": (),
     # Captures again what the removed deliveries landed; erases no table.
     "memory.refusals.delivered": (),
@@ -1876,7 +1892,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # would fail the census of every erasure a hold outlives), finished by the release leg's
     # run_released and deleted with every version by hold_waits.delete_done 90 days after
     # they finished, once the ledger row they extend has expired; the audit row
-    # erasure.hold_wait.finished (an address hash, no user id) is the lasting record.
+    # erasure.hold_wait.finished (a keyed address hash, no user id) is the lasting record.
     "erasure_hold_waits.record": ("loom.erasure_hold_waits",),
     # The org's other cache: its cached query vectors (never their text), deleted
     # org-wide beside the replay bodies at both scopes but not counted, since any
@@ -2149,6 +2165,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "recalculations started; no tenant, no memory."
     ),
     "loom.extraction_policies": "the operator's rules for what extraction stores; no memory.",
+    "loom.org_embedding_endpoints": (
+        "an org's embedding route: its endpoint URL, sealed key, verified models, host "
+        "admission and last error in Loom's own words; no memory."
+    ),
     "loom.sso_links": (
         "auth plane: verified account links and signed issuer/domain evidence; no memory content."
     ),
@@ -2179,7 +2199,13 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.audit_log": (
         "the audit trail, including of the deletion itself; `subject` names keys, ids, "
         "principals, document addresses and vocabulary values, and a row built from an op's "
-        "input holds other text as its length alone (`audit.input_subject`). The read of a "
+        "input holds other text as its length alone (`audit.input_subject`). A document's "
+        "removal, deferral, purge, rewrite, exclusion, listed retirement or hold wait names "
+        "it by a hash of its address keyed by the root secret and bound to the row's org "
+        "and namespace (`removal_audit.address_hmac`), not by the address or an unkeyed "
+        "hash a reader could confirm a guessed address against; a sync's retirement of one "
+        "document (`source_sync.retire`) names the address in `source_uri`, as a person's "
+        "delete does. The read of a "
         "per-item decision names the item it was read through by its mirror and a hash of "
         "its address keyed by the root secret, never the address, which can hold an "
         "upstream title's words (`audit_label.item_entry`), kept with the row as its other "
@@ -2831,7 +2857,8 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
     steps are count-first and idempotent, so re-running one over a clean
     table costs a single count(). `residue` is the ledger's per-table map
     (`parse_residue`); `OBJECT_RESIDUE` re-opens `documents.tombstone`, `PART_RESIDUE`
-    `code_index.purge`, and other keys the registry does not know are ignored:
+    `code_index.purge`, a `REACHED_RESIDUE` key `label_reached.erase`, and other keys the
+    registry does not know are ignored:
     `NONCURRENT_RESIDUE` among them, since no step can delete a noncurrent version (a
     lifecycle rule the operator adds expires it)."""
     hot = {t for t, n in parse_residue(residue).items() if n > 0}
@@ -2842,6 +2869,8 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
     reopen = {_OBJECT_OWNER} if OBJECT_RESIDUE in hot else set()
     if PART_RESIDUE in hot:
         reopen.add(_PART_OWNER)
+    if any(t.startswith(REACHED_RESIDUE) for t in hot):
+        reopen.add(_REACHED_OWNER)
     # A pre-copy's rows, counted only while it exists (`authority_copy.residue`).
     if hot & set(authority_copy.residue_tables()):
         reopen.add("authority_copy.forget")

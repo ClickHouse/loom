@@ -817,13 +817,6 @@ class _MemorySearchHit(
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
-    # The memory keys the hit's leg read it as quoting (`SearchHit.derived_from`): the
-    # memories a session digest compressed, the memory a current-state observation repeats.
-    # Private and never on the wire, and the wire's `derived_from` is not filled from it: a
-    # cached model response of memory.ask lists the hit under them
-    # (`ask.synthesis._quoted_keys`). Empty on every other hit, and on a hit a later page
-    # reads back.
-    _row_derived_from: tuple[str, ...] = ()
     # The fact or exact key read can be newer than the published entities.
     # None means unread. An empty tuple means this version has no entities.
     _row_entities: tuple[str, ...] | None = None
@@ -911,6 +904,11 @@ class _MemorySearchHit(
     # Set on a figure computed for memory.ask's pool, which counts no external memory
     # nobody attested (`probation.held_out`): the pool's probation keeps it.
     _probation_read: bool = False
+    # Set by a leg of memory.ask that read the row by an identifier, a key, its words or
+    # the date of its session: its `similarity` is the place that leg gives it and no
+    # cosine to the question, so the ask's similarity cut and tier router do not measure
+    # it (`pool._measured_rows`).
+    _unmeasured: bool = False
     # The hit's code links in repositories the caller may read, as the search's code
     # annotation read them; None = not read (memory.ask reads them itself then).
     _code_links: list[dict[str, Any]] | None = None
@@ -957,11 +955,9 @@ class _MemorySearchHit(
     # True when this row's `similarity` sits below the abstain
     # threshold the response's gate used (the `below_threshold` code's
     # threshold, namespace-calibrated). Off the wire when not set. The
-    # response-level `abstain` reads the rank-1 row only; this flag reads
-    # every row, so a caller can drop the tail of a k=30 window that the
-    # gate did not see. Never set on a tier row (anchor_first / recent_first),
-    # a derived / computed evidence row, or a record-plane row whose
-    # `distance` is not a cosine.
+    # response gate selects one score. This flag checks each cosine
+    # independently and skips tier, derived, computed and record-plane
+    # rows whose distance is a synthetic score.
     below_threshold: bool | None = None
     # True on a governed definition the term leg served first because the query names its
     # term or an alias (an admin promoted it and its source still holds the promoted
@@ -1038,9 +1034,9 @@ class _MemorySearchHit(
     # Row state (active | superseded | duplicate | conflicted);
     # "" for chunks and summaries.
     status: str = ""
-    # On a `status='superseded'` hit served under
-    # `include_superseded`, the successor's memory_key (its id when that row
-    # is gone) and the retirement instant. Off the wire otherwise. On a hit of a
+    # On a `status='superseded'` hit served under `include_superseded`, the successor's
+    # memory_key while that row is live, else its id while the caller may read the row,
+    # '' otherwise, and the retirement instant. Off the wire otherwise. On a hit of a
     # search at another time, `superseded_at` is when the key's next version was
     # committed.
     superseded_by: str | None = None
@@ -1196,8 +1192,14 @@ class _MemorySearchHit(
     # `(session ended)` or `(branch feat/x merged)`; set by memory.search and by
     # search.query with `include_scoped`, only when true.
     fact_scope_ended: bool = False
-    # For a digest hit (source="summary"): the memory keys it compressed;
-    # empty for every other row.
+    # The keys of the memories the hit quotes under its own key: for a digest hit
+    # (source="summary") the memory keys it compressed, for a current-state observation
+    # (source="observation") the key of the memory row it repeats, as stored, and for a
+    # derived aggregate (source="derived") the keys of the memories whose derived facts
+    # its excerpt lists or reads a sum's unit from. Empty for every other served row. The
+    # note of memory.ask on the pool's memories whose code moved, a hit no response
+    # serves, carries the keys of the memories its lines name. A cached model response of
+    # memory.ask lists the hit under them (`ask.synthesis._quoted_keys`).
     derived_from: list[str] = Field(default_factory=list)
     # Score breakdown of the ranking signals and, after a reranker, its moves (rerank_*).
     score_components: dict[str, float] = Field(default_factory=dict)
@@ -1491,7 +1493,8 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # temporal_diff) over per-occurrence rows — what the vector planes structurally
     # can't produce. None otherwise / on no match. Shape:
     #   {op, count, sum, avg, first_at, last_at, span_days, subject, predicate,
-    #    category, items: [...]}
+    #    category, items: [{object, numeric_value, unit, occurred_at, memory_key}, ...]}
+    # An item names the memory its derived fact was read from (`memory_key`).
     # When populated it's ALSO mirrored as a synthetic first row in `results`
     # (source="derived", memory_key="derived_aggregate", rank_score above the pool
     # max), so results-only readers see the exact answer — the list may then hold

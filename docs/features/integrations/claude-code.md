@@ -610,7 +610,15 @@ with its goal withheld, the turn and wait, and the close with no final text. The
 says once: "Loom keeps nothing from this session automatically. Ask the agent to save a
 note or decision to your own memories." The agent's own calls go on, and so does the
 checkout lookup of the MCP connection's headers helper, which serves them; the tool hold does
-not deny them. The flag holds for:
+not deny them.
+
+The answer to a hook's request to an op that answers no content (the run ledger's marks,
+transcript appends, working-memory notes and the namespace health counts) never flags the
+session, though the server marks it where it checked per-item entries to label the write
+or count the rows. With `automatic_per_item` at `true`, a namespace that holds rows with
+per-item entries flags the session at its start, since the start's reads check them.
+
+The flag holds for:
 
 - the session's subagents, whose hooks name the session;
 - a session resumed or compacted from it, which keeps its id, and one forked from it,
@@ -1714,11 +1722,11 @@ The entry lists the coding tools and `loom_search`, `loom_fetch`, `loom_query` a
   and read** under **Toolset** in the setup the new token shows, or run
   `loom token create --personal --toolset coding+context --namespace app --namespace app-notes`
   after `loom login`. It reads at most the namespaces it lists, and only those you still
-  hold; one that lists none, or lists `*`, reads and writes every namespace you hold
-  where you do, and administers nothing unless you are an org or platform admin; one
-  that lists namespaces without `*` administers those it names at admin. Its code reads
-  follow the delegated rule: every repository the org may read, every repository you
-  joined, and a restricted repository only when the token names it.
+  hold; one that lists none, or lists `*`, reads and writes every namespace you hold where
+  you do, and administers only the namespaces you hold an admin grant on, and only if you
+  are an org admin; one that lists namespaces without `*` administers those it names at
+  admin. Its code reads follow the delegated rule: every repository the org may read, every
+  repository you joined, and a restricted repository only when the token names it.
 - **A signed-up token is not you.** The token the first session signs up for
   (`LOOM_AUTO_SIGNUP`) is an agent identity of its own, so what it writes is the agent's.
 - **Ledger.** The session's requests name the listing in their ledger rows' `toolset`

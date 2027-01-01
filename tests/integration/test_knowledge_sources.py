@@ -145,6 +145,11 @@ def test_a_listed_source_states_who_reads_its_copies(
         "reader_count": None,
         "acknowledgement": "ack_due",
         "public_grant": False,
+        "acknowledgement_due_at": None,
+        "acknowledgement_needed": True,
+        "upstream_rights": None,
+        "upstream_rights_at": None,
+        "upstream_rights_by": None,
     }
     assert seen.json()["access_rule"] == entry["access_rule"]
 
@@ -282,6 +287,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     sync = entry["sync"]
     assert sync.pop("requested_at") == detail["requested_at"]
     assert {field: sync.get(field, "missing") for field in empty} == empty
+    assert sync.pop("last_success_age_s") >= 0  # its age as the read began
     assert {field: value for field, value in sync.items() if value} == {
         "health": "behind",
         "lag_bound_s": 2700,
@@ -299,7 +305,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "name": name,
         "documents_pending": 0,
         "documents_on_hold": 0,
-        "copies": "",
+        "copies": "purging",
         "documents_withheld": False,
     }
     rows = _query(
@@ -880,7 +886,7 @@ def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
 ) -> None:
     org, ns = repository.org, repository.ns
     name = repository.name()
-    seed_source(ch_client, org, ns, name)
+    seed_source(ch_client, org, ns, name, kind_options=ATTESTED)
     synced = _document(ch_client, repository, name, "worker:knowledge-source-sync")
     own = _document(ch_client, repository, name, "human:someone")
     asked = {"org": org, "namespace": ns, "name": name, "confirm": name, "delete_documents": True}
@@ -1060,7 +1066,7 @@ def test_a_mirrored_source_s_list_and_removal_for_good_reach_its_copies_in_the_m
     removed = _as(url, admin, "knowledge.source.remove", asked)
     assert removed.status_code == 200, removed.text
     out = removed.json()
-    assert (out["documents_pending"], out["documents_withheld"]) == (0, True)
+    assert (out["documents_pending"], out["documents_withheld"]) == (None, True)
     assert _live(ch_client, org, copy.mirror, [copy.uri, second]) == []
     # The mirror's removal records: a privacy record of each copy under the change, and
     # the record of the exclusion's own retirement of the first copy.
@@ -1100,7 +1106,7 @@ def test_a_callers_tagged_document_never_holds_a_name(
 ) -> None:
     org, ns = repository.org, repository.ns
     name = repository.name()
-    seed_source(ch_client, org, ns, name)
+    seed_source(ch_client, org, ns, name, kind_options=ATTESTED)
     _document(ch_client, repository, name, "human:someone")
     removed = _remove(control_plane_url, org, ns, name, True)
     assert removed.json()["documents_pending"] == 0
@@ -1163,6 +1169,7 @@ async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worke
     _ch_connected: Any,
 ) -> None:
     from server.clients import gdrive
+    from server.core.logging_config import request_id_var
     from server.core.secrets_at_rest import seal
     from server.knowledge.app.source_sync import run_sync
 
@@ -1186,7 +1193,13 @@ async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worke
     try:
         result = await run_sync(org=org, namespace=ns, only=name)
         assert (result.changed, result.failed) == (1, 0), result.errors
-        mined = await mine(org, only=name)
+        # The audit row omits document citations. Identify this pass by its request ID.
+        request_id = uuid.uuid4().hex
+        token = request_id_var.set(request_id)
+        try:
+            mined = await mine(org, only=name)
+        finally:
+            request_id_var.reset(token)
         assert (mined.mined, mined.failed) == (1, 0), mined.errors
         rows = _query(
             ch_client,
@@ -1219,12 +1232,15 @@ async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worke
             ch_client,
             "SELECT actor, subject FROM loom.audit_log WHERE org = {org:String} "
             "AND namespace = {ns:String} AND event_type = 'decision.record' "
-            "AND position(subject, {rid:String}) > 0",
+            "AND request_id = {rid:String}",
             org=org,
             ns=ns,
-            rid=uri,
+            rid=request_id,
         )
-        assert [a["actor"] for a in audits] == ["worker:knowledge-source-sync"]
+        [audit] = audits
+        assert audit["actor"] == "worker:knowledge-source-sync"
+        assert "source_resource_id" not in json.loads(audit["subject"])
+        assert uri not in audit["subject"]
         body = {"org": org, "namespace": ns}
         listed = _post(control_plane_url, "knowledge.source.list", body)
         [entry] = [e for e in listed.json()["sources"] if e["name"] == name]

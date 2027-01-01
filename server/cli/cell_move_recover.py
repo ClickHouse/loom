@@ -42,7 +42,7 @@ from typing import Any
 
 from server.cli import cell_move as move
 from server.cli import cell_move_apply as apply
-from server.cli import cell_move_copy
+from server.cli import cell_move_content, cell_move_copy
 from server.cli import cell_move_inventory as inventory
 from server.cli import cell_move_remove as remove
 from server.core import org_move
@@ -275,6 +275,7 @@ async def recover(cells: move.Cells, directory: move.Directory, org: str) -> dic
         result["copied_again"] = sorted(lacks)
         result["units"] = await _before_switch(cells, directory, the, lacks)
     switched = await apply.switch(cells, the, frm=("sealed", "incoming"))
+    await cell_move_content.take_over(cells, org)
     await apply.move_in(cells, the)
     if taken["state"] == "flipping":
         await directory.call("POST", f"/{the.move_id}/flipped", {"owner": the.owner})

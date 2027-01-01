@@ -38,6 +38,9 @@ import pytest
 from server.core import pg, set_ids
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.naming import shadow_of
+from server.erasure.domain import count_readers
+from tests.integration import _erasure_counts as erasure_counts
+from tests.integration._eventually import wait_until
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 from tests.integration.test_label_lapse_reads import _skip_under_postgres
@@ -224,6 +227,28 @@ def _left(census: dict[str, int]) -> dict[str, int]:
     return {table: n for table, n in census.items() if n}
 
 
+async def _kept_left(out: dict[str, Any]) -> dict[str, int]:
+    """What an erasure's census found left, as its ledger row keeps it: the answer
+    withholds its counts from its signed-in caller (`counts_withheld`)."""
+    erasure_counts.withheld(out)
+    return _left(await asyncio.to_thread(erasure_counts.ledger_census, None, out["erasure_id"]))
+
+
+def _kept_holds(status: dict[str, Any]) -> tuple[int, dict[tuple[str, str], int]]:
+    """The documents of the erasure `status` answers that holds kept, and those still
+    waiting per (namespace, hold), as its waiting rows keep them: the status names the
+    holds, with these counts for a namespace erasure, and withholds a user erasure's from
+    its signed-in caller (`counts_withheld`)."""
+    assert status["counts_withheld"] is True, status
+    held, waiting = erasure_counts.held_documents(None, status["org"], status["erasure_id"])
+    told = status["scope_type"] in count_readers.SCOPES
+    assert status.get("held_skipped") == ((held or None) if told else None), status
+    for w in status.get("waiting_on_holds") or []:
+        kept = waiting.get((w["namespace"], w["hold_id"]), 0) if told else 0
+        assert w["documents"] == kept, status
+    return held, waiting
+
+
 def _seed_unreadable(ch_client: Any, org: str, ns: str) -> None:
     """A hold whose target kind this build does not know: every document is held."""
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -268,14 +293,15 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
     )
     assert out["status"] == "completed", out
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1
+    assert _kept_holds(status)[0] == 1
     assert status["waiting_on_holds"] == [
         {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
     ]
+    assert _kept_holds(status)[1] == {(ns, "H-1"): 1}
     assert status["holds_partial"] is False
     # The request's answer says the same as the status read after it.
     for field in ("held_skipped", "waiting_on_holds", "holds_partial"):
-        assert out[field] == status[field], field
+        assert out.get(field) == status.get(field), field
     # The held document stays whole, chunk terms and posting rows included; the other is
     # gone, and the census passed without counting what the hold keeps.
     assert api.live(held) and not api.live(free)
@@ -286,7 +312,7 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
     copied = _rows(ch_client, "loom.chunk_ivf", org, ns, held)
     assert copied == _rows(ch_client, "loom.chunks", org, ns, held)
     assert _rows(ch_client, "loom.chunk_ivf", org, ns, free) == 0
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}
     got = api.ok("knowledge.legal_hold.get", hold_id="H-1")
     (waiting,) = got["hold"]["waiting_erasures"]
     assert (waiting["erasure_id"], waiting["documents"]) == (out["erasure_id"], 1)
@@ -323,7 +349,7 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
         parameters={"o": org, "n": ns},
     ).result_rows == [(0,)]
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1 and "waiting_on_holds" not in status
+    assert "waiting_on_holds" not in status and _kept_holds(status) == (1, {})
     assert _left(await _census(org, "namespace", ns)) == {}
     assert await _leg(org, ns) == 0
 
@@ -413,10 +439,11 @@ async def test_a_users_erasure_skips_their_held_upload_and_finishes_when_release
     assert out["status"] == "completed", out
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
     assert status["waiting_on_holds"] == [
-        {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
+        {"hold_id": "H-1", "namespace": ns, "documents": 0, "turns": 0}
     ]
+    assert _kept_holds(status)[1] == {(ns, "H-1"): 1}
     assert api.live(held) and not api.live(own)
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}
 
     _release(api, "H-1")
     assert await _leg(org, ns) == 1
@@ -549,11 +576,12 @@ async def test_a_users_name_on_a_held_document_stays_until_the_hold_is_released(
     ]
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
     assert status["waiting_on_holds"] == [
-        {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
+        {"hold_id": "H-1", "namespace": ns, "documents": 0, "turns": 0}
     ]
+    assert _kept_holds(status)[1] == {(ns, "H-1"): 1}
     assert _protector(api, held) == f"human:{user}"
     assert _protector(api, free) == "<erased>"
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}
 
     _release(api, "H-1")
     assert await _leg(api.org, ns) == 1
@@ -889,8 +917,12 @@ async def test_a_held_repository_namespace_refuses_its_removal_and_stays_listed(
         refused = api.call("code.repo.remove", confirm=ns)
         assert refused.status_code == 423, refused.text[:400]
         assert refused.json()["detail"]["hold_ids"] == ["H-1"]
-        listed = api.ok("code.repos")
-        assert ns in {r["namespace"] for r in listed["repos"]}, listed
+        # Each web process reads the registry again within its snapshot's lifetime.
+        wait_until(
+            lambda: ns in {r["namespace"] for r in api.ok("code.repos")["repos"]},
+            max_wait=30,
+            description="the held repository is listed",
+        )
         assert api.live(uri)
     finally:
         ch_client.command(
@@ -966,7 +998,7 @@ async def _keeps_only_the_held_originals_record(url: str, mint: Any, records: _R
     assert out["status"] == "completed", out
     assert api.live(held) and not api.live(own)
     assert await records(org) == [kept]
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}
 
     _release(api, "H-1")
     assert await _leg(org, ns) == 1
@@ -998,10 +1030,10 @@ async def _keeps_no_record_beside_another_writers_hold(
     out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="ops")
     assert out["status"] == "completed", out
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert not status.get("held_skipped") and "waiting_on_holds" not in status
+    assert "waiting_on_holds" not in status and _kept_holds(status) == (0, {})
     assert api.live(theirs) and not any(api.live(uri) for uri in own)
     assert await records(org) == [of_other]
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}
 
 
 @pytest.mark.slow
@@ -1080,13 +1112,14 @@ async def _waits_at_another_writers_held_document(url: str, mint: Any, records: 
     out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="ops")
     assert out["status"] == "completed", out
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1
+    assert _kept_holds(status)[0] == 1
     assert status["waiting_on_holds"] == [
-        {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
+        {"hold_id": "H-1", "namespace": ns, "documents": 0, "turns": 0}
     ]
+    assert _kept_holds(status)[1] == {(ns, "H-1"): 1}
     assert api.live(theirs) and not api.live(own)
     assert await records(org) == sorted([of_other, of_user])
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}
 
     _release(api, "H-1")
     assert await _leg(org, ns) == 1
@@ -1118,7 +1151,7 @@ async def _takes_the_record_of_shared_bytes_at_the_release(
     out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="ops")
     assert out["status"] == "completed", out
     assert api.live(held) and await records(org) == sorted([of_other, of_user])
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}
 
     _release(api, "H-1")
     assert await _leg(org, ns) == 1
@@ -1249,8 +1282,9 @@ async def _keeps_the_original_of_the_users_unexpired_upload(
     assert out["status"] == "completed", out
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
     assert status["waiting_on_holds"] == [
-        {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
+        {"hold_id": "H-1", "namespace": ns, "documents": 0, "turns": 0}
     ]
+    assert _kept_holds(status)[1] == {(ns, "H-1"): 1}
     _upload(author, same)
 
     _release(api, "H-1")
@@ -1348,7 +1382,7 @@ async def _erases_the_replaced_original(
     assert w.api.live(w.second) and not w.api.live(w.twice)
     assert await records(w.org) == w.records(held)
     assert await originals(w.org) == w.stored(held)
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}
 
     _release(w.api, "H-1")
     assert await _leg(w.org, w.ns) == 1
@@ -1369,11 +1403,11 @@ async def _keeps_none_of_the_users_originals(
 
     out = w.erase()
     status = w.api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert not status.get("held_skipped") and "waiting_on_holds" not in status
+    assert "waiting_on_holds" not in status and _kept_holds(status) == (0, {})
     assert w.api.live(w.theirs)
     assert await records(w.org) == w.records()
     assert await originals(w.org) == w.stored()
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}
 
 
 def _store_an_older_version(
@@ -1416,7 +1450,7 @@ async def _keeps_an_older_versions_original(
     assert w.api.live(w.twice) and not w.api.live(w.second)
     assert await records(w.org) == w.records(w.first, w.rewritten)
     assert await originals(w.org) == w.stored(w.first, w.rewritten)
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}
 
     _release(w.api, "H-1")
     assert await _leg(w.org, w.ns) == 1
@@ -1787,12 +1821,12 @@ async def test_under_postgres_a_namespace_erasure_beside_a_hold_deletes_the_rows
 
     out = w.erase(scope_type, json.dumps(scope) if isinstance(scope, list) else scope)
     status = w.api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1
+    assert _kept_holds(status)[0] == 1
     assert w.api.live(w.held) and not w.api.live(w.free)
     assert await originals(w.org) == [w.kept[1]]
     assert await _pg_catalog(w.org) == [w.kept]
     assert await _pg_upload_records(w.org) == w.records(w.kept)
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}
     assert await _counted_again(w.org, scope) == {}
 
     _release(w.api, "H-1")
@@ -1840,7 +1874,7 @@ async def test_under_postgres_a_namespace_census_counts_the_rows_of_an_original_
     rows = await _original_rows(w.org, w.erased[1])
     assert [len(found) for found in rows.values()] == [1, 1]
     out = w.erase()
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}
 
     await _store_rows(rows)
     counted = await _counted_again(w.org, w.ns)
@@ -1873,4 +1907,4 @@ async def test_under_postgres_a_namespace_erasure_keeps_the_rows_of_an_original_
     assert await _ch_originals(ch_client)(w.org) == sorted([w.kept[1], unnamed[1]])
     assert await _pg_catalog(w.org) == sorted([w.kept, unnamed])
     assert await _pg_upload_records(w.org) == w.records(w.kept, unnamed)
-    assert _left(out["census"]) == {}
+    assert await _kept_left(out) == {}

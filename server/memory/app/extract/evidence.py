@@ -222,8 +222,10 @@ async def _link_apart(
     (`BELIEF_SOURCES_APART`) under that shadow and under each user the rows are stored
     under, naming their ids and what the write stored of each, the version and its label
     columns: a retry links those rows alone, not another user's row of the same key, and
-    only while each stands for that version; that user's erasure finds the record."""
+    only while each stands for that version; that user's erasure finds the record. The
+    retirement, the log line and the records run as private work (`labels.privately`)."""
     from server.memory.app.evidence import unlink_moved
+    from server.memory.app.labels import privately
 
     if not apart_links:
         return 0
@@ -239,27 +241,31 @@ async def _link_apart(
         await unlink_moved(input.org, shadow, stored, evidence_ids, ch=ch)
         return linked
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
-        log.warning("memory_belief_sources link of rows stored apart failed (non-fatal): %s", e)
-        await _retire_own(ch, input.org, shadow, stored, evidence_ids)
-        by_user: dict[str, list[tuple[str, str]]] = {}
-        for link in apart_links:
-            row = (link.memory_key, link.memory_id)
-            if row not in by_user.setdefault(link.user_id, []):
-                by_user[link.user_id].append(row)
-        for user_id, rows in by_user.items():
-            await record_input_projection_failure(
-                input,
-                projection=BELIEF_SOURCES_APART,
-                error=e,
-                memory_keys=[key for key, _ in rows],
-                payload={
-                    "evidence_ids": evidence_ids,
-                    "memory_ids": [mid for _, mid in rows],
-                    "versions": {mid: _stored_entry(*stored[mid][1:]) for _, mid in rows},
-                },
-                namespace=shadow,
-                user_id=user_id,
-            )
+        # Whether the recheck failed can turn on heads the capture may not be served (a
+        # retirement or an items read it ran only for them), so what follows is private
+        # work too: its statements and the failures it records count on no request.
+        with privately(True):
+            log.warning("memory_belief_sources link of rows stored apart failed (non-fatal): %s", e)
+            await _retire_own(ch, input.org, shadow, stored, evidence_ids)
+            by_user: dict[str, list[tuple[str, str]]] = {}
+            for link in apart_links:
+                row = (link.memory_key, link.memory_id)
+                if row not in by_user.setdefault(link.user_id, []):
+                    by_user[link.user_id].append(row)
+            for user_id, rows in by_user.items():
+                await record_input_projection_failure(
+                    input,
+                    projection=BELIEF_SOURCES_APART,
+                    error=e,
+                    memory_keys=[key for key, _ in rows],
+                    payload={
+                        "evidence_ids": evidence_ids,
+                        "memory_ids": [mid for _, mid in rows],
+                        "versions": {mid: _stored_entry(*stored[mid][1:]) for _, mid in rows},
+                    },
+                    namespace=shadow,
+                    user_id=user_id,
+                )
         return 0
 
 

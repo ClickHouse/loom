@@ -13,7 +13,7 @@ the copy age scan runs the split again once the entry is gone, until it leaves n
 left for a person included: each pass, or once a SPLIT_HELD_SECONDS while its last run
 left only decisions held for a person, which each pass counts from that run's note
 meanwhile (`SPLIT_HELD`). What the runs leave is counted on the pass
-(`narrowed_for_a_person`, `narrowed_unasked`).
+(`narrowed_for_a_person`, `narrowed_unasked`, `narrowed_unrecorded`).
 
 An imported copy is a cache of an upstream the namespace reads through one connection.
 `knowledge_source_worker_copy_max_age_seconds` after that connection was last verified
@@ -57,6 +57,7 @@ from server.core import ch_params, governance_journal, leases, pg
 from server.core.ch import get_client, query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
+from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import (
@@ -72,7 +73,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_hmac
 from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.domain import email_thread
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -114,7 +115,7 @@ from server.knowledge.store import sources as store
 from server.knowledge.store.document_removals import WHERE_MAX
 from server.knowledge.store.sources import PAGE_START as _STAMP_START
 from server.llm import customer
-from server.memory.app.decision_narrowing import FINAL_REASONS, Narrowed
+from server.memory.app.decision_narrowing import FINAL_REASONS, UNRECORDED, Narrowed
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit, metrics
@@ -143,6 +144,8 @@ SPLIT_HELD_SECONDS = 3_600.0
 # its owed split that left only decisions held for a person (`Narrowed.final`): the switch
 # it ran under, when it ran and how many it left (`_split_owed`).
 SPLIT_HELD = "decisions_split_held"
+# The counts the pass's log line carries: none that rows of the mirror decide.
+_LOGGED = ("expired_silent", "expired_waiting", "silent_over_day", "narrowed_unasked")
 # not a setting: the share of the pass that retires a removed org identity source's evidence
 ORPHAN_SECONDS = 10.0
 # not a setting: the share of the pass that stamps grace deadlines; one stamp is one write
@@ -176,14 +179,19 @@ class Expired:
     # What the pass's runs of a narrowed source's split left (`decision_narrowing.Narrowed`),
     # or the last run's note says it left (`SPLIT_HELD`): decisions left for a person, which
     # stay readable to every reader of the collection, and other sources' documents left
-    # unasked to be mined again.
+    # unasked to be mined again; and the decisions the runs left waiting on a row of the
+    # mirror no record states, or on a record or an edge that tells whose a copy there is
+    # (`decision_narrowing.UNRECORDED`), which a later run judges once it lands, and which
+    # wait at every run while none does.
     narrowed_for_a_person: int = 0
     narrowed_unasked: int = 0
+    narrowed_unrecorded: int = 0
 
     def add_split(self, out: Narrowed) -> None:
         """Count what one run of a narrowed source's split left."""
         self.narrowed_for_a_person += sum(why in FINAL_REASONS for why in out.left.values())
         self.narrowed_unasked += out.unasked
+        self.narrowed_unrecorded += sum(why == UNRECORDED for why in out.left.values())
 
 
 _Place = tuple[str, str, str]
@@ -252,6 +260,7 @@ async def run_once() -> None:
             "silent_over_day": found.silent_over_day,
             "narrowed_for_a_person": found.narrowed_for_a_person,
             "narrowed_unasked": found.narrowed_unasked,
+            "narrowed_unrecorded": found.narrowed_unrecorded,
         }
         pass_context.public_counts(**counts)
         metrics.record_access_stale_sources(found.stale_lists)
@@ -259,8 +268,9 @@ async def run_once() -> None:
         metrics.record_collection_wide_ack_due(
             due_soon=found.ack_due_soon, withheld=found.ack_withheld
         )
-        if any(counts.values()):
-            log.info("%s: %s", WORKER, " ".join(f"{k}={n}" for k, n in counts.items()))
+        logged = {k: counts[k] for k in _LOGGED}
+        if any(logged.values()):
+            log.info("%s: %s", WORKER, " ".join(f"{k}={n}" for k, n in logged.items()))
 
 
 async def _retire_orphaned(started: float, found: Expired) -> bool:
@@ -1115,19 +1125,20 @@ async def retire_listed(
     """Retire the copies at `uris`, each a live copy of the source `item` names where its
     copies live (`item.home`), ASSIGNED_PAGE at most: one commit and one audit row, which
     names the source, the count, `item.reason`, how it was decided, the pass and the
-    sha256 of each address retired, never an address, none for a mirror, whose counts are
-    withheld; and a restorable record each, of the reason's cause (`RECORDED`) and naming
-    `decided`, in one insert before the delete and one after it, `removed`, or `cancelled`
-    for the page when the delete does not commit (a hold placed since refuses it, or it
-    fails). The caller holds the source's turn lease, or retires what the source's
-    exclusion list names, where the next claim, or a turn's check before it writes,
-    refuses a copy an upload in flight writes back. A copy under legal hold is kept, with
-    a deferral through `records` when given, and unread holds keep every copy: the queue
-    retries until nothing holds a copy, and the release leg runs a reported copy's
-    deferral. True once every copy is settled, retired or kept under a hold this call
-    read; False when the holds cannot be read or a hold refuses the delete, which keeps
-    copies with no deferral: a caller whose copies have no queue entry refuses its own
-    call then, so that it is sent again (`source_worker_turns.retire_uris`)."""
+    keyed hash (`address_hmac`) of each address retired, never an address or an unkeyed
+    hash of one, none for a mirror, whose counts are withheld; and a restorable record
+    each, of the reason's cause (`RECORDED`) and naming `decided`, in one insert before
+    the delete and one after it, `removed`, or `cancelled` for the page when the delete
+    does not commit (a hold placed since refuses it, or it fails). The caller holds the
+    source's turn lease, or retires what the source's exclusion list names, where the
+    next claim, or a turn's check before it writes, refuses a copy an upload in flight
+    writes back. A copy under legal hold is kept, with a deferral through `records` when
+    given, and unread holds keep every copy: the queue retries until nothing holds a
+    copy, and the release leg runs a reported copy's deferral. True once every copy is
+    settled, retired or kept under a hold this call read; False when the holds cannot be
+    read or a hold refuses the delete, which keeps copies with no deferral: a caller
+    whose copies have no queue entry refuses its own call then, so that it is sent again
+    (`source_worker_turns.retire_uris`)."""
     try:
         held = await legal_holds.held_documents(item.org, item.home, uris)
     except HoldsUnreadable as e:
@@ -1176,7 +1187,7 @@ async def retire_listed(
                     "reason": item.reason,
                     "pass_id": pass_id,
                     **decided.subject(),
-                    "address_sha256s": [address_sha256(uri) for uri in uris],
+                    "address_hmacs": [address_hmac(item.org, item.namespace, uri) for uri in uris],
                 },
             )
     except (LegalHoldError, HoldsUnreadableError) as e:  # a hold placed since the read
@@ -1316,7 +1327,11 @@ async def copies_at(item: queue.Retirement, uris: list[str]) -> list[str]:
 
 
 async def copies_whole(
-    src: KnowledgeSource, item: queue.Retirement, uris: Sequence[str]
+    src: KnowledgeSource,
+    item: queue.Retirement,
+    uris: Sequence[str],
+    *,
+    scope: LabelScope | None = None,
 ) -> list[str]:
     """`copies_at` of `uris`, addresses of the assigned source `src` where `item` retires
     its copies, with the live copies of the later parts of each email thread whose first
@@ -1325,19 +1340,36 @@ async def copies_whole(
     first part alone. The parts are those its first part's head counts
     (`email_thread.parts_of`), read in as few statements as one form field's bound allows
     (`ch_params.chunks`): a page of long threads names more addresses than one field
-    holds."""
-    held = set(await copies_at(item, list(uris)))
+    holds. With `scope`, a request's label scope of `item.home`, an address whose newest
+    row it leaves out (`documents.label_hidden`) answers as one with no copy and no head:
+    it is not answered, and no parts are read from it. Each read is sent for the addresses
+    named or counted, whatever they hold, so what is read follows only what the scope
+    keeps."""
+    hidden = await _label_hidden(item.org, item.home, uris, scope)
+    held = set(await copies_at(item, list(uris))) - hidden
     parts: list[str] = []
-    for head in (await document_state.head_facts(src.org, item.home, uris)).values():
+    for uri, head in (await document_state.head_facts(src.org, item.home, uris)).items():
         document_id = head.metadata.get(DOCUMENT_ID_KEY)
-        if isinstance(document_id, str):
+        if uri not in hidden and isinstance(document_id, str):
             parts.extend(
                 copy_uri(src, email_thread.part_id(document_id, n))
                 for n in range(1, email_thread.parts_of(head.metadata))
             )
     for chunk in ch_params.chunks(parts):
-        held.update(await copies_at(item, chunk))
+        parts_hidden = await _label_hidden(item.org, item.home, chunk, scope)
+        held.update(set(await copies_at(item, chunk)) - parts_hidden)
     return sorted(held)
+
+
+async def _label_hidden(
+    org: str, home: str, uris: Sequence[str], scope: LabelScope | None
+) -> set[str]:
+    """Those of `uris` at `home` whose newest row `scope` leaves out; none without a
+    scope."""
+    if scope is None:
+        return set()
+    with sequential_reads():  # a replica behind an upload would judge an older row
+        return await documents.label_hidden(org, home, list(uris), scope=scope)
 
 
 def _aged(item: queue.Retirement) -> bool:
