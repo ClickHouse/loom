@@ -148,6 +148,22 @@ async def test_related_operations_survive_file_decay(
     ("form", "question"),
     [
         (_pair, _PAIR.replace("r.seek", "other.seek")),
+        (
+            _pair,
+            "I have a Reader instance r. I set r.seek = stream.seek. After r.tell(), what does r.seek(4) return?",
+        ),
+        (
+            _pair,
+            "I have a Reader instance r. I call r.tell(), then for r in [other] I call r.seek(4). What does r.tell() return now?",
+        ),
+        (
+            _pair,
+            "I have a Reader instance r. Reader.seek = alt.seek. After r.tell(), what does r.seek(4) return?",
+        ),
+        (
+            _pair,
+            "I have a Reader instance r. Reader.seek = alt_seek. After r.tell(), what does r.seek(4) return?",
+        ),
         (_pair, _PAIR.replace("Reader instance r", "Reader instance x")),
         (
             _pair,

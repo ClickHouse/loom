@@ -46,7 +46,8 @@ def _methods(ranked: list[CodeUnit], scope: str) -> dict[str, int]:
 
 def _paired_calls(methods: dict[str, int], query: str, owner: str) -> tuple[int, ...]:
     """An instance name can tie invocations together even without a constructor call."""
-    calls = list(dict.fromkeys(_MEMBER.findall(query)))
+    mentions = _MEMBER.findall(query)
+    calls = list(dict.fromkeys(mentions))
     if len(calls) != 2 or calls[0][0] != calls[1][0]:
         return ()
     instance = calls[0][0]
@@ -55,6 +56,8 @@ def _paired_calls(methods: dict[str, int], query: str, owner: str) -> tuple[int,
     owners = set(re.findall(rf"\b(?i:{owner}) (?:instance |object )?([a-z_]\w*)\b", query))
     if (
         instance not in owners
+        # Other uses can rebind the object or replace either method.
+        or len(re.findall(rf"\b{instance}\b", query)) != len(mentions) + 1
         or re.search(rf"\b{instance}\s*:?=(?!=)|\b{owner}\(", query)
         or any(n not in methods for _, n in calls)
     ):
@@ -299,6 +302,7 @@ def select_operations(
     if (
         not owner.isidentifier()
         or not re.search(rf"\b{owner}\b", prose)
+        or re.search(rf"\b{owner}\b\s*(?:\.\s*\w+\s*)?=(?!=)|\b(?:setattr|delattr)\(", prose)
         or not asks_for_implementation(prose)
         or not asks_for_behavior_source(query)
     ):
