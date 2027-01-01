@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 
 from server.code.app.search.constructors import _initializer
+from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.python_bindings import (
     binding_counts,
     namespace_access,
@@ -53,12 +54,36 @@ def _callee(ranked: list[CodeUnit], caller: CodeUnit, symbol: str) -> int | None
     return None
 
 
+def _mapping_keys(fn: ast.FunctionDef, query: str) -> set[str]:
+    # A value, a nested key and a word quoted in the surrounding prose
+    # cannot identify the outer dispatch key.
+    calls = re.findall(rf"\b{re.escape(fn.name)}\s*(\([^()]*\))", query)
+    if len(calls) != 1 or len(calls[0]) > MAX_BODY_CHARS:
+        return set()
+    try:
+        expr = ast.parse(fn.name + calls[0], mode="eval").body
+    except (SyntaxError, ValueError, RecursionError):
+        return set()
+    if not isinstance(expr, ast.Call) or len(expr.keywords) + len(expr.args) != 1:
+        return set()
+    if expr.keywords:
+        keyword = expr.keywords[0]
+        if keyword.arg not in {a.arg for a in (*fn.args.args, *fn.args.kwonlyargs)}:
+            return set()
+        value = keyword.value
+    else:
+        value = expr.args[0]
+    if not isinstance(value, ast.Dict):
+        return set()
+    keys = {k.value for k in value.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+    return keys if len(keys) == len(value.keys) else set()
+
+
 def _literal_branch(ranked: list[CodeUnit], query: str, start: int) -> tuple[int, ...]:
-    """Follow a returned function into the branch for a quoted input value."""
+    """Follow a returned function into the branch for a literal mapping key."""
     caller = ranked[start]
     module = caller.symbol.partition("::")[0]
-    literals = {literal for _, literal in re.findall(r"""(['"])(\w+)\1""", query)}
-    if not literals or not (fn := _function(caller)):
+    if not (fn := _function(caller)) or not (literals := _mapping_keys(fn, query)):
         return ()
     returns = [n.value for n in ast.walk(fn) if isinstance(n, ast.Return)]
     if len(returns) != 1 or not isinstance(call := returns[0], ast.Call):

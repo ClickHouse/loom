@@ -205,6 +205,22 @@ async def test_a_different_subject_or_incomplete_helper_keeps_the_ranking(query:
     assert not st.body_group
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        _OPTION.replace("'format': 'text'", "'other': 'format'"),
+        _OPTION.replace("'format': 'text'", "'other': {'format': 'text'}"),
+        _OPTION.replace("'format': 'text'", "**options, 'format': 'text'"),
+        _OPTION.replace("'format'", "'style'").replace("What result", "For 'format', what result"),
+        _OPTION.replace("options=", "unknown="),
+    ],
+)
+async def test_only_an_input_key_can_select_a_mapping_branch(query: str) -> None:
+    rows, state = _rows(_OPTION)
+    assert await place_related(state, rows, query, []) is rows
+    assert not state.body_group
+
+
 async def test_an_explicit_name_keeps_its_slot_before_the_helper() -> None:
     rows, st = _rows(_ERROR)
     query = "I also use side0. " + _ERROR
