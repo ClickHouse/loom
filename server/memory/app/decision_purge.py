@@ -29,9 +29,10 @@ one, which no edge waits for.
 a provider's terms purge (`removals.TERMS_CAUSES`), one call for the rows under each name,
 each group one identity's keys, with records of any schema and the tables only a derived
 row fills (`DERIVED_PURGE_TABLES`); a row its caller keeps at one of the keys keeps what
-serves it there. `purge_key_derived` runs once a pass before those calls, for the rows of
-both names: what a write or an ask records under the namespace's name, the cached answers
-citing the keys and, for the keys it takes whole, the statements that name no writer. The
+serves it there. `purge_key_derived` runs once per derived purge
+(`decision_cascade_acts.purge_derived_of`), before its per-name calls, for the rows of both
+names: what a write or an ask records under the namespace's name, the cached answers citing
+the keys and, for the keys it takes whole, the statements that name no writer. The
 mutations of every group's rows go once, after the groups, so one writer's never keeps the
 next waiting. Its residue check alone confirms a row, and no lineage edge is written: a
 derived extractor decision's are its own cascade's. A group that fails is the next pass's,
@@ -654,15 +655,15 @@ async def purge_key_derived(
     *,
     kept: Collection[IdentityKey],
 ) -> None:
-    """Once a terms pass, before the rows' purges (`purge_derived`, one call a name): what a
-    write or an ask records beside these rows, of either name of `namespace`
-    (`naming.key_names`), under the namespace's name whichever name holds the row, and
-    names no writer or only its identity. `kept`: the other rows at their keys under either
-    name, which stay. The cached answers and precedents citing a key of these rows, the
-    learning candidates and procedure runs at the keys no row of `kept` holds, which are
-    taken whole, and the suggestions of the rows at the other keys whose identity no row of
-    `kept` has (`store.delete_key_derived`). Nothing starts once the pass is asked to
-    stop."""
+    """Once per derived purge (`decision_cascade_acts.purge_derived_of`), before its
+    per-name calls (`purge_derived`): what a write or an ask records beside these rows, of
+    either name of `namespace` (`naming.key_names`), under the namespace's name whichever
+    name holds the row, and names no writer or only its identity. `kept`: the other rows at
+    their keys under either name, which stay. The cached answers and precedents citing a key
+    of these rows, the learning candidates and procedure runs at the keys no row of `kept`
+    holds, which are taken whole, and the suggestions of the rows at the other keys whose
+    identity no row of `kept` has (`store.delete_key_derived`). Nothing starts once the pass
+    is asked to stop."""
     if not identities or pass_context.stop_requested():
         return
     cited = {store.key_of(i) for i in identities}

@@ -807,16 +807,19 @@ The derived rows are read and purged as follows.
   leaves every read: a memory head by the cascade's tombstone; a promoted row by a demote
   under the cascade's actor. The tombstone leaves the key's procedure runs to the purge.
   `decision_purge.purge_derived` then removes them ([the decision
-  purge](#the-decision-purge)), one call for the rows under each name. Every other row
-  found at the keys, under either name, is kept: one not derived, one past the pass's
-  budget, one that did not leave reads. An identity whose head under a name is the
-  tombstone a move left (the history a labelled write left under the namespace's name when
-  it stored the row in the shadow) serves nothing there and is not kept, and it is not
-  purged either unless it was written since the decision's head. A write records a row's
-  procedure runs, learning candidates, suggestions and corrections, and an ask its cached
-  answers and precedents, under the namespace's name whichever name holds the row: the
-  cached answers and precedents citing the keys, the learning candidates, the runs of a
-  key taken whole and the suggestions go first, once for the rows of both names
+  purge](#the-decision-purge)), one call for the rows under each name, and a second for
+  the rows that wait for a move's tombstone under a name called after theirs. Every other
+  row found at the keys, under either name, is kept: one not derived, one past the pass's
+  budget, one that did not leave reads. A derived row's identity under the other name
+  whose head there is the tombstone a move left (the history a labelled write left under
+  the namespace's name when it stored the row in the shadow, or a move back left in the
+  shadow) is the same memory under the same id: it is not kept, and it goes with the row
+  whenever it was written, in a call before the row's: the row waits for its deletes, so
+  no later pass finds that history with no derived row to find it by. A write records a
+  row's procedure runs, learning candidates, suggestions and corrections, and an ask its
+  cached answers and precedents, under the namespace's name whichever name holds the row:
+  the cached answers and precedents citing the keys, the learning candidates, the runs of
+  a key taken whole and the suggestions go first, once for the rows of both names
   (`decision_purge.purge_key_derived`), and each call takes the row's other runs and its
   corrections there; a row kept under either name keeps what it shares. The copies of a
   row, its transcript chunk links among them (a labelled capture stores its chunks and
@@ -838,27 +841,28 @@ The derived rows are read and purged as follows.
   the call's keys one hop at a time.
 - **Order.** The decision is purged only once every row derived from it is gone: a pass
   finds none, or every row it found read clean after its purge. A row left keeps the
-  decision for the next pass, which reads its edges and the history again. A row gets its
-  own audit subject on the pass whose purge deleted its memory head or promoted row (a
-  tombstone included), counted in `derived_deleted`: its `memory_id` (for a promoted row,
-  the id it was promoted from, left out when no source row was read), action `deleted`,
-  reason `derived_from:<cause>`, and the hash of the decision's first gone document. A
-  later pass that finds the row again through its history, while that history's mutation
-  runs, purges it again without a subject.
+  decision for the next pass, which reads its edges and the history again. A memory gets
+  one audit subject, by its served row, on the pass whose purge deleted that row's memory
+  head or promoted row (a tombstone included), counted once in `derived_deleted` however
+  many of its rows under the two names go (a move's tombstone is audited by the row it
+  moved): its `memory_id` (for a promoted row, the id it was promoted from, left out when
+  no source row was read), action `deleted`, reason `derived_from:<cause>`, and the hash
+  of the decision's first gone document. A later pass that finds the row again through its
+  history, while that history's mutation runs, purges it again without a subject.
 - **Cost and failures.** A pass purges at most 50 groups of derived rows
   (`DERIVED_GROUPS_PER_PASS`), a group being at most 500 keys of one writer under one
-  name, the namespace's groups counted first, so a writer with more keys counts as
-  several and the last writer taken may give only its first keys; the rest wait with
-  their decisions. The suggestions and the key tables go once a pass, before the calls,
-  each statement binding as many keys as one form field holds. The mutations of the rows
-  of every writer go once per call, after its groups and their residue checks, so however
-  many writers derived rows from a decision, the pass after the one that deleted them
-  finds none once the history's mutation is done, and one whose ids hold entity rows a
-  pass later, since its history waits for their mutation: the decision is purged on that
-  pass. A table running another mutation defers it a pass more.
-  The pass's stop is checked before each row leaves reads, before those
-  statements and between groups. A row whose tombstone or demote is contended waits
-  quietly for the next pass, and one whose step or group fails is logged and noted
+  name, the namespace's groups counted first, so a writer with more keys counts as several
+  and the last writer taken may give only its first keys; the rest wait with their
+  decisions. The suggestions and the key tables go once per derived purge
+  (`purge_derived_of`), before its per-name calls, each statement binding as many keys as
+  one form field holds. The mutations of the rows of every writer go once per call, after
+  its groups and their residue checks, so however many writers derived rows from a
+  decision, the pass after the one that deleted them finds none once the history's
+  mutation is done, and one whose ids hold entity rows a pass later, since its history
+  waits for their mutation: the decision is purged on that pass. A table running another
+  mutation defers it a pass more. The pass's stop is checked before each row leaves reads,
+  before those statements and between groups. A row whose tombstone or demote is contended
+  waits quietly for the next pass, and one whose step or group fails is logged and noted
   without keeping the other rows back.
 - **No wait for its own demote.** Under the Postgres authority a purge waits, inside its
   fence, for every run that may still send a row it removes, and that wait can outlast the
@@ -1449,14 +1453,14 @@ reaches:
   history, and under Postgres the authority's shared head by its own id;
 - the key alone where no writer is named: the key links and graph rows for the keys no
   other identity holds live, and the cached answers and precedents citing a key (for a
-  derived row, in the step below). Once a pass, before the calls, for the rows of both
-  names (`decision_purge.purge_key_derived`): the cached answers and precedents citing a
-  key of a purged row, under the namespace's name, where an ask stores them; the learning
-  candidates of a key taken whole (no row the pass keeps is there, under either name),
-  with every procedure run there, as a procedure's own delete takes its key's ledger; and
-  every version of a suggestion of a purged row whose identity no kept row has, or naming
-  a key taken whole at either end or as the target, with that suggestion's rejections, by
-  fingerprint.
+  derived row, in the step below). Once per derived purge (`purge_derived_of`), before its
+  per-name calls, for the rows of both names (`decision_purge.purge_key_derived`): the
+  cached answers and precedents citing a key of a purged row, under the namespace's name,
+  where an ask stores them; the learning candidates of a key taken whole (no row the pass
+  keeps is there, under either name), with every procedure run there, as a procedure's own
+  delete takes its key's ledger; and every version of a suggestion of a purged row whose
+  identity no kept row has, or naming a key taken whole at either end or as the target,
+  with that suggestion's rejections, by fingerprint.
 
 A call under the derived shadow's name binds that name for the rows and their copies,
 beside the rows kept there: a long value's chunks, the document statistics, the

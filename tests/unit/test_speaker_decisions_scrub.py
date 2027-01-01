@@ -165,7 +165,8 @@ async def test_a_kept_decision_is_rewritten_under_every_writers_review_lease_at_
     async def identities_at(org: str, ns: str, keys: Any, **_kw: Any) -> dict[Any, Any]:
         assert (org, ns, list(keys)) == ("acme", KEY[0], [KEY[4]])
         return {
-            i: sd.purge_store.Held(datetime(2026, 1, 1, tzinfo=UTC), m) for i, m in held.items()
+            i: sd.purge_store.Held(datetime(2026, 1, 1, tzinfo=UTC), m, False)
+            for i, m in held.items()
         }
 
     async def by_identity(idents: Any, **kw: Any) -> dict[Any, Any]:

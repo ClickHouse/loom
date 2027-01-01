@@ -1250,10 +1250,13 @@ async def purge_derived_of(
     promoted row included), under the namespace's name or its derived shadow's, where a
     labelled write stores it while its edge stays under the namespace's name: it is taken
     out of every read, then purged under the name that holds it, and the other rows at its
-    key under either name stay with what serves them, but for an identity whose head under
-    a name is a move's tombstone (`Held.moved`), which serves nothing there and keeps
-    nothing it shares: the history a move left under the namespace's name when the derived
-    row went into the shadow. It is audited on the pass whose purge deleted its head; a
+    key under either name stay with what serves them. A derived row's identity under the
+    other name whose head there is a move's tombstone (`Held.moved`), the history a move
+    left when the row changed names (a labelled write moving it into the shadow), is the
+    same memory under the same id: it goes with the row whenever it was written, keeps
+    nothing, and is purged before the row, which waits for its deletes so that no later
+    pass finds that history with no derived row to find it by. A memory is audited and
+    counted once, by its served row, on the pass whose purge deleted that row's head; a
     later pass that finds it again by its history while that history's mutation runs
     purges it again, unaudited. One hop: an edge into a derived row is not followed, nor a
     `depends_on` edge or a run reflection's. The extractor's row at a key of `purging` is
@@ -1286,6 +1289,9 @@ async def purge_derived_of(
     derived = [
         i for i, h in sorted(found.items()) if to_naive_utc(h.written_at) >= since[key_of(i)]
     ]
+    # The history a move left under a derived row's other name is that row's memory.
+    halves = {o for i in derived if (o := other_name(i)) in found and found[o].moved}
+    derived = sorted(set(derived) | halves)
     marked = await _terms_marked(batch, [key_of(i) for i in derived if writer_of(i) == EXTRACTOR])
     waiting = marked - await _waiting_on(batch, marked, memory_keys)
     derived = [i for i in derived if not (writer_of(i) == EXTRACTOR and key_of(i) in marked)]
@@ -1297,18 +1303,35 @@ async def purge_derived_of(
     sources = await _promotion_sources(batch, promoted)
     ready, with_head = await _leave_reads(batch, taken, promoted, cause)
     gone: set[IdentityKey] = set()
-    # One purge a name: a labelled write stores a derived row in the derived shadow. What a
+    deleted: set[IdentityKey] = set()
+    audited: set[str] = set()
+    # A purge per name: a labelled write stores a derived row in the derived shadow. What a
     # write records under the namespace's name beside a row of either name goes first, once;
     # each purge keeps what a row staying under either name shares, and audits the heads it
-    # deleted, so a later call that fails loses none of them. A move's tombstone stays with
-    # the history before it and keeps nothing: the memory lives on under the other name.
-    # The decision's own row under the other name, which a person or a process keeps, stays.
+    # deleted, so a later call that fails loses none of them. A move's tombstone keeps
+    # nothing: the memory lives on under the other name. The decision's own row under the
+    # other name, which a person or a process keeps, stays.
     staying = {other_name((batch.org, *batch.key(k))) for k in apart}
     kept = {i for i in set(found) - set(ready) if not found[i].moved} | staying
+
+    def waits(ident: IdentityKey) -> bool:
+        # A row waits for the move's tombstone of its memory under the other name.
+        half = other_name(ident)
+        return not found[ident].moved and half in halves and half not in deleted
+
     if ready:
         await decision_purge.purge_key_derived(batch.org, batch.namespace, ready, kept=kept)
-    for name in key_names(batch.namespace):
-        if rows := [i for i in ready if i[1] == name]:
+    # A call takes the rows of its name that wait for nothing; a row whose tombstone under
+    # the other name went in a later call goes in a second round (a move back into the
+    # namespace's name leaves it in the shadow).
+    pending = list(ready)
+    called = True
+    while called:
+        called = False
+        for name in key_names(batch.namespace):
+            if not (rows := [i for i in pending if i[1] == name and not waits(i)]):
+                continue
+            called = True
             purged = await decision_purge.purge_derived(
                 batch.org,
                 name,
@@ -1319,7 +1342,12 @@ async def purge_derived_of(
                 due_by=due_by,
             )
             gone |= purged.confirmed
-            _audit_derived(batch, purged.deleted & with_head, into, held, sources, cause)
+            deleted |= purged.deleted
+            done = set(rows)
+            pending = [i for i in pending if i not in done]
+            _audit_derived(
+                batch, purged.deleted & with_head, into, held, sources, cause, audited=audited
+            )
     left = {key_of(i) for i in derived if i not in gone} | waiting
     return {k for k in memory_keys if not into.get(k, set()) & left}
 
@@ -1462,17 +1490,25 @@ def _audit_derived(
     held: Mapping[IdentityKey, Held],
     sources: Mapping[str, str],
     cause: str,
+    *,
+    audited: set[str],
 ) -> None:
-    """One audit subject per row whose head the pass's purge deleted, naming the first
+    """One audit subject per memory whose head the pass's purge deleted, naming the first
     decision, in key order, it was derived from: its `memory_id`, or for a promoted row
     that of the row it was promoted from (by key in `sources`; its own id is no memory
     row's), left out when none was read. Each carries that decision's label
-    (`Batch.labelled`), beside the label the pass noted of the row itself."""
+    (`Batch.labelled`), beside the label the pass noted of the row itself. A move's
+    tombstone is its memory's history, audited by the row it moved, and a `memory_id`
+    already in `audited` (the derived purge's earlier call, for the row under the other
+    name) is not audited again; each one audited joins it."""
     of_key: dict[str, str] = {}
     for memory_key, from_keys in sorted(into.items()):
         for from_key in from_keys:
             of_key.setdefault(from_key, memory_key)
+    subjects = 0
     for ident in sorted(gone):
+        if held[ident].moved:
+            continue
         decision = of_key[key_of(ident)]
         ref = batch.first_gone(decision)
         subject = {
@@ -1488,10 +1524,14 @@ def _audit_derived(
         else:
             memory_id = held[ident].memory_id
         if memory_id:
+            if memory_id in audited:
+                continue
+            audited.add(memory_id)
             subject["memory_id"] = memory_id
         batch.subjects.append(batch.labelled(decision, subject))
-    batch.counts["derived_deleted"] += len(gone)
-    metrics.record_decision_cascade("derived_deleted", len(gone))
+        subjects += 1
+    batch.counts["derived_deleted"] += subjects
+    metrics.record_decision_cascade("derived_deleted", subjects)
 
 
 async def _demote(batch: Batch, memory_key: str, cause: str) -> None:

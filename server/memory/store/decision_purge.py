@@ -84,7 +84,7 @@ class Held(NamedTuple):
 
     written_at: datetime
     memory_id: str
-    moved: bool = False
+    moved: bool
 
 
 # Every table that holds an extractor decision's text, a copy of it, or what opens it,
@@ -1075,15 +1075,15 @@ async def delete_key_derived(
     cited: Sequence[str],
     ch: _CHClient | None = None,
 ) -> int:
-    """Once a terms pass, before its derived purge calls, under the namespace's name,
-    where a write or an ask records them whichever name holds its row: the cached answers
-    and precedents citing a key of `cited`, the keys of every row the pass purges,
-    whatever is kept there (`_CACHES`); the learning candidates and procedure runs at the
-    keys of `whole`, where the pass keeps no row under either name; and every version of
-    each suggestion `suggestion_prints` finds, with its rejections, by fingerprint (a
-    version names only the row of its own write, so deleting the matching versions alone
-    would let FINAL serve an older one again). Each list is bound a part that fits one
-    form field at a time. Answers the statements sent."""
+    """Once per derived purge (`decision_cascade_acts.purge_derived_of`), before its
+    per-name calls, under the namespace's name, where a write or an ask records them
+    whichever name holds its row: the cached answers and precedents citing a key of `cited`,
+    the keys of every row that purge takes, whatever is kept there (`_CACHES`); the learning
+    candidates and procedure runs at the keys of `whole`, where it keeps no row under either
+    name; and every version of each suggestion `suggestion_prints` finds, with its
+    rejections, by fingerprint (a version names only the row of its own write, so deleting
+    the matching versions alone would let FINAL serve an older one again). Each list is
+    bound a part that fits one form field at a time. Answers the statements sent."""
     client = ch or _default_client()
     sent = 0
     for part in ch_params.chunks(sorted(set(cited))):

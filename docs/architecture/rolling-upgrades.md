@@ -36183,19 +36183,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       suggestions once for both names under the namespace's name, and purges each name's
       rows in a call of their own, with their copies under that name and their other runs
       and corrections under the namespace's name, keeping what a row kept under either
-      name shares; an identity whose head under a name is a move's tombstone keeps nothing
-      there. N-1 reads the namespace's name alone: its people clear leaves the person's
-      tags on a row in the shadow, its census passes with them, its judge never finds a
-      decision stored in the shadow, its scrub leaves a kept decision's versions there,
-      and its terms cascade leaves a derived row stored there, purges the decision it was
-      derived from, after which no pass on N finds that row through the decision's edges
-      again, and takes a key whole, runs and candidates included, where only a row in the
-      shadow stays. N-1 lists a recorded decision whose row key names the shadow as it
-      lists a shadow row, only where the caller reads its label set, and lists and counts
-      apart two records of one decision under both names; a confirmation on N-1 that
-      reaches one marks it judged and leaves the decision, as N-1 leaves every decision
-      stored in the shadow, so no later preview lists it. While both serve, an erasure
-      whose decisions step ran on N-1 and whose census runs on N finds the tags or
+      name shares; a derived row's identity under the other name whose head there is a
+      move's tombstone, the same memory's history, goes with it in a call before its own,
+      and the memory is audited and counted once. N-1 reads the namespace's name alone:
+      its people clear leaves the person's tags on a row in the shadow, its census passes
+      with them, its judge never finds a decision stored in the shadow, its scrub leaves a
+      kept decision's versions there, and its terms cascade leaves a derived row stored
+      there, with the history its move left under the namespace's name, purges the
+      decision it was derived from, after which no pass on N finds that row through the
+      decision's edges again, and takes a key whole, runs and candidates included, where
+      only a row in the shadow stays. N-1 lists a recorded decision whose row key names
+      the shadow as it lists a shadow row, only where the caller reads its label set, and
+      lists and counts apart two records of one decision under both names; a confirmation
+      on N-1 that reaches one marks it judged and leaves the decision, as N-1 leaves every
+      decision stored in the shadow, so no later preview lists it. While both serve, an
+      erasure whose decisions step ran on N-1 and whose census runs on N finds the tags or
       versions left in the shadow and reopens the step, which N runs to the end; the
       reverse completes with them left, as every erasure completed on N-1 did. A rollback
       needs no step: N-1 leaves the shadow's rows from then on.
@@ -36222,7 +36224,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `test_a_decision_recorded_under_both_names_is_listed_and_counted_once`,
       `test_a_decision_under_a_name_whose_key_text_escapes_is_listed_once_at_its_key`),
       `tests/unit/test_decision_cascade_legs.py`
-      (`test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_name`) and
+      (`test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_name`,
+      `test_a_memory_purged_under_both_names_is_audited_once`) and
       `tests/unit/test_decision_purge.py`
       (`test_the_key_tables_go_once_for_both_names_under_the_namespaces_name`,
       `test_a_labelled_captures_chunk_links_go_with_its_row_in_the_shadow`,

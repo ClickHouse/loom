@@ -428,9 +428,11 @@ async def test_the_persons_tags_on_a_row_stored_in_the_shadow_are_found_and_coun
     row under the namespace's name holds the tag too. The people clear's read
     (`tagged_heads`) finds both live rows, each under the name that holds it, the census
     (`people_left`) counts both, and the writers the clear's leases are taken for
-    (`identities_at`) include the row under the shadow's name. Fails when any of them
-    binds the namespace's name alone: the clear leaves the person's keys on the shadow's
-    row and the census passes with them still stored."""
+    (`identities_at`) include the row under the shadow's name, the namespace's half of
+    the moved row read as a move's tombstone and the served rows as not. Fails when any of
+    them binds the namespace's name alone: the clear leaves the person's keys on the
+    shadow's row and the census passes with them still stored; or when the identity read
+    reads no move's tombstone, or reads one where a row is served."""
     shadow = shadow_of(NS)
     tag = f"decision:owner:{PKEYS[0]}"
     ch = LocalCH(
@@ -457,11 +459,11 @@ async def test_the_persons_tags_on_a_row_stored_in_the_shadow_are_found_and_coun
     left = await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch)
     assert left == {"loom.memory": 2}
     found = await purge_store.identities_at("acme", NS, ["k1"], ch=ch)
-    assert sorted(found) == [
-        ("acme", NS, "extractor", "-", "-", "k1"),
-        ("acme", NS, "planner", "-", "-", "k1"),
-        ("acme", shadow, "extractor", "-", "-", "k1"),
-    ]
+    assert {i: h.moved for i, h in found.items()} == {
+        ("acme", NS, "extractor", "-", "-", "k1"): True,
+        ("acme", NS, "planner", "-", "-", "k1"): False,
+        ("acme", shadow, "extractor", "-", "-", "k1"): False,
+    }
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

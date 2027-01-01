@@ -1958,7 +1958,7 @@ async def test_the_authoritys_heads_join_the_identities_found(
     person = (ORG, "team", *PERSON, "note:b")
 
     async def identities_at(org: str, ns: str, keys: list[str]) -> dict:
-        return {person: store.Held(seen, "m-ch")}
+        return {person: store.Held(seen, "m-ch", False)}
 
     async def pg_heads(org: str, ns: str, keys: list[str]) -> list:
         if ns == shadow_of("team"):  # a labelled write's head, not landed in ClickHouse
@@ -1980,11 +1980,11 @@ async def test_the_authoritys_heads_join_the_identities_found(
     found = await app.derived_identities(ORG, "team", ["note:a", "note:b", "note:s"])
     aware = later.replace(tzinfo=UTC)
     assert found == {
-        person: store.Held(aware, "m-pg"),
-        (ORG, "team", "agent-x", "-", "-", "note:a"): store.Held(UNIX_EPOCH, "m-a"),
-        (ORG, shadow_of("team"), "agent-y", "-", "-", "note:a"): store.Held(aware, "m-y"),
+        person: store.Held(aware, "m-pg", False),
+        (ORG, "team", "agent-x", "-", "-", "note:a"): store.Held(UNIX_EPOCH, "m-a", False),
+        (ORG, shadow_of("team"), "agent-y", "-", "-", "note:a"): store.Held(aware, "m-y", False),
         (ORG, "team", "agent-y", "-", "-", "note:a"): store.Held(UNIX_EPOCH, "m-y", True),
-        (ORG, "team", *store.SHARED, "note:s"): store.Held(aware, ""),
+        (ORG, "team", *store.SHARED, "note:s"): store.Held(aware, "", False),
     }
 
 
@@ -2168,9 +2168,9 @@ async def test_identities_at_reads_every_writer_its_history_and_the_promoted_row
     found = await store.identities_at(ORG, "team", ["k", "k"], ch=ch)
     aware = at.replace(tzinfo=UTC)
     assert found == {
-        (ORG, shadow_of("team"), "agent-y", "u1", "s1", "k"): store.Held(aware, "m-2"),
+        (ORG, shadow_of("team"), "agent-y", "u1", "s1", "k"): store.Held(aware, "m-2", False),
         (ORG, "team", *PERSON, "k"): store.Held(aware, "m-1", True),
-        (ORG, "team", *store.SHARED, "k"): store.Held(aware, ""),
+        (ORG, "team", *store.SHARED, "k"): store.Held(aware, "", False),
     }
     (read,) = ch.calls
     for table in ("loom.memory", "loom.memory_versions", "loom.shared", "loom.shared_versions"):
