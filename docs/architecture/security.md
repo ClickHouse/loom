@@ -797,9 +797,11 @@ acts by those), which the dashboard's role checks read, so a token that holds
 whether the gate admits the token in its own org past its claim and grants
 (`context.reads_past_claims`: an org admin's own reach, or a flat `*` claim in a tenant
 org); the dashboard then opens a link to a namespace its list does not hold, and reads an
-admin claim of a token that is not delegated as admin on every namespace. `wielded_roles`
-and `reads_org` describe the identity a call sent with the request's
-`X-Loom-On-Behalf-Of` runs as.
+admin claim of a token that is not delegated as admin on every namespace. Its `org_reach`
+says whether the token holds an org admin's own reach over its org (`authz.org_reach`); the
+dashboard's `holdsOrgAdmin` and `orgWideAdmin` gates read it rather than a copy of the rule.
+`wielded_roles`, `reads_org` and `org_reach` describe the identity a call sent with the
+request's `X-Loom-On-Behalf-Of` runs as.
 
 A refused platform check says why a held role does not count (`authz.UNWIELDED_NOTE`), and
 so does a refusal of another org (`_check_provisioning`, `tenancy.refused_because`,
@@ -3076,8 +3078,8 @@ acting for it, `""` when the header is ignored, as it is from a bearer outside
 `impersonated_by`, with or without the header. `act` and `acting_for_mode` say who acts and
 how, from the same resolution the op endpoint makes: `""` and `own` for a caller reading as
 itself, the bot and `delegated` for a delegation token, the trusted caller and `strict` or
-`attribution` for a call that acts for a subject. `wielded_roles` and `reads_org` describe
-that call too, from the bearer's own roles ([who wields
+`attribution` for a call that acts for a subject. `wielded_roles`, `reads_org` and
+`org_reach` describe that call too, from the bearer's own roles ([who wields
 platform_admin](#who-wields-platform_admin)), and no `/v1/admin` route serves it. Whoami
 answers for the bearer and its own header only: it refuses no subject the header names for
 its state, so a revoked or unknown subject is reported as sent, and it lists none of that

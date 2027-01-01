@@ -42,7 +42,7 @@ Before its first read a call decides its store figures by its label scope of the
 namespace and the org (`request_work.scope_and_withhold`), whichever sections it asks
 for, and by the same label state whether it serves the figures of the newest pass and
 request: the worker reads every row of the namespace, so a caller whose scope may hide a
-row or leave out a set of the shadow (`label_scope.keeps_every_row`), and for a request's
+row or leave out a set of the shadow (`codes.pass_figures_served`), and for a request's
 figures one in an org that may hold a labelled row, reads the ids, times, status, mode
 and state of the two rows and `counts_withheld`, and none of their counts.
 The transport admits a namespace admin with a whole-namespace read scope before any read
@@ -224,19 +224,15 @@ class _Served:
 
 async def _figures_served(org: str, ns: str, scope: LabelScope) -> _Served:
     """Which of the worker's figures the caller is served, decided by its label state
-    alone, before any read, whatever rows the namespace holds. A pass's go to a caller
-    whose scope keeps every row of the namespace and of its shadow
-    (`label_scope.keeps_every_row`), the rule a legal hold's audit row applies to its
-    documents count. The pass reads no row of the shadow, yet the rule also withholds
-    them from an admin who misses only a set of the shadow: one rule for both rows,
-    beside the hold audit's. A request's `asked` can count a proposal that carries a
-    removal its filer held when it was filed, and its row keeps no label of the
-    proposals it names, so a scope read later cannot vouch for the count: its figures go
-    to such a caller only in an org that may hold no labelled row
-    (`label_scope.may_hold_labelled_rows`, true in an org that ever stored a removal
-    entry or a label set), as the hold audit's erasures count does, and to a request
+    alone, before any read, whatever rows the namespace holds. A pass's go by
+    `codes.pass_figures_served`, and a request's only to a caller served the pass's. A
+    request's `asked` can count a proposal that carries a removal its filer held when it was
+    filed, and its row keeps no label of the proposals it names, so a scope read later
+    cannot vouch for the count: its figures go to such a caller only in an org that may hold
+    no labelled row (`label_scope.may_hold_labelled_rows`, true in an org that ever stored a
+    removal entry or a label set), as the hold audit's erasures count does, and to a request
     with no caller, which has no reader to hide a row from."""
-    if not label_scope.keeps_every_row(scope, ns):
+    if not codes.pass_figures_served(scope, ns):
         return _Served(pass_figures=False, request_figures=False)
     if auth_context.current_auth() is None:
         return _Served(pass_figures=True, request_figures=True)

@@ -454,7 +454,9 @@ async def test_a_version_the_extractor_retired_is_no_writers_edit(org: str) -> N
     # pinned, its row left as it is, then drops WIDE's edge. The version's record stays,
     # tombstoned, and its memory version keeps its text.
     with acting_as(SYNC_WORKER_ACTOR):
-        await decision_current.retire_versions(org, dm.COLLECTION, key, [ids[1]], move_row=False)
+        await decision_current.retire_versions(
+            org, dm.COLLECTION, key, [ids[1]], move_row=False, row=None
+        )
     named = extractor_key(dm.COLLECTION, key)
     edges = (await decision_sources.edges_of_decisions(org, [named]))[named]
     await decision_sources.drop_edges(org, [e for e in edges if e.source_uri == WIDE], wait=True)
@@ -559,14 +561,14 @@ _NAMED = (
     "memory_event_refs",
     "memory_instruction_refs",
     "memory_belief_sources",
-    "memory_reinforcement",
+    "memory_folds",
 )
 
 
 async def _named_rows(org: str, key: str, memory_id: str) -> None:
     """The row `memory.suggest_change` files for a writer on the decision `key` of
     COLLECTION, and a code link, an event and an instruction reference, a belief source
-    and the reinforcement row of the decision, each under `memory_id`."""
+    and the usage fold's row of the decision, each under `memory_id`."""
     asked = "human:ana@example.com"
     change = RefusedChange(
         org=org,
@@ -607,7 +609,7 @@ async def _named_rows(org: str, key: str, memory_id: str) -> None:
         "loom.memory_instruction_refs", [base | own | {"repo_id": "repo-1", "version": 1}]
     )
     await ch.insert("loom.memory_belief_sources", [base | {"evidence_id": str(uuid.uuid4())}])
-    await ch.insert("loom.memory_reinforcement", [base | {"agent": EXTRACTOR_AGENT}])
+    await ch.insert("loom.memory_folds", [base | {"agent": EXTRACTOR_AGENT}])
 
 
 async def _named_at(org: str, namespace: str, memory_id: str) -> dict[str, list[str]]:
