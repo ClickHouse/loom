@@ -1916,10 +1916,12 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
     await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
 
 
-# One open change, so the page below it renders.
+# One open change, so the page below it renders: one cut, so each bound of a range renders;
+# the change waiting in each range; and its whole read, whose decision read carries the
+# waiting read inside it.
 _CHANGE_ROWS = rows_by_substring(
     {
-        "HAVING asked > 0": [
+        " AS agents": [
             {
                 "mid": _REF_MID,
                 "fp": "a" * 64,
@@ -1939,6 +1941,10 @@ _CHANGE_ROWS = rows_by_substring(
                 "last_asked": datetime(2026, 1, 1),
                 "labels": [],
             }
+        ],
+        " AS cuts": [{"cuts": [_REF_MID]}],
+        "HAVING asked > 0": [
+            {"memory_id": _REF_MID, "fingerprint": "a" * 64, "last_asked": datetime(2026, 1, 1)}
         ],
     }
 )

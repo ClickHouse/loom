@@ -546,6 +546,9 @@ _HANDLER_ROWS = rows_by_substring(
                 "is_owner": 0,
             }
         ],
+        # the cuts of a read of open change requests, which counts its rows: none, so one
+        # range holds the namespace's rows.
+        " AS cuts": [{"cuts": []}],
         "count()": [{"n": 1}],
     }
 )
