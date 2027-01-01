@@ -1,22 +1,27 @@
 """The last of a shutdown (`server.boot.leave_deployment`) fits its deadline whatever
 stalls, and the process exits right after it: Docker's stop grace kills a process
-that waits on a stalled settle, a client close or the heartbeat's thread."""
+that waits on a stalled settle, a client close or the heartbeat's thread. Every
+ClickHouse client's close starts whatever another's does."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 import textwrap
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server import boot
+from server.core import ch as ch_mod
 from server.core import rmt_carry
 from server.insights.app import provider_barrier as barrier
 from tests._inner_run import run_inner
+from tests.unit._client_close import ClientClose
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -71,6 +76,51 @@ async def test_retirement_then_withdrawal_then_close_share_one_deadline(
     assert time.monotonic() - started < 1.0
     assert ch.inserted == [], "the acknowledgement is left to expire, not withdrawn"
     assert ch.closed
+
+
+@pytest.mark.parametrize(
+    ("serving_close", "others", "withdrawal_stalls", "ended", "said"),
+    [
+        ("fails", "ends", False, ["end analyst", "end a", "end b"], "closing failed"),
+        ("hangs", "ends", False, ["cut serving", "end analyst", "end a", "end b"], ""),
+        ("hangs", "hangs", True, ["cut serving", "cut analyst", "cut a", "cut b"], ""),
+    ],
+    ids=["fails", "hangs", "no-time"],
+)
+async def test_every_client_close_starts_whatever_the_serving_close_does(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    serving_close: Literal["fails", "hangs"],
+    others: Literal["ends", "hangs"],
+    withdrawal_stalls: bool,
+    ended: list[str],
+    said: str,
+) -> None:
+    """The serving, analyst and content shard clients close at once: a serving close that
+    fails or hangs leaves none of the others unstarted, and with no time left every close
+    starts and is cut at its own wait."""
+    events: list[str] = []
+    serving = ClientClose("serving", events, serving_close)
+    monkeypatch.setattr(ch_mod, "_analyst", ClientClose("analyst", events, others))
+    shards = {("w", 1, name): ClientClose(name, events, others) for name in ("a", "b")}
+    monkeypatch.setattr(ch_mod, "_content_shards", shards)
+    monkeypatch.setattr(barrier, "retire_at_shutdown", AsyncMock(return_value=False))
+
+    async def withdraw(_ch: Any) -> None:
+        if withdrawal_stalls:
+            await asyncio.sleep(30)
+
+    monkeypatch.setattr(rmt_carry, "withdraw", withdraw)
+    started = time.monotonic()
+    with caplog.at_level(logging.WARNING, logger=boot.__name__):
+        await boot.leave_deployment(serving, budget_s=0.3)
+    assert time.monotonic() - started < 1.0
+    assert ch_mod._content_shards == {}
+    starts = [f"start {name}" for name in ("serving", "analyst", "a", "b")]
+    assert [e for e in events if e.startswith("start ")] == starts
+    assert sorted(e for e in events if not e.startswith("start ")) == sorted(ended)
+    cut = [r.getMessage() for r in caplog.records if "_disconnect" in r.getMessage()]
+    assert cut == [f"shutdown: _disconnect cut off ({said})"]
 
 
 async def test_a_stalled_instance_stop_write_still_leaves_time_for_the_cleanup(

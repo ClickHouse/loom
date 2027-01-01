@@ -4020,15 +4020,13 @@ async def test_a_candidate_matched_on_another_text_is_not_served(
 
 
 async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> None:
-    """A read of named versions sends one statement, which reads each version asked at
-    itself: the rows of each version's page by the sort key, each name's `LIMIT` taken
-    for each version apart, then those rows whole, joined to the versions asked by a hash
-    of their key. A version asked whole keeps its text in its own list and every other
-    row has none. Fails when the text is read by a second statement, when a version that
-    is not asked whole keeps its text, when the versions are read at one bound, when each
-    row is matched to the versions asked by a pass over all of them, or when a slice of a
-    long list parts a key from the versions asked of it: the key's lists would then come
-    back twice."""
+    """A read of named versions sends one statement for the versions under each version
+    asked of each key under each name, each version once: the named ones keep their text
+    and the others have none. Fails when the text is read by a second statement, when a
+    version that is not named keeps its text, when a key's versions are not grouped under
+    the versions asked of it, or when a slice of a long list parts a key from the versions
+    asked or named of it: the key's list would then come back twice, or a named version
+    without its text."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
     from server.memory.store.sql import SERVED_VALUE
@@ -4048,27 +4046,15 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     assert f"{only}memory_versions.value, '') AS value_text" in sql
     assert f"{only}toString(value_json), '') AS value_json" in sql
     assert sql.count(named) == 3
+    assert "version <= {k:UInt64}" in sql
+    assert "arrayFirst(above -> above >= version, {asked:Array(Array(UInt64))}" in sql
+    assert "indexOf" not in sql
     assert (
-        "SELECT * REPLACE (if(bound = version, value, '') AS value, if(bound = version,"
-        " value_text, '') AS value_text, if(bound = version, value_json, '') AS value_json)"
+        "LIMIT {per_key:UInt32} BY namespace, agent, user_id, session_id, memory_key, asked_above"
     ) in sql
-    keys = "agent, user_id, session_id, memory_key"
-    joined = (
-        "INNER JOIN (SELECT t.1 AS agent, t.2 AS user_id, t.3 AS session_id, t.4 AS"
-        " memory_key, t.5 AS bound FROM (SELECT arrayJoin({asked:Array(Tuple(String, String,"
-        f" String, String, UInt64))}}) AS t)) AS asked USING ({keys})"
-    )
-    assert sql.count(joined) == 2 and "arrayFilter" not in sql
-    assert (
-        f"AND (namespace, {keys}, version) IN ( SELECT namespace, {keys}, version FROM"
-        f" (SELECT namespace, {keys}, version FROM loom.memory_versions FINAL PREWHERE"
-    ) in sql
-    assert sql.count("version <= {k:UInt64}") == 2
-    assert sql.count("WHERE version <= bound ORDER BY version DESC") == 2
-    assert sql.count("ORDER BY version DESC") == 2
-    assert sql.count(f"LIMIT {{per_key:UInt32}} BY bound, namespace, {keys}") == 2
+    assert "WHERE asked_above > 0" in sql
     assert call.params["ids"] == [KEY, other]
-    assert call.params["asked"] == [(*KEY, 7), (*KEY, 5), (*other, 3)]
+    assert call.params["asked"] == [[5, 7], [3]]
     assert call.params["named"] == [(*KEY, 7), (*other, 3)]
     assert (call.params["k"], call.params["per_key"]) == (7, store.VERSIONS_PER_KEY)
 
@@ -4078,8 +4064,8 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     await store.versions_naming("o", "ns", long, whole=set(long), scope=WHOLE_NAMESPACE, ch=ch)
     assert len(ch.calls) > 1
     for call in ch.calls:
-        assert [n[:4] for n in call.params["asked"][::2]] == call.params["ids"]
-        assert call.params["named"] == call.params["asked"]
+        assert [n[:4] for n in call.params["named"][::2]] == call.params["ids"]
+        assert call.params["asked"] == [[1, 2]] * len(call.params["ids"])
     assert [key for call in ch.calls for key in call.params["ids"]] == [k for k, _ in long[::2]]
 
 
