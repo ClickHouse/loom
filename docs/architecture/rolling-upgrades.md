@@ -36868,6 +36868,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_trace_log_read.py`, `tests/unit/test_hidden_keys_sql.py`,
       `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
       N's side; the mixed-version gate does not check this rule.
+1387. **A checkout whose remote has no scheme and a `:` in its login with no host in
+      square brackets after it, or is an `http`, `https`, `ftp` or `ftps` URL with a `?`
+      or a `#` in its login, names no repository** (no migration, no setting, no stored
+      form, no wire field; `host_in_login` in the server package and in the Python SDK,
+      `hostInLogin` in the coding-agent plugins). A checkout names no repository in the
+      coding-agent plugins and in the `loom` commands that read a checkout, each from the
+      version that carries the rule, where its remote has no scheme, a `:` stands before
+      the last `@` of the text before its first `/` and no host in square brackets
+      follows that `@`, and where its remote is a URL whose scheme is `http`, `https`,
+      `ftp` or `ftps` and the login the reduction drops before its host holds a `?` or a
+      `#`. Its captures carry no `repo:<id>`, its requests no `X-Loom-Repo`, its run
+      begins with an empty `repo`, the lookup takes it as no candidate, and a `loom`
+      command that needs a repository asks for `--repo`. Nothing is gated: no op handler
+      reads the rule, a client labels a checkout by its own version, nothing stored
+      changes shape and a row keeps the tags it has, so N-1 and N serve a request that
+      carries a `repo:<id>` and one that carries none alike. `tests/unit/test_checkout.py`
+      and the plugins' `tests/repo-identity.test.mjs` hold the three copies of the rule to
+      the `remotes` section of `tests/fixtures/repo_reference_rows.json`; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
