@@ -251,7 +251,7 @@ _REQUEST = re.compile(
     r"\b(?:how|what|which|where|who|why|when(?=\s+(?:do|does|will|would|are|is)\b))\b"
     r"|(?:^|,\s*)(?:is|are|does|do|can|will|would)\b"
     r"|^(?:(?:please|also|then)\s+)*(?:find|locate|list|show|name|identify|give|"
-    r"cite|include|provide|write|add|point|link|trace|direct|check|open|read|see|"
+    r"cite|include|provide|return|write|add|point|link|trace|direct|check|open|read|see|"
     r"walk|summarize|explain|describe)\b",
     re.I,
 )
@@ -375,16 +375,13 @@ def _runtime_request(prefix: str, text: str) -> str:
         text,
         flags=re.I,
     )
-    if (
-        not _ASSERTION.search(text)
-        and not re.search(r"\b(?:check\w*|verif\w*|validat\w*|expect\w*|cover\w*)\b", text, re.I)
-        and re.search(
-            r"\b(?:does|do|did|will|would|can|gets?|receives?|returns?|happens?)\b", text, re.I
-        )
+    if not _ASSERTION.search(text) and not re.search(
+        r"\b(?:check\w*|verif\w*|validat\w*|expect\w*|cover\w*)\b", text, re.I
     ):
         text = re.sub(
-            r"\b(?:in|for|after) (?:(?:each|either) test|both tests)\s*\?$",
-            "in each run?",
+            r"\b(holds?|gets?|sees?|receives?|returns?|prints?|emits?|happens?|contains?) "
+            r"(?:in|for|after) (?:(?:each|either) test|both tests)\s*\?$",
+            r"\1 in each run?",
             text,
             flags=re.I,
         )
