@@ -35333,7 +35333,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       operator step. `tests/unit/test_record_query_page_label_scope.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1334. **The curator's failed-run keys and breadth read count only keys the caller is served
+1339. **The curator's failed-run keys and breadth read count only keys the caller is served
       toward their caps, and its reads decide their store figures before they look**
       (no migration, no setting, no wire field; no stored row changes shape;
       `curator.failed_keys`, `receipt_reads.broad_readers`, `curator.rows_by_key`,
