@@ -14,25 +14,37 @@ landing every document and vector. And a slice trained by its writer read as run
 one (`bench/content_scale_slices.py`): its lists and their rows, each query's ranking by the
 server's int8 score with the queries sent as a table larger than a form field holds, each
 reader's top 10 from it by the server's bitmap scoring as the exact top 10 over the
-documents the reader reads, and its records over its own lists; and a slice grown since its
-training, short of the retraining growth, trained by its writer on the rows it holds at the
-harness's call (`hosted.trained_at_rows`). Rung L's writer, as its process runs it, timing
-each of its writes of one document beside its batches, and the writer's six steps within it
-in the order the write chain gate names them, its upserts landing as new versions over the
-live ones, and its readers' warm gets by address of the documents they read, both sections
-read by `judge` as measured. And rung H2's legs (`bench/content_scale_hosted.py`) on the two
-pooled shards: the ladder's namespaces and a neighbour org's spread over both, the neighbour
-holding the first documents the load writes and no others; the org leg's whole-org searches
-reaching both shards complete, each with its candidate statements' CPU from every replica's
-query log; and the latency leg's searches at a rate, each answer complete, with the search
-service's replicas counted and its busiest replica's CPU a second read from every replica's
-metric log, then the victim's beside the neighbour's load in a process of its own."""
+documents the reader reads, its records over its own lists, and each content table's live
+rows of it with their compressed bytes; and a slice grown since its training, short of the
+retraining growth, trained by its writer on the rows it holds at the harness's call
+(`hosted.trained_at_rows`), settled once its earlier generation's code rows are deleted.
+A slice's rows in two parts that no merge picks, half of them deleted: their bytes are each
+part's compressed bytes weighed by the slice's live share of the rows the part counts.
+Rung L's writer, as its process runs it, timing each of its writes of one document beside
+its batches, and the writer's six steps within it in the order the write chain gate names
+them, its upserts landing as new versions over the live ones, and its readers' warm gets by
+address of the documents they read, both sections read by `judge` as measured. Rung L's run
+from a rig output whose generator check failed: its generator section recorded as load, its
+corpus loaded, and its write_chain and get sections judged as measured. And rung H2's legs
+(`bench/content_scale_hosted.py`) on the two pooled shards: the ladder's namespaces and a
+neighbour org's spread over both, the neighbour holding the first documents the load writes
+and no others; the org leg's whole-org searches reaching both shards complete, each with its
+candidate statements' CPU from every replica's query log; and the latency leg's searches at
+a rate, each answer complete, with the search service's replicas counted and its busiest
+replica's CPU a second read from every replica's metric log, then the victim's beside the
+neighbour's load in a process of its own."""
 
 from __future__ import annotations
 
 import asyncio
+import json
+import queue
+import threading
+import time
 from collections.abc import AsyncIterator
+from dataclasses import asdict
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -244,6 +256,13 @@ async def test_a_trained_slice_gives_each_reader_its_exact_top_and_records_over_
     assert len(lists.centres.lists) > 1
     assert set(lists.rows) == {int(x) for x in lists.centres.lists}
     assert await slices.parts(search, entry.ns_id) >= 1
+    # A growth checkpoint's bytes: each content table's live rows of the slice, a head a
+    # document and a vector and a code row a chunk, and their compressed bytes.
+    tables = await slices.table_bytes(search, entry.org_id, entry.ns_id)
+    assert set(tables) == set(gates.BYTES_TABLES)
+    assert tables["heads"]["rows"] == DOCUMENTS
+    assert tables["vectors"]["rows"] == tables["vector_codes"]["rows"] == len(rows)
+    assert all(t["bytes"] > 0 and t["rows"] > 0 for t in tables.values()), tables
 
     # Queries at the model's full width, more than a form field of 128 KiB would hold.
     queries = np.asarray([q.vector for q in corpus.queries(spec, 24)], dtype=np.float32)
@@ -310,6 +329,56 @@ async def test_a_slice_grown_since_its_training_is_trained_on_the_rows_it_holds(
     after = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
     assert after.generation > before.generation
     assert after.rows == rows
+    # Settled once the earlier generation's code rows are deleted: the slice's live code
+    # rows, which `table_bytes` counts, are the new generation's alone.
+    assert await vector_codes.slice_rows(writer, entry.org_id, entry.ns_id) == {
+        (model, after.generation): rows
+    }
+    search = await content_directory.search_client(shard)
+    tables = await slices.table_bytes(search, entry.org_id, entry.ns_id)
+    assert tables["vector_codes"]["rows"] == tables["vectors"]["rows"] == rows
+
+
+async def test_table_bytes_weigh_each_part_by_the_slices_live_share_of_its_rows(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = await content_directory.writer_client(shards.pooled[0])
+    # No merge fits the table's size bound, which a delete's mutation does not read: the
+    # rows the delete masks stay in their parts.
+    await client.execute(
+        "CREATE TABLE ladder_bytes (org_id UInt64, ns_id UInt64, k UInt32, x String) "
+        "ENGINE = MergeTree PARTITION BY ns_id % 64 ORDER BY (org_id, ns_id, k) SETTINGS "
+        "max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1"
+    )
+    ids = {"o": 7, "n": 9}
+    # Two parts of 50 rows: the slice's first 30 beside 20 of a neighbour in its partition,
+    # then its next 50. Half of the slice's rows are deleted from each.
+    await client.execute(
+        "INSERT INTO ladder_bytes SELECT {o:UInt64}, {n:UInt64} + 64 * (number >= 30), "
+        "number, hex(sipHash64(number)) FROM numbers(50)",
+        ids,
+    )
+    await client.execute(
+        "INSERT INTO ladder_bytes SELECT {o:UInt64}, {n:UInt64}, 30 + number, "
+        "hex(sipHash64(number)) FROM numbers(50)",
+        ids,
+    )
+    await client.execute("DELETE FROM ladder_bytes WHERE ns_id = {n:UInt64} AND k % 2 = 0", ids)
+    parts = await client.query_all(
+        "SELECT rows, data_compressed_bytes AS bytes FROM system.parts WHERE active "
+        "AND database = currentDatabase() AND table = 'ladder_bytes' ORDER BY min_block_number"
+    )
+    # Each part still counts the rows the delete masked.
+    assert [p["rows"] for p in parts] == [50, 50]
+    live = (15, 25)
+    want = sum(p["bytes"] * n / 50 for p, n in zip(parts, live, strict=True))
+
+    monkeypatch.setattr(gates, "BYTES_TABLES", ("ladder_bytes",))
+    search = await content_directory.search_client(shards.pooled[0])
+    found = (await slices.table_bytes(search, 7, 9))["ladder_bytes"]
+
+    assert found["rows"] == sum(live)
+    assert abs(found["bytes"] - want) <= 1, (found, parts)
 
 
 async def test_rung_ls_writer_times_its_chain_and_its_readers_gets_and_judge_reads_both(
@@ -381,6 +450,111 @@ async def test_rung_ls_writer_times_its_chain_and_its_readers_gets_and_judge_rea
     assert {c.name for c in found["get"].checks} == {
         f"get p99 at f = {s:g}" for s in gates.GET_SHARES
     }
+
+
+async def test_rung_l_runs_as_load_on_a_generator_whose_check_failed(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Rung L's run on the stack from a rig output whose generator check failed: the corpus
+    loaded, the generator section recorded as load, and the write_chain and get sections
+    written, judged as measured. The test's ClickHouse keeps its parts on a local disk, so
+    the stack's storage is taken as remote; the readers' grants are drawn by hand, since a
+    corpus this small reaches no narrow share; the searches, which rung L records as load,
+    stand by until the writer timed an add and an upsert; and the writer runs on this
+    process's loop and pool (`run.writes`), as its process would on its own."""
+    monkeypatch.setattr(load, "ORG", unique_org("ladder-rung-l"))
+    monkeypatch.setattr(run, "TIMED_EVERY_S", 0.2)
+    shard, first = shards.pooled[0], load.NAMESPACES[0]
+    width = load.width((await load.place(shard, (first,)))[first])
+    failed = [{"name": fits.GENERATOR_FIGURES[0], "verdict": "fail", "detail": "outside"}]
+    rig_out = tmp_path / "rig.json"
+    spec = corpus.Spec(seed=5, dims=width, topics=8, words=20)
+    rig_out.write_text(json.dumps({"spec": asdict(spec), "generator_check": failed}))
+    term_statistics = load.term_statistics
+
+    async def remote(client: object, database: str) -> load.Storage:
+        return load.Storage(("S3",), None)
+
+    async def settled(shard_id: int) -> None:
+        await settle_term_changes([shard_id])
+        await term_statistics(shard_id, wait_s=0)
+
+    def grants(layout: corpus.Layout, counts: object, seed: int) -> dict[str, Any]:
+        groups = (layout.group_of(d) for d in range(layout.documents))
+        one = next(
+            g for d, g in enumerate(groups) if load.namespace_of(d) == first and g is not None
+        )
+        return {cls: {1.0: None, 0.01: [one]} for cls in run.SCOPES}
+
+    started: list[run.Writer] = []
+    tasks: list[asyncio.Task[None]] = []
+
+    def start_writer(job: run.Ingest) -> run.Writer:
+        events: queue.Queue[run.Told] = queue.Queue()
+        stop = threading.Event()
+        task = asyncio.get_running_loop().create_task(run.writes(job, events.put, stop.is_set))
+        process = SimpleNamespace(
+            is_alive=lambda: not (task.done() or stop.is_set()),
+            exitcode=0,
+            join=lambda timeout=None: None,
+        )
+        writer = run.Writer(process, events, stop, job.rate, job.batch)
+        started.append(writer)
+        tasks.append(task)
+        return writer
+
+    async def search_cell(cls: str, share: float, groups: Any, cache: Any, *rest: Any) -> Any:
+        [writer] = started
+        deadline = time.monotonic() + 120
+        while {t.kind for t in writer.chains} != set(gates.WRITE_KINDS):
+            assert writer.alive and time.monotonic() < deadline, writer.error
+            writer.poll()
+            await asyncio.sleep(0.1)
+        return {"class": cls, "share": share, "cache": str(cache)}
+
+    monkeypatch.setattr(load, "shard_storage", remote)
+    monkeypatch.setattr(load, "term_statistics", settled)
+    monkeypatch.setattr(run, "draw_grants", grants)
+    monkeypatch.setattr(run, "start_writer", start_writer)
+    monkeypatch.setattr(run, "search_cell", search_cell)
+    args = SimpleNamespace(
+        documents=DOCUMENTS,
+        seed=0,
+        queries=2,
+        ingest_rate=20.0,
+        batch=4,
+        in_flight=2,
+        resume=False,
+        database=(await content_directory.get_shard(shard)).database,
+    )
+    spec, generator = run.rig_generator(str(rig_out))
+    saved: list[dict[str, Any]] = []
+
+    results = await run._on_stack(
+        args, spec, generator, shard, ch.get_client(), saved.append, kept=[]
+    )
+    await asyncio.gather(*tasks)
+
+    assert saved[0]["generator"] == {
+        "spec": asdict(spec),
+        "generator_check": failed,
+        "filtered_check": [],
+        "load": True,
+    }
+    assert results["loaded"]["documents"] == DOCUMENTS
+    assert (results["loaded"]["refused"], results["loaded"]["vectors_dropped"]) == (0, 0)
+    assert len(results["searches"]) == len(run.SCOPES) * 2 * len(load.Cache)
+    assert results["ingest"]["error"] == ""
+    # The stand-in searches' rows hold no figures: the judge reads the run's other sections.
+    measured = {k: v for k, v in results.items() if k != "searches"}
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], measured, gates.Model())}
+    for gate in ("write_chain", "get"):
+        assert "not measured" not in {c.detail for c in found[gate].checks}, found[gate]
+    assert set(results["write_chain"]["kinds"]) == set(gates.WRITE_KINDS)
+    assert {c.name for c in found["get"].checks} == {
+        f"get p99 at f = {s:g}" for s in gates.GET_SHARES
+    }
+    assert all(row["count"] > 0 for row in results["get"])
 
 
 async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(

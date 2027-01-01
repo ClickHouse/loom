@@ -2325,7 +2325,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   the real vectors. The fit shares one slope across sources, each with its own level, and
   its interval comes from a bootstrap over the queries. At the generator's largest size it
   holds 8.8 GB of int8 vectors. With `--real-documents` it also runs the generator's
-  filtered check, which rung `H3` rests on ([below](#rung-h3)); `--vectors` must then hold
+  filtered check, which rung `H3` records ([below](#rung-h3)); `--vectors` must then hold
   the 363,254 held-out rows alone, since a slice of a longer file splits its documents.
 - The calibration grid crosses the generator's topics and its document and chunk spreads
   with its query model: a query is a chunk of a new document, or it is drawn apart from
@@ -2343,10 +2343,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   the same `--out` reads the calibration and the held-out prediction back, measures the
   real sizes, the filtered check with `--real-documents` and the growth sizes, and writes
   the vector-growth section that `judge` reads at rung `L`.
-- `run` draws its corpus from the generator the `--rig` output checked, and refuses one
-  that failed the check. It loads the corpus through the content writers onto the
-  ClickHouse and Postgres in its environment, which must be the ladder's own and migrated:
-  it refuses a content directory that holds another org.
+- `run` draws its corpus from the generator the `--rig` output calibrated, whether its check
+  passed, failed or never ran: the generator is load, not evidence. It refuses a file that
+  names no generator spec. The results' `generator` section holds the spec, the rig's check
+  and filtered check, and `load: true`. It loads the corpus through the content writers onto
+  the ClickHouse and Postgres in its environment, which must be the ladder's own and
+  migrated: it refuses a content directory that holds another org.
 - The stack's ClickHouse keeps its parts on an object store behind a cache disk, its default
   storage policy: S3 behind a cache disk, as ClickHouse Cloud does, or the local object
   store of `dev/clickhouse-shard/`. `run` refuses a shard table on any other disk, where no
@@ -2407,6 +2409,17 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   section whole from a report another harness wrote, such as rung `H1`'s embedder section
   from `bench/embedder_cost.py`'s report. A hosted rung's spend, summed over the runs whose
   results it reads, is recorded beside its line.
+- At rung `L` the gates that read a recall, the rows scanned for one, scan work or term
+  statistics are load: `end_to_end`, `latency`, `cold`, `exhaustive`, `cost` and `lexical`.
+  `judge` runs their lines and records those figures' checks, each detail starting with
+  `load: the generator is not evidence`, so they never fail the rung, and `plan` names the
+  gates. Their checks that read no neighbourhood are judged as written: the writer ingesting
+  throughout at the reference rate, the one-namespace class probing its lists, and no
+  whole-org cold answer short with no coverage note. A figure their sections do not hold
+  still fails as not measured. The other gates judge as written. `transitions` judges a
+  recall against the target, so its section comes from real vectors, not from rung `L`'s
+  corpus. `vector_growth` judges the fit, which pools the generator's points only if its
+  check passed. The latency gates are judged at rungs `H1` and `H2`, on real vectors.
 
 #### Rung L's answers
 
@@ -2496,31 +2509,38 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     --section embedder=embedder-cost.json --model model.json
 ```
 
-- The corpus is real text (`--texts`, a JSONL file of `{"text": ...}` documents), chunked
-  as a write chunks it and embedded by the content embedder the settings name, or the
-  generator the rig checked (`--corpus generator --rig rig.json`, with `--leg growth` for
-  the slope check); a generator that failed its check is refused. The first `--queries`
-  documents of distinct first words are held out as the queries. Documents are dealt over
-  the namespaces as at rung `L`. The load writes `--in-flight` batches at once, each
-  batch's namespaces at once, and embeds the next batches while those write, in
-  `--embed-concurrency` calls a batch.
+- The corpus is real text (`--texts`, a JSONL file of `{"text": ...}` documents), chunked as
+  a write chunks it and embedded by the content embedder the settings name, or the generator
+  the rig calibrated (`--corpus generator --rig rig.json --leg growth`, for the slope and
+  bytes checks), as load whether its check passed or not. The generator runs the growth leg
+  alone: no gate reads which corpus a section came from, so a generator's filtered or
+  latency cells would be merged with the real corpus's. The first `--queries` documents of
+  distinct first words are held out as the queries. Documents are dealt over the namespaces
+  as at rung `L`. The load writes `--in-flight` batches at once, each batch's namespaces at
+  once, and embeds the next batches while those write, in `--embed-concurrency` calls a
+  batch.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
-  rows by default), and once more when the whole corpus is in, the load's writes drain,
-  the slice is trained on the rows it holds, as the rig trains its lists at each size, and
-  the run records the IVF path's recall and rows scanned over the slice's own lists,
-  probing the fine lists under each query's best coarse lists as the server does, with the
-  active parts of the slice's partition beside them. The truth is the exact int8 top 10 of
-  each query, ranked on the search service in one scan of the slice's vectors a batch of
-  at most 32 queries, the queries sent as a table in the request's body. Each query is a
-  constant the scan scores a row against, so a row holds a score a query and no copy of
-  the batch. Each of the scan's 16 threads ranks the whole batch, so a batch is cut to
-  keep its ranking within about 2 GiB: 10 queries at the narrowest filtered reader's
-  depth. The load runs with `content_exhaustive_rows` at 0, so a small slice has lists to
-  measure. The records go to the run's `.npz`, which the `growth` command fits with the
-  rig's, pools the generator only if the rig's check passed, and compares the generator's
-  slope against the self-hosted vectors' over the checkpoints. Each generator point
-  records the generator's spec, and `growth` refuses a generator point of another spec
-  than `--rig`'s.
+  rows by default), and once more when the whole corpus is in, the load's writes drain, the
+  slice is trained on the rows it holds, as the rig trains its lists at each size, and its
+  earlier generation's code rows are deleted. The run then records the IVF path's recall and
+  rows scanned over the slice's own lists, probing the fine lists under each query's best
+  coarse lists as the server does, with the active parts of the slice's partition beside
+  them, and the slice's live rows in `heads`, `segments`, `postings`, `chunk_terms`,
+  `vectors` and `vector_codes` with their compressed bytes: each part's bytes times its
+  share of rows that are the slice's and live, since a part counts the rows a delete masked
+  until it merges. The truth is the exact int8 top 10 of each query, ranked on the search
+  service in one scan of the slice's vectors a batch of at most 32 queries, the queries sent
+  as a table in the request's body. Each query is a constant the scan scores a row against,
+  so a row holds a score a query and no copy of the batch. Each of the scan's 16 threads
+  ranks the whole batch, so a batch is cut to keep its ranking within about 2 GiB: 10
+  queries at the narrowest filtered reader's depth. The load runs with
+  `content_exhaustive_rows` at 0, so a small slice has lists to measure. The records go to
+  the run's `.npz`, which the `growth` command fits with the rig's, pools the generator only
+  if the rig's check passed, and compares the generator's slope against the self-hosted
+  vectors' over the checkpoints; with `--rig`, it lists the checkpoints' rows and bytes by
+  source, size and table in its `generator` section, which rung `H3`'s gate reads
+  ([below](#rung-h3)). Each generator point records the generator's spec, and `growth`
+  refuses a generator point of another spec than `--rig`'s.
 - `filtered`: on the first namespace (groups at a fixed count) and the last (one group a
   10 documents), each trained on its rows once the load is in, readers granted groups at
   each share from 0.3 to 0.001, as many draws as the share needs, rung `L`'s count at
@@ -2618,27 +2638,37 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
 #### Rung H3
 
 Rung `H3` stores 10^10 documents on services of the ladder's own. Its gates are about
-storage at scale, not search latency. It runs on the generator's vectors and Zipf-vocabulary
-text, so its gates count only if the generator passes the rig's own check and two more:
+storage at scale, not search latency: they read rows, bytes, parts, times and losses, not a
+recall. It runs on the generator's vectors and Zipf-vocabulary text, which are load, not
+evidence, so its `generator` gate checks what its gates read: at every checkpoint both of
+rung `H1`'s runs measured, each content table's compressed bytes a row from the generator
+must be at least 99% of the real corpus's. For `heads` a row is a head, one a document
+version, since H3 is sized in documents; for the other tables it is a chunk. The check is
+one-sided because H3's lines are an upper limit, the write pause, and recorded times: a
+heavier load can only fail them falsely. The 1% band is wider than the noise between two
+loads of rows of one layout, such as the int8 vectors either source writes, which compress
+within a few parts in 10^5 of each other; 1% fewer bytes shortens a move's copy by about 1%.
+Beside it the gate records, and does not require, the rig's own check and two more:
 
 - the filtered check: `rig --real-documents documents.npy`, each real vector's document id
   of any type in the vectors' order, with `--vectors` holding the held-out rows alone,
   deals the held-out real vectors' documents and the generator's as rung `H1`'s filtered
   leg deals its last namespace, one group a 10 documents, and grants readers groups at
-  f = 0.3 and 0.1, 4 draws each. The generator's filtered rows scanned for recall 0.95 at
-  the held-out size must lie inside the real figure's interval from a bootstrap over the
-  queries (`filtered_check`);
+  f = 0.3 and 0.1, 4 draws each, and checks that the generator's filtered rows scanned for
+  recall 0.95 at the held-out size lie inside the real figure's interval from a bootstrap
+  over the queries (`filtered_check`);
 - the slope check: at rung `H1`, the generator's slope over the hosted checkpoints within
   0.05 of the self-hosted vectors' (`generator_slope`).
 
 `growth --rig rig.json` writes the rig's spec, its own check and its filtered check, with
-the slope check, into the `generator` section of its output, `h1-growth.json` in rung
-`H1`'s example; it refuses generator points of another spec than the rig's, so the slope
-check is of that spec too. `run --rung H3` refuses unless it names `--corpus generator`,
-the rig file whose spec the generator runs at (`--rig`), and that growth file (`--growth`)
-with every check passed at the same spec. Its legs drive namespace moves and org deletion
-on content shards, so they come with the build that has them; until then the run refuses,
-and `plan --rung H3` names what the build lacks.
+the slope check and each hosted checkpoint's rows and bytes by source, size and table, into
+the `generator` section of its output, `h1-growth.json` in rung `H1`'s example; it refuses
+generator points of another spec than the rig's, so the bytes and the slope are of that spec
+too. `run --rung H3` refuses unless it names `--corpus generator`, the rig file whose spec
+the generator runs at (`--rig`), and that growth file (`--growth`), whose `generator` gate
+passes at the same spec. Its legs drive namespace moves and org deletion on content shards,
+so they come with the build that has them; until then the run refuses, and `plan --rung H3`
+names what the build lacks.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H3 \
@@ -2648,8 +2678,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H3 \
 
 The judge holds rung `H3` to these lines:
 
-- `generator`: the rig's own check and both checks above. A generator that failed any of
-  them leaves the rung's gates unproven, and the rung fails.
+- `generator`: the bytes a head of `heads`, and a chunk of `segments`, `postings`,
+  `chunk_terms`, `vectors` and `vector_codes`, from the generator at least 99% of the real
+  corpus's at every checkpoint both of rung `H1`'s runs measured. A lighter table, or no
+  checkpoint both runs measured, fails the rung. The rig's checks and the slope check are
+  recorded with their verdicts.
 - `moves`: a namespace's writes wait at most 5 minutes across its move; a move, then its
   target lost before its next backup and restored, loses no acknowledged document; an org
   move across the authority switch, with a shard restore, a masking pass under a hold and a

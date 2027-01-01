@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from server.auth import namespace_labels
 from server.core import pg, pg_grants, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
@@ -278,12 +279,21 @@ def _with_served(rows: list[dict[str, Any]], served: dict[str, int] | None) -> l
     ]
 
 
-# The caller's live grants (`pg_grants.person_grants`).
+# The caller's live grants (`pg_grants.person_grants`), newest first.
 _PG_MY_GRANTS = f"""
     SELECT namespace, role, granted_at
     FROM {pg_grants.person_grants("namespace, role, granted_at", LIVE_GRANT)} AS g
     ORDER BY granted_at DESC
 """
+# The same from ClickHouse.
+_CH_MY_GRANTS = """
+    SELECT namespace, role, granted_at
+    FROM loom.namespace_grants FINAL
+    WHERE org = {org:String}
+      AND lower(subject) IN {subs:Array(String)}
+      AND {live}
+    ORDER BY granted_at DESC
+""".replace("{live}", LIVE_GRANT)
 
 
 @me_router.get("/v1/me/sharing-summary")
@@ -291,18 +301,22 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     """Aggregate multi-namespace memory sharing into one dashboard payload.
 
     Four datasets, all scoped to namespaces the caller has an active
-    grant on (loom.namespace_grants), the single user "you" with auth off:
+    grant on (loom.namespace_grants), the single user "you" with auth off,
+    except each one whose default label the request does not hold
+    (`namespace_labels.hidden_names`, as `namespace.list_mine` leaves it out):
       1. Per-agent activity (writes / recalls) in the last 7 days, per
          namespace and summed, with the size of the agent's context packs
          on each namespace row.
       2. Per-namespace membership + member counts.
       3. Per-namespace activity (writes / recalls) over the same window.
-      4. Per-namespace memories served to agents over the same window.
+      4. Per-namespace memories served to agents over the same window, of the
+         rows the request may read (`served.read_sums`).
 
     The activity and served figures count every user's and session's calls, and the
     served table has no user or session column, so a token that reads below the whole
     namespace is refused before any statement (`whole_namespace_caller`).
     """
+    from server.auth.context import current_auth
     from server.core.ch import get_client
 
     # Auth-off keeps a self-minted bearer's subject so per-subject role lookups
@@ -311,19 +325,23 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     subs = await me_callers.lowered_grant_aliases(org, subject)
 
     ch = get_client()
-    params: dict[str, Any] = {"org": org, "subs": subs}
     if pg.enabled():
-        # The grants live in Postgres: the activity reads below take their namespaces bound.
         my_grants = await pg.fetch_rows(_PG_MY_GRANTS, org, subs)
-        params["mine"] = sorted({str(r["namespace"]) for r in my_grants})
-        grant_subq = "SELECT arrayJoin({mine:Array(String)})"
     else:
-        grant_subq = """
-        SELECT namespace FROM loom.namespace_grants FINAL
-        WHERE org = {org:String}
-          AND lower(subject) IN {subs:Array(String)}
-          AND {live}
-    """.replace("{live}", LIVE_GRANT)
+        my_grants = await ch.query_all(_CH_MY_GRANTS, params={"org": org, "subs": subs})
+    # A namespace whose default label the request does not hold is listed nowhere and
+    # nothing is read of it, as `namespace.list_mine` lists it nowhere: the gate answers
+    # it as missing.
+    hidden = set(
+        await namespace_labels.hidden_names(
+            current_auth(), org, [str(r["namespace"]) for r in my_grants]
+        )
+    )
+    my_grants = [r for r in my_grants if r["namespace"] not in hidden]
+    my_ns_set = [str(r["namespace"]) for r in my_grants]
+    # Every read below takes the namespaces bound.
+    params: dict[str, Any] = {"org": org, "mine": sorted(set(my_ns_set))}
+    grant_subq = "SELECT arrayJoin({mine:Array(String)})"
 
     # 1. Per-agent activity (writes + recalls) within my namespaces, per
     #    namespace (the Flow page filters to the namespace it shows) and summed per agent.
@@ -342,21 +360,6 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
 
     # 2. Namespace membership + member counts. Combined in Python rather
     #    than a cross-FINAL SQL JOIN; the dataset is tens of rows per user.
-    if not pg.enabled():
-        my_grants_sql = """
-        SELECT namespace, role, granted_at
-        FROM loom.namespace_grants FINAL
-        WHERE org = {org:String}
-          AND lower(subject) IN {subs:Array(String)}
-          AND {live}
-        ORDER BY granted_at DESC
-        """.replace("{live}", LIVE_GRANT)
-        my_grants = await ch.query_all(
-            my_grants_sql,
-            params={"org": org, "subs": subs},
-        )
-    my_ns_set = [r["namespace"] for r in my_grants]
-
     member_counts: dict[str, int] = {}
     visibilities: dict[str, str] = {}
     if my_ns_set:

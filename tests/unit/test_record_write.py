@@ -153,6 +153,7 @@ async def test_a_new_removal_entry_is_read_and_stored_on_clickhouse(
 
 
 async def test_a_set_and_a_removal_are_each_one_waited_insert(store: _CH) -> None:
+    store.incarnations["r2"] = 3  # type: ignore[attr-defined]
     label = _label(("r1#0", "r2#3"), ("e1#0:everyone",))
     await labels.record_write(ORG, "c", label, actor="sa:x")
     assert store.tables() == ["loom.label_removals", "loom.label_sets"]
@@ -491,3 +492,80 @@ def test_a_set_id_round_trips_through_a_signed_bigint(value: int) -> None:
     stored = set_ids.pg_int64(value)
     assert -(2**63) <= stored < 2**63
     assert set_ids.u64(stored) == value
+
+
+# An erasure of `r1` or `e1` recorded after the write computed its label: its first step
+# gives the name this incarnation, so no reader holds an entry of the earlier one.
+ERASED_AT = 1_700_000_000 * 1_000_000_000
+
+
+async def test_an_entry_an_erasure_replaced_since_the_label_refuses_and_stores_nothing(
+    store: _CH,
+) -> None:
+    """The erasure's step read the rows its name reaches before this write: a row stored
+    now with the earlier incarnation's entry would stay after the erasure, read by no one.
+    The write is refused before any insert, moves no watermark and caches nothing."""
+    store.incarnations["r1"] = ERASED_AT  # type: ignore[attr-defined]
+    with pytest.raises(DerivationPendingError) as e:
+        await labels.record_write(ORG, "c", _label(("r1#0",), ("e1#0:everyone",)), actor="sa:x")
+    assert e.value.extra["reason"] == "derivation_pending"
+    assert str(e.value) == labels.LABEL_ERASED_TEXT
+    assert store.inserts == [] and store.reads == [] and store.set_reads == []
+    assert store.moved == []  # type: ignore[attr-defined]
+    assert len(labels._known_sets) == 0 and len(labels._known_removals) == 0
+
+
+async def test_a_removal_of_an_incarnation_an_erasure_replaced_refuses(store: _CH) -> None:
+    store.incarnations["e1"] = ERASED_AT  # type: ignore[attr-defined]
+    with pytest.raises(DerivationPendingError):
+        await labels.record_write(ORG, "c", _label((), ("e1#0:everyone",)), actor="sa:x")
+    assert store.inserts == [] and store.reads == []
+
+
+async def test_a_set_this_process_stored_before_the_erasure_still_refuses(store: _CH) -> None:
+    """The cache of sets stored says nothing of the rows a later write stores with one."""
+    label = _label(("r1#0",))
+    await labels.record_write(ORG, "c", label, actor="sa:x")
+    stored = len(store.inserts)
+    store.incarnations["r1"] = ERASED_AT  # type: ignore[attr-defined]
+    with pytest.raises(DerivationPendingError):
+        await labels.record_write(ORG, "c", label, actor="sa:x")
+    assert len(store.inserts) == stored
+
+
+async def test_the_entries_at_their_current_incarnation_are_stored(store: _CH) -> None:
+    """A label computed after the erasure names the new incarnation; a person entry names
+    no namespace."""
+    store.incarnations["r1"] = ERASED_AT  # type: ignore[attr-defined]
+    label = _label((f"r1#{ERASED_AT}", "user:ann"))
+    await labels.record_write(ORG, "c", label, actor="sa:x")
+    assert store.tables() == ["loom.label_sets"]
+
+
+async def test_a_carried_label_and_a_transactions_removals_refuse_alike(store: _CH) -> None:
+    """A rename's carried label (`record_carried`), and the label of a Postgres
+    working-memory write whose own transaction stores its set (`record_removals`), which
+    stores no removal here."""
+    store.incarnations["r1"] = ERASED_AT  # type: ignore[attr-defined]
+    with pytest.raises(DerivationPendingError):
+        await labels.record_carried(ORG, "c", _label(("r1#0",)), actor="sa:x")
+    with pytest.raises(DerivationPendingError):
+        await labels.record_removals(ORG, "c", _label(("r1#0",)), actor="sa:x")
+    assert store.inserts == []
+
+
+async def test_a_label_stored_rows_carry_is_stored_as_it_is(store: _CH) -> None:
+    """A restore, an import, a declassification or a reconcile stores what rows already
+    stored carry (`as_stored`): an entry of an earlier incarnation, which no reader holds,
+    is stored as it is, so the summary hides a stored row that carries the removal."""
+    store.incarnations.update(r1=ERASED_AT, e1=ERASED_AT)  # type: ignore[attr-defined]
+    label = _label(("r1#0",), ("e1#0:everyone",))
+    await labels.record_write(ORG, "c", label, actor="sa:x", as_stored=True)
+    assert store.tables() == ["loom.label_removals", "loom.label_sets"]
+
+
+async def test_postgres_refuses_before_any_statement(store: _CH, postgres: Any) -> None:
+    store.incarnations["r1"] = ERASED_AT  # type: ignore[attr-defined]
+    with pytest.raises(DerivationPendingError):
+        await labels.record_write(ORG, "c", _label(("r1#0",), ("e1#0:everyone",)), actor="sa:x")
+    assert postgres.sent == [] and store.moved == []  # type: ignore[attr-defined]

@@ -86,6 +86,7 @@ from server.knowledge.store import sources as sources_store
 from server.live.app import broker
 from server.live.domain.jsonrows import rows_sha256
 from server.live.domain.model import LegResult, ResultTable
+from server.memory.domain import prompt_fence
 from server.memory.domain.corpus_synthesis import CorpusChunk
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import sli
@@ -1428,6 +1429,129 @@ def test_every_field_read_as_a_cleaned_heading_is_a_content_field_of_its_model()
     ]
     for name in field_masking._CLEANED_NAMES:
         assert any(name in kind.model_fields and name in content_names(kind) for kind in models)
+
+
+def test_every_field_read_as_a_composed_line_is_a_content_field_of_its_model() -> None:
+    """Fails when a model renames a field, or stops tagging it as content, and the table
+    of the lines the file hook composes keeps its name; or when that table names a field
+    that is also read as a text that spells cleaned headings or as one cut out of a
+    longer text."""
+    for kind, names in field_masking._COMPOSED.items():
+        assert names <= set(kind.model_fields) & content_names(kind), kind
+        read_otherwise = (
+            field_masking._CLEANED_NAMES
+            | field_masking._CLEANED.get(kind, frozenset())
+            | field_masking._WINDOWS.get(kind, frozenset())
+        )
+        assert names.isdisjoint(read_otherwise), kind
+
+
+_FENCED_LINE = "  - x (title: <<data title 9b6d5193>> Billing spec <</data 9b6d5193>>)"
+
+
+async def test_a_composed_line_is_read_as_one_text_but_its_marker_words_and_counted_once(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line the file hook composes is read as one text by whole words, with the marker
+    words of its `data` blocks left as composed. Fails when the `<<data`, the `<</data`
+    or the code of a marker that is a value of a class the caller lacks reads `masked` in
+    such a line; when the label of a marker or a word of the fenced text that is a value
+    does not; when the line is counted once for each range replaced; when the keyword is
+    lost in a mapping of lines or reaches a field the table of composed lines does not
+    name; or when the line of an item whose values could not all be read does not read
+    `masked` whole."""
+    for value in ("data", "9b6d5193", "title", "Billing"):
+        world.value("t/1", value)
+    item = ("support", "t/1")
+    masking = await field_masking.page_masking(ORG, [], also=[item])
+    assert masking is not None
+
+    composed = masking.text(item, _FENCED_LINE, composed=True)
+
+    assert composed == (
+        f"  - x ({MASKED}: <<data {MASKED} 9b6d5193>> {MASKED} spec <</data 9b6d5193>>)"
+    )
+    assert masking.counts() == {"customer_id": 1}
+    by_whole_words = masking.text(item, _FENCED_LINE)
+    assert by_whole_words == (
+        f"  - x ({MASKED}: <<{MASKED} {MASKED} {MASKED}>> {MASKED} spec <</{MASKED} {MASKED}>>)"
+    )
+    lines = CheckoutLinesOut(
+        marking_commit="0" * 40,
+        gone_names=["data", _FENCED_LINE],
+        changes="  - x: the checkout changes the section",
+        still_names={"validate": _FENCED_LINE},
+        predates="  - x: the checkout predates the mark",
+    )
+    await field_masking.mask_answers(ORG, [(item, lines)], "outline")
+    assert lines.still_names == {"validate": composed}
+    assert lines.gone_names == [MASKED, by_whole_words]
+
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
+    unread = await field_masking.page_masking(ORG, [], also=[item])
+    assert unread is not None and unread.text(item, _FENCED_LINE, composed=True) == MASKED
+
+
+@pytest.mark.parametrize(
+    ("value", "read"),
+    [
+        pytest.param(
+            "title 9b6d5193",
+            f"  - x (title: <<data {MASKED} 9b6d5193>> Billing spec <</data 9b6d5193>>)",
+            id="the label and the code",
+        ),
+        pytest.param(
+            "data title",
+            f"  - x (title: <<data {MASKED} 9b6d5193>> Billing spec <</data 9b6d5193>>)",
+            id="data and the label",
+        ),
+        pytest.param(
+            "spec <</data",
+            f"  - x (title: <<data title 9b6d5193>> Billing {MASKED}<</data 9b6d5193>>)",
+            id="a word and the marker word after it",
+        ),
+        pytest.param(
+            "title: <<data title 9b6d5193>> Billing",
+            f"  - x ({MASKED}<<data {MASKED} 9b6d5193>>{MASKED} spec <</data 9b6d5193>>)",
+            id="a whole opening marker",
+        ),
+        pytest.param(
+            "spec <</data 9b6d5193>>)",
+            f"  - x (title: <<data title 9b6d5193>> Billing {MASKED}<</data 9b6d5193>>{MASKED}",
+            id="a whole closing marker",
+        ),
+        pytest.param(
+            _FENCED_LINE,
+            f"{MASKED}<<data {MASKED} 9b6d5193>>{MASKED}<</data 9b6d5193>>{MASKED}",
+            id="the whole line",
+        ),
+        pytest.param("9b6d5193", _FENCED_LINE, id="the code alone"),
+        pytest.param("data", _FENCED_LINE, id="data alone"),
+    ],
+)
+async def test_a_value_across_a_marker_word_of_a_composed_line_reads_masked_on_each_side(
+    world: ClassedWorld, value: str, read: str
+) -> None:
+    """A composed line is read as one text by whole words. Fails when a value of a class
+    the caller lacks that runs across a marker word of a `data` block (the label and the
+    code, `data` and the label, a word and the marker word after it, a whole opening
+    marker, a whole closing marker, the whole line) does not read `masked` in each piece
+    of it outside the marker words; when a marker word it runs over, or the blank that
+    leads the label, does not stand as composed, so that the line no longer holds its
+    opening or its closing marker; when the line is not counted once; or when a marker
+    word that is a value (the code, `data`) does not stand as composed, is counted, or
+    leaves a line that is not the one handed in."""
+    world.value("t/1", value)
+    item = ("support", "t/1")
+    masking = await field_masking.page_masking(ORG, [], also=[item])
+    assert masking is not None
+
+    composed = masking.text(item, _FENCED_LINE, composed=True)
+
+    assert composed == read and prompt_fence.has_fence(composed)
+    unchanged = read == _FENCED_LINE
+    assert masking.counts() == ({} if unchanged else {"customer_id": 1})
+    assert (composed is _FENCED_LINE) == unchanged
 
 
 async def test_an_open_drafts_cleared_sections_and_a_markers_off_sections_mask_a_value_inside_a_longer_word(

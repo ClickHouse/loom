@@ -708,7 +708,12 @@ operation.
   no item text, takes any namespace admin's token ([link profiles](#link-profiles)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
-  assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
+  assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`. On a
+  request not narrowed to an audience, inspect checks the caller's admin grant on the
+  namespace once it finds the source, whatever the source holds, and counts a grant that
+  cannot be verified as the list does: the caller is shown none of what only a namespace
+  admin is shown, and the request counts as the server's failure in its ledger row. A
+  missing source answers 404 before the admin grant is read.
 - A Slack source's channels as `knowledge.source.list`, `inspect` and `update` show them to
   each caller ([channels per viewer](#channels-per-viewer)): in the dashboard, a source's
   details → Coverage, the source's access list state in words, then each channel with the
@@ -1078,7 +1083,12 @@ selected resources are read.
 | [`knowledge.source.set_rules`](../reference/operations/knowledge.md#knowledgesourceset_rules)     | admin  | Add, preview, remove or cancel the source's exclusion rules; a rule deletes the stored items it matches for good ([below](#exclusion-rules)).                 |
 
 From a terminal, `loom knowledge source check --namespace <ns> --name <source>` runs the
-probe of `knowledge.source.check` and exits 0 only when the source was reached.
+probe of `knowledge.source.check` and exits 0 only when the source was reached. Under an
+audience that narrows the request, `knowledge.source.add`, `knowledge.source.check` and
+`knowledge.source.rotate` are refused 403 `audience_unsupported` ([reading for an
+audience](../architecture/sharing.md#reading-for-an-audience)): call them without one,
+which a token bound to an audience, or a bot registered with `require_audience` that
+reads as no person, cannot do.
 
 A source reads its items, of mixed types, each an object with a `type`: at most 300
 (`MAX_ITEMS`) for `gdrive`, and 20 for `linear` projects and `notion`, whose turns read

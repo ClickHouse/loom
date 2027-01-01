@@ -31,8 +31,10 @@ its reads only then, when the pool has a free slot for each of their statements,
 An audience also costs the search the rows of each user (`user_id` other than `-`) of
 every namespace it reads, cut or not: a read for an audience serves the rows of no user.
 No count covers those, so one more statement beside the reads asks whether the namespaces
-hold any live one in a status the search serves (`embeddings.holds_user_rows`), and when
-they do the tally is marked.
+hold any live one in a status the search serves that the request reads under its
+audience's removals, a row of each namespace's label scope or of a label set the audience
+withheld there (`embeddings.holds_user_rows`), and when they do the tally is marked. A row
+the caller is not served marks nothing.
 
 The count is what those reads held, a bound in neither direction: the fact leg over the
 namespaces' search copies, without the pools added after the main leg, the Postgres overlay
@@ -269,12 +271,15 @@ async def _reads(
     cut: tuple[str, ...],
     loaded: asyncio.Task[list[LabelScope]],
 ) -> _Reads | None:
-    """Whether any of `namespaces` holds a row of one user the search would serve, and the
-    main vector search of each of `cut` under `nested`'s plan, at once (`_gathered`). The
-    first reads every one of `namespaces` by its name with no label condition, those the
-    search's legs never reached too, so the rows and bytes it reads grow with a row the
-    caller is not served: each namespace's scope (`loaded`, which `_labelled` awaits too)
-    decides first whether the request's store figures are held back
+    """Whether any of `namespaces` holds a row of one user the search would serve its
+    caller, and the main vector search of each of `cut` under `nested`'s plan, at once
+    (`_gathered`). The first reads every one of `namespaces`, those the search's legs never
+    reached too, under its scope (`loaded`, which `_labelled` awaits too) and under the
+    scope of the label sets the audience withheld there (`_withheld`): the rows the request
+    reads under its audience's removals, so a row the caller is not served marks nothing.
+    It prunes by the names and applies the condition after, so the rows and bytes it reads
+    grow with a row that condition leaves out: each scope it reads under decides first
+    whether the request's store figures are held back
     (`request_work.withhold_store_parts_under`). None, which marks the tally, when the pool
     then has no free slot for each statement they send."""
     input = nested.input
@@ -284,16 +289,18 @@ async def _reads(
         include_proposed=input.include_proposed,
     )
     with query_step_tag("audience_count"), stops_when_cut():
+        own = await asyncio.shield(loaded)
+        scopes = [*own, *(withheld for _ns, withheld in _withheld(namespaces, own))]
         # `withhold_store_parts_under`, not `leaves_out`: a merged granule holds the
         # shadow's first rows, so this read takes rows of sets the caller does not read.
-        for scope in await asyncio.shield(loaded):
+        for scope in scopes:
             await request_work.withhold_store_parts_under(input.org, scope)
         statements = _statements(nested.search_plan.planes, input.search_mode)
         if not pool_has_room(1 + statements * len(cut)):
             _uncounted("no free ClickHouse pool slots")
             return None
         user_rows, *found = await _gathered(
-            embeddings.holds_user_rows(input.org, namespaces, statuses),
+            embeddings.holds_user_rows(input.org, scopes, statuses),
             *(_read(nested, ns) for ns in cut),
         )
     return _Reads(user_rows, found)

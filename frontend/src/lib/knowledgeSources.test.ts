@@ -528,15 +528,18 @@ describe("syncBadge", () => {
     expect(revocationLine({ revocation: { ...times, state: "pending" } })).toBe(
       "Purging after revocation, due Apr 1, 2026, 10:00 UTC",
     );
-    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", purged: 12 };
+    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", removed: 12, purged: 12 };
     expect(revocationLine({ revocation: done })).toBe("Purged Apr 1, 2026, 09:40 UTC");
     expect(revocationLine({ revocation: { ...done, deferred: 1, hold_ids: ["H-3"] } })).toBe(
       "Purged Apr 1, 2026, 09:40 UTC; 1 copy deferred by hold H-3",
     );
-    // A caller who is not an admin is not told which holds.
+    // An answer that counts the deferred copies and names no hold.
     expect(revocationLine({ revocation: { ...done, deferred: 2, hold_ids: null } })).toBe(
       "Purged Apr 1, 2026, 09:40 UTC; 2 copies deferred by legal holds",
     );
+    // A signed-in caller is answered no count and no hold: the line says so.
+    const withheld = { ...times, state: "done" as const, done_at: done.done_at, hold_ids: null };
+    expect(revocationLine({ revocation: withheld })).toBe("Purged Apr 1, 2026, 09:40 UTC; counts withheld");
     // A source that was not rolling, a cancelled purge, none started, an older server: nothing.
     expect(revocationLine({ revocation: { ...times, state: "not_rolling" } })).toBe("");
     expect(revocationLine({ revocation: { ...times, state: "cancelled" } })).toBe("");
