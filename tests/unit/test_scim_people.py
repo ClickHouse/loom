@@ -441,7 +441,10 @@ async def test_extra_root_order_has_one_complete_memo_identity(people):
 
 async def test_outage_is_retryable_and_never_cached(people):
     people.unavailable = True
-    with pytest.raises(login.SignInUnavailable):
+    # The sign-in's warning ends in this text, the only line that names the cause.
+    with pytest.raises(
+        login.SignInUnavailable, match=r"^the identity check failed \(ConnectionError\)$"
+    ):
         await scim.refuses_subject("alice@example.test", org="acme")
     people.unavailable = False
     people.provision("alice@example.test")

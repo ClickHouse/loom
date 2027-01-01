@@ -3753,7 +3753,7 @@ def test_an_earlier_version_names_the_anonymize_marker_alone_on_its_history() ->
     now = datetime(2026, 2, 1)
     plan = expiry.plan(copied, now=now, cfg=expiry.ExpiryConfig())
     marker = build_memory_version_row(copied, version=2, updated_at=now, **plan)
-    key = ("a", "-", "-", "deploy/order")
+    key = ("n", ("a", "-", "-", "deploy/order"))
     guard = HistoryGuard("deploy/order", frozenset(), {key: (2, now)}, frozenset())
     rows = [
         history_row(HistoryVersion.from_row(r), guard, set()).model_dump(mode="json")
@@ -7602,6 +7602,28 @@ async def test_a_fact_memory_ask_s_legs_read_names_the_class_its_statement_selec
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("read", _ASK_FACT_READS)
+async def test_a_row_memory_ask_s_legs_read_by_identifier_key_or_words_is_not_measured(
+    monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """The rows memory.ask injects by identifier, completes by facet or key prefix (and
+    its text fallback) and follows by key are fact hits whose `similarity` is the place
+    their leg gives them, no cosine a search scored. Each hit carries the mark that says
+    so, the ask's similarity cut and tier router measure none of them
+    (`pool._measured_rows`), the copy the final pass makes of a masked row included, and
+    the mark is no field of the wire. Fails when a leg builds its hit without the mark or
+    that copy drops it."""
+    from server.memory.app.ask import pool, supersession
+
+    hit = await _ask_fact_hit(monkeypatch, read, {**_LEG_ROW, "source_class": "asserted"})
+    assert hit._unmeasured is True
+    assert pool._measured_rows([hit]) == []
+    # the copy the final pass makes of a row it masks, which the router reads
+    assert pool._measured_rows([supersession._with_excerpt(hit, "masked")]) == []
+    assert "_unmeasured" not in hit.model_dump()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", _ASK_FACT_READS)
 @pytest.mark.parametrize("attested", [True, False], ids=["attested", "unattested"])
 async def test_an_external_row_memory_ask_s_legs_read_speaks_only_when_attested(
     monkeypatch: pytest.MonkeyPatch, read: str, attested: bool
@@ -10144,7 +10166,7 @@ def test_a_mark_s_lines_fence_the_decision_text_its_note_quotes_and_name_a_copie
         assert row.mark.parts[0].decision.scenario == SCENARIO  # the reply's fence's
     sent, _ = fence_untrusted(copied.model_dump(mode="json"), NONCE)
     assert sent["mark"]["parts"][0]["decision"]["scenario"] == _fenced("scenario", SCENARIO)
-    rows = covering._Rows([], [], None, "", "")
+    rows = covering._Rows([], [], [], None, "", "")
     part = covering._assemble(rows, [written], cast(Any, None), "specs/a.md", total=0, budget=10**4)
     assert part.marks_header.split("\n")[0] == UNTRUSTED_NOTE
     assert part.rendered.split("\n")[0] == UNTRUSTED_NOTE
@@ -10167,8 +10189,12 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            # The chunks the caller admits at the page's positions (`_links_of`).
+            if "AS sha" in sql:
+                return []
             return [
                 {
+                    "namespace": "n",
                     "session_id": "s",
                     "import_user_id": "",
                     "chunk_index": 0,
@@ -10176,6 +10202,7 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
                     "embedding_dim": 2,
                 },
                 {
+                    "namespace": "n",
                     "session_id": "s",
                     "import_user_id": "",
                     "chunk_index": 1,
@@ -10183,6 +10210,7 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
                     "embedding_dim": 2,
                 },
                 {
+                    "namespace": "n",
                     "session_id": "s",
                     "import_user_id": "",
                     "chunk_index": 2,
@@ -10192,11 +10220,11 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
                 },
             ]
 
-    async def links(_ch: Any, **_: Any) -> dict[tuple[str, int, str, str], list[str]]:
+    async def links(_ch: Any, **_: Any) -> dict[tuple[str, str, int, str, str], list[str]]:
         return {
-            ("s", 0, "", ""): ["copied"],
-            ("s", 1, "", ""): ["ours"],
-            ("s", 2, "", ""): ["ours"],
+            ("n", "s", 0, "", ""): ["copied"],
+            ("n", "s", 1, "", ""): ["ours"],
+            ("n", "s", 2, "", ""): ["ours"],
         }
 
     async def marks(_org: str, _ns: str, keys: Any, **_: Any) -> Any:

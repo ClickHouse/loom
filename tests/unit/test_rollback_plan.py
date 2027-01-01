@@ -3,7 +3,12 @@ FULL OUTER JOIN of live heads and heads-as-of-T. CH-free."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -18,14 +23,43 @@ pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
 @pytest.fixture(autouse=True)
 def no_retention_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The namespace has no memory retention window: the handler reads it before the
-    history, and `test_namespace_rollback_window.py` holds the cases with one."""
+    """Neither the namespace nor its derived shadow has a memory retention window: the
+    handler reads both before the history (the shadow's stamp as 0 days), and
+    `test_namespace_rollback_window.py` holds the cases with one."""
+    from server.identity.app import retention_stamp
     from server.memory.app import past_time
 
     async def _none(org: str, namespace: str) -> None:
         return None
 
+    async def _no_days(table: str, scopes: Any) -> dict[Any, int]:
+        return dict.fromkeys(scopes, 0)
+
     monkeypatch.setattr(past_time, "window_days", _none)
+    monkeypatch.setattr(retention_stamp, "index_ttl_days", _no_days)
+
+
+@pytest.fixture(autouse=True)
+def passes_take_no_store_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pass an applied rollback leaves after its answer takes its lease, takes and reads
+    its mark and reads the end of each page from these, never from a store."""
+    from server.core import leases
+    from server.memory.store import key_slices
+
+    @contextlib.asynccontextmanager
+    async def _lease(name: str, **_k: object) -> AsyncIterator[None]:
+        yield
+
+    async def _taken(name: str, **_k: object) -> object:
+        return object()
+
+    async def _no_end(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(leases, "cluster_lease", _lease)
+    monkeypatch.setattr(leases, "take", _taken)
+    monkeypatch.setattr(leases, "holder_row", _no_end)
+    monkeypatch.setattr(key_slices, "slice_end", _no_end)
 
 
 def _r(key: str, now: int, at: int, tomb: int = 0) -> dict:
@@ -129,6 +163,47 @@ def test_a_key_only_a_person_may_change_is_counted_and_planned_for_nothing() -> 
     plan = plan_rollback(rows)
     assert [a.memory_key for a in plan.reinstate] == ["plain"]
     assert (plan.remove, plan.skipped_protected) == ([], 7)
+
+
+def test_a_shadow_key_is_planned_by_the_rows_the_caller_reads_of_it() -> None:
+    """Change rows of a derived shadow. The call's plan: a key whose head the caller reads
+    and whose version then it does not is removed, as a key created since is, and gone
+    already when that head is a delete; one whose version then alone it reads comes into
+    its reads. The pass's plan, of keys whose head the caller does not read: each by its
+    history, but one whose version then is a delete the caller reads, whose head is
+    removed. Fails when a version the caller does not read is planned over a head it reads,
+    or a delete it reads over a head it does not."""
+
+    def seen(key: str, *, head: bool, version: bool, tomb: int = 0, then: int = 0) -> dict:
+        return {
+            **_r(key, 300, 200, tomb=tomb),
+            "seen_now": int(head),
+            "seen_at": int(version),
+            "tombstoned_then": then,
+        }
+
+    call = plan_rollback(
+        [
+            seen("out", head=True, version=False),
+            seen("gone", head=True, version=False, tomb=1),
+            seen("back", head=False, version=True),
+        ]
+    )
+    assert [(a.memory_key, a.version_from, a.version_to) for a in call.remove] == [("out", 300, 0)]
+    assert [(a.memory_key, a.version_from, a.version_to) for a in call.seen] == [("back", 0, 200)]
+    assert (call.reinstate, call.skipped_already_gone) == ([], 1)
+    apart = plan_rollback(
+        [
+            seen("back", head=False, version=True),
+            seen("dead", head=False, version=True, then=1),
+            seen("theirs", head=False, version=False, then=1),
+        ],
+        as_seen=False,
+    )
+    assert [a.memory_key for a in apart.reinstate] == ["back", "theirs"]
+    assert [(a.memory_key, a.version_from, a.version_to) for a in apart.remove] == [
+        ("dead", 300, 0)
+    ]
 
 
 def test_plan_orders_reinstate_before_remove_in_sample_order() -> None:
@@ -389,8 +464,10 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
     monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
     """Under Postgres a write answers at its commit: the plan's first read of ClickHouse's
-    history waits until it holds the memory rows the namespace committed, and for a
-    rollback that applies its search documents too, whose marks the stubs keep."""
+    history waits until it holds the memory rows the namespace committed and those of its
+    derived shadow the caller reads, and for a rollback that applies their search
+    documents too, whose marks the stubs keep."""
+    from server.core import label_scope, pg
     from server.identity.api.models import NamespaceRollbackInput
     from server.identity.app import namespace_rollback as handler
     from server.memory.app import namespace_rollback as memory_rollback
@@ -400,13 +477,18 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
     order: list[str] = []
 
     async def _admit(org: str, namespaces: list[str], **kw: object) -> bool:
-        order.append(f"admit {namespaces} owed={kw.get('owed')}")
+        order.append(f"admit {namespaces} owed={kw.get('owed')} scope={kw.get('scope')}")
         return False
+
+    async def _scope(*_a: object) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",))
 
     async def _earliest(*_a: object, **_k: object) -> int:
         order.append("earliest")
         return 0
 
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(memory_rollback, "reads_scope", _scope)
     monkeypatch.setattr(pg_validation, "admit", _admit)
     monkeypatch.setattr(handler, "get_client", lambda: object())
     monkeypatch.setattr(memory_rollback, "earliest_version", _earliest)
@@ -415,7 +497,10 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
             NamespaceRollbackInput(org="o", namespace="n", as_of=datetime.now(UTC), dry_run=dry_run)
         )
     owed = pg_memory.MEMORY_ROW if dry_run else pg_memory.SEARCHED
-    assert order == [f"admit ['n', 'n~derived'] owed={owed}", "earliest"]
+    # One wait under the caller's scope: the shadow, whose rows it may not read, waits for
+    # the revisions the scope admits alone (`pg_validation.admit_readable`).
+    scope = label_scope.LabelScope(targets=("n",))
+    assert order == [f"admit ['n', 'n~derived'] owed={owed} scope={scope}", "earliest"]
 
 
 # ------------------------------------------------- a required regression suite
@@ -786,10 +871,11 @@ async def test_the_answer_names_no_row_of_the_shadow_the_caller_does_not_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the dry run's `sample` or `held`, or the refusal of its apply, names a
-    row of the derived shadow the caller's label scope leaves out: another person's kept
-    row, and a row whose documents' lists refuse the caller. Their keys and hashes reach
-    the caller through no read. Each is held and counted all the same, and the shadow row
-    the caller reads is named."""
+    row of the derived shadow the caller's label scope leaves out when it answers: another
+    person's kept row, and a row whose documents' lists refuse the caller. Their keys and
+    hashes reach the caller through no read. The plan's read here returns them, as it does
+    a key whose label changed after that read took it for one the caller reads: each is
+    counted as the plan counts it, and the shadow row the caller reads is named."""
     from server.core import label_scope
     from server.core.errors import ChecksRequiredError
     from server.identity.app import namespace_rollback as handler
@@ -859,7 +945,11 @@ async def test_the_derived_shadow_is_rolled_back_by_its_own_history(
     }
     limits: list[tuple[str, int]] = []
 
-    async def _rows(org: str, namespace: str, *_a: object, limit: int, **_k: object) -> list:
+    async def _rows(
+        org: str, namespace: str, *_a: object, limit: int, page: object = None, **_k: object
+    ) -> list:
+        if page is not None:
+            return []  # the pass's read: the caller reads every row of the shadow
         limits.append((namespace, limit))
         return changes[namespace]
 
@@ -896,9 +986,147 @@ async def test_the_derived_shadow_is_rolled_back_by_its_own_history(
             org="o", namespace="n", as_of=datetime.now(UTC), max_keys=2, dry_run=False
         )
     )
+    await asyncio.gather(
+        *(t for t in asyncio.all_tasks() if t.get_name() == memory_rollback.APART_TASK)
+    )
     assert limits == [("n", 2), ("n~derived", 1)]
     assert checked == [["n", "n~derived"]]
     assert applied_to == [("n", ["plain"]), ("n~derived", ["kept"])]
     assert (out.reinstate, out.remove, out.truncated) == (2, 0, True)
     assert [m["memory_key"] for m in out.sample] == ["plain", "kept"]
     assert audited[0]["reinstate"] == 2
+
+
+@pytest.mark.parametrize("outcome", ["committed", "refused 503", "answer lost"])
+async def test_under_postgres_a_shadow_version_is_read_from_its_journal_and_links_retired_first(
+    monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    """Under the Postgres authority the apply reads each version the shadow's plan
+    reinstates as the authority holds it, from the shadow's own journal
+    (`pg_memory.revisions_at` under the shadow's name), and writes it back under that name
+    with its label. A version without an entry its head held first retires the memory's
+    links to the turns stored beside it in the shadow, which ClickHouse holds under both
+    authorities, and again once the commit was sent. A commit that refuses the batch 503
+    for a head moved since wrote nothing, so the links the first retirement took are
+    written back and judged as a capture's are (`evidence.unlink_moved`); one whose answer
+    was lost may have landed, so they stay retired and the repair is recorded. Fails when
+    the links are retired after the commit, or not at all, or stay retired over a refused
+    batch, or come back over a commit that may have landed."""
+    from types import SimpleNamespace
+
+    import server.embedding as embedding
+    import server.memory.store as store
+    from server.core import pg
+    from server.core.label_scope import label_identity
+    from server.memory.app import evidence
+    from server.memory.app import namespace_rollback as rollback
+    from server.memory.app import projection_failures as pf
+    from server.memory.store import apart_turns, pg_memory, protection_gate
+
+    shadow = "n~derived"
+
+    def _labelled(version: int, *entries: str) -> store.MemoryRow:
+        return _memory(
+            "fact",
+            version,
+            f"v{version}",
+            namespace=shadow,
+            input_namespaces=list(entries),
+            label_set_id=label_identity(entries, 0),
+        )
+
+    historical, head = _labelled(200, "hr#0"), _labelled(300, "hr#0", "legal#0")
+    journal: list[str] = []
+    order: list[tuple[str, object]] = []
+    recorded: list[str] = []
+
+    async def _fetch(org: str, namespace: str, pairs: list, *, ch: object) -> list:
+        assert (namespace, pairs) == (shadow, [("fact", 200)])
+        return [historical]
+
+    async def _held(org: str, namespace: str, read: list) -> dict:
+        journal.append(namespace)
+        return {(str(r.memory_id), r.version): r for r in read}
+
+    async def _heads(keys: list, **_k: object) -> dict:
+        return {k: head for k in keys}
+
+    tombs = [{"memory_key": "fact", "memory_id": str(head.memory_id), "evidence_id": "e1"}]
+
+    async def _retire(org: str, namespace: str, rows: list, **_k: object) -> list:
+        order.append(("retire", (namespace, sorted(rows))))
+        return tombs
+
+    async def _restore(org: str, namespace: str, retired: list, **_k: object) -> bool:
+        order.append(("restore", (namespace, retired)))
+        return True
+
+    async def _recheck(org: str, namespace: str, linked: dict, eids: Any, **_k: Any) -> None:
+        order.append(("recheck", (namespace, sorted(linked), sorted(eids))))
+
+    async def _commit(rows: list[dict], read: list, **kw: Any) -> int:
+        kw["on_send"]()
+        order.append(("commit", rows))
+        if outcome == "refused 503":
+            raise pg_memory.AdmissionContendedError("the memory changed while it was read")
+        if outcome == "answer lost":
+            raise pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
+        kw["on_commit"]()
+        return 0
+
+    async def _record(**kw: Any) -> str:
+        recorded.append(str(kw["projection"]))
+        return "f1"
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(rollback, "leaves_out", AsyncMock(return_value=True))
+    monkeypatch.setattr(store, "fetch_version_rows", _fetch)
+    monkeypatch.setattr(pg_memory, "revisions_at", _held)
+    monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
+    monkeypatch.setattr(store, "conflict_marks", AsyncMock(return_value={}))
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    monkeypatch.setattr(apart_turns, "retire_links_of", _retire)
+    monkeypatch.setattr(apart_turns, "restore_turn_links", _restore)
+    monkeypatch.setattr(evidence, "unlink_moved", _recheck)
+    monkeypatch.setattr(pf, "record_projection_failure", _record)
+    monkeypatch.setattr(protection_gate, "judges", lambda: False)
+    monkeypatch.setattr(rollback.graph_write_marks, "note_rows", lambda rows: None)
+    monkeypatch.setattr(embedding, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+
+    plan = plan_rollback([{**_r("fact", now=300, at=200)}])
+    raised = {
+        "committed": contextlib.nullcontext(),
+        "refused 503": pytest.raises(pg_memory.AdmissionContendedError),
+        "answer lost": pytest.raises(pg.PostgresUnavailableError),
+    }[outcome]
+    with raised:
+        await rollback.apply_rollback(
+            "o",
+            shadow,
+            plan,
+            applied_at=datetime(2026, 2, 1),
+            ch=object(),
+            applied=rollback.Applied(),
+            checked=Checked({}, 0),
+        )
+    assert journal == [shadow]
+    retired = ("retire", (shadow, [("fact", "11111111-1111-1111-1111-111111111111")]))
+    assert order[0] == retired
+    assert (
+        order[2:]
+        == {
+            "committed": [retired],
+            "refused 503": [
+                ("restore", (shadow, tombs)),
+                ("recheck", (shadow, ["11111111-1111-1111-1111-111111111111"], ["e1"])),
+            ],
+            "answer lost": [retired],
+        }[outcome]
+    )
+    assert recorded == ([pf.LINKS_RETIRE] if outcome == "answer lost" else [])
+    step, (row,) = order[1]  # type: ignore[misc]
+    # The version reinstated: its own memory and text, under the shadow's name.
+    assert step == "commit"
+    assert (row["namespace"], row["memory_id"]) == (shadow, historical.memory_id)
+    assert json.loads(row["value"]) == "v200"
+    assert (row["input_namespaces"], row["label_set_id"]) == (["hr#0"], historical.label_set_id)

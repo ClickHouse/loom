@@ -457,7 +457,13 @@ async def test_a_failed_link_of_rows_stored_apart_links_each_while_its_head_stan
             raise ConnectionError("the authority is unreachable")
         return {
             i: SimpleNamespace(
-                memory_key=f"k-{i}", version=heads[i][0], label_set_id=heads[i][1], reach_removed=[]
+                memory_key=f"k-{i}",
+                version=heads[i][0],
+                label_set_id=heads[i][1],
+                reach_removed=[],
+                agent="a",
+                user_id="-",
+                session_id="-",
             )
             for i in ids
             if i in heads
@@ -526,7 +532,7 @@ async def test_a_failed_link_waits_only_for_a_row_of_its_captures_user_and_sessi
     ch = SimpleNamespace(query_all=AsyncMock(return_value=[]))
     retry = projection_failures._retry_belief_sources(cast(Any, failure), ch=ch)
     if (user, session) == ("-", "s1"):
-        with pytest.raises(ValueError, match="no live memories found"):
+        with pytest.raises(ValueError, match="not in ClickHouse yet"):
             await retry
     else:
         assert await retry == ""

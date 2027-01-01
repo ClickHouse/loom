@@ -9,6 +9,7 @@ from server.code.api.models_search import CodeDeliveredRange
 from server.code.app.read import PreviewReader
 from server.code.app.search import delivery, preview_index
 from server.code.app.search.calibrate import _calibrate
+from server.code.app.search.constructors import place_constructor
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
 from server.code.app.search.preview import _MAX_FILES, set_preview_intent
@@ -86,6 +87,13 @@ class _PageOptions(TypedDict):
     embedder: Any
 
 
+def _eligible_ranges(
+    ranges: list[CodeDeliveredRange] | None, asked: str, report: str
+) -> list[CodeDeliveredRange] | None:
+    """Use session overlap only for questions that allow it before trimming."""
+    return ranges if ranges and delivery.eligible(asked, report) else None
+
+
 def _resolved_rerank(bodies: str, rerank_endpoint: str) -> str:
     """`none` for a path search that names no reranker when the default is empty too,
     resolved before the scans so they can omit source and ranking agrees."""
@@ -155,10 +163,7 @@ async def search(
     )
     # Only the vector leg can use a second model from the deployment's allowlist.
     vec_embedder, shortlist_n, default_vm = _resolve_vector_arm(
-        vector_model,
-        vector_shortlist,
-        embedder,
-        scope,
+        vector_model, vector_shortlist, embedder, scope
     )
     work = {"lexical_queries": 0, "vector_queries": 0, "symbol_queries": 0, "embedding_calls": 0}
     result.retrieval_work = work
@@ -267,6 +272,9 @@ async def search(
             preview=preview and not track_path,
             allow_source_pick=allow_source_pick and unmodified,
         )
+        question = asked if questions and query == as_sent else ""
+        if question and bodies == "auto":
+            ranked = place_constructor(st, ranked, query, top_k)
         ranked = await _order_window(
             repo,
             org,
@@ -274,15 +282,14 @@ async def search(
             st,
             ranked,
             **order,
+            allow_forwarded=bool(question) and bodies in ("auto", "none"),
             focus_paths=focus_paths,
-            delivered_ranges=(
-                delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None
-            ),
+            delivered_ranges=_eligible_ranges(delivered_ranges, asked, report),
         )
         if preview:
             head = ranked[0] if questions and probe and ranked else None
             set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity, head)
-        section_tokens = await _serve_page(repo, org, ns, st, ranked, **page)
+        section_tokens = await _serve_page(repo, org, ns, st, ranked, **page, question=question)
         # A later page needs the picked order but discards the first page's explanation.
         if not page_offset:
             await _cause_stage(as_sent, ranked, st, omit=omit_pick_cause)

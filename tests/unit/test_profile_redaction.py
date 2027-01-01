@@ -84,6 +84,8 @@ _PROFILE_TABLES = (
     *SHARED,
     # the memory index state a purge request writes
     ddl("memory_vector_state"),
+    # the facts a redaction counts at the key
+    ddl("derived_facts"),
 )
 
 
@@ -170,8 +172,8 @@ async def test_redact_scrubs_every_profile_version_built_from_the_memory(monkeyp
     keys = await memory_repo.profile_keys_built_from("o", "n", "u1", _SECRET)
     assert [(r["memory_key"], int(r["newest"])) for r in keys] == [("structured_profile", 3)]
     # A request on the memory's key or its profile key may quote the text: it goes with
-    # the decisions on it, by key whatever its memory id; another key and another
-    # namespace stay.
+    # the decisions on it, by key whatever its memory id, under the namespace and its
+    # derived shadow; another key and another namespace stay.
     requests = await ch.query_all(
         "SELECT namespace, memory_key FROM loom.memory_change_requests "
         "ORDER BY namespace, memory_key"
@@ -179,6 +181,7 @@ async def test_redact_scrubs_every_profile_version_built_from_the_memory(monkeyp
     assert [(r["namespace"], r["memory_key"]) for r in requests] == [
         ("n", "user_name"),
         ("other", "user_timezone"),
+        ("other~derived", "user_timezone"),
     ]
 
 
@@ -265,14 +268,19 @@ _SECRET_VERSION = (
 
 
 # The requests agents made to change the secret memory's key: under its id, under an
-# earlier id of the key and in another namespace; a request on its profile key; and a
-# request on another key.
+# earlier id of the key, under the namespace's derived shadow, which holds the key's
+# labelled versions, and in another namespace and its shadow; a request on its profile
+# key; and a request on another key.
 _CHANGE_REQUESTS = (
     "INSERT INTO loom.memory_change_requests (org, namespace, memory_id, fingerprint, "
     "requester, memory_key, agent, user_id, session_id, action, suggested_value, asked_at, "
     "version) VALUES "
     f"('o', 'n', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', 'text', "
     "'\"secret place\"', now64(3), 1), "
+    f"('o', 'n~derived', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', "
+    "'text', '\"secret place\"', now64(3), 1), "
+    f"('o', 'other~derived', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', "
+    "'-', 'text', '\"secret place\"', now64(3), 1), "
     f"('o', 'n', '{_OTHER}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', 'text', "
     "'\"secret place\"', now64(3), 1), "
     f"('o', 'other', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', "
@@ -339,10 +347,14 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
     async def head(*_a: Any, **_k: Any) -> _Head:
         return _Head()
 
+    async def no_heads(*_a: Any, **_k: Any) -> list[Any]:
+        return []  # the secret memory's key holds no live head under either name
+
     async def no_links(*_a: Any) -> str:
         return ""
 
     monkeypatch.setattr(authz, "row_in_scope", in_scope)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", no_heads)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(curation, "_live_link_inputs", no_links)
     return ch
@@ -412,16 +424,28 @@ _LABELLED = "00000000-0000-0000-0000-00000000000c"
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
-async def test_redact_of_a_labelled_memory_counts_the_answers_of_its_target(monkeypatch) -> None:
+@pytest.mark.parametrize("reads_label", [True, False], ids=["reads_label", "label_hidden"])
+async def test_redact_of_a_labelled_memory_counts_the_answers_of_its_target(
+    monkeypatch, reads_label: bool
+) -> None:
     """A labelled memory is stored in the derived shadow of its namespace, and an ask
     names that namespace by its target, so the answers and the precedent that listed the
-    memory's key are stored under the target's name. The redact deletes and counts them.
-    Fails when the count reads the rows stored under the shadow's name: no ask stores one
-    there, so the reply says nothing was deleted while the answers went."""
+    memory's key are stored under the target's name. The redact deletes them whoever
+    calls it, and counts them for a caller who reads the label; one who does not is
+    answered as for a missing version, `redacted=false` with nothing counted. Fails when
+    the count reads the rows stored under the shadow's name: no ask stores one there, so
+    the reply says nothing was deleted while the answers went; or when the answer to a
+    caller who does not read the label tells it the version exists."""
+    from server.core import label_scope
     from server.memory.api.models_crud import MemoryRedactInput
     from server.memory.app import curation
 
     ch = _redact_setup(monkeypatch)
+
+    async def reads_the_label(*_a: Any) -> bool:
+        return reads_label
+
+    monkeypatch.setattr(label_scope, "admits_row", reads_the_label)
     ch.setup += [
         "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, value, memory_id, content_sha256, version) VALUES "
@@ -442,9 +466,16 @@ async def test_redact_of_a_labelled_memory_counts_the_answers_of_its_target(monk
         MemoryRedactInput(org="o", memory_id=_LABELLED, version=1, reason="pii")
     )
 
-    assert out.redacted and (out.cache_rows_deleted, out.precedent_rows_deleted) == (2, 1)
+    counted = (out.redacted, out.cache_rows_deleted, out.precedent_rows_deleted)
+    assert counted == ((True, 2, 1) if reads_label else (False, 0, 0))
     cached = await ch.query_all("SELECT key FROM loom.llm_response_cache ORDER BY key")
     assert [r["key"] for r in cached] == ["k1", "k2"]
+    (left,) = await ch.query_all(
+        "SELECT (SELECT count() FROM loom.memory_ask_precedents "
+        "WHERE has(window_keys, 'user_salary')) AS precedents, "
+        "(SELECT count() FROM loom.code_answers WHERE has(memory_keys, 'user_salary')) AS answers"
+    )
+    assert (int(left["precedents"]), int(left["answers"])) == (0, 0)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

@@ -209,7 +209,7 @@ def rank(
     walk_started = perf_counter()
     # Budget.left_ms gives live ranking whole milliseconds.
     remaining = c.latency_ms - c.search_ms - 1000 * (walk_started - started)
-    allowed = connectivity.walk_budget_ms(max(0, int(remaining)))
+    allowed = connectivity.walk_budget_ms(max(0, int(remaining)), metric="connectivity")
     if arm != "baseline_delivery" and len({nodes[u].concept for u in base} - {""}) >= 2:
         info["graph_attempted"] = allowed > 0
         if c.graph_ms >= allowed:

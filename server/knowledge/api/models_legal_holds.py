@@ -28,7 +28,13 @@ _MAX_TARGET_ITEMS = 2 * MAX_TARGETS
 TargetKind = Literal["source", "document", "repository"]
 Placement = Literal["open", "not_in_release", "rolling_out"]
 # The hold fields a read answers only to a namespace admin, dropped when None.
-HOLD_FIELDS = ("on_hold", "hold_ids", "documents_on_hold", "deferred_deletions")
+HOLD_FIELDS = (
+    "on_hold",
+    "hold_ids",
+    "documents_on_hold",
+    "deferred_deletions",
+    "hold_counts_withheld",
+)
 
 
 def omit_none(data: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
@@ -74,15 +80,17 @@ class HoldTargetOut(BaseModel):
     source_state: Literal["live", "retired"] | None = None
     # The document's title for a `document` target ('' when untitled, null when no row has
     # the address, `masked` for a titled one where a field class of the hold's namespace
-    # is hidden from the request); '' for a `source` or `repository` target.
+    # is hidden from the request); '' for a `source` or `repository` target. With
+    # `hold_titles_unread` in `degraded`, null also stands for a title that was not read.
     title: str | None = None
 
 
 class TargetCoverage(BaseModel):
     # "source:<name>", "document:<address>" or "repository:<id>".
     target: str
-    # The documents (addresses) it covers now in the namespace.
-    documents: int
+    # The documents (addresses) it covers now in the namespace; null when the hold's
+    # counts are withheld (`counts_withheld`).
+    documents: int | None
     # True for a mirrored source: the hold also keeps its copies in the namespace's
     # mirror, which `documents` does not count.
     mirrored: bool = False
@@ -106,7 +114,8 @@ class HoldConflicts(BaseModel):
     # deferred until no hold covers them.
     rule_matched: int = 0
     # Documents the hold keeps whose purge a revoked credential asked for, in the
-    # namespace or its mirror, deferred until no hold covers them.
+    # namespace (and in its mirror, to a request that reads every copy), deferred until
+    # no hold covers them.
     revocation_purge: int = 0
 
 
@@ -127,18 +136,22 @@ class Hold(BaseModel):
     released_at: datetime | None = None
     # Per target, the documents it covers now.
     coverage: list[TargetCoverage]
-    # The distinct documents the hold covers now.
-    documents: int
+    # The distinct documents the hold covers now; null when its counts are withheld.
+    documents: int | None
     # Per cause, the documents of the namespace whose deletion waits on the hold: those of
     # its source, document and repository targets. Empty on a released hold; null on a
-    # place dry run, and when the count could not be read.
+    # place dry run, when the count could not be read, and when the counts are withheld.
     deferred_deletions: dict[str, int] | None = None
     # The erasures that skipped documents the hold keeps, each finished for them once the
-    # hold is released. Empty on a released hold; null on a place dry run, and when the
-    # count could not be read.
+    # hold is released. Empty on a released hold; null on a place dry run, when the count
+    # could not be read, and when the counts are withheld.
     waiting_erasures: list[WaitingErasure] | None = None
-    # What the hold keeps that governance would delete; null when Loom could not count it.
+    # What the hold keeps that governance would delete; null when Loom could not count it,
+    # and when the counts are withheld.
     conflicts: HoldConflicts | None = None
+    # True when your labels may hide a document of the namespace: every count above, which
+    # covers documents you may not read, is null.
+    counts_withheld: bool = False
 
 
 class StillHeld(BaseModel):
@@ -154,33 +167,38 @@ class WouldRunErasure(BaseModel):
 
 class WouldRun(BaseModel):
     # What a release or a target removal lets run, cause -> documents whose deletion
-    # waited on the hold.
-    deferred_deletions: dict[str, int] = Field(default_factory=dict)
+    # waited on the hold. Every count here is null when `counts_withheld`.
+    deferred_deletions: dict[str, int] | None = Field(default_factory=dict)
     # Decisions mined only from those documents that the deletions delete.
-    decisions_deleted: int = 0
+    decisions_deleted: int | None = 0
     # Decisions retired with them (a restore within 14 days brings them back).
-    decisions_retired: int = 0
+    decisions_retired: int | None = 0
     # Decisions kept: frozen by a person's confirmation.
-    decisions_kept: int = 0
+    decisions_kept: int | None = 0
     # Erasures that finish for documents the change lets go.
-    erasures: list[WouldRunErasure] = Field(default_factory=list)
+    erasures: list[WouldRunErasure] | None = Field(default_factory=list)
     # Of the documents whose deletion waits, per other hold, those it keeps.
-    still_held: list[StillHeld] = Field(default_factory=list)
+    still_held: list[StillHeld] | None = Field(default_factory=list)
     # True when the decision and still_held counts are over the first 1,000 documents.
     truncated: bool = False
     # The documents this change stops the hold preserving, whether or not anything waits
     # on them.
-    documents_let_go: int = 0
+    documents_let_go: int | None = 0
     # Of those, per other active hold, the documents it still preserves (a document under
     # two counts under each), lowest hold first.
-    let_go_kept: list[StillHeld] = Field(default_factory=list)
-    # Only a dry run answers it, and only when something would run: send it with confirm.
-    # Every other answer, and every refusal's detail, carries ''.
+    let_go_kept: list[StillHeld] | None = Field(default_factory=list)
+    # True when your labels may hide a document of the namespace: the counts are null,
+    # and the change needs confirm whatever waits on it.
+    counts_withheld: bool = False
+    # Only a dry run answers it, and only when something would run or the counts are
+    # withheld: send it with confirm. Every other answer, and every refusal's detail,
+    # carries ''.
     preview_sha256: str = ""
 
     def empty(self) -> bool:
-        """Nothing would run: the change needs no confirm."""
-        return not self.deferred_deletions and not self.erasures
+        """Nothing would run: the change needs no confirm. One whose counts are withheld
+        is never empty, so whether it needs a confirm tells nothing of what it counts."""
+        return not self.counts_withheld and not self.deferred_deletions and not self.erasures
 
 
 class HeldDocument(BaseModel):
@@ -216,8 +234,10 @@ class KnowledgeLegalHoldPlaceInput(PerItemInput, AudienceInput):
     # The matter, 1-500 characters, shown to namespace admins only.
     reason: str = Field(..., min_length=1, max_length=MAX_REASON)
     # What to preserve: sources by name, documents by address, repositories' document
-    # sets (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most
-    # 1,000 entries sent). A mirrored source or a repository answers 503 OVERLOADED
+    # sets (1-500 once repeats are dropped, each address a link is held at counting as
+    # one; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). When your
+    # labels may hide a document of the namespace, a link is held at every address it may
+    # name a document by. A mirrored source or a repository answers 503 OVERLOADED
     # `rollout_incomplete` until every server runs this release.
     targets: list[HoldTargetInput] = Field(..., min_length=1, max_length=_MAX_TARGET_ITEMS)
     # Answer what the hold would cover; write nothing. Default false.
@@ -248,8 +268,10 @@ class KnowledgeLegalHoldUpdateInput(PerItemInput, AudienceInput):
     namespace: str
     # The hold, "H-7".
     hold_id: HoldId
-    # Targets to add (up to 500 on the hold; more answers BAD_CONFIG `target_limit`; at
-    # most 1,000 entries sent).
+    # Targets to add (up to 500 on the hold once repeats are dropped, each address a link
+    # is held at counting as one; more answers BAD_CONFIG `target_limit`; at most 1,000
+    # entries sent). When your labels may hide a document of the namespace, a link is held
+    # at every address it may name a document by.
     add_targets: list[HoldTargetInput] = Field(default_factory=list, max_length=_MAX_TARGET_ITEMS)
     # Targets to remove, at most 1,000 entries; a hold keeps at least one.
     remove_targets: list[HoldTargetInput] = Field(

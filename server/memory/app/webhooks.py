@@ -70,6 +70,7 @@ from server.memory.api.models_webhook import (
     WebhookRemoveOutput,
 )
 from server.memory.app import provenance
+from server.memory.domain.decision_filters import names_people
 from server.memory.domain.webhook_events import (
     ERASURE_NOTICE,
     NO_MEMORY,
@@ -98,12 +99,22 @@ class Subscription:
     require_tag: str = ""
 
     def accepts(self, event: str, change: Mapping[str, Any]) -> bool:
+        """Whether the subscription takes `change` as `event`. A `require_tag` takes a
+        change that carries the tag. One that names a person
+        (`decision_filters.names_people`) takes it only when the change states its version's
+        sensitivity and that is not `high`: a list serves a `high` decision without its
+        people tags, so no event selects it by one."""
         if event not in self.events:
             return False
         if not self.require_tag:
             return True
         tags = change.get("tags")
-        return isinstance(tags, (list, tuple)) and self.require_tag in tags
+        if not (isinstance(tags, (list, tuple)) and self.require_tag in tags):
+            return False
+        if not names_people((self.require_tag,)):
+            return True
+        stated = change.get("sensitivity")
+        return stated is not None and stated != "high"
 
 
 def _subscription(row: Mapping[str, Any]) -> Subscription:
@@ -274,8 +285,9 @@ async def announce(
     True when a webhook took any change (outbox rows were built),
     whether or not their insert landed. A change is a mapping with the memory's org,
     namespace, agent, user_id, session_id, memory_key, memory_id and version (a memory
-    version row is one). A write or revision carries the new version's tags for the
-    filter only. Without them it reaches unfiltered subscriptions alone.
+    version row is one). A write or revision carries the new version's tags, and its
+    sensitivity, for the filter only. Without the tags it reaches unfiltered subscriptions
+    alone, and without the sensitivity no subscription whose tag names a person.
     The event's actor and request id come from the call, never
     from the row: a version row's `actor` is its writer's, which a background pass or a
     restore carries forward. `actor` and `request_id` override them. A source's state

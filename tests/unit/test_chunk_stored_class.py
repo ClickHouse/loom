@@ -5,6 +5,7 @@ its parent's read, and a row that stores none is read by the turns its links nam
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,8 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
-from server.memory.app import chunk_projection, projection_failures
+from server.memory.app import chunk_projection, labels, projection_failures
+from server.memory.app.chunk_links import chunk_link_id
 from server.memory.domain import probation
 from server.memory.store import lookups
 from tests.unit.clickhouse_local import (
@@ -55,17 +57,21 @@ class _CH:
 
 @pytest.fixture
 def writer(monkeypatch: pytest.MonkeyPatch) -> _CH:
-    """The chunk writer over a recording client, with one fixed vector per chunk and a
-    fixed write time."""
+    """The chunk writer over a recording client, with one fixed vector per chunk, a fixed
+    write time and every label set current (`labels.set_erased_since`)."""
 
     async def embedded(text: str, ranges: Any, chunks: list[str], embed: Any) -> list[Any]:
         return [SimpleNamespace(written=True, vector=[1.0, 0.0]) for _ in chunks]
+
+    async def current(org: str, shadow: str, columns: Any) -> bool:
+        return False
 
     ch = _CH()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="m"))
     monkeypatch.setattr(chunk_projection, "embed_chunks_of", embedded)
     monkeypatch.setattr(chunk_projection, "naive_utc_now", lambda: _NOW)
+    monkeypatch.setattr(labels, "set_erased_since", current)
     return ch
 
 
@@ -522,6 +528,49 @@ async def test_a_chunk_that_stores_no_class_is_read_by_its_turns_beside_its_pare
         judged = await lookups.held_by_copied_turns(rows, org="o", namespace="n", ch=ch)
     assert [bool(r["parent_unattested_external"]) for r in judged] == [held]
     assert len(ch.answers) == (0 if parent_held else 1)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("turn", ["external", "extracted"])
+async def test_an_imported_chunk_s_link_at_the_position_changes_no_read_of_turns(turn: str) -> None:
+    """An imported chunk with no user, at the session and index of a chunk whose row stores
+    no class, names itself in its link (`chunk_link_id`) and copies no turn. Reading the
+    turns of the chunk the caller asks about runs the same statements and answers the
+    same with that link as without it, so whether a chunk the caller may not read is
+    stored there changes nothing it can observe. Fails when the import's link counts as
+    a turn the read did not find, which runs the read of every turn id of the namespace."""
+    sha = hashlib.sha256(b"an imported passage about the harbor").hexdigest()
+    imported = (
+        "INSERT INTO loom.memory_chunk_sources (org, namespace, session_id, chunk_index,"
+        " content_sha256, memory_key, evidence_id)"
+        f" VALUES ('o', 'n', 's', 0, '{sha}', 'k', '{chunk_link_id(sha)}')"
+    )
+    rows = [
+        {
+            "memory_key": "chunk:s:0",
+            "parent_memory_key": "k",
+            "source_class": "",
+            "parent_classes": ["extracted"],
+            "parent_unattested_external": False,
+            **_WRITER,
+        }
+    ]
+    seen = []
+    for extra in ((), (imported,)):
+        ch = RecordedCH(
+            ddl("memory_chunk_sources"),
+            ddl("memory_evidence"),
+            _stored_turn(1, turn),
+            _link(0, 1),
+            *extra,
+        )
+        with probation.holding_out(True):
+            judged = await lookups.held_by_copied_turns(
+                [dict(r) for r in rows], org="o", namespace="n", ch=ch
+            )
+        seen.append(([bool(r["parent_unattested_external"]) for r in judged], ch.answers))
+    assert seen[1] == seen[0]
+    assert seen[0][0] == [turn == "external"] and len(seen[0][1]) == 1
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

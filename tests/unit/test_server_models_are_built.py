@@ -8,9 +8,10 @@ process ran first.
 
 from __future__ import annotations
 
-import subprocess
 import sys
 from pathlib import Path
+
+from tests._inner_run import run_inner
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -38,14 +39,7 @@ for name in sorted(
 
 
 def test_no_server_model_waits_for_its_first_call_to_be_built() -> None:
-    done = subprocess.run(
-        [sys.executable, "-c", _UNBUILT],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=600,
-        check=False,
-    )
+    done = run_inner([sys.executable, "-c", _UNBUILT], cwd=ROOT)
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.split() == [], (
         "these models name a class defined below them; define the class first, or call "

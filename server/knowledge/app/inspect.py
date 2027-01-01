@@ -39,14 +39,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from contextlib import nullcontext
 from datetime import date, datetime
 from typing import Any, cast
 
+from server.auth.fail_closed import private_answer
 from server.core import label_scope, naming, pg
 from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc_second
-from server.core.diagnostics import private_work
 from server.core.document_formats import serves_documents
 from server.core.errors import BACKEND_NOT_NOW, ValidationError
 from server.core.past_time import bound_time
@@ -1398,31 +1397,29 @@ class _Inspect:
     async def history(self, doc: InspectDocument, names: Names | None) -> None:
         """Set `doc`'s `stale_history`: every episode of its marks, open and closed, newest
         first, at most `HISTORY_MAX`, as the caller may read them. Its episodes are those
-        of the name that stores it and of the namespace when its ingestions there are in
-        its history (`serving.in_history_of` over `names`, as its revisions take them): a
-        document a write moved into the derived shadow keeps the episodes it left in the
-        namespace. A mark row holds no label column, and a shadow address holds in turn
-        documents of label sets the caller may not read, so a shadow's episodes are never
-        read: a document stored there has the open marks under its name alone, as every
-        reader of its marks reads them, and a shadow lends no episode. Left null when what
-        each name holds could not be read."""
+        of the name that stores it and of the other name at its address when its
+        ingestions there are in its history (`serving.in_history_of` over `names`, as its
+        revisions take them): a document a write moved between the namespace and its
+        derived shadow keeps the episodes it left under the other name, and none of the
+        open marks a failed or deferred delete left there (`marks_read.marks_for`'s
+        `lent`). A shadow address holds in turn documents of label sets the caller may not
+        read, so each of its episodes carries the label of the document version it
+        describes and is read under the caller's label condition
+        (`document_marks.history_reads`). Left null when what each name holds could not be
+        read."""
         # not served: the row's owner alone
         if names is None:
             return
         i = self.inp
         stored, uri = doc._stored_in, doc.source_uri
-        # An address holds the target and its shadow alone, and a shadow lends nothing:
-        # only the target can lend, to a document stored in the shadow.
+        # An address holds the target and its shadow alone.
         target = naming.target_of(stored)
-        lends = target != stored and serving.in_history_of(stored, target, names.get(uri, {}))
-        keys = [(stored, uri), *([(target, uri)] if lends else [])]
+        other = naming.shadow_of(target) if target == stored else target
+        lends = serving.in_history_of(stored, other, names.get(uri, {}))
+        keys = [(stored, uri), *([(other, uri)] if lends else [])]
+        # The other name's document is deleted: its episodes alone are lent.
         page = await marks_read.marks_for(
-            i.org,
-            keys,
-            tracking=False,
-            history=True,
-            replaced_by=True,
-            open_only=[keys[0]] if target != stored else [],
+            i.org, keys, tracking=False, history=True, replaced_by=True, lent=keys[1:]
         )
         served = marks_read.served(page)
         row = None
@@ -1691,7 +1688,8 @@ async def _effects_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutp
 
 
 async def _cascade(org: str, namespace: str) -> CascadeCounts:
-    """The namespace's decisions the cascade retired, deleted or kept."""
+    """The namespace's decisions the cascade retired, deleted or kept, of those whose row
+    the caller is served (`decision_lineage.cascade_counts`)."""
     t = await decision_lineage.cascade_counts(org, namespace)
     return CascadeCounts(retired=t.retired, deleted=t.deleted, kept=t.kept)
 
@@ -1832,7 +1830,7 @@ async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeIns
     if input.source_uri:
         return await _document_inspect(input)
     plan = await source_access.prepare(input.org, [input.namespace])
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         output = await _ordinary_inspect(input, checks=not plan.marked)
         if not plan.marked:
             return output
@@ -1905,22 +1903,27 @@ async def _ordinary_inspect(
             ingest_findings.append(incomplete)
         hidden = await run.hidden_text()
         listed = await run.listed(model)
-        # The decision rows and the audit's findings are memory rows: under Postgres they are
-        # read once ClickHouse holds what the namespace committed, in one wait the audit
-        # does not repeat, and none at all once Postgres was found down (already said).
+        # The decision rows, the audit's findings and the rows the cascade's counts judge
+        # their edges by are memory rows: under Postgres they are read once ClickHouse
+        # holds what the namespace committed that the caller's label scope admits, in one
+        # wait the audit does not repeat, and none at all once Postgres was found down
+        # (already said).
         published = pg_validation.published_reads(
             input.org,
             [input.namespace],
             lambda reason: run.skipped.append(f"{pg_validation.PROJECTION}: {reason}"),
             down=bool(run.pg_not_answered),
+            scope=await pg_validation.caller_scope(input.org, [input.namespace]),
         )
         async with published:
             decisions = await run.decisions(listed)
             memory_findings = await run.memory_findings()
+            cascade = await run.guarded(
+                "cascade", lambda: _cascade(input.org, input.namespace), None
+            )
         anchors, repositories = await run.living(listed, computed_at.date())
         for t in repositories:
             t.precision = run.precision.get(t.repo)
-        cascade = await run.guarded("cascade", lambda: _cascade(input.org, input.namespace), None)
         return KnowledgeInspectOutput(
             org=input.org,
             namespace=input.namespace,

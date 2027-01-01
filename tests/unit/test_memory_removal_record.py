@@ -170,8 +170,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(handlers.protection_gate, "refuse_early", nothing)
     monkeypatch.setattr(handlers.protection_gate, "left_to", all_of)
     monkeypatch.setattr(handlers, "hear_new_rows", nothing)
-    # memory.delete_version reads the head it deletes, and its reconciliation the history.
+    # memory.delete_version reads the head it deletes, and its reconciliation the history
+    # and the head under the name the version is stored in (`handlers._strong_head`).
     monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "fetch_version_rows", history)
     return s
 
@@ -913,20 +915,68 @@ async def test_the_judging_follows_what_stopped_the_delete_of_unserved_versions(
     assert judged == expected
 
 
+async def test_a_partial_removals_held_line_and_stay_line_are_logged_from_no_request(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, inside a request, the delete of versions its caller is not served whose
+    first version's retire logs a warning and whose second version's record is refused
+    drops that warning or the refused record's, logs any line with the request's id, logs
+    them out of order, or counts the first version among those that stay: the held lines
+    are logged once the private work ends, then the stay line, all from no request."""
+    from server.core import request_work
+    from server.core.logging_config import request_id_var
+    from tests.unit.test_hidden_removals_private import _Lines
+
+    store.goes_on = True
+    store.heads = [FIRST, SECOND]
+    store.outbox_takes = 1
+    _unannounced_followers(monkeypatch)
+    # The outbox warns once a minute per kind: another case's refusal must not drop this one.
+    monkeypatch.setattr(governance_journal, "_WARNED", {})
+
+    async def retire(row: Any, **_: Any) -> None:
+        handlers.log.warning("memory_embeddings tombstone write failed (non-fatal): %s", "E")
+
+    async def judged(_row: Any) -> None:
+        return None
+
+    monkeypatch.setattr(handlers, "_retire_followers", retire)
+    monkeypatch.setattr(handlers, "_judge_unserved_summaries", judged)
+    lines = _Lines()
+    logging.getLogger().addHandler(lines)
+    token = request_id_var.set("req-1")
+    try:
+        with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+            assert await _unserved_pair() is True
+    finally:
+        request_id_var.reset(token)
+        logging.getLogger().removeHandler(lines)
+    assert lines.lines == [
+        ("memory_embeddings tombstone write failed (non-fatal): E", None),
+        ("governance outbox write refused for memory.delete: OSError", None),
+        (
+            "memory.delete: 1 row(s) the request is not served stay: "
+            "GovernanceOutboxUnavailable status 503",
+            None,
+        ),
+    ]
+
+
 def _logged(caplog: pytest.LogCaptureFixture, says: str) -> list[str]:
     """The error summaries of the warnings whose text holds `says`."""
     return [r.getMessage().rsplit(": ", 1)[1] for r in caplog.records if says in r.getMessage()]
 
 
 @pytest.mark.parametrize("refused", [False, True], ids=["the judging alone", "a record too"])
-async def test_a_failed_judging_goes_on_unless_an_earlier_error_is_held(
+async def test_a_failed_judging_is_logged_as_unjudged_and_a_held_error_goes_on(
     store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, refused: bool
 ) -> None:
-    """Fails when the delete of versions its caller is not served handles a failed judging
-    of the versions that went in another way than as its own error. Alone, it goes on to the
-    delete's handler as the delete's failure. After the second version's record was refused,
-    it is logged on its own and the refused record goes on in its place, since that says
-    why a version stays; so neither error is lost."""
+    """Fails when the delete of versions its caller is not served logs a failed judging of
+    the versions that went as rows that stay, loses either error, or counts as staying a
+    version that went. The judging's failure is logged as summaries left unjudged, since
+    every version went alone; after the second version's record was refused, the refused
+    record goes on as the delete's failure too, since that says why a version stays: the
+    second alone, the first having gone."""
     store.goes_on = True
     store.heads = [FIRST, SECOND]
     if refused:
@@ -939,6 +989,9 @@ async def test_a_failed_judging_goes_on_unless_an_earlier_error_is_held(
     monkeypatch.setattr(handlers, "_judge_unserved_summaries", judge)
     with caplog.at_level(logging.WARNING, logger=handlers.log.name):
         assert await _unserved_pair() is True
-    went_on = ["GovernanceOutboxUnavailable status 503"] if refused else ["RuntimeError"]
+    went_on = ["GovernanceOutboxUnavailable status 503"] if refused else []
     assert _logged(caplog, "not served stay") == went_on
-    assert _logged(caplog, "unjudged") == (["RuntimeError"] if refused else [])
+    assert _logged(caplog, "unjudged") == ["RuntimeError"]
+    stay = [r.getMessage() for r in caplog.records if "not served stay" in r.getMessage()]
+    line = "memory.delete: 1 row(s) the request is not served stay: " + "".join(went_on)
+    assert stay == ([line] if refused else [])

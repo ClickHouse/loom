@@ -66,6 +66,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, shown_name
 from server.core.naming import present
+from server.core.numbers import FROM_THE_WIRE
 from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.me_callers import route_operation
 from server.identity.app.namespace_autoregister import NewNameRefused
@@ -447,12 +448,12 @@ async def _idempotency_gate(
     target: gates.Target,
     payload: Any,
 ) -> gates.Replay:
-    """The replay decision (`gates.idempotency_check`) for the call's
-    Idempotency-Key, rendered: a key reused with another body is a 409, one
-    whose first request still runs a retryable 503; a stored answer replays
-    with its headers. A refusal raised here (a store that cannot answer, a pool that sheds
-    the replay's reads) refuses the call as raised, a 5xx one with its `op.refused` line
-    (`log_server_refusal`), as over MCP."""
+    """The replay decision (`gates.idempotency_check`) for the call's Idempotency-Key,
+    rendered: a key reused with another body, or for another audience than it was answered
+    for, is a 409, one whose first request still runs a retryable 503; a stored answer
+    replays with its headers. A refusal raised here (a store that cannot answer, a pool
+    that sheds the replay's reads) refuses the call as raised, a 5xx one with its
+    `op.refused` line (`log_server_refusal`), as over MCP."""
     request_id, raw_body = call.request_id, call.raw_body
     try:
         replay = await gates.idempotency_check(
@@ -505,11 +506,12 @@ async def _idempotency_gate(
 
 
 def _validate_payload(op: Operation, request_id: str, raw_body: Any) -> Any:
-    """The body as the op's input model, or a 422 naming the failing field. The refusal
-    is recorded, and traced, under the identity its ledger row takes (`ledger_identity`):
-    one naming an org the token may not act in is in the token's org."""
+    """The body as the op's input model, validated as a call's body (`FROM_THE_WIRE`),
+    or a 422 naming the failing field. The refusal is recorded, and traced, under the
+    identity its ledger row takes (`ledger_identity`): one naming an org the token may not
+    act in is in the token's org."""
     try:
-        payload = op.input_model.model_validate(raw_body)
+        payload = op.input_model.model_validate(raw_body, context=FROM_THE_WIRE)
     except ValidationError as e:
         # The row names the failing field, and a code.*
         # request leaves a trace row with error_code / error_text.
@@ -1439,8 +1441,9 @@ def attach(app: FastAPI) -> None:
 async def me_route_measured(request: Request, call_next: Any) -> Response:
     """A `/v1/me/*` route is an operation. Every request under `/v1/me/` gets
     the request id, the work bag, `Server-Timing` (`server_timing_header`) and
-    the query tag `me <request_id>`, which the matched route's `tag_route`
-    dependency replaces with `<operation> <request_id>` for its handler. A
+    the query tag `me <request_id> <call tag>`, which the matched route's
+    `tag_route` dependency replaces with `<operation> <request_id> <call tag>` for
+    its handler. A
     request a route answers, whatever its status, files one ledger row
     (`_file_me_row`), the same as every registered operation. So does a request
     whose route raises an error no handler of the app turns into an answer: the

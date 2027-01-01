@@ -108,7 +108,8 @@ def test_the_age_starts_at_the_last_success_or_the_process_start(
 def _after_pass(spec: WorkerSpec, *, failed_legs: int) -> None:
     ctx = pass_context.PassContext(spec.name)
     ctx.count = failed_legs
-    supervisor._after_pass(spec, None, ctx, supervisor.LoopState(), started=0.0, streak=0)
+    streaks = supervisor._FailureStreaks()
+    supervisor._after_pass(spec, None, ctx, supervisor.LoopState(), started=0.0, failures=streaks)
 
 
 def test_only_a_pass_with_no_failed_leg_moves_the_age(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,9 +214,11 @@ def test_the_last_passes_are_one_read_by_the_status_key_prefix() -> None:
     """Fails when the read leaves the (worker, instance label) key, takes two statements,
     counts a failed or partial pass as a success, or raises when the store cannot answer."""
     finished, succeeded = datetime(2026, 3, 2, 11, 0), datetime(2026, 3, 2, 10, 0)
-    ch = _CH({"finished": finished, "succeeded": succeeded})
+    row = {"finished": finished, "last_wait": 300.0, "last_interval": 3600.0}
+    ch = _CH({**row, "succeeded": succeeded})
     got = asyncio.run(status_store.last_passes("audit_verifier", "loom-", ch=ch))
-    assert got == (finished.replace(tzinfo=UTC), succeeded.replace(tzinfo=UTC), False, "")
+    want = (finished.replace(tzinfo=UTC), succeeded.replace(tzinfo=UTC), False, 300.0, 3600.0)
+    assert got == want
     ((sql, params),) = ch.calls
     assert params == {"worker": "audit_verifier", "family": "loom-", "host": ""}
     assert "worker = {worker:String} AND startsWith(instance_label, {family:String})" in sql
@@ -224,4 +227,5 @@ def test_the_last_passes_are_one_read_by_the_status_key_prefix() -> None:
     zero = _CH({"finished": finished, "succeeded": datetime(1970, 1, 1)})
     assert asyncio.run(status_store.last_passes("w", "f", ch=zero)).succeeded is None
     down = _CH(TimeoutError())
-    assert asyncio.run(status_store.last_passes("w", "f", ch=down)) == (None, None, False, "")
+    got = asyncio.run(status_store.last_passes("w", "f", ch=down))
+    assert got == (None, None, False, 0.0, 0.0)

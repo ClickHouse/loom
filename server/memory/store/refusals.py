@@ -31,7 +31,9 @@ from server.core import (
     governance_journal,
     lease_writes,
     leases,
+    naming,
     pg,
+    request_work,
     retention_stamps,
     rmt_carry,
 )
@@ -327,6 +329,7 @@ async def source_publication(
         async with AsyncExitStack() as stack:
             conn = None
             if pg.enabled():
+                await request_work.withhold_store_parts_in(key[0])
                 durable = await pg_memory.heads_by_keys(
                     [key], include_tombstoned=True, durable=True
                 )
@@ -733,7 +736,9 @@ async def _matches_clickhouse(
     while an unfinished erasure may reach the group's rows, whose session ids are `sessions`
     (none: a session erasure holds back none of them). Landing captures
     (`landing_captures`), it refuses them for good first when an erasure requested since
-    their acceptance reaches them."""
+    their acceptance reaches them. Each statement, the policy read with its erasure legs
+    among them, is a decision statement: a short answer admits a deleted value or passes
+    intake an unfinished erasure holds back."""
     params = _probe_params(key, inspected)
     in_scope = _in_scope(_CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE)
     accepted_at = _accepted_at.get()
@@ -742,12 +747,13 @@ async def _matches_clickhouse(
     if accepted_at is not None:
         sql += " UNION ALL " + _CH_ERASED_SINCE
         bound["accepted"] = accepted_at - timedelta(seconds=refusals.CAPTURE_SKEW_S)
-    lengths = await ch.query_all(sql, params=bound)
-    if accepted_at is not None:
-        _refuse_erased_since(lengths, key[1])
-    if wait:
-        _wait_for_erasures(lengths, key[1], key[2], sessions)
-    return await _matches_sizes(ch, in_scope, params, inspected, _sizes(lengths))
+    with decision_reads():
+        lengths = await ch.query_all(sql, params=bound)
+        if accepted_at is not None:
+            _refuse_erased_since(lengths, key[1])
+        if wait:
+            _wait_for_erasures(lengths, key[1], key[2], sessions)
+        return await _matches_sizes(ch, in_scope, params, inspected, _sizes(lengths))
 
 
 async def _matches_sizes(
@@ -1271,12 +1277,16 @@ async def _read_sizes(ch: _CHClient, probes: Sequence[ReadProbe]) -> list[list[i
     """The sizes each of `probes`, all of one namespace, finds in its own scope
     (`sizes_of`): `read_sizes_leg` as a statement of its own, for a caller with no
     statement to add the leg to. User ids past one parameter's size take a statement
-    for each batch."""
+    for each batch. Decision statements: a size left out skips the lookup that would
+    match."""
     held: list[tuple[str, str, str, int]] = []
-    for uids in chunks(sorted({probe.key[2] for probe in probes})):
-        leg, binds = read_sizes_leg(probes, uids)
-        for r in await ch.query_all(leg, binds):
-            held.append((str(r["held_kind"]), str(r["holder"]), str(r["held"]), int(r["units"])))
+    with decision_reads():
+        for uids in chunks(sorted({probe.key[2] for probe in probes})):
+            leg, binds = read_sizes_leg(probes, uids)
+            for r in await ch.query_all(leg, binds):
+                held.append(
+                    (str(r["held_kind"]), str(r["holder"]), str(r["held"]), int(r["units"]))
+                )
     return sizes_of(probes, held)
 
 
@@ -1347,7 +1357,8 @@ async def refused_sized(
     and two more when a scope holds an anchor. No statement is sent when no scope
     returned a row. User ids past one parameter's size are matched a batch at a time,
     each batch for the probes of its own users: a probe's scope is its user's rows and
-    the namespace's, which every batch reads."""
+    the namespace's, which every batch reads. Decision statements, read with sequential
+    consistency."""
     scans = {
         at: _scans(list(probe.inspected), list(sizes))
         for at, (probe, sizes) in enumerate(reads)
@@ -1357,7 +1368,7 @@ async def refused_sized(
         return [False] * len(reads)
     probes = [reads[at][0] for at in scans]
     found: set[int] = set()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         for uids in chunks(sorted({probe.key[2] for probe in probes})):
             batch = set(uids)
             own = [
@@ -1719,7 +1730,8 @@ async def refused_whole_texts(
     for each further 64 KB of fingerprints or of user ids; under Postgres one
     connection, and one statement for each `_PG_PAIRS` pairs of user and fingerprint.
     It takes no lease, lock or transaction and does not wait on an unfinished
-    erasure."""
+    erasure. The ClickHouse statements are decision statements, read with sequential
+    consistency."""
     if not texts:
         return []
     # Where each digest stands in `texts`: under its user, and under any user.
@@ -1745,7 +1757,7 @@ async def refused_whole_texts(
                 for r in await conn.fetch(_PG_CANDIDATES, org, ns, *legs):
                     held.append((str(r["held_kind"]), str(r["holder"]), str(r["digest"])))
     else:
-        with sequential_reads():
+        with sequential_reads(), decision_reads():
             for uids in chunks(users):
                 among = set(uids)
                 asked = {("value", 0, digest) for user, digest in own if user in among}
@@ -1814,15 +1826,31 @@ def raw_content_policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
     return content_policy_row(row, _raw_content_values(row))
 
 
-async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]]) -> None:
-    """Refuse raw content under the same policy checks as canonical memory. Under Postgres
-    the send commits a content delivery row (`content_deliveries`) and takes no fence;
-    under ClickHouse alone it holds the refusal fence. Memory chunks send their copies
-    in the namespace's chunk index first (`chunk_vector_index.write_index_rows`): a write
-    whose copies cannot be sent fails before its chunks are findable."""
+def raw_content_policy_rows(
+    row: Mapping[str, Any], *, under_target: bool = False
+) -> list[dict[str, Any]]:
+    """`raw_content_policy_row`, and with `under_target`, for a `row` stored in a derived
+    shadow, the same policy row under the shadow's target: a deletion recorded in the
+    target refuses the text written into its shadow as it would the text written into the
+    target. The shadow row's own erasure hold already reads the target."""
+    own = raw_content_policy_row(row)
+    if not (under_target and naming.is_shadow(own["namespace"])):
+        return [own]
+    return [own, {**own, "namespace": naming.target_of(own["namespace"])}]
+
+
+async def insert_content_rows(
+    ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]], *, under_target: bool = False
+) -> None:
+    """Refuse raw content under the same policy checks as canonical memory, with
+    `under_target` under the policy of a shadow row's target too (`raw_content_policy_rows`).
+    Under Postgres the send commits a content delivery row (`content_deliveries`) and takes
+    no fence; under ClickHouse alone it holds the refusal fence. Memory chunks send their
+    copies in the namespace's chunk index first (`chunk_vector_index.write_index_rows`): a
+    write whose copies cannot be sent fails before its chunks are findable."""
     if table not in {"loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections"}:
         raise ValueError("unsupported refusal-protected content table")
-    policy = [raw_content_policy_row(row) for row in rows]
+    policy = [p for row in rows for p in raw_content_policy_rows(row, under_target=under_target)]
     if policy and table == "loom.memory_chunks":
         # Warms each org's cached state before the publication takes its locks.
         await chunk_vector_index.read_targets(rows)
@@ -1874,6 +1902,8 @@ async def _embedding_sources(
 
     keys = [identity_key(r) for r in rows]
     if pg.enabled():
+        for org in sorted({k[0] for k in keys}):
+            await request_work.withhold_store_parts_in(org)
         heads = await pg_memory.heads_by_keys(keys, include_tombstoned=True, durable=True)
     else:
         found = (

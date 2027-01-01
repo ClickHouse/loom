@@ -189,12 +189,13 @@ async def test_memory_stack_orders_pinned_before_recent_and_skips_repeats(
         "memory_type": "semantic",
         "value": "pinned fact",
         "memory_id": "00000000-0000-0000-0000-000000000001",
+        "namespace": "n",
     }
     fake = ch({})
     reads: list[str] = []
 
     async def query_all(sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        if sql == usage_counters.TOTALS_BY_ID:
+        if sql == usage_counters.TOTALS_BY_NAME:
             return []  # the pinned rows' usage, read by id
         fake.calls.append((sql, dict(params or {})))
         if "pinned = 1" in sql:
@@ -207,6 +208,7 @@ async def test_memory_stack_orders_pinned_before_recent_and_skips_repeats(
                 {
                     "memory_key": "r1",
                     "memory_id": "00000000-0000-0000-0000-000000000002",
+                    "namespace": "n",
                     "memory_type": "semantic",
                     "value": "recent",
                     "recall_count": 2,

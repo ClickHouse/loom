@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server.auth import authz
+from server.core import request_work
+from server.core.diagnostics import private_work
 from server.erasure.domain.scopes import ERASED
-from server.knowledge.app import decision_mark_reads
+from server.knowledge.app import decision_links, decision_mark_reads
 from server.knowledge.app.decision_mark_reads import (
     DecisionPage,
     RestsOnEntries,
@@ -32,10 +35,17 @@ from server.knowledge.domain.document_links import UNVERIFIED, LinkWarning
 from server.knowledge.domain.mark_notes import UNREADABLE_SCENARIO
 from server.knowledge.domain.marks import Mark, PartChange
 from server.knowledge.store.document_links import LinkRow
+from server.knowledge.store.documents import DocumentRow
 from server.memory.app import decision_targets
 from server.memory.app.decision_targets import KeyState, ReaderView
-from server.observability import degradations
+from server.memory.domain.decision_digest import claims_digest, outcome_digest
+from server.memory.store.records import ScopedRow
+from server.observability import degradations, invocation
+from server.operations.base import Role
 from tests.unit._served_marks import decision_change, stored_decision_mark
+from tests.unit.test_decision_targets import D2, D3, OWN_A, PAYLOAD, T0, D, Store, history, ver
+from tests.unit.test_decision_targets import NS as TEAM
+from tests.unit.test_decision_targets import store as store  # the fixture
 
 DOC_NS = "team-arch"
 KEPT_AT = datetime(2026, 12, 10, 8, 0)
@@ -461,6 +471,279 @@ async def test_page_decisions_reads_views_and_the_successors_of_departed_keys(
     assert page.read and set(page.views) == {split_address(addr(c)) for c in "abc2"}
     assert page.states[split_address(addr("8"))].successor_key == "decision:" + "2" * 16
     assert await decision_mark_reads.page_decisions("acme", []) is decision_mark_reads.NO_DECISIONS
+
+
+async def test_a_departed_entry_the_reader_cannot_read_reads_no_successor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A departed key that is also a Rests on entry (`extra`) reads its successor's view only
+    when its own view is readable: an entry serves the successor of no key its reader cannot
+    read, so that successor's view would go to the run's record unserved. A departed key
+    not in `extra`, as a write's warnings pass it, reads its successor (the test above and
+    the write case below)."""
+    asked: list[list[tuple[str, str]]] = []
+    hidden = split_address(addr("8"))
+
+    async def reader_view(_org: str, refs: Any, **_k: Any) -> dict[Any, ReaderView]:
+        asked.append(list(refs))
+        return {r: ReaderView(r != hidden, scenario=r[1]) for r in refs}
+
+    async def key_states(_org: str, ns: str, keys: Any, **_k: Any) -> dict[str, KeyState]:
+        return {k: left(join_address(ns, k), "superseded", successor=addr("2"))[1] for k in keys}
+
+    monkeypatch.setattr(decision_targets, "reader_view", reader_view)
+    monkeypatch.setattr(decision_targets, "key_states", key_states)
+    page = await decision_mark_reads.page_decisions("acme", [], [hidden], departed=[hidden])
+    assert asked == [[hidden]]
+    assert set(page.views) == {hidden} and page.states[hidden].successor_key
+
+
+async def test_a_readable_departed_entry_reads_its_successor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A departed key that is also a Rests on entry reads its successor's view once its own
+    view is readable: a get's kept or `not_live` entry names the decision that superseded
+    it."""
+    asked: list[list[tuple[str, str]]] = []
+    kept = split_address(addr("8"))
+
+    async def reader_view(_org: str, refs: Any, **_k: Any) -> dict[Any, ReaderView]:
+        asked.append(list(refs))
+        return {r: ReaderView(True, scenario=r[1]) for r in refs}
+
+    async def key_states(_org: str, ns: str, keys: Any, **_k: Any) -> dict[str, KeyState]:
+        return {k: left(join_address(ns, k), "superseded", successor=addr("2"))[1] for k in keys}
+
+    monkeypatch.setattr(decision_targets, "reader_view", reader_view)
+    monkeypatch.setattr(decision_targets, "key_states", key_states)
+    page = await decision_mark_reads.page_decisions("acme", [], [kept], departed=[kept])
+    assert asked == [[kept], [split_address(addr("2"))]]
+    assert set(page.views) == {kept, split_address(addr("2"))}
+
+
+async def test_a_writes_not_live_key_an_open_part_names_reads_its_successor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write's `not_live` key reads its successor though an open part names it and its
+    writer cannot read its view: the write found a row of the writer's at the key, and the
+    warning names the successor the writer reads (`decision_links.decision_warnings_out`).
+    The document still names `a`, which `b` superseded; `b` left for `c` and its newest
+    record is outside the writer's scope."""
+    asked: list[list[tuple[str, str]]] = []
+    a, b, c = (split_address(addr(x)) for x in "abc")
+
+    async def reader_view(_org: str, refs: Any, **_k: Any) -> dict[Any, ReaderView]:
+        asked.append(list(refs))
+        return {r: ReaderView(r != b, scenario=f"Scenario {r[1][-1]}") for r in refs}
+
+    async def key_states(_org: str, ns: str, keys: Any, **_k: Any) -> dict[str, KeyState]:
+        return {k: left(join_address(ns, k), "superseded", successor=addr("c"))[1] for k in keys}
+
+    monkeypatch.setattr(decision_targets, "reader_view", reader_view)
+    monkeypatch.setattr(decision_targets, "key_states", key_states)
+    out = await decision_links.decision_warnings_out(
+        "acme",
+        DOC_NS,
+        loom_held=True,
+        warnings=[
+            warn("still_names_changed", addr("a"), "superseded"),
+            warn("not_live", addr("b"), "superseded"),
+        ],
+        hints={},
+        open_mark=doc_mark(decision_change(addr("a"), successor=addr("b"))),
+    )
+    assert asked == [[a, b], [c]]
+    assert addr("c") in out[1].message and "Scenario c" in out[1].message
+
+
+@pytest.mark.parametrize("named", ["part", "departed"])
+async def test_a_decision_whose_grant_went_unread_marks_a_page_read_in_private_work(
+    store: Store, monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """A page's marks read runs as private work under a plan that binds a mirror
+    (`knowledge.list` from its row reads on, `knowledge.synthesize`, a parked page, a
+    search's page, `knowledge.inspect`), and the reader's check of a decision's namespace
+    (`row_in_scope`) marks the answer when the caller's grant there could not be read.
+    Fails when that private work drops the mark: the decision a mark's part names
+    (`reader_view`) reads as unreadable, so the answer is the server's. The departed case
+    is a mechanism test of `reader_states`, the same check: only a get passes departed
+    Rests on keys, and a get's marks read runs outside private work."""
+
+    async def unread(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
+        return None
+
+    monkeypatch.setattr(decision_targets, "row_in_scope", authz.row_in_scope)
+    monkeypatch.setattr(authz, "row_reach", unread)
+    ref = (TEAM, D)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), private_work():
+        if named == "part":
+            m = doc_mark(decision_change(join_address(*ref), change_kind="revised", successor=""))
+            page = await decision_mark_reads.page_decisions("o", [m])
+        else:
+            page = await decision_mark_reads.page_decisions("o", [], departed=[ref])
+    assert page.read and not page.decision(ref, DOC_NS).readable and ref not in page.states
+    assert bag.answered_unverified
+
+
+def _withdrawn_by_a(store: Store) -> None:
+    """Reader A's own rows at D and D2, withdrawn ten minutes in, and A's record of each."""
+    at = T0 + timedelta(minutes=10)
+    store.versions[TEAM] = [
+        ver(D, "mA", 0, user="A"),
+        ver(D, "mA", 10, user="A", tombstoned_at=at),
+        ver(D2, "mA2", 0, user="A"),
+        ver(D2, "mA2", 10, user="A", tombstoned_at=at),
+    ]
+    store.rows[TEAM] = {D: [ScopedRow("A", "-", "human:a", 2, False)]}
+    store.rows[TEAM][D2] = [ScopedRow("A", "-", "human:a", 2, False)]
+    store.history[TEAM] = {D: history(PAYLOAD, user="A"), D2: history(PAYLOAD, user="A")}
+
+
+def _kept_on_by_b(store: Store) -> None:
+    """Another user's rows at those keys, outside A's scope: at D superseded twenty minutes
+    in by a decision of theirs (D3), at D2 still standing."""
+    store.versions[TEAM] += [
+        ver(D, "mB", 0, user="B"),
+        ver(D, "mB", 20, user="B", status="superseded", superseded_by="mS"),
+        ver(D3, "mS", 20, user="B"),
+        ver(D2, "mB2", 0, user="B"),
+    ]
+    store.ids = {"mS": D3}
+    store.rows[TEAM][D].append(ScopedRow("B", "-", "human:b", 3, False))
+    store.rows[TEAM][D2].append(ScopedRow("B", "-", "human:b", 1, True))
+    store.rows[TEAM][D3] = [ScopedRow("B", "-", "human:b", 3, True)]
+
+
+async def test_a_departure_reads_the_same_whatever_rows_outside_the_readers_scope_hold(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """How a decision its reader reads left comes from the rows of the reader's read scope.
+    Reader A's own rows at two keys were withdrawn: one key a not_live warning names, one an
+    edge a confirm kept. Another user's rows at those keys (one superseded later by a
+    decision of theirs, one still standing) change neither entry, and nor does the warning
+    a writer that reads the whole namespace stored then, which names that supersession.
+
+    A defect this fails on: the departure read over the whole namespace, so A is told of
+    a supersession it cannot read, or a kept decision reads current."""
+    monkeypatch.setattr(decision_targets, "request_scope", lambda: OWN_A)
+    gone, kept = join_address(TEAM, D), join_address(TEAM, D2)
+    _withdrawn_by_a(store)
+
+    async def answer(stored: str) -> list[tuple[str, str, str, str]]:
+        warning = warn("not_live", gone, stored)
+        read = RestsOnRead([edge(kept, "deleted")], [gone, kept], [warning])
+        page = await decision_mark_reads.page_decisions(
+            "acme",
+            [],
+            [split_address(a) for a in read.entries(DOC_NS)],
+            departed=read.departed(None, DOC_NS),
+        )
+        out = rests_on_out(read, None, page, doc_namespace=DOC_NS, hints={})
+        return [(e.state, e.changed_kind, e.successor_scenario, e.message) for e in out]
+
+    own_rows_alone = await answer("retired")
+    assert [e[:2] for e in own_rows_alone] == [("not_linked", "retired"), ("kept", "retired")]
+    _kept_on_by_b(store)
+    assert await answer("superseded") == own_rows_alone
+
+
+WRITTEN_DOC = DocumentRow(
+    org="acme",
+    namespace=DOC_NS,
+    source_uri="kb/spec.md",
+    doc_id="d1",
+    content="",
+    version=1,
+    ingested_at=KEPT_AT,
+    actor="human:a",
+    revision=2,
+    tags=[],
+)
+
+
+async def _written(entries: list[str]) -> tuple[tuple[LinkWarning, ...], list[str]]:
+    """The `decisions` warnings a request's write of `entries` stores, and the sentences
+    it answers."""
+    with invocation.bind({"transport": "http"}):
+        plan = await decision_links.resolve_for_write(
+            "acme", WRITTEN_DOC, entries, current=[], open_mark=None, verified=(), gate_open=True
+        )
+        out = await decision_links.decision_warnings_out(
+            "acme",
+            DOC_NS,
+            loom_held=True,
+            warnings=plan.warnings,
+            hints=plan.hints,
+            open_mark=None,
+        )
+    return plan.warnings, [w.message for w in out]
+
+
+async def test_a_page_reads_a_decision_whose_record_holds_text_utf8_cannot_encode(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of the decisions a page rests on raises over a record that
+    holds half of a surrogate pair, and the page is answered as not read
+    (`decisions_unread`): the page is read, with the words of the decision and, for one
+    that left, its state and the digests of its record."""
+    monkeypatch.setattr(decision_targets, "request_scope", lambda: OWN_A)
+    _withdrawn_by_a(store)
+    half = PAYLOAD | {"reasoning": "Rollback\ud800 in seconds.", "realized_outcome": "ok\udc00"}
+    store.history[TEAM] = {D: history(half, user="A"), D2: history(half, user="A")}
+    ref = split_address(join_address(TEAM, D))
+    page = await decision_mark_reads.page_decisions("acme", [], [ref], departed=[ref])
+    assert page.read
+    view = page.views[ref]
+    assert (view.readable, view.scenario) == (True, PAYLOAD["scenario"])
+    assert view.realized_outcome == "ok\udc00"
+    state = page.states[ref]
+    assert state.departure == "retired"
+    assert (state.claims, state.outcome) == (claims_digest(half), outcome_digest(half))
+
+
+async def test_a_writers_departure_warning_reads_the_same_whatever_rows_outside_its_scope_hold(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write by A, whose read scope holds A's rows alone, names D and D2: the warnings
+    it stores and the sentences it answers say how A's own rows left, whether or not
+    another user's rows there were superseded later by a decision of theirs (D) or still
+    stand (D2). Liveness is still judged over the whole namespace's rows.
+
+    A defect this fails on: the write's `not_live` detail taken from the whole namespace's
+    state, so A is told D was superseded and D2 unknown, and a later get by A says both
+    were withdrawn."""
+    monkeypatch.setattr(decision_targets, "request_scope", lambda: OWN_A)
+    gone, kept = join_address(TEAM, D), join_address(TEAM, D2)
+    _withdrawn_by_a(store)
+    own_rows_alone = await _written([gone, kept])
+    assert own_rows_alone[0] == (
+        warn("not_live", gone, "retired"),
+        warn("not_live", kept, "retired"),
+    )
+    _kept_on_by_b(store)
+    assert await _written([gone, kept]) == own_rows_alone
+
+
+async def test_a_writer_whose_own_row_never_stood_stores_unknown(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A's only row at D is a proposal, never live; B's row there was live and then
+    superseded by a decision of theirs. A's write stores and answers D as unknown: A
+    holds no departure, and B's is not A's to be told.
+
+    A defect this fails on: the write storing `not_live` with B's supersession."""
+    monkeypatch.setattr(decision_targets, "request_scope", lambda: OWN_A)
+    gone = join_address(TEAM, D)
+    store.versions[TEAM] = [
+        ver(D, "mA", 0, user="A", status="proposed"),
+        ver(D, "mB", 0, user="B"),
+        ver(D, "mB", 20, user="B", status="superseded", superseded_by="mS"),
+        ver(D3, "mS", 20, user="B"),
+    ]
+    store.ids = {"mS": D3}
+    warnings, _ = await _written([gone])
+    assert warnings == (warn("unknown", gone),)
 
 
 async def test_a_failed_hint_read_leaves_the_generic_hint(monkeypatch: pytest.MonkeyPatch) -> None:

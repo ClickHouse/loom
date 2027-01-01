@@ -4,6 +4,7 @@ who it is for, what the tag that marks it is worth, and what a refusal says."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -18,8 +19,15 @@ from server.auth import service_accounts
 from server.auth.authz import Role
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.auth.personal_namespace import AbsorbUnlanded, PersonalNamespaceBusy
 from server.core import request_work
-from server.core.errors import KeyInUseError, PrivateUnavailableError
+from server.core.errors import (
+    BackendUnavailableError,
+    KeyInUseError,
+    LoomServerError,
+    OverloadedError,
+    PrivateUnavailableError,
+)
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import private_echo, private_notes, write
 from server.memory.domain.trust import fold_principal, subject_of
@@ -131,6 +139,88 @@ def test_the_dashboard_drops_the_step_meant_for_an_agent() -> None:
     dialog = Path(__file__).resolve().parents[2] / "frontend/src/flows/AddMemoryDialog.tsx"
     step = re.search(r'const FOR_AGENTS = "(.+)";', dialog.read_text(encoding="utf-8"))
     assert step and private_notes.refusal("busy").endswith(f"second.{step[1]}")
+
+
+@pytest.mark.parametrize(
+    ("raised", "answered", "wait", "said"),
+    [
+        (PersonalNamespaceBusy("personal-ann"), OverloadedError, 1, "busy"),
+        (AbsorbUnlanded(ORG), BackendUnavailableError, 60, "absorb"),
+    ],
+)
+def test_a_home_not_made_yet_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+    answered: type[LoomServerError],
+    wait: int,
+    said: str,
+) -> None:
+    """Another request making the namespace clears in a second; an absorb that brings the
+    org may take hours."""
+
+    async def no_home(*_: Any, **__: Any) -> None:
+        return None
+
+    async def provision(*_: Any) -> None:
+        raise raised
+
+    monkeypatch.setattr(private_notes, "home_of", no_home)
+    monkeypatch.setattr(private_notes, "ensure_personal_namespace", provision)
+    monkeypatch.setattr(private_notes, "get_client", lambda: None)
+    with pytest.raises(answered) as refused:
+        asyncio.run(private_notes._home_or_new(ORG, ANN))
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["retry_after_s"]) == (503, wait)
+    assert detail["message"] == private_notes.refusal(said)
+
+
+class _Claims:
+    """The ClickHouse client of `absorbs_here.unlanded`'s read: an absorb begun here and not
+    landed that brings `orgs`."""
+
+    def __init__(self, *orgs: str) -> None:
+        self.rows = [{"move_id": "absorb:d2:x", "orgs": json.dumps(orgs), "source": ""}]
+        self.reads = 0
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        assert "loom.move_partitions" in sql
+        self.reads += 1
+        return self.rows
+
+
+@pytest.mark.parametrize(("home", "local"), [(None, True), (None, False), (HOME, True)])
+def test_whoami_tells_a_person_with_no_home_of_the_absorb_their_first_note_waits_for(
+    monkeypatch: pytest.MonkeyPatch, home: str | None, local: bool
+) -> None:
+    """Fails when whoami answers available while the first private save, which makes the
+    home, answers 503 for an absorb begun here that brings the org (`_home_or_new`). Read only
+    under the ClickHouse authority with no router, where a pass deletes the org's rows, and
+    only for a person with no home."""
+    from server.core import org_admins
+
+    async def yes(*_: Any) -> bool:
+        return True
+
+    async def home_of(*_: Any, **__: Any) -> str | None:
+        return home
+
+    claims = _Claims(ORG)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+    monkeypatch.setattr(private_notes, "ready", yes)
+    monkeypatch.setattr(private_notes, "home_of", home_of)
+    monkeypatch.setattr(org_admins, "get_client", lambda: claims)
+    monkeypatch.setattr(org_admins, "local", lambda: local)
+    ann = AuthInfo(
+        subject=ANN, org=ORG, namespaces=["*"], roles=[Role.WRITER], is_service_account=False
+    )
+    got = asyncio.run(private_notes.availability(ann, ORG))
+    if home is None and local:
+        assert got == {"available": False, "why": "absorb", "fix": private_notes._REFUSED["absorb"]}
+        assert claims.reads == 1
+    else:
+        assert got == {"available": True, "why": "", "fix": ""} and claims.reads == 0
+    claims.rows = [{**claims.rows[0], "orgs": '["beta"]'}]
+    assert asyncio.run(private_notes.availability(ann, ORG))["available"]
 
 
 @pytest.mark.parametrize("op", ["memory.set", "memory.pin"])

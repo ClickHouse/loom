@@ -26,6 +26,7 @@ from server.erasure.store.predicates import (
     CONFLICT_RECORD_IDS_IN,
     CONSOLIDATED_IN,
     MEMORY_KEYS_IN,
+    NO_WINDOW_KEYS,
     NS_EQ,
     NS_IN,
     PARENT_KEYS_IN,
@@ -34,6 +35,7 @@ from server.erasure.store.predicates import (
     RECORD_IDS_IN,
     SUMMARY_IDS_IN,
     SUMMARY_VECTORS_IN,
+    TARGET_KEYS_PARAM,
     UID,
     USER_COMMUNITY_ENTITIES,
     USER_GRAPH_KEYS,
@@ -45,6 +47,7 @@ from server.erasure.store.scope_reads import (
     consolidated_slices,
     hashes,
     slices_or_one_empty,
+    under_targets,
     user_hit_keys,
     user_key_pairs,
     user_listed_keys,
@@ -111,17 +114,25 @@ async def delete_source_links_by_user(
     ch = ch or _default_client()
     keys = await user_key_pairs(org, user_id, ch=ch)
     total = 0
-    for t in _SOURCE_LINK_TABLES:
-        chunk_links = t == "loom.memory_chunk_sources"
-        for part in slices_or_one_empty(keys) if chunk_links else chunks(keys):
-            total += await delete_scoped(
-                t,
-                org=org,
-                scope_where=chunk_source_user(PARENT_KEYS_IN) if chunk_links else PARENT_KEYS_IN,
-                params={"keys": part, "uid": user_id},
-                tombstoned_by=tombstoned_by,
-                ch=ch,
-            )
+    for part in chunks(keys):
+        total += await delete_scoped(
+            "loom.memory_belief_sources",
+            org=org,
+            scope_where=PARENT_KEYS_IN,
+            params={"keys": part, "uid": user_id},
+            tombstoned_by=tombstoned_by,
+            ch=ch,
+        )
+    # A chunk link's key is matched under its target (`chunk_source_user`).
+    for part in slices_or_one_empty(under_targets(keys)):
+        total += await delete_scoped(
+            "loom.memory_chunk_sources",
+            org=org,
+            scope_where=chunk_source_user(TARGET_KEYS_PARAM),
+            params={"target_keys": part, "uid": user_id},
+            tombstoned_by=tombstoned_by,
+            ch=ch,
+        )
     return total
 
 
@@ -135,10 +146,12 @@ async def delete_source_links_by_user(
 # erasure finished: that data stays, even once memory.delete tombstones it (it
 # can still be restored).
 ROW_LINK_TABLES = ("loom.entity_triple_rows", "loom.entity_edge_rows", "loom.entity_type_rows")
-# What the re-verify checks: the row links, and the PR and issue refs a build without
-# loom.memory_event_refs left (rolling-upgrades rule 208). The saga's own graph steps
-# delete from ROW_LINK_TABLES alone; `code_links.delete` owns the refs.
-ORPHAN_LINK_TABLES = (*ROW_LINK_TABLES, "loom.memory_event_refs")
+# What the re-verify checks: the row links, the PR and issue refs a build without
+# loom.memory_event_refs left (rolling-upgrades rule 208), and the folded rows a build
+# without loom.memory_folds left (rule 1302). The saga's own graph steps delete from
+# ROW_LINK_TABLES alone; `code_links.delete` owns the refs and `memory_folds.delete` the
+# folded rows.
+ORPHAN_LINK_TABLES = (*ROW_LINK_TABLES, "loom.memory_event_refs", "loom.memory_folds")
 _KEY_LINK_TABLES = ("loom.entity_triple_memories", "loom.entity_edge_memories")
 # Entity-graph link tables: no soft-delete column → ALTER DELETE. A user's key
 # links are found by the user's keys, row links by the writer they carry, which
@@ -759,9 +772,9 @@ async def tombstone_records_by_user(org: str, user_id: str, *, ch: _CHClient | N
 async def delete_ask_precedents_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """The precedents asked in the namespace and those whose window names a memory row
-    of it: both quote the namespace's memories. No user axis, no soft-delete column →
-    ALTER DELETE."""
+    """The precedents asked in the namespace and those that list a row of it, a memory
+    row of their window or a ranked row their window leaves out. No user axis, no
+    soft-delete column → ALTER DELETE."""
     return await delete_scoped(
         "loom.memory_ask_precedents",
         org=org,
@@ -825,7 +838,8 @@ async def delete_llm_response_cache_by_user(
 ) -> int:
     """Cached answers whose rendered window held any of the user's memory keys, the key
     of a summary built from them, or a current-state observation of either
-    (`observation:<key>`)."""
+    (`observation:<key>`); then every cached response of the org that lists no key, which
+    names no user."""
     ch = ch or _default_client()
     total = 0
     for part in chunks(await user_listed_keys(org, user_id, ch=ch)):
@@ -836,15 +850,17 @@ async def delete_llm_response_cache_by_user(
             params={"keys": part},
             ch=ch,
         )
-    return total
+    return total + await delete_scoped(
+        "loom.llm_response_cache", org=org, scope_where=NO_WINDOW_KEYS, params={}, ch=ch
+    )
 
 
 async def delete_ask_precedents_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    """Precedent answers whose window or citations held any of the user's keys, the key
-    of a summary built from them, or a current-state observation of either
-    (`observation:<key>`)."""
+    """Precedent answers that list any of the user's keys, the key of a summary built
+    from them, or a current-state observation of either (`observation:<key>`), for a
+    row of their window, a ranked row their window leaves out or a citation."""
     ch = ch or _default_client()
     total = 0
     for part in chunks(await user_listed_keys(org, user_id, ch=ch)):

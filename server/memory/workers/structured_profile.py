@@ -590,8 +590,9 @@ async def build_profile(schema: ActiveSchema, user_id: str) -> int | None:
     # digest's): tagged SHORT, so it reads as behind and rebuilds after the cooldown.
     tagged_digest = digest if len(rows) >= min(count, limit) else profile_sources.SHORT
     # A row whose value reads as high, whatever its label, is never sent to the model either.
-    # Nor is one that carries removals: the profile is stored through memory.set, which
-    # stores none of them.
+    # The sources already leave out a row that carries removals or a label set, since the
+    # profile is stored through memory.set, which stores neither: `derive_from` is the
+    # funnel every derivation's input goes through, and leaves none out here.
     rows = [r for r in rows if not value_reads_high(r.get("value"))]
     rows = derivations.derive_from(WORKER, rows, gated=False)
     used = [r["memory_id"] for r in rows]

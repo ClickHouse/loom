@@ -597,6 +597,13 @@ async def _project_extraction(
                     evidence_ids=evidence_ids,
                     label=turns.label,
                 )
+        except labels.LabelErased:
+            # Stored by no retry: no reader holds the label.
+            _degradations.partial(
+                "memory_chunks",
+                "projection_skipped",
+                "an erasure replaced a namespace the label names",
+            )
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
             log.warning("memory_chunks write failed (non-fatal): %s", e)
             # The retry stores the chunks under this session (`_failure_session`).
@@ -1004,6 +1011,9 @@ class _Turns:
     input: MemorySetFromMessagesInput
     label: dict[str, Any] | None = None
     held: bool = False
+    # The label's entries and removal entries, checked again right before the turns are
+    # written (`_EvidenceWrite.ids`).
+    entries: tuple[str, ...] = ()
 
     @property
     def apart(self) -> bool:
@@ -1045,7 +1055,21 @@ class _EvidenceWrite:
         if not fact_stored_apart:
             _degradations.partial("memory_evidence", "projection_skipped", "no fact stored apart")
             return []
+        if skipped := await self._label_left():
+            _degradations.partial("memory_evidence", "projection_skipped", skipped)
+            return []
         return await self.write()
+
+    async def _label_left(self) -> str:
+        """Why the turns stored apart are not written, '' to write them: their label was
+        checked before the model call (`_turns`), and a namespace erasure may since have
+        given a namespace it names a new incarnation, so no reader would hold them. Their
+        label state unread stores none."""
+        try:
+            erased = await labels.erased_since(self.turns.input.org, self.turns.entries)
+        except BackendUnavailableError:
+            return "label state unread"
+        return "an erasure replaced a namespace the label names" if erased else ""
 
 
 async def _turns(input: MemorySetFromMessagesInput, attribution: labels.Attribution) -> _Turns:
@@ -1076,7 +1100,7 @@ async def _turns(input: MemorySetFromMessagesInput, attribution: labels.Attribut
     where = {"namespace": labels.store_namespace(input.namespace, label)}
     stored = input.model_copy(update={**where, "user_id": attribution.user_id})
     columns = label_scope.carried(labels.label_columns(label), label_scope.DEPENDENT_COLUMNS)
-    return _Turns(stored, columns)
+    return _Turns(stored, columns, entries=(*label.entries, *label.reach_removed))
 
 
 async def _attribution(input: MemorySetFromMessagesInput, queued_by: str) -> labels.Attribution:

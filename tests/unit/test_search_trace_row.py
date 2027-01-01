@@ -12,6 +12,7 @@ as a real request does.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -59,6 +60,7 @@ def test_build_trace_row_captures_query_keys_scores_and_signals(_consented):
     assert row["query"] == "how to X"
     assert row["returned_keys"] == ["k1", "k2"]
     assert row["returned_scores"] == [0.9, 0.4]
+    assert row["returned_rows"] == [("", ""), ("", "")]
     assert row["top_k"] == 3
     assert row["result_count"] == 2
     assert row["abstain"] == 1
@@ -98,6 +100,109 @@ def test_no_row_filed_in_the_team_names_a_private_note(monkeypatch, _consented):
     assert _build_trace_row(at_home, out, emb, 1)["returned_keys"] == ["rule", "note"]
 
 
+def test_the_trace_row_names_the_row_each_key_came_from():
+    """Fails when a key's entry in `returned_rows` names another row than the one its hit
+    came from, or sits at another place than the key: the memory id the head read found,
+    with the namespace the row is stored in (a labelled row's derived shadow); the
+    namespace alone where the search read no id; another target's name for a hit of a row
+    stored there; nothing where the leg read no namespace."""
+    inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="q", top_k=5)
+    hits = [
+        SimpleNamespace(
+            memory_key="k1", rank_score=0.9, row_namespace="ns~derived", _memory_id="id-1"
+        ),
+        SimpleNamespace(memory_key="k1", rank_score=0.8, namespace="ns", _memory_id="id-2"),
+        SimpleNamespace(memory_key="k2", rank_score=0.7, row_namespace="ns~derived"),
+        SimpleNamespace(memory_key="k3", rank_score=0.6, namespace="other"),
+        SimpleNamespace(memory_key="chunk:s1:3", rank_score=0.5, namespace="ns"),
+    ]
+    out = SimpleNamespace(results=hits, abstain=False, retrieval_risk="low")
+
+    row = _build_trace_row(inp, out, SimpleNamespace(model_name="m"), 1)
+
+    assert row["returned_keys"] == ["k1", "k1", "k2", "k3", "chunk:s1:3"]
+    assert row["returned_rows"] == [
+        ("ns~derived", "id-1"),
+        ("ns", "id-2"),
+        ("ns~derived", ""),
+        ("other", ""),
+        ("", ""),
+    ]
+
+
+def _current_state(key: str, namespace: str, identity: tuple[str, str, str]) -> Any:
+    """A current-state hit as the leg serves it (`derived.fetch_current_state_observation`:
+    no id, the identity, stored namespace and key of the row it quotes) and the summary
+    converter puts it on the wire (`assemble._summary_hit_to_wire`)."""
+    from server.memory.app.search.assemble import _summary_hit_to_wire
+    from server.memory.domain.search_types import SearchHit
+
+    leg = SearchHit(
+        memory_key=f"observation:{key}",
+        memory_type="semantic",
+        content_excerpt=f"current {key} = x",
+        distance=0.5,
+        rank_score=0.5,
+        source="observation",
+        derived_from=[key],
+        identity=identity,
+        row_namespace=namespace,
+    )
+    return _summary_hit_to_wire("ns", leg)
+
+
+@pytest.mark.asyncio
+async def test_a_current_state_hit_names_the_row_it_quotes_before_the_insert(monkeypatch):
+    """Fails when a current-state hit's `returned_rows` entry names no id: the leg reads
+    `loom.memory_embeddings`, which holds none, so every read of the trace would judge the
+    hit as naming no row, and a labelled reader would lose it. The ids of the live heads of
+    every such hit of the search are read by identity in one statement after the answer,
+    before the insert; a hit whose head is not found stays unnamed, and so does every hit
+    when the read fails."""
+    import asyncio
+
+    from server.memory.app.search import telemetry
+    from server.memory.store import reads
+    from server.settings import settings
+
+    inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="q", top_k=5)
+    hits = [
+        _current_state("city", "ns~derived", ("a", "u1", "-")),
+        SimpleNamespace(memory_key="k1", rank_score=0.9, namespace="ns", _memory_id="id-1"),
+        _current_state("gone", "ns", ("a", "-", "-")),
+    ]
+    out = SimpleNamespace(results=hits, abstain=False, retrieval_risk="low")
+    asked: list[list[tuple[str, ...]]] = []
+    fail = False
+
+    async def live_ids(keys):
+        asked.append(list(keys))
+        if fail:
+            raise RuntimeError("down")
+        return {("o", "ns~derived", "a", "u1", "-", "city"): "id-city"}
+
+    inserted: list[dict] = []
+
+    class _CH:
+        async def insert(self, table, rows, **_kw):
+            inserted.extend(rows)
+
+    monkeypatch.setattr(reads, "live_ids_by_identity_keys", live_ids)
+    monkeypatch.setattr(telemetry, "get_client", lambda: _CH())
+    monkeypatch.setattr(settings, "search_trace_log_enabled", True)
+    monkeypatch.setattr(settings, "memory_query_nodes_enabled", False)
+    for fail in (False, True):
+        inserted.clear()
+        telemetry._schedule_trace_log(inp, out, SimpleNamespace(model_name="m"), 1)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        (row,) = inserted
+        named = "" if fail else "id-city"
+        assert row["returned_rows"] == [("ns~derived", named), ("ns", "id-1"), ("ns", "")]
+    quoted = [("o", "ns", "a", "-", "-", "gone"), ("o", "ns~derived", "a", "u1", "-", "city")]
+    assert asked == [quoted, quoted]
+
+
 def test_build_trace_row_defaults_on_empty():
     inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="q", top_k=5)
     out = SimpleNamespace(results=[], abstain=False, retrieval_risk="low")
@@ -107,6 +212,7 @@ def test_build_trace_row_defaults_on_empty():
 
     assert row["returned_keys"] == []
     assert row["returned_scores"] == []
+    assert row["returned_rows"] == []
     assert row["result_count"] == 0
     assert row["abstain"] == 0
     assert row["run_id"] == "-"  # run_id defaults to sentinel when unset

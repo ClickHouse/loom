@@ -1,6 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WhoAmI } from "../api";
 import * as api from "../api/orgIdentity";
 import type { OrgIdentitySource } from "../api/orgIdentity";
 import { confirmAction } from "../components/ConfirmDialog";
@@ -50,10 +51,11 @@ const DIRECTORY: OrgIdentitySource = {
   cycle_cut: 0,
 };
 
-function seed(roles: string[]) {
+/** Signs in with `roles` on a token of acme, or of the org `token` names, and opens acme. */
+function seed(roles: string[], token: Partial<WhoAmI> = {}) {
   useStore.setState({
     authed: true,
-    whoami: { authenticated: true, subject: "admin@example.com", org: "acme", roles, namespaces: [] },
+    whoami: { authenticated: true, subject: "admin@example.com", org: "acme", roles, namespaces: [], ...token },
     myNamespaces: [],
     identity: { org: "acme", namespace: "team", agent: "loom-ui" },
     view: "setup",
@@ -84,6 +86,27 @@ describe("Settings identity", () => {
     ).toBeVisible();
     expect(screen.queryByRole("tab", { name: "Identity" })).toBeNull();
     expect(api.getOrgIdentitySource).not.toHaveBeenCalled();
+  });
+
+  // Fails when an org admin of another org is offered the tab: org.identity_source is
+  // ORG_ADMIN, whose gate (`authz.org_admin_of`) asks a token of the org it reads.
+  it("is not offered in an org the token does not administer", async () => {
+    seed(["writer", "platform_admin", "org_admin"], { org: "ops", org_reach: true });
+    render(<Setup />);
+    expect(
+      await screen.findByText("The org identity source is managed by an org admin.", undefined, WAIT),
+    ).toBeVisible();
+    expect(screen.queryByRole("tab", { name: "Identity" })).toBeNull();
+    expect(api.getOrgIdentitySource).not.toHaveBeenCalled();
+  });
+
+  it("is offered to the same token in its own org", async () => {
+    vi.mocked(api.getOrgIdentitySource).mockResolvedValue(DIRECTORY);
+    seed(["writer", "platform_admin", "org_admin"], { org_reach: true });
+    render(<Setup />);
+    expect(await screen.findByText("it / directory", undefined, WAIT)).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Identity" })).toBeInTheDocument();
+    expect(api.getOrgIdentitySource).toHaveBeenCalledWith("acme", expect.anything());
   });
 
   it("shows the designated source and its last turn's cuts", async () => {

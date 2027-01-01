@@ -445,7 +445,7 @@ async def test_a_keys_list_one_parameter_cannot_carry_is_refused_before_any_read
     field and holds no key."""
     waits: list[Any] = []
 
-    async def admit(*args: Any) -> bool:
+    async def admit(*args: Any, **_: Any) -> bool:
         waits.append(args)
         return False
 
@@ -654,7 +654,7 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
 
-    async def behind(*_: object) -> bool:
+    async def behind(*_: object, **__: object) -> bool:
         raise ProjectionBehindError()
 
     monkeypatch.setattr(pg_validation, "admit", behind)
@@ -696,7 +696,7 @@ async def test_a_validation_waits_for_publication_in_the_shadows_it_reads(
         assert targets == scope.targets
         return scope
 
-    async def published(_org: str, names: list[str]) -> bool:
+    async def published(_org: str, names: list[str], **_: object) -> bool:
         seen.extend(names)
         return True
 
@@ -940,7 +940,7 @@ def _skip_cause(monkeypatch: pytest.MonkeyPatch) -> None:
     """The real skip cause, over a namespace whose memories name no repository."""
     from server.memory.store import event_refs
 
-    async def code_namespaces_of(org: str, ns: str, *, limit: int) -> list[str]:
+    async def code_namespaces_of(org: str, ns: str, *, scope: Any, limit: int) -> list[str]:
         return []
 
     monkeypatch.setattr(event_ref_reads, "event_stale_skip_cause", _SKIP_CAUSE)
