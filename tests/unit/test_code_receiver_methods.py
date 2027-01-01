@@ -322,6 +322,30 @@ def test_a_rebinding_in_the_declaring_class_hides_the_old_method(inherited: bool
     assert select_receiver(rows, _SETTING if inherited else _QUESTION) == ()
 
 
+@pytest.mark.parametrize(
+    "earlier, later", [("__collect", "_Packet__collect"), ("_Packet__collect", "__collect")]
+)
+def test_two_spellings_can_bind_the_same_private_method(earlier: str, later: str) -> None:
+    source = f"""class Packet:
+    def render_text(self):
+        return self.{earlier}()
+
+    def {earlier}(self):
+        return 'old'
+
+    def {later}(self):
+        return 'active'
+"""
+    parsed = parse_python("src/message.py", source.encode())
+    units = {
+        c.scope.rpartition("::")[2]: unit_from_chunk(asdict(c))
+        for c in python_chunks(parsed, max_chars=4096)
+        if c.kind in {"class_skeleton", "function"}
+    }
+    rows = [units["render_text"], units["Packet"], units[later], units[earlier]]
+    assert select_receiver(rows, "What does Packet.render_text() return?") == ()
+
+
 @pytest.mark.parametrize("change", ["duplicate", "other class", "overload"])
 def test_a_single_ranked_method_must_agree_with_its_declaring_outline(change: str) -> None:
     rows = _signed()

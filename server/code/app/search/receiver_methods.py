@@ -44,6 +44,9 @@ def _method(unit: CodeUnit) -> _Function | None:
     fn = python_function(source)
     if not fn or fn.decorator_list or fn.name != unit.symbol.rpartition("::")[2]:
         return None
+    # Both __name and _Owner__name can bind the same private attribute.
+    if fn.name.startswith("_") and "__" in fn.name and not fn.name.endswith("__"):
+        return None
     args = fn.args.posonlyargs or fn.args.args
     if not args or args[0].arg != "self" or binding_counts(ast.walk(fn))["self"] != 1:
         return None
@@ -315,7 +318,6 @@ def select_receiver(
             return ()
         if unit.symbol != f"{scope}::{fn.name}" and (
             not outline
-            or (fn.name.startswith("__") and not fn.name.endswith("__"))
             or unit.end_line >= outline.start_line
             or re.search(rf"\b{re.escape(fn.name)}\b", outline.body)
         ):
