@@ -11,10 +11,11 @@ member once every member of its own was written over; a namespace placed once th
 complete is re-listed by the next check and covered by the next masking run; a namespace
 that stops serving the model leaves the sums exactly, with its rows and records; the set of
 a model no namespace serves any more stays through a drop a failed shard delete cut short,
-and the next check deletes its rows; a restore of the cell's ClickHouse drops every set; a
-restore of an org's rows on a content shard deletes its rows there and the restored
-namespaces' on their other shards; and the statements that bind a default page of keys,
-lists or namespaces answer on the server."""
+and the next check deletes its rows, though a namespace on another shard serves the model
+again; a restore of the cell's ClickHouse drops every set; a restore of an org's rows on a
+content shard deletes its rows there and the restored namespaces' on their other shards; and
+the statements that bind a default page of keys, lists or namespaces answer on the
+server."""
 
 from __future__ import annotations
 
@@ -330,15 +331,16 @@ async def test_an_orgs_lists_are_trained_summed_searched_and_kept_exact(shards: 
     assert await org_lists.search_lists(org_id, model, query, readable_rows=1, share=1.0) is None
 
 
+@pytest.mark.parametrize("served_again", [False, True])
 async def test_a_model_drop_cut_short_keeps_its_set_until_the_next_check_deletes_its_rows(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, served_again: bool
 ) -> None:
     """The org's one namespace comes to serve another model, so the check drops the set of
     the old one. A shard delete that fails cuts the drop short: the set's rows other than
     its own stay on the cell, the next check finds the model there and deletes its rows on
-    the shard."""
+    the shard, also when a namespace placed on the other shard serves the model by then."""
     org = unique_org("org-lists-model-drop")
-    a, _ = shards.pooled
+    a, b = shards.pooled
     docs = await directory_cases.place(org, "docs", a)
     org_id, model = docs.org_id, docs.models[0]
     await _docs(docs, 0, 16)
@@ -362,9 +364,12 @@ async def test_a_model_drop_cut_short_keeps_its_set_until_the_next_check_deletes
     assert (model, 1) not in (await store.state(org_id)).generations
     assert len(await _org_rows(a, org_id)) == 16
 
+    if served_again:
+        more = await directory_cases.place(org, "more", b)
+        assert more.models[:1] == (model,)
     await org_lists.check(org, org_id)
     assert await _org_rows(a, org_id) == {}
-    assert not {m for m, _ in await store.present(org_id)} & {model}
+    assert all(m != model for m, _ in await store.present(org_id))
 
 
 async def test_a_shard_restore_deletes_the_restored_namespaces_rows_on_each_of_their_shards(
