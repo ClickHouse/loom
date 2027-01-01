@@ -177,11 +177,12 @@ _SHARD_USAGE = (
 
 # Each org's chunks on the shard at the newest hour the worker metered stored bytes, with
 # its name.
-_ORG_CHUNKS = (
-    "/* content:metering_org_chunks */ WITH (SELECT max(hour) FROM metering "
+_NAMESPACE_CHUNKS = (
+    "/* content:metering_namespace_chunks */ WITH (SELECT max(hour) FROM metering "
     "WHERE org_id = 0 AND ns_id = 0 AND metric = {stored_marker:String}) AS stored_hour "
-    "SELECT org_id, any(org) AS org, toInt64(sum(value)) AS chunks FROM metering "
-    "WHERE org_id != 0 AND metric = {chunks:String} AND hour = stored_hour GROUP BY org_id"
+    "SELECT any(org) AS org, any(namespace) AS namespace, toInt64(sum(value)) AS chunks "
+    "FROM metering WHERE org_id != 0 AND metric = {chunks:String} AND hour = stored_hour "
+    "GROUP BY org_id, ns_id"
 )
 
 
@@ -275,10 +276,15 @@ async def shard_usage(c: ch.ContentShardClient, written_hour: datetime) -> tuple
     return int(found["written_bytes"]), int(found["search_cpu_us"])
 
 
-async def org_chunks(c: ch.ContentShardClient) -> dict[str, int]:
-    """Each org's chunks on the shard at the newest hour of stored bytes, by org."""
-    rows = await c.query_all(_ORG_CHUNKS, {"stored_marker": marker(STORED_BYTES), "chunks": CHUNKS})
-    return {str(r["org"]): int(r["chunks"]) for r in rows}
+async def namespace_chunks(c: ch.ContentShardClient) -> dict[tuple[str, str], int]:
+    """Each namespace's chunks on the shard at the newest hour of stored bytes, by (org,
+    namespace)."""
+    params = {"stored_marker": marker(STORED_BYTES), "chunks": CHUNKS}
+    found: dict[tuple[str, str], int] = {}
+    for r in await c.query_all(_NAMESPACE_CHUNKS, params):
+        key = (str(r["org"]), str(r["namespace"]))
+        found[key] = found.get(key, 0) + int(r["chunks"])
+    return found
 
 
 async def usage(

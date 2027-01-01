@@ -14,6 +14,7 @@ import {
 } from "../api";
 import { toastError } from "../components/Toast";
 import { readPlace } from "../lib/place";
+import { FIGURES_WITHHELD } from "../lib/curatorWords";
 import { NO_RUN_HERE } from "../lib/runWords";
 import { useStore } from "../lib/state";
 import { Runs } from "./Runs";
@@ -598,6 +599,31 @@ describe("Runs starts from the agent its address names", () => {
     const other = await screen.findByRole("dialog", { name: "named like the curator" });
     expect(await within(other).findByText("Did it hold up?")).toBeInTheDocument();
     expect(within(other).getByText(/has no reported memory use or writes/)).toBeInTheDocument();
+  });
+
+  // Fails when a pass whose figures the server withholds reads as a run that took no time,
+  // or its replay does not say why its close and its metadata are missing.
+  it("says a withheld pass's duration and figures are withheld", async () => {
+    const withheld = {
+      ...pass,
+      completed_at: "",
+      duration_ms: 0,
+      metadata: { mode: "findings" },
+      counts_withheld: true,
+    };
+    vi.mocked(listRunsPage).mockImplementation(async () => ({ runs: [withheld], total: 1, paged: true }));
+    getRun.mockImplementation(async () => answer(withheld));
+    show(`${HOME}&agent=loom-curator`);
+    const goal = await screen.findByRole("button", { name: "Curator pass (scheduled)" });
+    const listed = goal.closest("tr") ?? goal.closest("li");
+    expect(listed).not.toBeNull();
+    expect(within(listed as HTMLElement).getByText("withheld")).toBeInTheDocument();
+    expect(within(listed as HTMLElement).queryByText("0s")).toBeNull();
+
+    await userEvent.click(goal);
+    const replay = await screen.findByRole("dialog", { name: "Curator pass (scheduled)" });
+    expect(await within(replay).findByText(FIGURES_WITHHELD)).toBeInTheDocument();
+    expect(within(replay).queryByText(/^took /)).toBeNull();
   });
 });
 

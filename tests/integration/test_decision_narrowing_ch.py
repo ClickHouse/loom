@@ -7,17 +7,17 @@ copy takes in the mirror, whose list governs who reads it, and holding that docu
 edge: a person that list names reads it as a precedent of the collection, and a reader of
 the collection no list names reads none of its versions; a decision of another source
 stays. A decision that moves whole takes along every row its memory id or key names (a
-change request, a code link, event and instruction references, belief sources, its
-reinforcement) and a writer's own edit, and a link another decision holds to it names it
-in the mirror. A version another source
-supports stays in the collection's decision, and the mirror's copy of the version that
-leaves, said later, revises it; parts with no version in common each become a new
-decision and the collection's is purged, a version the extractor retired before the
-narrowing being no writer's edit to keep; a part of two versions is copied oldest first;
-a version no source can state again leaves with its item; an unreviewed decision another
-source supports retires when an item of the source wrote its words, a version the
-other source keeps live or a later one only the item supports, and the other source's
-document is asked to be mined again, which states the decision again from that
+change request, a code link, event and instruction references, belief sources, its folded
+rows) and a writer's own edit, deletes the reinforcement row an older build folds into
+without copying it, and a link another decision holds to it names it in the mirror. A
+version another source supports stays in the collection's decision, and the mirror's copy
+of the version that leaves, said later, revises it; parts with no version in common each
+become a new decision and the collection's is purged, a version the extractor retired
+before the narrowing being no writer's edit to keep; a part of two versions is copied
+oldest first; a version no source can state again leaves with its item; an unreviewed
+decision another source supports retires when an item of the source wrote its words, a
+version the other source keeps live or a later one only the item supports, and the other
+source's document is asked to be mined again, which states the decision again from that
 document's words alone. The decision that keeps its id leaves without the proposal and
 the edge another document of the source gave it; a copy cut off after its first version
 goes on from it; a version another source states again is queued under the change, and
@@ -58,6 +58,7 @@ from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, utc_now
+from server.core.naming import shadow_of
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, stored_uri
@@ -71,12 +72,15 @@ from server.memory.app import (
     decision_moves,
     decision_narrowing,
     decision_review,
+    labels,
+    reinforcement,
 )
 from server.memory.app.decision import handle_decision_precedents
 from server.memory.app.provenance import acting_as
 from server.memory.domain import decision_rederive as rd
 from server.memory.domain.decision_lineage_links import ScopeLink
 from server.memory.domain.decision_scope import under_origin
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.lineage import EXTRACTOR_AGENT, extractor_key
 from server.memory.domain.protection import RefusedChange
 from server.memory.store import change_requests, decision_proposals, decision_sources
@@ -454,7 +458,9 @@ async def test_a_version_the_extractor_retired_is_no_writers_edit(org: str) -> N
     # pinned, its row left as it is, then drops WIDE's edge. The version's record stays,
     # tombstoned, and its memory version keeps its text.
     with acting_as(SYNC_WORKER_ACTOR):
-        await decision_current.retire_versions(org, dm.COLLECTION, key, [ids[1]], move_row=False)
+        await decision_current.retire_versions(
+            org, dm.COLLECTION, key, [ids[1]], move_row=False, row=None
+        )
     named = extractor_key(dm.COLLECTION, key)
     edges = (await decision_sources.edges_of_decisions(org, [named]))[named]
     await decision_sources.drop_edges(org, [e for e in edges if e.source_uri == WIDE], wait=True)
@@ -559,14 +565,24 @@ _NAMED = (
     "memory_event_refs",
     "memory_instruction_refs",
     "memory_belief_sources",
-    "memory_reinforcement",
+    "memory_folds",
 )
+# The table a move deletes the decision's rows from at the source and copies none of:
+# the reinforcement row an older build folds into (`decision_moves.MOVE_TABLES`).
+_DROPPED = ("memory_reinforcement",)
+
+
+# The label of what the asker of `_named_rows` read: a namespace the decision's readers
+# may not read.
+_ASKED_LABEL = LabelSet(("finance#0",), (), "bot", "agent")
 
 
 async def _named_rows(org: str, key: str, memory_id: str) -> None:
     """The row `memory.suggest_change` files for a writer on the decision `key` of
-    COLLECTION, and a code link, an event and an instruction reference, a belief source
-    and the reinforcement row of the decision, each under `memory_id`."""
+    COLLECTION, with `_ASKED_LABEL` recorded first as that op records it, and a code link,
+    an event and an instruction reference, a belief source, the folded row the usage fold
+    writes and the reinforcement row an older build writes for the decision, each under
+    `memory_id`."""
     asked = "human:ana@example.com"
     change = RefusedChange(
         org=org,
@@ -577,6 +593,7 @@ async def _named_rows(org: str, key: str, memory_id: str) -> None:
         action="text",
         value="We retry twice.",
     )
+    await labels.record_write(org, dm.COLLECTION, _ASKED_LABEL, actor=asked)
     await change_requests.put(
         [
             change_requests.ask_row(
@@ -590,6 +607,7 @@ async def _named_rows(org: str, key: str, memory_id: str) -> None:
                 asked_agent="",
                 asked_session="",
                 now=naive_utc_now(),
+                label=_ASKED_LABEL,
             )
         ]
     )
@@ -607,14 +625,24 @@ async def _named_rows(org: str, key: str, memory_id: str) -> None:
         "loom.memory_instruction_refs", [base | own | {"repo_id": "repo-1", "version": 1}]
     )
     await ch.insert("loom.memory_belief_sources", [base | {"evidence_id": str(uuid.uuid4())}])
+    folded = reinforcement.build_reinforcement_row(
+        org=org,
+        namespace=dm.COLLECTION,
+        agent=EXTRACTOR_AGENT,
+        user_id="-",
+        memory_key=key,
+        memory_id=memory_id,
+        reinforcement_count=3,
+    )
+    await reinforcement.insert_reinforcement_rows([folded], ch=ch)
     await ch.insert("loom.memory_reinforcement", [base | {"agent": EXTRACTOR_AGENT}])
 
 
 async def _named_at(org: str, namespace: str, memory_id: str) -> dict[str, list[str]]:
     """table -> the keys its rows of `memory_id` in `namespace` name, of each table of
-    `_NAMED` that holds one."""
+    `_NAMED` and `_DROPPED` that holds one."""
     out: dict[str, list[str]] = {}
-    for table in _NAMED:
+    for table in (*_NAMED, *_DROPPED):
         rows = await get_client().query_all(
             f"SELECT memory_key FROM loom.{table} FINAL WHERE org = {{org:String}}"
             " AND namespace = {ns:String} AND toString(memory_id) = {id:String}",
@@ -635,14 +663,18 @@ async def test_a_decision_that_moves_whole_keeps_its_rows_and_the_links_to_it(or
     await held.send(add=[ScopeLink("restates", decision_address(dm.COLLECTION, key))])
 
     # ITEM's part holds every version, so the decision moves whole, at the key under
-    # ITEM's copy: every row its id names goes with it, renamed to that key, none is left
-    # in the collection, and the holder's link names it in the mirror.
+    # ITEM's copy: every row its id names goes with it, renamed to that key, except the
+    # reinforcement row an older build writes, which the purge deletes; none is left in
+    # the collection, and the holder's link names it in the mirror.
     out = await dm.narrow(org)
     assert (out.moved, out.split, out.left) == ([key], [], {})
     at = under_origin(key, dm.copy_of(ITEM))
     assert set(await lineage.rows(org, dm.STORE)) == {at}
     assert await _named_at(org, dm.STORE, memory_id) == {t: [at] for t in _NAMED}
     assert await _named_at(org, dm.COLLECTION, memory_id) == {}
+    # The ask's label set is held under the store's shadow, where an erasure finds it.
+    carried = await labels.items_of_set(org, shadow_of(dm.STORE), _ASKED_LABEL.label_set_id)
+    assert carried == (0, ())
     restates = (await v.links_of(org, dm.COLLECTION, holder)).get("restates", [])
     owner = decision_address(dm.COLLECTION, holder)
     assert (owner, decision_address(dm.STORE, at)) in restates

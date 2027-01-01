@@ -21,6 +21,7 @@ from server.core import ch_params, label_scope, naming
 from server.core.errors import ValidationError as Refused
 from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Rows
+from server.core.request_work import RequestWork, bind
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_proposals import (
     MemoryProposal,
@@ -29,7 +30,7 @@ from server.memory.api.models_proposals import (
     ProposalCitationCheck,
 )
 from server.memory.app import capture_review, proposals, proposals_ops
-from server.memory.domain import served_label
+from server.memory.domain import memory_stage, served_label
 from server.memory.domain.proposal_advice import REASON_TITLES
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.store import proposals as store
@@ -546,6 +547,73 @@ async def test_a_high_row_is_located_and_never_fetched(listing: Any) -> None:
     assert ch.statements(_PAIRS) == []
 
 
+async def test_a_high_proposal_lists_no_people_tag(listing: Any) -> None:
+    """A people tag names a decision's owner or decision maker, and a `high` proposal is
+    listed without its text. Fails when such a proposal serves a people tag or loses
+    another tag, or a proposal that is not `high` loses one."""
+    tags = ["decision", "decision:owner:ka", "Decision:Maker:kb", "deploy"]
+    ch = _pending(
+        {**_located(_DEPLOY, "plain", 7), "tags": tags},
+        {**_located(_SECRET, "secret", 8, sensitivity="high"), "tags": tags},
+    )
+    out = await listing(ch, graded={})
+    assert {p.memory_key: p.tags for p in out.proposals} == {
+        "plain": tags,
+        "secret": ["decision", "deploy"],
+    }
+
+
+async def test_a_mine_listing_keeps_no_people_tag_of_a_high_proposal(
+    listing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`kept_tags` are the tags a keep writes, built from the tags the listing serves.
+    Fails when a `mine` listing serves a people tag among the `kept_tags` of a `high`
+    proposal or drops another of its tags, or a proposal that is not `high` loses one."""
+    from server.memory.domain.capture_review import epoch_seconds
+    from server.memory.domain.provenance import pipeline_actor
+
+    async def every_capture(*_a: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(capture_review, "captures_of", every_capture)
+    tags = ["decision", "decision:owner:ka", "Decision:Maker:kb", "deploy"]
+    waiting = {"session_id": "s1", "updated": epoch_seconds(_NOW) - 60, "tags": tags}
+    ch = _pending(
+        {**_located(_DEPLOY, "plain", 7), **waiting},
+        {**_located(_SECRET, "secret", 8, sensitivity="high"), **waiting},
+    )
+    with pipeline_actor("process:sa:agent"):
+        out = await listing(ch, graded={}, mine=True)
+    kept = {p.memory_key: p.kept_tags for p in out.proposals}
+    assert kept == {
+        "plain": memory_stage.adopted_tags(tags),
+        "secret": memory_stage.adopted_tags(["decision", "deploy"]),
+    }
+    people = ("decision:owner:", "decision:maker:")
+    assert not [t for t in kept["secret"] if t.lower().startswith(people)]
+
+
+@pytest.mark.parametrize(("tag", "kept_out"), [("Decision:Owner:ka", True), ("deploy", False)])
+async def test_a_tag_filter_naming_a_people_tag_keeps_no_high_proposal(
+    listing: Any, tag: str, kept_out: bool
+) -> None:
+    """Fails when a statement that applies the `tags` filter keeps a `high` proposal by a
+    people tag, or leaves `high` proposals out under a tag that names no person. A listing
+    whose `tags` name a person reports no store figures: fails when it answers the
+    statements counted or the bytes read, or when a listing under another tag withholds
+    them."""
+    ch = _pending()
+    bag = RequestWork()
+    with bind(bag):
+        await listing(ch, graded={}, tags=[tag])
+    filtered = [c for c in ch.calls if "hasAny(tags, {tags:Array(String)})" in c.sql]
+    assert filtered
+    for call in filtered:
+        narrowed = "hasAny(tags, {tags:Array(String)}) AND sensitivity != 'high'" in call.sql
+        assert narrowed is kept_out, call.sql
+    assert bag.store_parts_withheld is kept_out
+
+
 async def test_a_located_row_the_fetch_does_not_answer_reads_unavailable(listing: Any) -> None:
     """Fails when a located row that is not `high` and whose text the fetch did not
     answer is served as a proposal that cites nothing: `citation_check` null and no
@@ -686,7 +754,7 @@ async def test_the_barrier_waits_for_the_callers_kept_captures(
     shadow = _own_kept_scope(monkeypatch, shared=())
     waited: list[list[str]] = []
 
-    async def admit(org: str, namespaces: list[str]) -> bool:
+    async def admit(org: str, namespaces: list[str], **_kw: object) -> bool:
         waited.append(namespaces)
         return False
 

@@ -13,7 +13,7 @@ from server.core.background import create_deferred_task
 from server.core.diagnostics import codes_only
 from server.knowledge.app.source_corpus import LostCorpus
 from server.llm import endpoint_posture
-from server.memory.app.ask.pool import _AskRun
+from server.memory.app.ask.pool import _AskRun, _measured_rows, _omitted_rows
 from server.memory.app.ask.reader import _AskReader
 from server.memory.app.ask.result import _keys_cited, _keys_of
 from server.memory.app.ask.retrieval_legs import _order_window_turns
@@ -21,12 +21,14 @@ from server.memory.app.ask.source_context import cancel_and_drain
 from server.memory.app.ask.state import (
     _LAST_SYNTH_MODEL,
     _UNKEYED_PROMPT,
+    _count_mark_of_last_call,
     _premise_verdict_of_last_call,
     _retain_task_result,
 )
 from server.memory.app.ask.synthesis import (
     _holds_unkeyed_text,
     _listed_by_their_own_keys,
+    _listed_outside,
     _not_recorded_second,
     _synthesize,
     _uncached_when,
@@ -40,8 +42,8 @@ from server.observability import degradations
 @dataclass(slots=True)
 class _AskAnswer:
     """The answer as the synthesis cascade revises it: the tier and client
-    that wrote it, what it cites, its premise verdict, and how the deep-evidence
-    pass ran."""
+    that wrote it, what it cites, its premise verdict, whether its count was
+    rewritten from its own item list, and how the deep-evidence pass ran."""
 
     tier: str
     reason: str
@@ -50,6 +52,7 @@ class _AskAnswer:
     answer: str = ""
     cited: list[str] = dc_field(default_factory=list)
     premise_verdict: str = ""
+    count_recomputed: bool = False
     first_skipped: bool = False  # the deep-first order served no excerpt answer
     when_turns_used: int = 0  # the not-recorded second reading
     # The pre-started deep selection and the client it runs on.
@@ -68,13 +71,22 @@ class _AskAnswer:
     deep_block_served: str = ""
     deep_extra: list[Any] = dc_field(default_factory=list)
 
-    def serve(self, answer: str, cited: list[str], premise_verdict: str | None = None) -> None:
-        """Take `answer` as the one to return, with the premise verdict its own call wrote:
-        the last call's, unless given. A later call's answer may be dropped, and its verdict
-        with it."""
+    def serve(
+        self,
+        answer: str,
+        cited: list[str],
+        premise_verdict: str | None = None,
+        count_recomputed: bool | None = None,
+    ) -> None:
+        """Take `answer` as the one to return, with the premise verdict and the count mark
+        its own call wrote: the last call's, unless given. A later call's answer may be
+        dropped, and its verdict and mark with it."""
         self.answer, self.cited = answer, cited
         self.premise_verdict = (
             _premise_verdict_of_last_call() if premise_verdict is None else premise_verdict
+        )
+        self.count_recomputed = (
+            _count_mark_of_last_call() if count_recomputed is None else count_recomputed
         )
 
 
@@ -91,7 +103,8 @@ def _route_tier(
     mid_routes: str | None,
 ) -> tuple[str, str, Any, str]:
     """Pick the synthesis tier from the retrieval signals (services.
-    synth_policy). Returns (tier, reason, client, stage)."""
+    synth_policy), the top similarity being the window's first measured row's
+    (`_measured_rows`). Returns (tier, reason, client, stage)."""
     _settings = run.settings
     # Tier routing. Without a cheap client this is the single-model path,
     # labelled so the audit trail can tell it apart.
@@ -101,7 +114,11 @@ def _route_tier(
     client = llm
     stage = "ask_synthesize"
     if llm_cheap is not None or llm_mid is not None:
-        _sims = [float(getattr(m, "similarity", 0.0) or 0.0) for m in run.memories[:2]]
+        # The top hit is the window's first measured row (`_measured_rows`): a row at a
+        # constant similarity says nothing of how well the question matched, and a
+        # governed definition is served for its term whatever it scores.
+        _measured = _measured_rows(run.memories)[:2]
+        _sims = [float(getattr(m, "similarity", 0.0) or 0.0) for m in _measured]
         _top = _sims[0] if _sims else 0.0
         _second = _sims[1] if len(_sims) > 1 else 0.0
         decision = _policy.decide(
@@ -393,7 +410,7 @@ async def _deep_answer(
                 **reader.later_kwargs(stage="ask_synthesize_deep", raw_evidence=deep.block),
             )
             # Read before the excerpt call below writes its own.
-            deep_verdict = _premise_verdict_of_last_call()
+            deep_verdict, deep_recount = _premise_verdict_of_last_call(), _count_mark_of_last_call()
             deep_cited = _keys_cited(deep_answer, run.memories + extra)
             ans.deep_block_served, ans.deep_extra = deep.block, extra
             if ans.first_skipped:
@@ -419,7 +436,7 @@ async def _deep_answer(
                 _policy.cheap_answer_failed(deep_answer, deep_cited)
                 and not _policy.cheap_answer_failed(ans.answer, ans.cited)
             ):
-                ans.serve(deep_answer, deep_cited, deep_verdict)
+                ans.serve(deep_answer, deep_cited, deep_verdict, deep_recount)
                 ans.answered_depth = "raw"
             if ans.first_skipped and not ans.when_turns_used:
                 # The deep-first order served the deep
@@ -627,7 +644,10 @@ async def _audit_answer(
     # memory it rests on changed under: settling that note changes no row either. Nor one
     # over a hit that prints text no memory key names, or that quotes a memory whose key
     # no hit of the window has: a precedent lists each hit under its own key alone, and a
-    # delete by the key of a memory the hit quotes or restates would not find the row.
+    # delete by the key of a memory the hit quotes or restates would not find the row. It
+    # lists the ranked rows outside its window as a cache row does (`_listed_outside`),
+    # and none is stored when the scopes its key was hashed from leave out a row of the
+    # window or one of those rows (`precedents.outside_scopes`).
     _precedent_eligible = bool(
         precedent_key
         and marked_cited
@@ -644,6 +664,7 @@ async def _audit_answer(
     def _store_precedent() -> None:
         from server.memory.app import precedents as _prec
 
+        left_out = _omitted_rows(run)
         _prec.schedule_store(
             precedent_key,
             org=getattr(search_input, "org", "") or "",
@@ -653,6 +674,8 @@ async def _audit_answer(
             answer=_prec_answer,
             cited_keys=_prec_cited,
             window=list(run.memories),
+            left_out=left_out,
+            outside=_listed_outside(left_out, getattr(search_input, "namespace", "") or ""),
             synth_model=_prec_synth_model,
             retrieved_at=run.retrieved_at,
             scopes=run.precedent_scopes,

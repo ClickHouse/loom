@@ -26,11 +26,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from server.knowledge.app.document_state import HeadState, head_states
+from server.memory.app import decision_lineage
 from server.memory.domain import curator as codes
 from server.memory.domain.grounding import CITED
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
-from server.memory.store import decision_sources
 from server.memory.store.rows import KeyInNamespace, key_in_namespace
 
 
@@ -105,7 +105,7 @@ async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingF
                 )
                 break
     listed = {(f.memory_id, f.stored_namespace, f.at_key) for f in findings}
-    kept = await decision_sources.kept_edges(org, namespace, cap + 1)
+    kept = await decision_lineage.kept_edges(org, namespace, cap + 1)
     cut = cut or len(kept) > cap
     for edge in kept[:cap]:
         holder = (edge.memory_id, edge.key[0], edge.key[1:])

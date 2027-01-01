@@ -18,15 +18,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import governance_journal, label_scope, pg, session_sql
-from server.core.ch import caller_shaped, sequential_reads
+from server.core import ch_errors, governance_journal, label_scope, pg, request_work, session_sql
+from server.core.ch import caller_shaped, class_timeout_s, sequential_reads, statement_ceilings
 from server.core.datetimes import as_aware_utc
+from server.core.errors import BackendTimeoutError
 from server.core.leases import key_exists
 from server.core.repo_base import query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.read_receipts import CODE_CATCH_UP, DOCUMENT, MEMORY, SKILL
 from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
+from server.settings import settings
 from server.tasks.domain.reliance import Reported, Served
 from server.tasks.domain.revision_outcomes import RUNS_NARROW
 from server.tasks.domain.session_runs import (
@@ -51,6 +53,9 @@ RECALLED_KINDS = (MEMORY, DOCUMENT, SKILL, CODE_CATCH_UP)
 JUDGED_KINDS = (MEMORY, DOCUMENT, SKILL)
 # The recorded (hash, version) pairs of one item an answer keeps.
 RECEIPT_PAIRS = 32
+# Bytes past which the receipt read of `receipted_items` spills its grouping to disk; one
+# item's pairs are not split, so they can hold more. Not a setting: a bound on one statement.
+_RECEIPTS_SPILL_BYTES = 268_435_456
 
 RUN_COLUMNS = (
     "org",
@@ -558,12 +563,13 @@ async def request_rows(
 
 
 # run.list's orders. Each ends on started_at and run_id (unique in a namespace under
-# FINAL), so an OFFSET page boundary never repeats or skips a run.
+# FINAL), so an OFFSET page boundary never repeats or skips a run. `{duration}` is the
+# duration a run sorts by (`list_runs`).
 LIST_ORDERS: dict[str, str] = {
     "started_desc": "started_at DESC, run_id DESC",
     "started_asc": "started_at ASC, run_id ASC",
-    "duration_desc": "duration_ms DESC, started_at DESC, run_id DESC",
-    "duration_asc": "duration_ms ASC, started_at ASC, run_id ASC",
+    "duration_desc": "{duration} DESC, started_at DESC, run_id DESC",
+    "duration_asc": "{duration} ASC, started_at ASC, run_id ASC",
     "relied_on_desc": "length(memories_used) DESC, started_at DESC, run_id DESC",
     "relied_on_asc": "length(memories_used) ASC, started_at ASC, run_id ASC",
 }
@@ -573,6 +579,14 @@ UNSERVED_ORDERS: dict[str, str] = {
     "relied_on_desc": "started_desc",
     "relied_on_asc": "started_asc",
 }
+
+# The duration a curator pass sorts by for a caller not served its figures: 0, the one its
+# row serves (`run_privacy.withhold_pass_figures`), so where a pass falls in an order by
+# duration tells nothing of how long it ran. The shape is `is_pass_run_id`'s; the prefix
+# test first spares every other run the pattern.
+_WITHHELD_DURATION = (
+    "if(startsWith(run_id, 'cur-') AND match(run_id, '^cur-[0-9]{10}$'), 0, duration_ms)"
+)
 
 
 async def list_runs(
@@ -585,11 +599,14 @@ async def list_runs(
     limit: int,
     offset: int,
     order_by: str,
+    pass_figures: bool,
 ) -> list[RunLedgerRow]:
     """One page of the namespace's runs matching the extra `where` fragments, in
-    `order_by` order (a key of LIST_ORDERS), `offset` runs in."""
+    `order_by` order (a key of LIST_ORDERS), `offset` runs in. `pass_figures`: the
+    caller is served the figures of a curator pass, its duration included."""
     # The order is written into the statement: only a LIST_ORDERS key gets that far.
-    order = LIST_ORDERS[order_by]
+    duration = "duration_ms" if pass_figures else _WITHHELD_DURATION
+    order = LIST_ORDERS[order_by].format(duration=duration)
     clauses = ["org = {org:String}", "namespace = {ns:String}", *where]
     rows: list[RunLedgerRow] = await ch.query_all(
         f"""
@@ -677,12 +694,14 @@ async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFi
     """memory_keys written under this run_id inside `scope`. Episodic observations
     are counted separately and the run's own reflection is reported as
     `reflection_key`: neither is a fact the run produced. Only rows the request's label
-    condition admits."""
+    condition admits. A run id is no part of the sort key, so the read scans the
+    namespace by its names and holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "rid": run_id, "lim": DERIVED_LIMIT}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(
-        params, org=org, targets=[ns], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [ns]))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key
@@ -701,12 +720,13 @@ async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFi
 
 async def observation_count(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFilters) -> int:
     """The run's live observations inside `scope` that the request's label condition
-    admits."""
+    admits. The count scans the namespace by its names, so it holds the request's store
+    figures back by its scope (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "rid": run_id}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(
-        params, org=org, targets=[ns], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [ns]))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     row = await ch.query_one(
         f"""
         SELECT count() AS n FROM loom.memory FINAL
@@ -948,7 +968,8 @@ class ReceiptLabel:
     # The condition over the label columns, with `{window}` where it has one.
     where: str
     params: dict[str, Any]
-    # How the caller narrows a read the caller-shaped limits refuse.
+    # How the caller narrows a read of a document's passages that the caller-shaped limits
+    # refuse (`receipted_passages`).
     narrow: str
     # The run's start and its close; None for a request, which has no window.
     window: tuple[datetime, datetime] | None = None
@@ -973,8 +994,10 @@ def run_label(run_id: str, window: tuple[datetime, datetime], session: str = "")
     """The receipts of a run: those under its own id and, with `session` (the run of the
     session it was opened in), those under that label stamped inside `window`, the run's
     start and its close."""
-    # A run id on a read is client input and the aggregate grows with the receipts that
-    # carry it, so the read is the caller's to shape: a cap refuses it and says why.
+    # A run id on a read is client input and a read grows with the receipts that carry it.
+    # The read of the passages of the documents an answer lists is the caller's to shape:
+    # a cap refuses it and says why. The read of the items is not (why: at its statement
+    # in `receipted_items`).
     if not session:
         return ReceiptLabel(
             "run_id = {rid:String}", {"rid": run_id}, "one run id for each run", window
@@ -1001,13 +1024,19 @@ def request_label(
     elsewhere those whose `actor` is one of `own_subjects`, the caller's own subjects in
     lower case (`session_sql.seen`). A request id is its caller's to choose, so it finds
     receipts and opens none; every read that takes the label holds the term. Parts
-    written before the request-id index was added are read whole, under the
-    caller-shaped limits."""
+    written before the request-id index was added are read whole."""
     return ReceiptLabel(
         f"request_id = {{req:String}} AND {session_sql.seen('actor')}",
         {"req": request_id, "admin": list(admin), "own_subjects": list(own_subjects)},
         "one request id for each request",
     )
+
+
+def _receipts_time_bound() -> float:
+    """The seconds the receipt read of `receipted_items` may run: the lower of the read
+    deadline and the caller-shaped time ceiling, each 0 meaning none (0: no bound)."""
+    bounds = (class_timeout_s("read"), float(settings.ch_caller_shaped_max_execution_s))
+    return min((b for b in bounds if b > 0), default=0.0)
 
 
 async def receipted_items(
@@ -1031,7 +1060,9 @@ async def receipted_items(
     `cut_receipts` tells a cut answer. `others` are the other namespaces the caller named
     and may read: a receipt of one counts only inside the label's window. `keys` keeps the
     items of those keys alone. An item of a kind `kinds` leaves out, and a memory item of
-    a namespace `memory_in` leaves out, takes no place in the limit."""
+    a namespace `memory_in` leaves out, takes no place in the limit. No caller-shaped row
+    or memory ceiling refuses the read; a read stopped at its time bound raises
+    `BackendTimeoutError`, as one past the read deadline does."""
     # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The triples are sorted
     # before they are cut, or which of them survive would differ between two calls. Of
@@ -1059,7 +1090,6 @@ async def receipted_items(
         "pairs": RECEIPT_PAIRS + 1,
         "lim": limit + 1,
     }
-    narrow = f"fewer namespaces, or {label.narrow}" if others else label.narrow
     where = [
         "kind IN {recalled:Array(String)}",
         "(kind != {memory:String} OR namespace IN {memory_in:Array(String)})",
@@ -1095,8 +1125,24 @@ async def receipted_items(
                  last_served DESC, namespace, kind, item_key
         LIMIT {{lim:UInt32}}
         """
-    with caller_shaped(narrow):
-        rows = await ch.query_all(statement, params=params)
+    # No caller-shaped row or memory ceiling: its 422 would follow the receipts of keys not
+    # served. The lower of the two time bounds holds, and none when both are 0.
+    # See docs/architecture/labels.md#reading-a-shadow.
+    try:
+        with statement_ceilings(
+            max_execution_time=settings.ch_caller_shaped_max_execution_s,
+            max_bytes_before_external_group_by=_RECEIPTS_SPILL_BYTES,
+        ):
+            rows = await ch.query_all(statement, params=params)
+    except Exception as e:  # narrowed to the statement's time limit, re-raised otherwise
+        if not ch_errors.timed_out(e):
+            raise
+        bound = _receipts_time_bound()
+        raise BackendTimeoutError(
+            f"ClickHouse read statement exceeded {bound:g} s",
+            statement_class="read",
+            timeout_s=bound,
+        ) from None
     return [
         Served(
             str(r["namespace"]),

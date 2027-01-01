@@ -332,6 +332,9 @@ def links(
     (`hidden_text.row_ranges`) is left out, as the parse leaves out the anchors there. A
     link belongs to the section whose body holds it: one on a heading line to the section
     above, one in a document with no heading to the document."""
+    # Both supported forms put the destination marker against the closing bracket.
+    if "](" not in text and "]:" not in text:
+        return TextLinks([])
     text = blank_ranges(text, hidden)
     starts = [s.start for s in sections]
     out: list[DocLink] = []

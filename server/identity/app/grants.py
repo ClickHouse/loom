@@ -11,9 +11,9 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth import aliases, bot_flags, field_access, namespace_labels
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
-from server.core import grant_cache, label_scope, pg, pg_grants, pg_registry, public_grants
+from server.core import grant_cache, label_scope, pg, pg_registry, public_grants
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import to_naive_utc_second
 from server.core.errors import (
@@ -586,12 +586,7 @@ async def _write_grant(
     # (`issuer`), else the authenticated caller, as grants.approve records the
     # approver. The body's value is honoured only with auth off, where there is no
     # caller to stamp.
-    auth = current_auth()
-    granted_by = issuer or (
-        subject_in(auth, input.org)
-        if auth is not None and auth.subject
-        else input.granted_by or "admin"
-    )
+    granted_by = issuer or caller_in(input.org) or input.granted_by or "admin"
     await grants_repo.insert_row(
         {
             "org": input.org,
@@ -974,6 +969,7 @@ async def revoke_grant(
     rows and the admin count are read before any claim, past a write another
     replica just made, as the reads under the claims are. With `dry_run` the same
     refusals run, then `_revoke_preview` answers and nothing is written."""
+    from server.auth import identity_index
     from server.core.ch import own_write_reads
 
     with own_write_reads():
@@ -1006,7 +1002,7 @@ async def revoke_grant(
         if taken:  # the rows that went, even when a later one refused
             await _cascade(input, tuple(taken), unheld=unheld)
     for subject in sorted({s for s in taken if "@" in s}):
-        await _invitation_gone(input.org, subject)
+        await identity_index.grant_gone(subject, input.org)
     if revoked_at is None:
         return GrantsRevokeOutput(revoked=False)
     return GrantsRevokeOutput(revoked=True, revoked_at=revoked_at)
@@ -1029,35 +1025,6 @@ async def _revoke_preview(input: GrantsRevokeInput, *, held: bool) -> GrantsRevo
     )
 
 
-async def _invitation_gone(org: str, email: str) -> None:
-    """After a grant stored under `email` was revoked: its row of the router's
-    email-to-org index goes, unless an active account of the org names the email or another
-    live grant of the org is stored under it (best effort)."""
-    from server.auth import identity_index
-    from server.core.ch import get_client, own_write_reads
-    from server.core.grant_sql import LIVE_GRANT
-
-    if not identity_index.on():
-        return
-    try:
-        if pg.enabled():
-            granted = await pg_grants.exists(
-                f"org = $1 AND lower(subject) = $2 AND {LIVE_GRANT}", org, email.strip().lower()
-            )
-        else:
-            with own_write_reads():
-                grant = await get_client().query_one(
-                    "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-                    f"AND lower(subject) = {{email:String}} AND {LIVE_GRANT} LIMIT 1",
-                    params={"org": org, "email": email.strip().lower()},
-                )
-            granted = grant is not None
-        if not granted:
-            await identity_index.account_gone(email, org)
-    except Exception as e:  # noqa: BLE001 — the revoke stands; the reconcile repairs
-        log.warning("grants: the index row of a revoked email grant was left: %s", e)
-
-
 async def audit_stored_row(
     op: str, org: str, namespace: str, subject: str, *, named: str, unconfirmed: bool = False
 ) -> None:
@@ -1067,7 +1034,6 @@ async def audit_stored_row(
     raised, and it may not have landed."""
     from server.core.logging_config import request_id_var
 
-    auth = current_auth()
     taken = {"namespace": namespace, "subject": subject, "named": named}
     if unconfirmed:
         taken["landed"] = "unknown"
@@ -1075,7 +1041,7 @@ async def audit_stored_row(
         op,
         org=org,
         namespace=namespace,
-        actor=subject_in(auth, org) if auth is not None and auth.subject else "anonymous",
+        actor=caller_in(org) or "anonymous",
         subject=taken,
         request_id=request_id_var.get() or "",
     )
@@ -1373,12 +1339,7 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
     await _enforce_code_ceiling(input.org, input.namespace, str(target_role))
     # granted_by on the new row is the approver, not the requester — the
     # audit trail and the "approved by …" notification need the right person.
-    auth = current_auth()
-    approver = (
-        subject_in(auth, input.org)
-        if auth is not None and auth.subject
-        else row.granted_by or "admin"
-    )
+    approver = caller_in(input.org) or row.granted_by or "admin"
     if input.decision == "approve":
         await grants_repo.insert_row(
             {

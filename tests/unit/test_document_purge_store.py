@@ -25,7 +25,7 @@ from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.governance_journal import GovernanceBypass
 from server.core.label_scope import RETIRED_ITEM, ItemRef, ItemsChecked, item_set_id
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain import link_checks
+from server.knowledge.domain import label_heads, link_checks
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
 from server.memory.app import labels
@@ -33,6 +33,13 @@ from server.workers.pass_context import PassStopped
 from tests.unit import clickhouse_local, item_link_rows
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
+
+# What the label heads' refresh sends after the documents' delete, as the world logs it.
+_HEADS_REFRESH: Final = [
+    f"DELETE FROM {label_heads.TABLE}",
+    f"INSERT INTO {label_heads.TABLE} ({label_heads.COLUMNS}) SELECT {label_heads.COLUMNS}"
+    " FROM loom.documents FINAL",
+]
 
 ORG, NS = "acme", "team"
 # A statement on a table derived from an item.
@@ -220,6 +227,7 @@ async def test_the_statements_run_in_their_order(world: _World) -> None:
         "blobs.delete",
         "DELETE FROM loom.link_audit_labels",
         "DELETE FROM loom.documents",
+        *_HEADS_REFRESH,
     ]
     assert world.log == order
     assert "request_purge" not in world.log
@@ -957,7 +965,7 @@ async def test_decided_held_rows_move_to_the_floor_of_a_kept_document_only(
     await document_purge.purge_documents(
         ORG, NS, ["x.md"], **_removed({"x.md": {"X"}}), vectors="window", ch=whole
     )
-    assert not whole.statements("INSERT INTO")
+    assert not whole.statements("INSERT INTO loom.knowledge_held_items")
 
 
 def _held(uri: str, key: str, revision: int, state: str, version: int) -> dict[str, Any]:
@@ -1225,7 +1233,11 @@ async def test_a_purge_takes_the_namespace_out_of_a_pre_copy_after_every_delete(
     )
     assert sorted(result.done) == sorted(uris)
     assert world.log.count("DELETE FROM loom.documents") == 2  # two slices
-    assert world.log[-2:] == ["DELETE FROM loom.documents", "authority_copy.forget"]
+    assert world.log[-4:] == [
+        "DELETE FROM loom.documents",
+        *_HEADS_REFRESH,
+        "authority_copy.forget",
+    ]
     assert calls == [("marker", ch), ("forget", (COPY, ORG, [NS]))]
 
 
@@ -1242,7 +1254,11 @@ async def test_a_floored_purge_takes_the_namespace_out_of_a_pre_copy_after_every
         ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
     )
     assert result.done == ["a.md"]
-    assert world.log[-2:] == ["DELETE FROM loom.documents", "authority_copy.forget"]
+    assert world.log[-4:] == [
+        "DELETE FROM loom.documents",
+        *_HEADS_REFRESH,
+        "authority_copy.forget",
+    ]
     assert calls == [("marker", ch), ("forget", (COPY, ORG, [NS]))]
 
 

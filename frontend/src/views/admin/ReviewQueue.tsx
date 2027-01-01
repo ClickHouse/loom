@@ -376,6 +376,7 @@ export const OTHER_KINDS = [
   "evidence_changed",
   "stale_section",
   "stale_term",
+  "skill_evidence_changed",
   "stale_verification",
   "review",
   "suite_draft",

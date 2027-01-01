@@ -27,6 +27,7 @@ CREDENTIAL_INPUT_OPS: frozenset[str] = frozenset(
         "knowledge.source.rotate",
         "live.source.add",
         "live.source.rotate",
+        "org.set_embedding_endpoint",
         "org.sso.set",
         "tracker.source.add",
         "tracker.source.inspect",
@@ -229,6 +230,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Its SCIM token: the issue answers a credential.
         "org.scim.issue",
         "org.scim.revoke",
+        # Where its embedding calls run: the read of its route; setting one,
+        # org.set_embedding_endpoint, is in CREDENTIAL_INPUT_OPS.
+        "org.embedding_endpoint",
         # Its sign-in connection, whose admin group makes org admins; org.sso.set is in
         # CREDENTIAL_INPUT_OPS.
         "org.sso.get",

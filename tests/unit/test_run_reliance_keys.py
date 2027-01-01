@@ -26,9 +26,12 @@ import pytest
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.memory.domain.read_receipts import CODE_CATCH_UP, DOCUMENT, MEMORY, SKILL
 from server.tasks.api.models_run import RunRelianceInput
+from server.tasks.domain.reliance import Reported
 from server.tasks.store import runs as runs_store
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.test_run_ledger import (
     REMOVED,
     T0,
@@ -39,7 +42,9 @@ from tests.unit.test_run_ledger import (
     _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
     env,  # noqa: F401 — the fixture `ledger` takes
 )
-from tests.unit.test_run_reliance import _readable
+from tests.unit.test_run_reads_statement_sql import _opened
+from tests.unit.test_run_reads_statement_sql import _run_row as _ledger_row
+from tests.unit.test_run_reliance import _readable, _receipt
 from tests.unit.test_run_stored_keys import (
     ITEM,
     _behind,
@@ -47,6 +52,7 @@ from tests.unit.test_run_stored_keys import (
     _reads_with_keys,
     _report_row,
 )
+from tests.unit.withheld_copies import SOURCE_ID, withhold
 
 
 @pytest.fixture
@@ -530,6 +536,65 @@ def test_run_reliance_lists_a_deleted_document_and_no_item_no_row_holds(
     ]
 
 
+# A copy of another assigned source of `n`, verified now.
+VERIFIED_SOURCE = "7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e"
+VERIFIED = assigned_uri(VERIFIED_SOURCE, "doc-2")
+
+
+def _cards_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The read of the withhold cards of native sources fails (`copy_freshness._native`)."""
+    from server.knowledge.app import copy_freshness
+
+    async def unread(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("the withhold cards are not read")
+
+    monkeypatch.setattr(copy_freshness.catalog_store, "withholding_cards", unread)
+
+
+@pytest.mark.parametrize("state", ["read", "stamps-unread", "cards-unread"])
+def test_run_reliance_lists_no_copy_a_read_withholds(ledger, monkeypatch, caplog, state) -> None:
+    """Fails when run.reliance lists a copy of an assigned source nobody verified within the
+    bound, which every read withholds (`copy_freshness.served`), or leaves out a copy of a
+    source verified within it; or when the run that read the withheld copy answers, counts
+    statements, logs or notes otherwise than the run had it never read it. Where the
+    stamps cannot be read, no copy is listed and `degraded` says so, as a read of either
+    answers it missing; where the withhold cards of native sources cannot be read, the
+    copies are judged by their stamps and `degraded` says so."""
+    from server.core.datetimes import utc_now
+    from server.knowledge.app import copy_freshness
+
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    if state == "stamps-unread":
+        withheld = assigned_uri(SOURCE_ID, "doc-1")
+
+        async def unread(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("the stamps are not read")
+
+        monkeypatch.setattr(copy_freshness.store, "assigned_in", unread)
+    else:
+        withheld = withhold("o", "n")
+        # Beside the stale stamp `withhold` keeps, VERIFIED's source verified now.
+        stale = copy_freshness._cache.get(("o", "n"), ())
+        fresh = copy_freshness.SourceStamp(VERIFIED_SOURCE, utc_now())
+        copy_freshness._cache.put(("o", "n"), (*stale, fresh))
+    if state == "cards-unread":
+        _cards_unread(monkeypatch)
+    _items_stored(monkeypatch)
+    _counted_reads(fake)
+    rest = [_item(VERIFIED, 5, kind=DOCUMENT), CATCH_UP]
+    answers = []
+    for items in ([_item(withheld, 6, kind=DOCUMENT), *rest], rest):
+        _stored(fake, _report_row([], [], [], []), items)
+        answers.append(_answered(h, caplog, run_id="r1"))
+    assert answers[0] == answers[1]
+    out, _, _, notes = answers[0]
+    served = [] if state == "stamps-unread" else [("n", VERIFIED, "returned")]
+    assert _listed(out) == [*served, ("n", "dir:src", "returned")]
+    noted = {"stamps-unread": "copy_stamps_unread", "cards-unread": "source_withhold_unread"}
+    assert notes == ([f"knowledge: {noted[state]}"] if state in noted else [])
+
+
 @pytest.mark.parametrize("case", ["below-writer", "fenced"])
 def test_run_reliance_lists_no_skill_a_read_of_its_revisions_finds_nothing_of(
     ledger, monkeypatch, caplog, case
@@ -574,17 +639,21 @@ def test_run_reliance_lists_no_skill_a_read_of_its_revisions_finds_nothing_of(
         assert _listed(out) == [("n", "old-skill", "returned"), ("n", "dir:src", "returned")]
 
 
+@pytest.mark.parametrize("cards", ["cards-read", "cards-unread"])
 @pytest.mark.parametrize("keys", [[], ["docs://secret"]], ids=["every", "keys"])
 def test_a_request_whose_receipts_are_all_of_hidden_documents_answers_as_one_that_holds_none(
-    ledger, monkeypatch, caplog, keys
+    ledger, monkeypatch, caplog, keys, cards
 ) -> None:
     """Fails when run.reliance by request id finds a request whose only receipts, under the
     keys named and without them, are of a document and a skill hidden from the caller, or
-    answers it otherwise than a request that holds no receipt, in `found`, the statements
-    and the logs."""
+    answers it otherwise than a request that holds no receipt, in `found`, the statements,
+    the logs and the `degraded` notes, also while the withhold cards of native sources
+    cannot be read: the withhold bound is applied to the documents served alone."""
     fake, _, h = ledger
     caplog.set_level(logging.DEBUG)
     _removal_unheld(monkeypatch)
+    if cards == "cards-unread":
+        _cards_unread(monkeypatch)
     _items_stored(monkeypatch, SECRET)
     _counted_reads(fake)
 
@@ -601,8 +670,168 @@ def test_a_request_whose_receipts_are_all_of_hidden_documents_answers_as_one_tha
         answers.append(_answered(h, caplog, request_id="q1", keys=keys))
     assert answers[0] == answers[1]
     assert answers[0][0]["found"] is False
+    assert answers[0][3] == []
     reads = [params.get("keys", []) for params in _receipt_reads(fake)]
     assert reads == ([keys, []] if keys else [[]]) * 2
+
+
+# The settings a statement's limits are sent as, which a read made under the caller-shaped
+# ceilings carries lowered to them.
+_LIMITS = (
+    "max_rows_to_read",
+    "max_memory_usage",
+    "read_overflow_mode",
+    "max_bytes_before_external_group_by",
+)
+
+
+class _LimitedCH(KeptCH):
+    """KeptCH whose reads carry the limits the client sends them with
+    (`ch.statement_settings`), with the settings of `extra`, and whose cap errors answer
+    as the client answers them."""
+
+    def __init__(self, path: Path, *setup: str, config: Path | None = None) -> None:
+        super().__init__(path, *setup, config=config)
+        self.extra: dict[str, Any] = {}
+
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        settings: Any = None,
+        external_data: Any = None,
+    ) -> list[Any]:
+        from server.core import ch as ch_core
+
+        sent = ch_core.statement_settings(sql, settings)
+        limits = {k: v for k, v in sent.items() if k in _LIMITS} | self.extra
+        try:
+            return await super().query_all(
+                sql, params, settings=limits, external_data=external_data
+            )
+        except AssertionError as e:
+            ch_core._raise_if_caller_cap(e)
+            raise
+
+
+def _hidden_receipts(opened: Any, count: int) -> str:
+    """`count` receipts of the run of the memory item at `secret:read`, each of a version
+    of its own."""
+    at = (opened + timedelta(seconds=3)).isoformat(sep=" ", timespec="seconds")
+    return (
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version,"
+        f" operation, run_id) SELECT '{at}', 'o', 'n', 'memory', 'secret:read', number + 1,"
+        f" 'memory.get', 'r1' FROM numbers({count})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("hides", ["the-key", "every-memory-row"])
+def test_receipts_of_keys_hidden_from_the_caller_take_no_part_in_the_reads_ceilings(
+    monkeypatch, tmp_path: Path, hides: str
+) -> None:
+    """Fails when the receipts a run holds of a key the caller is not served decide whether
+    run.reliance refuses it: past the rows a caller-shaped read may read they made it 422,
+    where the same run without them answered. A run whose receipts of hidden keys take the
+    read past that ceiling answers as the run without them, on the production table, its
+    receipts in one part as merges leave them: of a key the caller's labels hide, and of
+    every memory item of a namespace where they may hide a row, which the read reads with
+    the other items of the granules it shares with them."""
+    from server.settings import settings
+    from server.tasks.app import run as h
+    from server.tasks.app import run_as_served
+
+    _counted_judgment(monkeypatch, {"secret:read"})
+    # The document is stored, so a read of it finds it for the caller and it is listed.
+    _items_stored(monkeypatch)
+    if hides == "every-memory-row":
+        _may_hide(monkeypatch)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", 100)
+    opened = _opened()
+    served = (
+        _ledger_row(opened, {}),
+        _receipt(opened, 1, "ci:flaky", "r1"),
+        _receipt(opened, 2, "docs://guide", "r1", kind=DOCUMENT),
+    )
+    answers = []
+    for name, hidden in (("held", (_hidden_receipts(opened, 1000),)), ("never", ())):
+        path = tmp_path / name
+        path.mkdir()
+        ch = _LimitedCH(path, ddl("agent_runs"), ddl("read_receipts"))
+        ch.create(*served, *hidden, "OPTIMIZE TABLE loom.read_receipts FINAL")
+        with (
+            patch.object(h, "get_client", return_value=ch),
+            patch.object(run_as_served, "utc_now", return_value=T0.replace(tzinfo=UTC)),
+        ):
+            out = asyncio.run(
+                h.handle_run_reliance(RunRelianceInput(org="o", namespace="n", run_id="r1"))
+            )
+        answers.append(out.model_dump())
+    assert answers[0] == answers[1]
+    listed = [(i["kind"], i["key"]) for i in answers[0]["items"]]
+    if hides == "the-key":
+        assert listed == [(DOCUMENT, "docs://guide"), (MEMORY, "ci:flaky")]
+    else:
+        assert listed == [(DOCUMENT, "docs://guide")]
+
+
+# A clickhouse-local configuration that keeps a query log.
+_QUERY_LOG = (
+    "<clickhouse><query_log><database>system</database><table>query_log</table></query_log>"
+    "</clickhouse>"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_receipt_read_answers_the_same_when_its_grouping_spills_to_disk(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Fails when the receipt read answers otherwise once its grouping spills to disk, or
+    when the threshold it is sent does not make it spill. Over the receipts of 20,000
+    items, forty each, a threshold of one byte makes ClickHouse write the grouping out,
+    and the items, their order, their pairs and the cut are those of the read that kept
+    it in memory."""
+    from tests.unit.clickhouse_local import run
+
+    opened = _opened()
+    at = (opened + timedelta(seconds=1)).isoformat(sep=" ", timespec="seconds")
+    config = tmp_path / "query_log.xml"
+    config.write_text(_QUERY_LOG)
+    path = tmp_path / "db"
+    path.mkdir()
+    ch = _LimitedCH(path, ddl("read_receipts"), config=config)
+    ch.create(
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version,"
+        f" content_sha256, operation, run_id) SELECT toDateTime('{at}') + number % 4, 'o',"
+        " 'n', if(number % 50 = 0, 'document', 'memory'), concat('k', toString(number % 20000)),"
+        " intDiv(number, 20000), toString(number % 7), 'memory.get', 'r1' FROM numbers(800000)",
+    )
+    label = runs_store.run_label("r1", (opened, opened + timedelta(seconds=5)))
+    reported = [Reported("k7", 7)]
+
+    def read(tag: str) -> list[Any]:
+        ch.extra = {"log_queries": 1, "log_comment": tag}
+        return asyncio.run(
+            runs_store.receipted_items(ch, "o", "n", label, reported, memory_in=["n"])
+        )
+
+    kept = read("kept")
+    monkeypatch.setattr(runs_store, "_RECEIPTS_SPILL_BYTES", 1)
+    spilled = read("spilled")
+
+    assert spilled == kept
+    assert len(kept) == runs_store.DERIVED_LIMIT + 1 and kept[0].key == "k7"
+    assert any(len(item.seen) > runs_store.RECEIPT_PAIRS for item in kept)
+    logged = run(
+        ["SYSTEM FLUSH LOGS"],
+        "SELECT log_comment, ProfileEvents['ExternalAggregationWritePart'] AS parts"
+        " FROM system.query_log WHERE type = 'QueryFinish' AND log_comment != ''",
+        path=path,
+        config=config,
+    )
+    parts = {row["log_comment"]: int(row["parts"]) for row in logged}
+    assert parts["kept"] == 0 and parts["spilled"] > 0
 
 
 # The gap the coverage of an answer whose memory items, documents and skills are unread
@@ -856,3 +1085,46 @@ def test_run_reliance_waits_once_for_every_namespace_it_reads_and_their_shadows(
         out, *_ = _answered(h, _NoLogs(), run_id="r1", namespaces=["team"])
     assert _listed(out) == [("team", "ci:a", "returned"), ("n", "docs://guide", "returned")]
     assert waits == [["n", "n~derived", "team", "team~derived"]]
+
+
+def test_run_reliance_judges_no_key_of_a_namespace_the_scope_it_waited_under_may_narrow(
+    ledger, monkeypatch
+) -> None:
+    """Fails when run.reliance lists a per-item decision's key of a namespace whose own
+    scope keeps every row while the scope its wait followed, loaded once over every
+    namespace the call names, may leave rows of it out (here an entry that lapsed between
+    the two loads): the wait skipped the revisions that scope does not admit, an owed
+    tombstone at the key among them, so ClickHouse still holds the key's old row live, and
+    the live-row check would serve the key. A namespace both scopes read whole is judged
+    as before."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.memory import store as memory_repo
+    from server.memory.app.search import pg_validation
+
+    fake, _, h = ledger
+    waited = LabelScope(targets=("n", "team"), unheld={"n": ("src#1:everyone",)})
+    assert not label_scope.keeps_every_row(waited, "n")
+    assert label_scope.keeps_every_row(waited, "team")
+
+    async def caller_scope(org: str, namespaces: Any) -> LabelScope:
+        return waited
+
+    async def admit(*_: Any, **__: Any) -> bool:
+        return False
+
+    async def old_row_live(org: str, namespace: str, keys: Any, **_: Any) -> list[Any]:
+        return [{"memory_key": k, "tombstoned_at": None} for k in keys]
+
+    monkeypatch.setattr(pg_validation, "caller_scope", caller_scope)
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
+    monkeypatch.setattr(memory_repo, "rows_at_keys", old_row_live)
+    _stored(
+        fake,
+        _report_row([], [], [], []),
+        [_item(ITEM, 1), _item("ci:a", 2, namespace="team"), DOC],
+    )
+    with _readable(h, "team"):
+        out, *_ = _answered(h, _NoLogs(), run_id="r1", namespaces=["team"])
+    assert _listed(out) == [("team", "ci:a", "returned"), ("n", "docs://guide", "returned")]

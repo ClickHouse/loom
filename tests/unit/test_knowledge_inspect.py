@@ -462,13 +462,16 @@ class Stubs:
         self.answers |= {"document_ingestions": INGESTIONS, "retirements": RETIREMENTS}
         for name in ("document_ingestions", "retirements"):
             monkeypatch.setattr(ki.past_store, name, self._stub(name))
-        # The reads behind a listed document's links: it names none and none names it.
+        # The reads behind a listed document's links: it names none and none names it,
+        # and its open marks, read for its sources whatever edges were found.
         self.answers |= {
             "page_links": ki.links_read.PageLinks({}),
             "serve": ki.links_read.NO_LINKS,
+            "open_reads": {},
         }
         for name in ("page_links", "serve"):
             monkeypatch.setattr(ki.links_read, name, self._stub(name))
+        monkeypatch.setattr(ki.links_read.document_marks, "open_reads", self._stub("open_reads"))
         self.answers["head_notes"] = {("ns", "docs/b.md", 3): ("Says the new limit", "human:dana")}
         monkeypatch.setattr(store, "head_notes", self._stub("head_notes"))
         self.answers["published_notes"] = {("docs/b.md", 0): ("never numbered", "human:bo")}
@@ -504,7 +507,7 @@ class Stubs:
             tracking: bool = True,
             history: bool = False,
             replaced_by: bool = False,
-            open_only: Any = (),
+            lent: Any = (),
         ) -> PageMarks:
             call = (org, keys, tracking, history, replaced_by)
             self.calls.setdefault("marks_for", []).append(call)
@@ -661,6 +664,7 @@ async def test_a_report_of_one_document_reads_no_other_section(
         "marks_for",
         "page_links",
         "serve",
+        "open_reads",
         "run_checks",
         "head_notes",
         "published_notes",
@@ -1606,10 +1610,10 @@ async def test_a_source_a_later_write_replaced_says_so(stubs: Stubs) -> None:
 async def test_decisions_and_memory_findings_are_read_at_one_projection_wait(
     stubs: Stubs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The decision rows and the audit's findings are memory rows: both are read inside one
-    wait for ClickHouse to publish what the namespace committed, the audit run in
-    process waits no second time, and a wait that runs out still reads them and names
-    the projection in `skipped`."""
+    """The decision rows, the audit's findings and the decision rows the cascade's counts
+    judge their edges by are memory rows: all are read inside one wait for ClickHouse to
+    publish what the namespace committed, the audit run in process waits no second time,
+    and a wait that runs out still reads them and names the projection in `skipped`."""
     from server.core.ch import sequential_reads_active
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
@@ -1627,10 +1631,17 @@ async def test_decisions_and_memory_findings_are_read_at_one_projection_wait(
             audited.append(sequential_reads_active())
             return _audit()
 
+    counted: list[bool] = []
+
+    async def cascade_counts(org: str, ns: str) -> Any:
+        counted.append(sequential_reads_active())
+        return ki.decision_lineage.CascadeTally()
+
     monkeypatch.setattr(pg_validation, "admit", behind)
     monkeypatch.setattr(ki, "handle_namespace_audit", audit)
+    monkeypatch.setattr(ki.decision_lineage, "cascade_counts", cascade_counts)
     out = await ki.handle_knowledge_inspect(_inp())
-    assert waits == ["o"] and audited == [True]
+    assert waits == ["o"] and audited == [True] and counted == [True]
     assert out.decisions.all_documents is not None and stubs.calls["decisions"]
     assert out.memory_findings
     assert [s.split(": ")[:2] for s in out.skipped] == [["projection", "PROJECTION_BEHIND"]]

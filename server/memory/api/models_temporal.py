@@ -127,6 +127,9 @@ class MemoryBacklinksInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     memory_key: str
     # At most this many entries in each returned list.
     limit: int = Field(default=20, ge=1, le=200)
+    # Read only `dependents_total`, every list left empty and every other count 0;
+    # default false.
+    dependents_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class _BacklinkVersion(BaseModel):
@@ -159,7 +162,8 @@ class MemoryBacklinksOutput(AudienceEcho):
     # Echo of the requested key.
     memory_key: str
     # True when the key has at least one stored version; a key whose rows you do not read
-    # answers as one nothing names, false with nothing listed or counted.
+    # answers as one nothing names, false with nothing listed or counted. False under
+    # `dependents_only`, which reads no version.
     found: bool = False
     # The key's versions, newest first, with status and write time.
     versions: list[_BacklinkVersion] = Field(default_factory=list)
@@ -179,7 +183,8 @@ class MemoryBacklinksOutput(AudienceEcho):
     # and relation, however many rows that key holds. A change here raises an upstream
     # note through each. Uncapped, unlike `links_in`.
     dependents_total: int = 0
-    # Distinct live evidence items (belief sources) that support this key.
+    # Distinct live evidence items (belief sources) of the key's live memories you read;
+    # those of a deleted memory or of a row you do not read are not counted.
     evidence_count: int = 0
     # Other memories sharing an entity with this key, most shared first
     # (up to four shared entities listed per memory).
@@ -258,6 +263,8 @@ class _MemoryHistoryRow(BaseModel):
     # rejected or stores none, and for one whose text is not returned (redacted, `withheld`).
     rejection_reason: Annotated[str | None, CONTENT] = None
     conflict_with: list[str] = Field(default_factory=list)
+    # The version's tags. One whose text is not returned (redacted, `withheld`), of a key
+    # with a `high` version, lists no `decision:owner:` or `decision:maker:` tag.
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     verified_at: datetime | None = None
     verified_by: str = ""

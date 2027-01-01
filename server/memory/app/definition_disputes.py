@@ -84,8 +84,9 @@ async def handle_memory_definitions_disputes(
     input: MemoryDefinitionsDisputesInput,
 ) -> MemoryDefinitionsDisputesOutput:
     """Under Postgres the read starts once ClickHouse holds every memory row the namespace
-    committed (503 PROJECTION_BEHIND past the wait), as memory.list does, and every
-    statement reads sequentially, so a caller's own edit is compared."""
+    committed that the caller's label scope admits (503 PROJECTION_BEHIND past the wait),
+    as memory.list does, and every statement reads sequentially, so a caller's own edit is
+    compared."""
     only = None
     if input.term is not None:
         # Folding walks the text on the loop, and no compared definition writes a name
@@ -98,7 +99,8 @@ async def handle_memory_definitions_disputes(
         only = fold_name(input.term)
         if not only:
             raise ValidationError("term is empty once folded; pass a definition's term or an alias")
-    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, scope=scope)
     with own_write_reads():
         out = await disputes(input.org, input.namespace, only)
         # Inside the same block, so a request the caller just filed is listed.

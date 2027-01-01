@@ -48,6 +48,7 @@ from server.core.principals import actor_for
 from server.memory.domain.provenance import ANSWER_FEEDBACK_ACTOR
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration import _knowledge_reports
 from tests.integration._answer_fixtures import (
     RETENTION_DAYS,
@@ -464,7 +465,10 @@ async def test_a_user_erasure_removes_their_labels_answers_and_answers_read_for_
         assert r.status_code == 200, r.text[:400]
 
     receipt = await w.erased("user_id", w.asker)
-    assert receipt["census"]["loom.answer_feedback"] == 0, receipt["census"]
+    # The receipt withholds its counts from its signed-in caller; the ledger row keeps them.
+    erasure_counts.withheld(receipt)
+    census = erasure_counts.ledger_census(ch_client, receipt["erasure_id"])
+    assert census["loom.answer_feedback"] == 0, census
     left = rows_of(ch_client, w.org, theirs.run_id)
     assert [(r["kind"], r["labeler"]) for r in left] == [("label", other)]
     assert rows_of(ch_client, w.org, read_for_them.run_id) == []
@@ -485,7 +489,9 @@ async def test_a_namespace_erasure_removes_the_answers_that_read_it(
         assert r.status_code == 200, r.text[:400]
     assert rows_of(ch_client, w.org, reading.run_id)[0]["citations"] == [cited.as_tuple()]
     receipt = await w.erased("namespace", w.read)
-    assert receipt["census"]["loom.answer_feedback"] == 0, receipt["census"]
+    erasure_counts.withheld(receipt)
+    census = erasure_counts.ledger_census(ch_client, receipt["erasure_id"])
+    assert census["loom.answer_feedback"] == 0, census
 
     assert rows_of(ch_client, w.org, reading.run_id) == []
     assert [r["kind"] for r in rows_of(ch_client, w.org, home_only.run_id)] == ["answer", "label"]
@@ -1100,7 +1106,9 @@ async def test_a_user_erasure_of_the_labeler_takes_their_answer_reports(
     assert erased.status_code == 200, erased.text[:400]
     receipt = erased.json()
     assert receipt["status"] == "completed", receipt
-    assert receipt["census"]["loom.answer_feedback"] == 0, receipt["census"]
+    erasure_counts.withheld(receipt)
+    census = erasure_counts.ledger_census(ch_client, receipt["erasure_id"])
+    assert census["loom.answer_feedback"] == 0, census
     assert _waiting(await _worklist(w, admin, 0)) == []
     for answer in (waiting, closed):
         assert [r["kind"] for r in rows_of(ch_client, w.org, answer.run_id)] == ["answer"]

@@ -27,9 +27,10 @@ import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { goToConnectionConsent } from "../lib/navigation";
 import { urlParam, useStore } from "../lib/state";
-import { PROVIDER_LABELS } from "../lib/connections";
+import { lacksSignInSession, PROVIDER_LABELS } from "../lib/connections";
 import { clearConnectionRefusal, readConnectionRefusal, refusalWords } from "../lib/connectionRefusal";
 import { canCallOwnConnections, isOwnPerson } from "../lib/ownConnections";
+import { SIGN_IN_SESSION_LINES } from "../lib/errorWords";
 import { utcDate, utcTime } from "../lib/format";
 import { coveredWords } from "../lib/sourceCovering";
 import { dropPresent, keepPresent, takePresent, type PendingPresent } from "../lib/presentAfterConnect";
@@ -44,6 +45,9 @@ export function ConnectedAccounts() {
   const setView = useStore((s) => s.setView);
   const person = authed && !expired && isOwnPerson(whoami) && whoami?.org === org;
   const available = person && canCallOwnConnections(whoami);
+  // Each section is refused or empty for a token with no sign-in session: none is read.
+  const sessionless = lacksSignInSession();
+  const needsSession = available && sessionless;
   // The person's connections as their own list last read them, which Present to decides by
   // too: one read for both sections. Null until read for this person in this org.
   const owner = JSON.stringify([org, whoami?.subject ?? ""]);
@@ -63,7 +67,7 @@ export function ConnectedAccounts() {
       <p className="max-w-2xl text-sm text-text-muted mb-5">
         Connect your own account to use it with document sources. These connections belong to you in this organization.
       </p>
-      {available && whoami?.subject ? (
+      {available && !needsSession && whoami?.subject ? (
         <>
           <OwnConnections
             key={JSON.stringify([org, whoami.subject])}
@@ -84,12 +88,14 @@ export function ConnectedAccounts() {
         </>
       ) : (
         <p role="status" className="text-sm text-text-muted">
-          {isAuthDisabled()
-            ? "Sign-in is off on this server. Connected accounts need a sign-in, and a password sign-in is enough: an operator sets LOOM_AUTH_REQUIRED=true, with LOOM_IDENTITY_PROVIDER unset or not single-user."
-            : "Sign in with a personal account to manage connected accounts."}
+          {needsSession
+            ? SIGN_IN_SESSION_LINES.signIn
+            : isAuthDisabled()
+              ? "Sign-in is off on this server. Connected accounts need a sign-in, and a password sign-in is enough: an operator sets LOOM_AUTH_REQUIRED=true, with LOOM_IDENTITY_PROVIDER unset or not single-user."
+              : "Sign in with a personal account to manage connected accounts."}
         </p>
       )}
-      {person && whoami?.subject && (
+      {person && !sessionless && whoami?.subject && (
         <OwnAliases key={JSON.stringify(["aliases", org, whoami.subject])} org={org} subject={whoami.subject} />
       )}
     </PageContainer>

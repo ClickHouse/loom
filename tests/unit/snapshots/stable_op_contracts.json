@@ -7391,6 +7391,12 @@
       "string"
      ]
     },
+    "outcomes[].note": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "outcomes[].outcome": {
      "enum": [
       "published",
@@ -43483,6 +43489,12 @@
      "required": false,
      "type": [
       "string"
+     ]
+    },
+    "org_reach": {
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "private_notes": {

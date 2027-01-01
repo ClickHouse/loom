@@ -516,13 +516,14 @@ namespace that holds the item, so one read over several namespaces writes under 
 
 Bloom filters on the lower-cased `person`, `actor`, `user_id` and `audience` entries
 (`*_lc_bloom_idx`) serve a search for one person's receipts and the erasure predicates.
-Those compare a lower-cased column with `IN` of the bound spellings, or with `has`
-(`hasAny` for the audience entries) of an array built from them, such as a person
-erasure's `has(SPEAKER_NAMES, lowerUTF8(actor))`: forms the indexes serve, where `IN` of
-an array built in the query, or a term on the raw column, reads every granule. Filters on
-`bot` and `source_id` serve those filters. Neither table carries a projection: their
-erasure deletes are lightweight, which a projection would refuse. Parts written before the
-indexes existed are not indexed; they are read whole until retention drops them.
+Those compare a lower-cased column with `has` (`hasAny` for the audience entries) of the
+bound spellings, each folded with `lowerUTF8` in the query too (`ch_params.spelled`), or
+of an array built from them, such as a person erasure's `has(SPEAKER_NAMES,
+lowerUTF8(actor))`: forms the indexes serve, where `IN` of an array built in the query, or
+a term on the raw column, reads every granule. Filters on `bot` and `source_id` serve
+those filters. Neither table carries a projection: their erasure deletes are lightweight,
+which a projection would refuse. Parts written before the indexes existed are not indexed;
+they are read whole until retention drops them.
 
 | Column                              | Meaning                                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -1280,15 +1281,26 @@ item `reported_and_served`.
   answered with no version.
 - **No reader in the answer.** The statement selects no reader column.
 - **A failed read fails the op.** A partial list would print "not recorded" for a
-  receipt that was not read. A run id on a read is client input, so the receipt read is
-  the caller's to shape and runs under the caller-shaped ceilings
-  (`LOOM_CH_CALLER_SHAPED_*`): one that needs more rows, time or memory answers 422. The
-  refusal names what narrows the read: one run id for each run, or, for a run that names
-  a session's run, the run's close and a new MCP session; and fewer namespaces first,
-  when the call named others. A read past the read deadline
+  receipt that was not read. A run id on a read is client input, so the read grows with
+  the receipts that carry it, but the statement reads the receipts of keys whose items
+  the caller is not served too
+  ([reading a shadow](labels.md#reading-a-shadow)). So it is not caller-shaped: it runs
+  as the server's ClickHouse user under no caller-shaped row or memory ceiling, which
+  counts every row and byte the statement takes, so no 422 tells of those receipts. Its
+  grouping spills to disk past 256 MiB; one item's recorded pairs do not split, so they
+  can take memory past it. Time is the bound it keeps: the caller-shaped time ceiling
+  (`LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`), or the read deadline
   (`LOOM_CH_TIMEOUT_READ_S`,
   [statement classes](clickhouse.md#statement-classes-deadlines-and-traffic-classes))
-  fails the op.
+  where that is shorter, and none when both are 0. A read stopped at the bound answers
+  504, as one past the read deadline does. The read's time still grows with the receipts
+  of hidden keys, and so do whether it ends inside that bound, whether the spill runs out
+  of temporary disk, the memory one item's pairs take, and the call's latency: no 422
+  follows them, but a failure past the bound can. With `include_content`, the read of
+  the passages of the documents the answer lists takes their receipts alone and stays
+  under the caller-shaped ceilings: past one it answers 422 and names what narrows it,
+  one run id for each run, or, for a run that names a session's run, the run's close and
+  a new MCP session, or, for a request id, one request id for each request.
 
 ### What the run was served, as it was then
 
@@ -1406,8 +1418,13 @@ was served nothing.
   value that matches a refusal has `withheld: "refused"`. A key that ever held a `high`
   version has `withheld: "high"` on `served` and on `now`: `memory.get` with `version`
   reads it, checks the role and writes the sensitive-read audit row. The text of a key
-  its writer deleted since is returned, marked `since: "deleted"`. A failed fence read
-  refuses the call with 503.
+  its writer deleted since is returned, marked `since: "deleted"`. Each version named is
+  read at itself, as `memory.get` with `version` reads it: the key's versions at or below
+  it, with one versions statement for each slice of the versions named that fits one
+  form field, so the number of those statements depends on the versions its receipts
+  name alone, never on how many versions a key holds or on versions the caller may not
+  read. The rows they read include such versions, and the refusal probe's statements
+  follow the answers, as for `memory.get`. A failed fence read refuses the call with 503.
 - **A document's passages are those of the ingestion the run read.** A passage is
   returned while its ingestion is stored: a chunk an erasure stamped, a document an
   unfinished erasure may cover and a copy withheld from reads are not returned. A
@@ -1989,7 +2006,7 @@ When reads answer and this returns nothing, the server log says why:
 | Log line                                                              | Meaning                                                                                                                                                                                                                                             |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                                               |
-| `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                |
+| `read receipts not written: no recent read of the replica list`       | The process has no recent read of the list of live replicas. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                            |
 | `loom.read_receipts rows dropped past the queue bound`                | The store is slower than the reads. The line carries the rows dropped since the process started. `loom.read_receipts_private` has a line of its own.                                                                                                |
 | `loom.read_receipts insert failed`                                    | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error. `loom.read_receipts_private` has a line of its own.                                                                       |
 | `read-receipt note failed`                                            | A note raised. The read answered, and that revision was not noted.                                                                                                                                                                                  |
@@ -2045,10 +2062,10 @@ flowchart LR
   (`person`) or a member of its audience (`user:<spelling>` in `audience`), under any
   spelling the directory ties to the user that their account alone holds, all compared
   lower-cased (`RECEIPT_READER` in `server/erasure/store/predicates.py`). Each term
-  compares a lower-cased column with `IN` of the bound spellings, or the lower-cased
-  audience entries with `hasAny`, forms the `*_lc_bloom_idx` indexes serve. An unmapped
-  person is erased as the user `unmapped:<id>`. It fails closed when the directory cannot
-  be read.
+  compares a column folded with `lowerUTF8` with `has` of the bound spellings folded
+  alike, or the folded audience entries with `hasAny`, forms the `*_lc_bloom_idx` indexes
+  serve. An unmapped person is erased as the user `unmapped:<id>`. It fails closed when
+  the directory cannot be read.
 - A receipt filed under a token's subject with user `-`
   ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)) names no
   end user and holds none of a user's content, so the erasure of an end user served
@@ -2180,14 +2197,24 @@ end-user token for them carries the subject `user:<id>`, which a row stores as i
   not), an account whose verified contact email it is, a grant written under it (revoked
   included), or a `request` row of the op ledger whose subject it is with no
   `impersonated_by`, the trace an operator-minted user token leaves
-  (`aliases.held_by_loom_principal`). Under the Postgres authority the grants, the accounts
-  and their links are read from their Postgres heads, which hold every grant written and
-  every link made or dropped since the copy, and a non-ASCII capital folds there as it does
-  in ClickHouse. Until the grants' and the links' copies have passed the check cannot be
-  read. The check runs once per address in a run of the saga, before any statement, and the
-  run's census reuses the answers; a census in a run that did not run the step (a resume
-  past it, the census after a failed step, or `loom erasure-re-verify`) checks each address
-  again. When it cannot be read the step fails with nothing sent and the saga runs it again.
+  (`aliases.held_by_loom_principal`). Each column and the address are folded with
+  `lowerUTF8`, as the erasure predicates fold a stored name and the person's spellings. The
+  grant and the `request` row are matched by the bare address: a grant written under
+  `user:<address>` and the `request` rows of an end-user token (`subject` =
+  `user:<address>`) do not make the address a Loom principal, so a person erasure deletes
+  that end user's read records and scrubs its ledger rows, while its `user:<address>` grants
+  stay until a user erasure of the address. Under the Postgres authority the grants, the
+  accounts and their links are read from their Postgres heads, which hold every grant
+  written and every link made or dropped since the copy. Those reads lower ASCII letters
+  alone and read back every name wider than ASCII; a name that `str.lower()` lowers to the
+  address holds it, and a statement folds the others with `lowerUTF8`, so a name the person
+  terms fold onto the address holds it too, such as an account stored with U+019B for an
+  address spelled with U+A7DC, which `lowerUTF8` lowers to U+019B and Python keeps. Until
+  the grants' and the links' copies have passed the check cannot be read. The check runs
+  once per address in a run of the saga, before any statement, and the run's census reuses
+  the answers; a census in a run that did not run the step (a resume past it, the census
+  after a failed step, or `loom erasure-re-verify`) checks each address again. When it
+  cannot be read the step fails with nothing sent and the saga runs it again.
 - **What stays.** A row that also names a Loom user id (another `actor`, `user_id` or
   `person`, or another `user:` audience entry; in the ledger another `subject`, `user_id`
   or `user:` audience) stays: a user erasure or the retention window takes it. An
@@ -2687,8 +2714,9 @@ removed answer answers as missing.
   statements `run.revision_runs` runs over the record; `run_comparison` and `runs_cost`:
   the runs of two revisions and what they cost, for `run.compare_revisions`;
   `receipt_namespaces`, `session_servings` and `served_counts`: what a coding session was
-  served; `broad_readers`: the readers of every memory key
-  of a namespace, for the `pin` section of `curator.status`) and
+  served; `broad_readers`: the readers of every memory key of a namespace, past its limit
+  counting a key only where the request is served a live row at it, for the `pin` section
+  of `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers, and
   `knowledge.grep`'s), `server/code/app/read_receipts.py` (the code reads':

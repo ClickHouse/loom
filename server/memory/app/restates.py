@@ -41,6 +41,7 @@ from server.core.error_summary import error_summary
 from server.core.hashing import sha256_value_json
 from server.core.logging_config import request_id_var
 from server.embedding.documents import document_vectors
+from server.llm.embedding_route import Stored
 from server.memory.app import after_write, conflicts, conflicts_ops
 from server.memory.app.drops import record_drop
 from server.memory.app.provenance import writer_actor
@@ -148,13 +149,13 @@ def set_retired_text(w: _SetWrite) -> str:
 
 
 async def embed_with_retired(
-    embedder: Any, texts: list[str], retired: str
+    embedder: Any, texts: list[str], retired: str, *, stored: Stored
 ) -> tuple[list[list[float]], list[float]]:
-    """The vectors of `texts`, and of the replaced text ([] without one), in one provider
-    request."""
+    """The vectors of `texts`, stored where `stored` names, and of the replaced text there
+    ([] without one), in one provider request."""
     if not retired:
-        return await document_vectors(embedder, texts, path="memory"), []
-    vectors = await document_vectors(embedder, [*texts, retired], path="memory")
+        return await document_vectors(embedder, texts, path="memory", stored=stored), []
+    vectors = await document_vectors(embedder, [*texts, retired], path="memory", stored=stored)
     return vectors[:-1], vectors[-1]
 
 
@@ -632,6 +633,11 @@ async def _bulk_items(
     lost = lost[:room]
     if lost:
         # The one provider request a batch adds: these losers are known only after its insert.
-        vectors = await document_vectors(embedder, [text for *_, text in lost], path="memory")
+        # The losers' text, stored in the namespace the batch writes.
+        removals = [e for head, *_ in lost for e in head.reach_removed]
+        stored = Stored(input.org, input.namespace, removals)
+        vectors = await document_vectors(
+            embedder, [text for *_, text in lost], path="memory", stored=stored
+        )
         items += [(head, row, v) for (head, row, _), v in zip(lost, vectors, strict=True)]
     return items

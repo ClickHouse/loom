@@ -41,10 +41,10 @@ import functools
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, cast
 
+from server.auth.fail_closed import private_answer
 from server.core import naming, request_work
 from server.core.ch import current_query_tag, get_client, query_tag
 from server.core.diagnostics import private_work
@@ -141,7 +141,7 @@ async def serve_parked_chunks(
     chunks = {i: chunk for read in await asyncio.gather(*reads) for i, chunk in read.items()}
     order = [(i, chunks[i]) for i, _ in refs if i in chunks]
     by_index = dict(refs)
-    with private_work() if plan is not None and plan.marked else nullcontext():
+    with private_answer(plan is not None and plan.marked):
         hits = _as_search_hits([(chunk.namespace, [chunk]) for _, chunk in order])
         index_of: dict[int, int] = {}
         for hit, (i, _) in zip(hits, order, strict=True):

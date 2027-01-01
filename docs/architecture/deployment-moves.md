@@ -403,38 +403,51 @@ instead of replacing:
   `system.columns`, as an org's erasure reads them, except `NOT_CARRIED`: the moves' and
   absorbs' own records, leases and claims of the source's processes, caches, request
   replays, sign-in sessions, the governance outbox, the grants to SQL users and the term
-  statistics of the source's content shards. A grant names a ClickHouse user, which this
-  deployment's ClickHouse may hold under the same name for someone else, so the operator grants each again here. The outbox's records of
-  removals serve restores of the source's own backups and are read in its commit order: a
-  back-dated row would land behind this deployment's reads, and a restore here holds none
-  of the orgs' rows from before the absorb. The term statistics are keyed by the numeric
-  org ids of the source's content directory, which stays behind, and the same id can be
-  another org's here. A KeeperMap table holds only leases and is skipped.
+  statistics, org lists and batch logs of the source's content shards. A grant names a
+  ClickHouse user, which this deployment's ClickHouse may hold under the same name for
+  someone else, so the operator grants each again here. The outbox's records of removals
+  serve restores of the source's own backups and are read in its commit order: a back-dated
+  row would land behind this deployment's reads, and a restore here holds none of the orgs'
+  rows from before the absorb. The content shards' tables are keyed by the numeric org ids
+  of the source's content directory, which stays behind, and the same id can be another
+  org's here. A KeeperMap table holds only leases and is skipped.
+- **Embedding routes.** The source's host approvals apply only there. An absorb leaves
+  `org_embedding_endpoints` behind in both ClickHouse and Postgres. An org admin sets
+  the [embedding route](embedding-routes.md) again here, subject to this deployment's
+  host checks.
 - **Appending.** The orgs are new here: a first pass refuses one this deployment holds an
   account, namespace or memory of (`held_orgs`), or rows of in any table the absorb
   copies, the SLI roll-up's included (`held_rows`, such as a ledger row of a token minted
   here for it), as the Postgres side refuses its rows (`consolidate_pg.held`), but for the
   directory row a start gives each org its configuration names, at version 1 with no claim
   (`consolidate_ch.STARTED`), which shows no use of the org. Once the claim names the org
-  and its checks passed, the pass deletes that row (`consolidate_ch.drop_started`), so
-  until the absorb lands the org has no directory row here and the writes that read one
-  refuse it, as before the start wrote it: `org.update`, `org.admin.add`, a claim's redeem
-  and the host's `loom org admin add`, and no start writes it again; the pass says so. Once
-  a pass or an abandon ends, done or failed, still holding the absorb's lease, each
-  configured org with no row that no absorb begun here brings gets the start's row back
-  (`instance_absorb.give_rows_back`), and the run names them: an org the absorb no longer
-  brings, every org of an abandoned absorb, and an org that landed from a source that held
-  no directory row of it, as on a deployment with auth off. The host's command gives an org
-  in use its row, a configured one included. The start's audit row is the deployment's (org
-  `-`), so no absorb copies or deletes it. A later pass refuses the same of each org new to
-  the absorb's record, one the source took on since, before the claim names it, and one
-  another absorb of the source began here (`_refuse_beside_named`): each pass deletes the
-  orgs' rows in the units it copies as its own (`instance_absorb._preflight`). Every pass
-  also refuses an org new to its record that an absorb from another deployment claims here
-  and has not landed (`_refuse_begun_elsewhere`): that absorb claims an org before its
-  first rows land, and until it lands each of its passes deletes the org's rows here, those
-  of an org of the same name another absorb landed meanwhile included. Once it landed, the
-  org's rows are held here, refused as above. The refusal names that absorb's source. Under
+  and its checks passed, the pass deletes that row under the org's lease, which every write
+  of an org's directory and admin rows takes with no router, after it read those rows again
+  (`instance_absorb._drop_started`). A write made under the lease before the pass took it
+  has landed or can no longer land, as each settles its inserts before the lease is free: a
+  start's row, or the same `config` row the host's command writes, is the row the pass
+  deletes, and any other, of `org.create`, `org.update`, an admin grant or the `backfill`
+  row the host's command writes for an org the configuration does not name, refuses the
+  org. A write after the pass finds the claim or no row. So until the absorb lands the org
+  has no directory row here and the writes that read one refuse it, as before the start
+  wrote it: `org.update`, `org.admin.add`, a claim's redeem and the host's
+  `loom org admin add`; no start writes the row again and no grant writes an admin row;
+  the pass says so. Once a pass or an abandon ends, done or failed, still holding the
+  absorb's lease, each configured org with no row that no absorb begun here brings gets
+  the start's row back (`instance_absorb.give_rows_back`), and the run names them: an org
+  the absorb no longer brings, every org of an abandoned absorb, and an org that landed
+  from a source that held no directory row of it, as on a deployment with auth off. The
+  host's command gives an org in use its row, a configured one included. The start's audit
+  row is the deployment's (org `-`), so no absorb copies or deletes it. A later pass
+  refuses the same of each org new to the absorb's record, one the source took on since,
+  before the claim names it, and one another absorb of the source began here
+  (`_refuse_beside_named`): each pass deletes the orgs' rows in the units it copies as its
+  own (`instance_absorb._preflight`). Every pass also refuses an org new to its record that
+  an absorb from another deployment claims here and has not landed
+  (`_refuse_begun_elsewhere`): that absorb claims an org before its first rows land, and
+  until it lands each of its passes deletes the org's rows here, those of an org of the
+  same name another absorb landed meanwhile included. Once it landed, the org's rows are
+  held here, refused as above. The refusal names that absorb's source. Under
   the ClickHouse authority it offers
   `loom instance merge --from-env <source settings file> --org <org>=<another name>`,
   which keeps two teams' orgs of one name apart, with the source's other orgs by `--org`;
@@ -460,23 +473,41 @@ instead of replacing:
   SharedMergeTree and on one server; on a self-managed ReplicatedMergeTree cluster a
   replica can miss a claim no quorum wrote (`loom doctor`'s `replica_consistency` line).
   An import or a merge into such an org, and an org created or signed up under its name,
-  are refused as well (`server/core/absorbs_here.py`). Two cases are not: an import or a
-  create that checked before the claim and writes after the pass's second check, and N-1,
-  serving beside N while a rollout runs a `--live` pass, whose `org.create`, sign-up and
-  import worker read no absorb's claim: no import, merge, org create or sign-up names the
-  orgs of an absorb under way. Rows of orgs new here collide with none: ids are random,
-  every content key starts with `org`, and accounts are rows of their org. Each source
-  partition's rows of the orgs are read into a staging copy of this deployment's table,
-  checked there against the source's by count and row-hash sum (the source's part set
-  unchanged across the read and the check; a collapsing engine's rows copied a part at a
-  time in block order and read with `FINAL` alike, as in a move), and attached with
-  `ATTACH PARTITION … FROM`, which appends parts beside the other orgs' and fires no
-  materialized view; the views' own tables are copied as tables. A table the two sides
-  partition differently (a deployment moved to ClickHouse and Postgres keeps the
-  partitions a deployment created under Postgres lacks) is one unit, over the source
-  partitions that hold the orgs' rows: its record, the part set its read is checked by and
-  its verdict after the commit leave out the partitions of other orgs' rows alone, so
-  their writes neither keep a pass reading nor refuse it.
+  are refused as well. Under the ClickHouse authority a person's first account there, made
+  by a sign-up, a first single sign-on sign-in or the personal namespace a token of the
+  org gets, waits until the absorb lands: a sign-up with no invitation link answers 503, a
+  first single sign-on sign-in is asked to sign in again, and no personal namespace is
+  made, so a private save answers 503 too and whoami's `private_notes` says `absorb`
+  (`server/core/absorbs_here.py`). No [security canary](security.md#security-canary) round
+  starts there until then. Every call that names no org acts in the org
+  `LOOM_SELF_SIGNUP_ORG` names: with auth off each call without a token, with auth on a `*`
+  token's off an org host. So every pass refuses that org until the absorb lands or its
+  Postgres copy commits (`instance_absorb._refuse_default_org`, which reads the pass's own
+  settings, so run it with the servers'): set `LOOM_SELF_SIGNUP_ORG` to a name no org uses
+  on every process here, on ClickHouse alone land the org under another name with
+  `--as-org`, or let a begun absorb go with `--abandon`. An invitation is a row of its org,
+  which the checks refuse. A token of the org issued elsewhere, such as an upstream
+  minter's, is otherwise not refused: an account it registers (`namespace.register`) and its
+  writes under its namespace claims land, and the absorb's next pass deletes them, as it
+  deletes what a call that names the org writes with auth off, or a platform admin's write
+  under a platform grant an earlier pass copied, so point the org's clients here once it
+  lands. Two cases are not covered: an import, a first account of these kinds or a security
+  canary round that checked or started before the absorb's claim and writes after the pass's
+  second check; and N-1, serving beside N while a rollout runs a `--live` pass, whose
+  `org.create`, first accounts and import worker read no absorb's claim: no import, merge or
+  org create names the orgs of an absorb under way, and no first account is made in one.
+  Rows of orgs new here collide with none: ids are random, every content key starts with
+  `org`, and accounts are rows of their org. Each source partition's rows of the orgs are
+  read into a staging copy of this deployment's table, checked there against the source's by
+  count and row-hash sum (the source's part set unchanged across the read and the check; a
+  collapsing engine's rows copied a part at a time in block order and read with `FINAL`
+  alike, as in a move), and attached with `ATTACH PARTITION … FROM`, which appends parts
+  beside the other orgs' and fires no materialized view; the views' own tables are copied as
+  tables. A table the two sides partition differently (a deployment moved to ClickHouse and
+  Postgres keeps the partitions a deployment created under Postgres lacks) is one unit, over
+  the source partitions that hold the orgs' rows: its record, the part set its read is
+  checked by and its verdict after the commit leave out the partitions of other orgs' rows
+  alone, so their writes neither keep a pass reading nor refuse it.
 - **Roll-ups.** A refreshable view folds its source tables into its own table past a
   watermark, and the absorb copies both. Most keep the watermark in a sentinel row of org
   `''`, which no absorb copies; one that reads it as the largest value across every org's
@@ -962,7 +993,9 @@ instead of replacing:
 - `scripts/gates/deployment_moves.py` (CI job `deployment-moves`,
   `make test-deployment-moves`): the newest release seeds an empty ClickHouse of the
   release its chart pins and indexes a repository, a move with this build refuses the
-  deployment until it is upgraded, and this build upgrades it in place; 200,000 agent
+  deployment until it is upgraded (while this build carries a migration the release
+  lacks), and this build upgrades it in place, first running the table rebuild such a
+  migration declares for a table that holds rows; 200,000 agent
   events over three months and 3,000 memories are added; then the deployment moves onto
   another ClickHouse, takes Postgres beside it through the switch, and moves onto another
   ClickHouse and a newer Postgres major. After each step the target serves, the scenario
@@ -974,8 +1007,9 @@ instead of replacing:
   stopped, one org at a time from a team that keeps serving its other org, which then
   refuses the absorbed one, and a third merged in by its address under another org name;
   on ClickHouse and Postgres, a team whose queues drained before it stopped. A team that
-  started on the newest release is refused until it is upgraded in place (on ClickHouse
-  and Postgres, the upgrade of that type). The teams keep their originals in buckets of
+  started on the newest release is upgraded in place first (on ClickHouse and Postgres,
+  the upgrade of that type), and is refused until then while this build carries a
+  migration the release lacks. The teams keep their originals in buckets of
   their own or under prefixes of their own, which they empty once absorbed. Every org
   reads back on the central deployment without a restart, an absorbed one whole with its
   code index and original files, and each source left empty refuses to boot; the first

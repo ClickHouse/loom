@@ -62,7 +62,8 @@ _COLUMN: dict[ObservedPopulation, IdentityColumn] = {
 
 
 async def handle_namespace_inventory(input: NamespaceInventoryInput) -> NamespaceInventoryOutput:
-    async with pg_validation.published_reads(input.org, [input.namespace]):
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    async with pg_validation.published_reads(input.org, [input.namespace], scope=scope):
         return await _inventory(input)
 
 

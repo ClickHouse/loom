@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 374 tables + 8 views + 29 materialized views.
+-- Counts: 377 tables + 8 views + 30 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (374)
+-- Tables (377)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -112,7 +112,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_cost_rollup_daily
     `marked_tokens_state` AggregateFunction(sum, UInt64),
     `marked_embed_tokens_state` AggregateFunction(sum, UInt64),
     `marked_ops_state` AggregateFunction(count),
-    `ingested_hwm` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT toDateTime64(0, 3)
+    `ingested_hwm` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT toDateTime64(0, 3),
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(day)
@@ -133,6 +134,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
     `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
+    `call_tag` UUID,
     `trace_id` String DEFAULT '',
     `latency_ms` UInt32,
     `input_tokens` UInt32 DEFAULT 0,
@@ -182,6 +184,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
     INDEX prompt_id_bloom_idx prompt_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX unpriced_calls_idx unpriced_calls TYPE minmax GRANULARITY 1,
     INDEX session_id_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1,
     CONSTRAINT ordinary_events_only CHECK (mirror_marked = 0) AND (NOT match(namespace, '^acl-[0-9a-f]{24}$'))
 )
 ENGINE = MergeTree
@@ -203,6 +206,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
     `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
+    `call_tag` UUID,
     `trace_id` String DEFAULT '',
     `latency_ms` UInt32,
     `input_tokens` UInt32 DEFAULT 0,
@@ -251,7 +255,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
     INDEX ingested_at_idx ingested_at TYPE minmax GRANULARITY 1,
     INDEX prompt_id_bloom_idx prompt_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX unpriced_calls_idx unpriced_calls TYPE minmax GRANULARITY 1,
-    INDEX session_id_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1
+    INDEX session_id_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -359,7 +364,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_turn_usage
     `plugin_version` LowCardinality(String) DEFAULT '',
     `recall_mode` LowCardinality(String) DEFAULT '',
     `recall_arm` LowCardinality(String) DEFAULT '',
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(turn_at)
@@ -500,7 +506,8 @@ CREATE TABLE IF NOT EXISTS loom.audit_log
     `instance_label` LowCardinality(String) DEFAULT '',
     `consumer` LowCardinality(String) DEFAULT '',
     `token_id` String DEFAULT '',
-    INDEX request_id_bloom_idx request_id TYPE bloom_filter(0.01) GRANULARITY 1
+    INDEX request_id_bloom_idx request_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -941,7 +948,8 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     INDEX content_text content_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
     INDEX context_text context_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
     INDEX keys_bloom keys TYPE bloom_filter() GRANULARITY 1,
-    INDEX embed_input_bloom embed_input_sha256 TYPE bloom_filter() GRANULARITY 1
+    INDEX embed_input_bloom embed_input_sha256 TYPE bloom_filter() GRANULARITY 1,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(created_at)
@@ -2255,6 +2263,7 @@ CREATE TABLE IF NOT EXISTS loom.content_batch_logs
 (
     `org_id` UInt64,
     `ns_id` UInt64,
+    `org` LowCardinality(String) DEFAULT '',
     `writer_bucket` UInt16,
     `head_version` UInt64,
     `kind` Enum8('batch' = 1, 'closing' = 2),
@@ -2479,7 +2488,8 @@ CREATE TABLE IF NOT EXISTS loom.conversations
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
     `derived_from_run` String DEFAULT '',
-    INDEX content_text lowerUTF8(content) TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000
+    INDEX content_text lowerUTF8(content) TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -2840,6 +2850,7 @@ CREATE TABLE IF NOT EXISTS loom.decision_reviews
     `reason` String DEFAULT '',
     `note` String DEFAULT '',
     `withdraws` String DEFAULT '',
+    `reviewed_version` UInt64 DEFAULT 0,
     INDEX idx_at_minmax at TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
@@ -2881,6 +2892,9 @@ CREATE TABLE IF NOT EXISTS loom.decision_sources
     `record_ids` Array(String) DEFAULT [],
     `scope` String DEFAULT '',
     `stance` LowCardinality(String) DEFAULT '',
+    `purged_label` Tuple(
+        namespace String,
+        reach_removed Array(String)),
     INDEX source_uri_bloom source_uri TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_id_bloom memory_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
@@ -3025,7 +3039,8 @@ CREATE TABLE IF NOT EXISTS loom.derived_facts
     `occurred_at` Nullable(DateTime) DEFAULT NULL,
     `session_id` String DEFAULT '',
     `confidence` Float32 DEFAULT 1.,
-    `created_at` DateTime DEFAULT now()
+    `created_at` DateTime DEFAULT now(),
+    `content_sha256` String DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(created_at)
@@ -3075,7 +3090,8 @@ CREATE TABLE IF NOT EXISTS loom.discussion_turns
     `version` UInt64,
     `person_keys` Array(String) DEFAULT [],
     INDEX speaker_keys_bloom speaker_keys TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, revision)
@@ -3215,6 +3231,13 @@ CREATE TABLE IF NOT EXISTS loom.document_drafts
     `version` UInt64,
     `author_kind` LowCardinality(String) DEFAULT '',
     `evidence_class` LowCardinality(String) DEFAULT '',
+    `unserved_version` UInt64 DEFAULT 0,
+    `beside_version` UInt64 DEFAULT 0,
+    `input_namespaces` Array(String) DEFAULT [],
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `derived_from_run` String DEFAULT '',
+    `label_recorded` LowCardinality(String) DEFAULT '',
     INDEX idx_doc_drafts_actor actor TYPE bloom_filter GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
@@ -3285,6 +3308,30 @@ CREATE TABLE IF NOT EXISTS loom.document_facets
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, field, value, source_uri)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.document_label_heads
+CREATE TABLE IF NOT EXISTS loom.document_label_heads
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `version` UInt64,
+    `revision` UInt64 DEFAULT 0,
+    `superseded_at` Nullable(DateTime),
+    `ingested_at` DateTime DEFAULT now(),
+    `input_namespaces` Array(String) DEFAULT [],
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `derived_from_run` String DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT ''
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_uri)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.document_link_targets
 CREATE TABLE IF NOT EXISTS loom.document_link_targets
@@ -3402,7 +3449,10 @@ CREATE TABLE IF NOT EXISTS loom.document_marks
     `closed_how` LowCardinality(String) DEFAULT '',
     `closed_by` String DEFAULT '',
     `closed_channel` LowCardinality(String) DEFAULT '',
-    `version` UInt64
+    `version` UInt64,
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `withheld` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, cause, mark_id)
@@ -3636,6 +3686,7 @@ CREATE TABLE IF NOT EXISTS loom.documents
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX source_link_bloom source_link TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1,
     CONSTRAINT access_list_in_mirror_only CHECK (access_json = '') OR match(namespace, '^acl-[0-9a-f]{24}$')
 )
 ENGINE = ReplacingMergeTree(version)
@@ -4664,7 +4715,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_held_items
     `actor` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
     `removed` UInt8 DEFAULT 0,
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `label_carried` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, match_hmac)
@@ -5850,7 +5904,9 @@ CREATE TABLE IF NOT EXISTS loom.memory
     INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8,
     INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX updated_at_minmax updated_at TYPE minmax GRANULARITY 1
+    INDEX updated_at_minmax updated_at TYPE minmax GRANULARITY 1,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1,
+    INDEX memory_key_bloom memory_key TYPE bloom_filter(0.001) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
@@ -5938,7 +5994,11 @@ CREATE TABLE IF NOT EXISTS loom.memory_change_requests
     `state` LowCardinality(String) DEFAULT 'open',
     `decided_by` String DEFAULT '',
     `decided_at` Nullable(DateTime64(3)) DEFAULT NULL,
-    `version` UInt64
+    `version` UInt64,
+    `input_namespaces` Array(String) DEFAULT [],
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `label_recorded` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, memory_id, fingerprint, requester)
@@ -6347,7 +6407,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_evidence
     `writer` LowCardinality(String) DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
     INDEX content_lc_text content_lc TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000,
-    INDEX session_id_bloom session_id TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX session_id_bloom session_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX evidence_id_bloom evidence_id TYPE bloom_filter(0.001) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)
@@ -6426,6 +6487,23 @@ PARTITION BY toYYYYMM(enqueued_at)
 ORDER BY (org, namespace, agent, user_id, session_id, queue_id)
 TTL enqueued_at + toIntervalDay(30)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_folds
+CREATE TABLE IF NOT EXISTS loom.memory_folds
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `memory_key` String,
+    `memory_id` UUID,
+    `reinforcement_count` UInt32 DEFAULT 1,
+    `last_reinforced_at` DateTime DEFAULT now(),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, agent, user_id, memory_key, memory_id)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_instruction_refs
 CREATE TABLE IF NOT EXISTS loom.memory_instruction_refs
@@ -6614,7 +6692,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_records
     `reach_removed` Array(String) DEFAULT [],
     `derived_from_run` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
-    INDEX record_memory_bloom memory_key TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX record_memory_bloom memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, schema_name, memory_key, record_id)
@@ -6899,6 +6978,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_usage_totals
     `harm_count` Int64,
     `last_recalled_at` SimpleAggregateFunction(max, DateTime),
     `bumped_at` SimpleAggregateFunction(max, DateTime),
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1,
     PROJECTION by_bumped
     (
         SELECT
@@ -7543,7 +7623,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `decision_categories` Array(String) DEFAULT [],
     `recall_per_item` LowCardinality(String) DEFAULT '',
     `bulk_per_item` LowCardinality(String) DEFAULT '',
-    `mine_uploads` Bool DEFAULT false
+    `mine_uploads` Bool DEFAULT false,
+    `embedding_route_host` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -7769,6 +7850,31 @@ CREATE TABLE IF NOT EXISTS loom.org_directory
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.org_embedding_endpoints
+CREATE TABLE IF NOT EXISTS loom.org_embedding_endpoints
+(
+    `org` String,
+    `role` LowCardinality(String),
+    `base_url` String,
+    `key_enc` String,
+    `fallback` UInt8,
+    `concurrency` UInt16,
+    `spaces` String,
+    `generation` UInt64,
+    `last_error` String,
+    `admitted_host` String,
+    `admitted_private` UInt8,
+    `admitted_ranges` Array(String),
+    `held` UInt8,
+    `platform_by` String,
+    `updated_by` String,
+    `updated_at` DateTime64(3, 'UTC'),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, role)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.org_identity_groups
@@ -9115,6 +9221,21 @@ CREATE TABLE IF NOT EXISTS loom.sso_links
             org,
             namespace,
             email
+    ),
+    PROJECTION by_org
+    (
+        SELECT
+            org,
+            namespace,
+            email,
+            linked,
+            version,
+            hosted_domain,
+            issuer
+        ORDER BY
+            org,
+            namespace,
+            email
     )
 )
 ENGINE = ReplacingMergeTree(version)
@@ -9519,7 +9640,8 @@ CREATE TABLE IF NOT EXISTS loom.worker_status
     `resume_cursor` String DEFAULT '',
     `partial_failures` UInt32 DEFAULT 0,
     `detail` String DEFAULT '',
-    `version` UInt64
+    `version` UInt64,
+    `next_wait_s` Float32 DEFAULT if((status = 'cancelled') AND (trigger != 'rerun'), 0, interval_s)
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (worker, instance_label, pass_started)
@@ -10071,7 +10193,7 @@ SELECT
     status,
     confidence,
     pinned,
-    tags,
+    if(sensitivity = 'high', arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags) AS tags,
     sensitivity,
     source_class,
     actor,
@@ -10176,7 +10298,7 @@ SELECT
     status,
     confidence,
     pinned,
-    tags,
+    if(ever_high, arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags) AS tags,
     sensitivity,
     source_class,
     actor,
@@ -10550,7 +10672,7 @@ GROUP BY
     kind;
 
 -- ======================================================================
--- Materialized views (29)
+-- Materialized views (30)
 -- ======================================================================
 
 -- loom.address_alias_owners_mv
@@ -11332,6 +11454,45 @@ AS SELECT
     source_class,
     version
 FROM loom.document_facets;
+
+-- loom.document_label_heads_mv
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom.document_label_heads_mv TO loom.document_label_heads
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `version` UInt64,
+    `revision` UInt64,
+    `superseded_at` Nullable(DateTime),
+    `ingested_at` DateTime,
+    `input_namespaces` Array(String),
+    `label_set_id` UInt64,
+    `reach_removed` Array(String),
+    `derived_from_run` String,
+    `agent` LowCardinality(String),
+    `user_id` String,
+    `session_id` String,
+    `actor` String,
+    `source_class` LowCardinality(String)
+)
+AS SELECT
+    org,
+    namespace,
+    source_uri,
+    version,
+    revision,
+    superseded_at,
+    ingested_at,
+    input_namespaces,
+    label_set_id,
+    reach_removed,
+    derived_from_run,
+    agent,
+    user_id,
+    session_id,
+    actor,
+    source_class
+FROM loom.documents;
 
 -- loom.document_link_targets_mv
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.document_link_targets_mv TO loom.document_link_targets

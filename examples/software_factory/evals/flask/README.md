@@ -22,7 +22,7 @@ a local Docker daemon and an Anthropic API credential:
 
 ```bash
 python3 -m examples.software_factory plan --eval flask
-ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --eval flask --output ./factory-run
+ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --eval flask --max-spend-usd 200 --output ./factory-run
 ```
 
 The launcher prepares isolated services, source indexes, dependency images and

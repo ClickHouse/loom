@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import wait_until
 from tests.integration._resources import as_person, past_rate_limit_sync, unique_org
 
@@ -528,7 +529,8 @@ def test_namespace_erasure_removes_results(url: str, mint_test_token: Any, ch_cl
         {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": "ops"},
     )
     assert erased["status"] == "completed", erased
-    steps = {s["step"]: s for s in erased["steps"]}
+    erasure_counts.withheld(erased)
+    steps, _ = erasure_counts.kept(ch_client, erased["erasure_id"])
     # one suite revision and two result sets
     assert steps["knowledge_suites.delete"]["rows_affected"] == 3
     assert _stored(ch_client, base) == []
@@ -800,7 +802,8 @@ def test_a_namespace_erasure_deletes_document_results(
         {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": "ops"},
     )
     assert erased["status"] == "completed", erased
-    steps = {s["step"]: s for s in erased["steps"]}
+    erasure_counts.withheld(erased)
+    steps, _ = erasure_counts.kept(ch_client, erased["erasure_id"])
     # one suite revision, two sets about documents and one about a memory key
     assert steps["knowledge_suites.delete"]["rows_affected"] == 4
     assert _stored(ch_client, base) == []

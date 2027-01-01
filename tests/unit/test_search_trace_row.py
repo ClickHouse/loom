@@ -12,6 +12,7 @@ as a real request does.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -129,16 +130,25 @@ def test_the_trace_row_names_the_row_each_key_came_from():
     ]
 
 
-def _current_state(key: str, namespace: str, identity: tuple[str, str, str]) -> SimpleNamespace:
-    """A current-state hit as the leg serves it: no id, the identity, stored namespace and
-    key of the row it quotes."""
-    return SimpleNamespace(
+def _current_state(key: str, namespace: str, identity: tuple[str, str, str]) -> Any:
+    """A current-state hit as the leg serves it (`derived.fetch_current_state_observation`:
+    no id, the identity, stored namespace and key of the row it quotes) and the summary
+    converter puts it on the wire (`assemble._summary_hit_to_wire`)."""
+    from server.memory.app.search.assemble import _summary_hit_to_wire
+    from server.memory.domain.search_types import SearchHit
+
+    leg = SearchHit(
         memory_key=f"observation:{key}",
+        memory_type="semantic",
+        content_excerpt=f"current {key} = x",
+        distance=0.5,
         rank_score=0.5,
-        _row_namespace=namespace,
-        _row_identity=identity,
-        _row_derived_from=(key,),
+        source="observation",
+        derived_from=[key],
+        identity=identity,
+        row_namespace=namespace,
     )
+    return _summary_hit_to_wire("ns", leg)
 
 
 @pytest.mark.asyncio

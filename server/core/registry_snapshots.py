@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, overload
 
 from server.core import grant_cache, pg_listen
+from server.core.ch import uncounted_in_request
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -105,13 +106,15 @@ class OrgSnapshots[V]:
 
     async def snapshot(self, org: str) -> Snapshot[V]:
         """The org's snapshot: read whole when none is kept or it expired, then each
-        pending name read again. Raises what a read raises, leaving the names pending."""
+        pending name read again. Raises what a read raises, leaving the names pending.
+        Both reads are of the org's rows past the caller's namespaces, so they are the
+        request's private work (`ch.uncounted_in_request`)."""
         hit = self._kept.get(org)
         if hit is None or hit.expires <= time.monotonic():
             hit = await self._read_whole(org)
         if hit.pending:
             names = sorted(hit.pending)
-            with self._hearing(org) as heard:
+            with self._hearing(org) as heard, uncounted_in_request():
                 found = await self._some(org, names)
             for name in names:
                 hit.rows.pop(name, None)
@@ -137,7 +140,7 @@ class OrgSnapshots[V]:
     async def _read_whole(self, org: str) -> Snapshot[V]:
         began = time.monotonic()
         mark = grant_cache.mark(org, grant_cache.NAMESPACES)
-        with self._hearing(org) as heard:
+        with self._hearing(org) as heard, uncounted_in_request():
             rows = await self._whole(org)
         out = Snapshot(rows, began, mark, time.monotonic() + self._lifetime(), heard.names)
         if not heard.dropped:  # else a move since it began voids it for the next caller
