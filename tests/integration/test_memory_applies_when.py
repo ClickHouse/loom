@@ -7,14 +7,17 @@ import uuid
 
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import connected, unique_org
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bulk", [False, True])
 async def test_cues_rank_the_answer_and_clear_on_same_value(bulk: bool) -> None:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("needs LOOM_CH_HOST")
-    from server.core.ch import get_client
+    await connected(lambda: _check_cues(bulk))
+
+
+async def _check_cues(bulk: bool) -> None:
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.api.models_context import ContextPackInput
     from server.memory.api.models_crud import MemorySetInput
@@ -24,7 +27,6 @@ async def test_cues_rank_the_answer_and_clear_on_same_value(bulk: bool) -> None:
     from server.memory.app.search.handler import handle_memory_search
     from server.memory.app.write import handle_memory_set
 
-    await get_client().connect()
     identity = dict(org=unique_org("cues"), namespace=uuid.uuid4().hex, agent="coder")
     cue = "quasar detector misalignment"
     key = "lesson"
