@@ -203,7 +203,9 @@ def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool
     # can turn that question into a request for tests or documentation.
     if qualified:
         query = _QUALIFIED_CALL.sub("(", query, 1)
-    if re.search(r"\b(?:tested|specs?|specifications?)\b", query, re.I):
+    if _LOCATION.search(query) or re.search(
+        r"\b(?:tested|specs?|specifications?|packages?|namespaces?|class(?:es)?)\b", query, re.I
+    ):
         return False
     # Do not trade a test body or a leading test outline for implementation code.
     extra = [u for u in units if _noise_path(u.path, prose=True) or is_test_unit_path(u.path)]
@@ -257,6 +259,7 @@ def _owns_call(
         and all(p.islower() for p in path[:-1])
         and (module == path[-2] or (leaf.startswith("_") and package == ".".join(path[:-2])))
         and path[-2] not in {bare_name(s).casefold() for s in symbols}
+        and all(s.partition("::")[0].removeprefix("src.") != ".".join(path[:-1]) for s in symbols)
     )
 
 
@@ -293,6 +296,8 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         return None
     unit = units[index]
     name = bare_name(symbols[index])
+    if any(len(p) > 1 and p[-1] != name for p in parts):
+        return None
     # Even a plain word can identify a competing result, as in
     # "What does the build function do before calling parse(x)?"
     leaves = set(_LEAF.findall(query)) - {name}

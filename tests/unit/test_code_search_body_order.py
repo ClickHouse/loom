@@ -142,6 +142,12 @@ def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> Non
         "What does this code do?\n```py\ncompose(x)\n```",
         "What does the documentation say about ops.compose(x)?",
         "Where does ops.compose(x) run?",
+        "What is the location of ops.compose(x)?",
+        "Which module contains ops.compose(x)?",
+        "Which directory contains ops.compose(x)?",
+        "Which package contains ops.compose(x)?",
+        "What namespace contains ops.compose(x)?",
+        "Which class owns ops.compose(x)?",
     ],
 )
 def test_another_target_keeps_ordinary_body_order(query: str) -> None:
@@ -297,6 +303,16 @@ def test_a_long_argument_list_cannot_hide_a_second_named_target() -> None:
     rows = [_body("src.ops::build"), _body("src.ops::compose")]
     query = "What does ops.compose(raw_url, raw_body, http_headers, path_params, query_params, user_name, config_path) pass to `build`?"
     assert called_body(query, rows) is None
+
+
+def test_another_result_can_identify_the_written_owner() -> None:
+    rows = [
+        _body("src.alpha.ops::build", path="src/alpha/ops.py"),
+        _body("src.ops::compose", path="src/ops.py"),
+    ]
+    assert called_body("What does alpha.ops.compose(x) return?", rows) is None
+    rows[0] = _body("app::Client", kind="class_skeleton")
+    assert called_body("How does Client.send handle exceptions from ops.compose(x)?", rows) is None
 
 
 def test_a_package_can_reexport_a_function_from_a_private_module() -> None:
