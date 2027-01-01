@@ -26,7 +26,12 @@ import pytest
 from server.core import ch, content_directory, past_time
 from server.core.content_directory import Entry, Resolution, ShardRange
 from server.core.content_placement import Placed
-from server.core.errors import AuthInsufficientError, BackendUnavailableError, ErasureRunningError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    ErasureRunningError,
+    NamespaceRestoring,
+)
 from server.knowledge.app import access_scope, document_rules
 from server.knowledge.app import content_search as search_app
 from server.knowledge.app import shard_reads as app
@@ -724,7 +729,7 @@ async def test_the_head_functions_answer_their_postgres_twins_shapes(
     # A restoring namespace refuses rather than answer without its heads.
     shard.insert("placement", [{**PLACED, "generation": 1, "state": "restoring"}])
     shard.run("OPTIMIZE TABLE placement FINAL")
-    with pytest.raises(BackendUnavailableError):
+    with pytest.raises(NamespaceRestoring):
         await shard_heads.heads("acme", "docs", [a])
 
 

@@ -12322,7 +12322,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.progress": 400,
     # Without `include_content`: one point read, one keyed read of whether receipts were
     # kept when the run began, and one grouped read by the run_id index over the run's
-    # namespace and the others the call names (up to 101). A call with `include_content`
+    # namespace and the others the call names (up to 101). The label judgment of the
+    # memory items and report keys it lists runs within what is left of it, at least
+    # 100 ms (`_judged_left`): a label scope a namespace, under the Postgres authority one
+    # wait for every namespace read, and a key read, a read of the shadow's live label
+    # sets and a read of its rows of other sets in each namespace with keys to judge, side
+    # by side; what does not end in time answers unread. A call with `include_content`
     # also reads the served text: this budget does not price it, and it can emit
     # `budget.violated`.
     "run.reliance": 300,
