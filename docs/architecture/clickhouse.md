@@ -115,22 +115,26 @@ listed in [system overview](system-overview.md#deployment-topology).
   client and the migration runner pin `session_timezone = 'UTC'` and bind aware params
   in UTC: a server whose `<timezone>` is something else reads and writes the same
   instants.
-- **Retries never duplicate.** An insert carries an `insert_deduplication_token` from
-  the batch and a per-batch nonce (`insert_dedup_token`), so a retry after a dropped socket
-  lands the batch once. An async insert is deduplicated by that token only, never by
-  content, so two identical rows in one flush window both land. The token takes the
-  deduplication switch of the mode its statement is sent in (`dedup_settings`): an insert
-  given batched settings under a lease, or into a table whose writes carry unknown
-  columns, is sent synchronously and deduplicated as a synchronous one. A caller that
-  passes its own token names the row's identity instead, so two writers of one row land it
-  once: `conversation.save_message` writes a new transcript row this way. An
-  `INSERT … SELECT` whose retry selects again what is left, such as a page of a source's
-  link retraction, is sent with no token (`execute(dedup=False)`): ClickHouse names each
-  block of a tokened insert by its index, so a retry after an attempt that committed some
-  blocks would drop as many of its own, whatever they hold. The retraction's retry starts
-  at the page a cut attempt was in, and its link statement writes again the tombstones
-  that attempt committed on the page, so their end rows land even when the view's block
-  was lost ([writing links](links.md#writing-links)).
+- **Retries never duplicate.** An insert carries an `insert_deduplication_token` drawn once
+  for it from its table, its columns, its row count and a nonce (`insert_dedup_token`),
+  reading none of its values, so every attempt names the insert and a retry after a dropped
+  socket lands it once. An async insert is deduplicated by that token only, never by
+  content, so two identical rows in one flush window both land. A batch the client sends as
+  several inserts, each org's rows after a move's constraint refused it whole or a carried
+  table's rows with stored versions and without, gives each part a token of its own, a
+  caller's token with the part's name appended. The token takes the deduplication switch of
+  the mode its statement is sent in (`dedup_settings`): an insert given batched settings
+  under a lease, or into a table whose writes carry unknown columns, is sent synchronously
+  and deduplicated as a synchronous one. A caller that passes its own token names the row's
+  identity instead, so two writers of one row land it once: `conversation.save_message`
+  writes a new transcript row this way. An `INSERT … SELECT` whose retry selects again what
+  is left, such as a page of a source's link retraction, is sent with no token
+  (`execute(dedup=False)`): ClickHouse names each block of a tokened insert by its index, so
+  a retry after an attempt that committed some blocks would drop as many of its own,
+  whatever they hold. The retraction's retry starts at the page a cut attempt was in, and
+  its link statement writes again the tombstones that attempt committed on the page, so
+  their end rows land even when the view's block was lost
+  ([writing links](links.md#writing-links)).
 
 ### Batched inserts
 

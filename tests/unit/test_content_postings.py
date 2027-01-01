@@ -19,15 +19,16 @@ from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from scripts.codegen import content_schema
-from server.core import bm25, ch, ch_params
+from server.core import bm25, ch, ch_params, retention_stamps, rmt_carry
 from server.core.ch_writes import mirrored_insert_settings
+from server.core.vectors import placeholders
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import content_bm25, content_recount
 from server.knowledge.domain import content_postings as postings
@@ -1844,6 +1845,20 @@ async def test_a_term_df_insert_pins_the_view_deduplication() -> None:
     await shard_writes.insert(c, "postings", [{"term": 7}], "tok")
     await shard_writes.insert(c, "postings", [{"term": 7}])
     assert [sent for _, _, sent in c.inserts] == [{"insert_deduplication_token": "tok"}, None]
+
+
+async def test_a_shard_insert_sends_its_dict_rows_as_they_stand() -> None:
+    """No retention stamp, vector padding, carried column or projection reaches a shard
+    table, so the client changes none of its rows: a dict row goes uncopied, and a read-only
+    mapping, as a carried row can be, goes as a dict of its values."""
+    for table in content_schema.tables():
+        assert not retention_stamps.stamped(table) and not rmt_carry.carries(table)
+        assert not placeholders._placeholder_spec(table)[1] and table not in ch.PROJECTED_TABLES
+    c = FakeShard()
+    kept, frozen = {"term": 7}, MappingProxyType({"term": 8})
+    await shard_writes.insert(c, "postings", [kept, frozen])
+    ((_, sent, _),) = c.inserts
+    assert sent[0] is kept and type(sent[1]) is dict and sent[1] == {"term": 8}
 
 
 # An insert into a shard's `term_df`: the statement in any case, the table named alone or

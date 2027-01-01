@@ -196,4 +196,7 @@ async def insert(
     settings = mirrored_insert_settings() if table in VIEW_SOURCES else {}
     if token:
         settings["insert_deduplication_token"] = token
-    await c.insert(table, [dict(r) for r in rows], settings=settings or None)
+    # The client changes no row of a shard table, so a row that is a dict goes as it stands:
+    # a batch's hundred thousand postings are not copied on the event loop.
+    sent = [r if type(r) is dict else dict(r) for r in rows]
+    await c.insert(table, sent, settings=settings or None)

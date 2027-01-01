@@ -12,6 +12,9 @@ import asyncio
 import contextlib
 import dataclasses
 import functools
+import gc
+import hashlib
+import itertools
 import logging
 import os
 import time
@@ -525,6 +528,57 @@ def test_a_batch_that_did_not_land_is_withdrawn_only_for_versions_with_no_head()
     ]
 
 
+# Rows of every kind of value a batch log holds, and the payload a build before the current
+# encoder wrote for them.
+_LOGGED_ROWS: dict[str, list[dict[str, Any]]] = {
+    "segments": [{"doc_key": KEY, "content_version": 5, "chunk": 0, "enc": b"\x00\xff"}],
+    "heads": [
+        {
+            "source_id": DIRECT,
+            "hidden_visible_at": datetime(2026, 1, 2, 3, 4, 5, 6000),
+            "protected_at": None,
+            "tags": ["a", "b"],
+            "hidden_visible": [],
+            "state": cb.Op.WRITE,
+            "title": 'caf\u00e9 \U0001f600 "q"',
+        }
+    ],
+    "document_mark_events": [{"day": date(2026, 1, 2), "mark_id": uuid.UUID(int=9)}],
+    "item_derivations": [{"counts": {"links": 2, "facets": 0}, "state": "current"}],
+    "discussion_turns": [{"low_confidence": [[1, 2, 0.5, -3]], "speaker_keys": []}],
+    "metering": [{"value": -1.25, "hour": datetime(2026, 1, 1)}],
+    "nested": [{"parts": [{"k": b"x", "u": uuid.UUID(int=1)}, [date(2026, 1, 3)], 7]}],
+    "term_df": [{"term": 1, "level": 0, "chunks": 1, "postings": 3, cb.TERM_DF_TOKEN: "t:1"}],
+}
+_OLD_PAYLOAD = (
+    '{"discussion_turns":[{"low_confidence":[[1,2,0.5,-3]],"speaker_keys":[]}],'
+    '"document_mark_events":[{"day":{"day":"2026-01-02"},'
+    '"mark_id":{"u":"00000000-0000-0000-0000-000000000009"}}],'
+    '"heads":[{"hidden_visible":[],"hidden_visible_at":{"t":"2026-01-02T03:04:05.006000"},'
+    '"protected_at":null,"source_id":{"u":"00000000-0000-0000-0000-000000000000"},'
+    '"state":"write","tags":["a","b"],"title":"caf\\u00e9 \\ud83d\\ude00 \\"q\\""}],'
+    '"item_derivations":[{"counts":{"d":{"facets":0,"links":2}},"state":"current"}],'
+    '"metering":[{"hour":{"t":"2026-01-01T00:00:00"},"value":-1.25}],'
+    '"nested":[{"parts":[{"d":{"k":{"b":"eA=="},'
+    '"u":{"u":"00000000-0000-0000-0000-000000000001"}}},[{"day":"2026-01-03"}],7]}],'
+    '"segments":[{"chunk":0,"content_version":5,"doc_key":{"b":"N8n997o257yk6FbFu5A7kg=="},'
+    '"enc":{"b":"AP8="}}],'
+    '"term_df":[{"chunks":1,"dedup_token":"t:1","level":0,"postings":3,"term":1}]}'
+)
+
+
+def test_a_payload_an_older_build_wrote_reads_back_and_is_written_the_same() -> None:
+    """Fails when the payload's text changes: a replay reads payloads an older build wrote,
+    and a newer build's must read the same. Every kind of value a row holds: bytes, a UUID,
+    a time and a day, tagged; a map, a list of tuples, a nested list and dict, a float, a
+    null, an enum and text JSON escapes."""
+    assert cb.payload(_LOGGED_ROWS) == _OLD_PAYLOAD
+    assert cb.rows_of(_OLD_PAYLOAD) == _LOGGED_ROWS
+    # A tuple is written as a list, as a row of an Array(Tuple) column holds it.
+    turns = {"discussion_turns": [{"low_confidence": [(1, 2, 0.5, -3)], "speaker_keys": ()}]}
+    assert cb.payload(turns) == cb.payload({"discussion_turns": _LOGGED_ROWS["discussion_turns"]})
+
+
 def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
     postings, _ = cp.posting_rows(
         org_id=7,
@@ -814,6 +868,145 @@ async def test_the_batch_log_carries_every_row_but_codes_and_each_term_df_rows_t
     [token] = tokens
     assert token.startswith(f"term_df:7:{NS_ID}:{KEY.hex()}:")
     assert logged["term_df"] == inserted["term_df"]
+
+
+def _mixed_writes() -> list[Entry]:
+    """A write of each kind the byte-for-byte check covers: labelled; with hidden text, a
+    context and sealed metadata; with an upload's original and per-document rows, sealed,
+    dated and mapped; and of empty text."""
+    span = HiddenSpan(
+        passage_sha256="a" * 64, reason="markup_comment", place="body", start=17, end=31
+    )
+    hidden = (
+        Segment(chunk=0, chunk_count=2, window_start=0, window_end=17, text="alpha beta gamma "),
+        Segment(
+            chunk=1,
+            chunk_count=2,
+            window_start=17,
+            window_end=39,
+            text="<!-- delta --> epsilon",
+            path=("Plan",),
+            hidden=1,
+            hidden_reason="markup_comment",
+            hidden_passage=7,
+            spans=(span,),
+        ),
+    )
+    at = datetime(2026, 1, 2, 3)
+    carried = {
+        "document_blobs": (
+            {"sha256": "b" * 64, "hold_no": 0, "part": 0, "data": b"%PDF\x00\xff", "size": 6},
+        ),
+        "document_parses": ({"sections_enc": '[{"path": ["Intro"]}]', "parser": "md"},),
+        "document_mark_events": (
+            {"repo_id": "r", "day": date(2026, 1, 2), "mark_id": uuid.UUID(int=9), "at": at},
+        ),
+        "item_derivations": ({"state": "current", "counts": {"links": 2}, "actor": "a"},),
+    }
+    empty = (Segment(chunk=0, chunk_count=1, window_start=0, window_end=0, text=""),)
+    return [
+        _write("doc://a", head={"label_set_id": 3, "title": "t", "tags": ["a"]}),
+        replace(_write("doc://b", sealed={"title": "s"}), segments=hidden, contexts=("c", "")),
+        _write("doc://c", rows=carried),
+        replace(_write("doc://d"), segments=empty),
+    ]
+
+
+class _Noon(datetime):
+    @classmethod
+    def now(cls, tz: Any = None) -> Any:
+        return datetime(2026, 1, 1, 12, tzinfo=tz)
+
+
+def _digest(value: object) -> str:
+    return hashlib.sha256(repr(value).encode()).hexdigest()[:16]
+
+
+async def test_a_batchs_rows_sealed_values_and_log_stay_byte_for_byte(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rows a batch inserts, the values it seals or its log's payload change
+    by a byte, with the clock and the random draws held: a retry resends a logged batch's
+    bytes, and a replay of a log an older build wrote inserts what it holds. The digests are
+    of the rows and the payload a build that ran the batch on the event loop wrote."""
+    monkeypatch.setattr(os, "urandom", lambda n: b"\x07" * n)
+    monkeypatch.setattr(cb.time, "time_ns", lambda: 1_767_225_600_000_000_000)
+    monkeypatch.setattr(cw, "datetime", _Noon)
+    monkeypatch.setattr(cw.content_metering, "this_hour", lambda: datetime(2026, 1, 1))
+    fakes.key = SourceKey(bytes(32))
+    assert await cw.run(_bucket(), _mixed_writes()) == [None] * 4
+    [log] = _logs(fakes)
+    inserted = [(name, rows) for name, rows in fakes.calls if name in cb.INSERT_ORDER]
+    assert (_digest(log.payload), _digest(inserted)) == ("4a932ba257e99bdb", "072370d8d0dbbd69")
+
+
+_PHRASE = "quarterly numbers went up across every region again".split()
+
+
+@functools.cache
+def _long_document() -> tuple[Segment, ...]:
+    """A document of about 2,800 tokens of four characters, in windows of about 265 tokens
+    as the chunker cuts them, of a few distinct words, so the rows of 800 of them fit a
+    test."""
+    text = " ".join(itertools.islice(itertools.cycle(_PHRASE), 2_800))[: 2_800 * 4]
+    starts = range(0, len(text), 1_060)
+    return tuple(
+        Segment(
+            chunk=i,
+            chunk_count=len(starts),
+            window_start=a,
+            window_end=min(a + 1_060, len(text)),
+            text=text[a : a + 1_060],
+        )
+        for i, a in enumerate(starts)
+    )
+
+
+async def test_eight_batches_of_long_documents_leave_the_loop_free_while_they_build(
+    fakes: _Fakes,
+) -> None:
+    """Fails when a batch builds its rows, seals its text or encodes its log on the event
+    loop: 8 batches of 100 documents of about 2,800 tokens held it for seconds, and every
+    request, lease renewal and worker of the process waited, a Postgres statement past its
+    client timeout among them. A timer task on the loop is never late by 100 ms while they
+    build."""
+    segments = _long_document()
+    many = Directory(
+        **{**DIRECTORY.__dict__, "shards": (ShardRange(0, 7, 1),), "writer_buckets": 8}
+    )
+    batches = [
+        (
+            _bucket(many, n),
+            [
+                replace(_write(f"doc://{n}/{i}"), segments=segments, contexts=("",) * len(segments))
+                for i in range(100)
+            ],
+        )
+        for n in range(8)
+    ]
+    late: list[float] = []
+    building = True
+
+    async def timer() -> None:
+        while building:
+            at = time.perf_counter()
+            await asyncio.sleep(0.01)
+            late.append(time.perf_counter() - at - 0.01)
+
+    # As a server's startup does (`boot.freeze_startup_heap`; tests/conftest.py unfreezes):
+    # a full collection then walks what was made since, not the heap of every module this
+    # test process loaded, whose walk alone can hold the loop past the bound.
+    gc.collect()
+    gc.freeze()
+    ticking = asyncio.create_task(timer())
+    try:
+        results = await asyncio.gather(*(cw.run(b, entries) for b, entries in batches))
+    finally:
+        building = False
+        await ticking
+    assert results == [[None] * 100] * 8
+    assert len(_logs(fakes)) == 8
+    assert max(late) < 0.1, f"the loop waited {max(late):.3f} s"
 
 
 async def test_a_writes_pairs_sit_beside_its_postings_and_count_in_no_term_statistic(

@@ -237,44 +237,17 @@ def unawaited_insert_settings() -> dict[str, Any]:
     return {**async_insert_settings(), "wait_for_async_insert": 0}
 
 
-# Bytes of a str or bytes value the token reads.
-_PREFIX = 64
-
-
-def _token_feed(h: Any, v: Any) -> None:
-    # The batch's nonce already makes the token unique, so a long value is fed
-    # as its length and a prefix: vectors (thousands of floats per row), and
-    # text or bytes (an uploaded original can be megabytes).
-    if isinstance(v, (list, tuple)):
-        h.update(f"[{len(v)}".encode())
-        for x in v[:4]:
-            h.update(repr(x).encode())
-        h.update(b"]")
-    elif isinstance(v, (str, bytes, bytearray)):
-        head = v[:_PREFIX]
-        h.update(f"{type(v).__name__}{len(v)}:".encode())
-        h.update(head.encode() if isinstance(head, str) else bytes(head))
-    else:
-        h.update(repr(v).encode())
-
-
-def insert_dedup_token(
-    table: str, columns: list[str], rows: list[dict[str, Any]], nonce: str
-) -> str:
-    """`insert_deduplication_token` for one batch: a sha1 of
-    the table, the column list, every row's values and a nonce the caller
-    draws once per batch. Every attempt at the same batch — loom's retry
-    and the driver's own retry after a peer close — sends the same token,
-    so ClickHouse keeps exactly one copy; two batches of identical content
-    draw different nonces and both land."""
+def insert_dedup_token(table: str, columns: list[str], count: int, nonce: str) -> str:
+    """`insert_deduplication_token` for one insert of `count` rows: a sha1 of the table,
+    the column list, the row count and a nonce the caller draws once per insert. Every
+    attempt at the insert — loom's retry and the driver's own retry after a peer close —
+    sends the same token, so ClickHouse keeps exactly one copy. Two inserts draw
+    different nonces, so two of identical content both land, and so do two parts of
+    one batch. No value is read: the nonce alone tells inserts apart."""
     h = hashlib.sha1()
     h.update(table.encode())
     h.update(",".join(columns).encode())
-    h.update(str(len(rows)).encode())
-    for r in rows:
-        for c in columns:
-            _token_feed(h, r.get(c))
-        h.update(b"\n")
+    h.update(str(count).encode())
     h.update(nonce.encode())
     return h.hexdigest()
 

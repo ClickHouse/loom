@@ -1982,6 +1982,34 @@ def _insert_data(
     return data
 
 
+# Not a setting: the rows `_value_lists` checks and converts between two turns of the event
+# loop, a few milliseconds of work.
+_ROWS_A_TURN: Final = 1024
+
+
+async def _value_lists(
+    table: str, rows: list[dict[str, Any]], columns: list[str], type_names: list[str] | None
+) -> list[list[Any]]:
+    """`_insert_data` of `rows`, each checked to hold row 0's keys, `_ROWS_A_TURN` rows at a
+    time with the loop free between them, so a batch of many rows does not hold it. Row 0's
+    keys name the columns: a row missing one would raise a bare KeyError deep in the driver
+    and a row with an extra one would lose it, so the row and the keys are named instead."""
+    want = rows[0].keys()
+    data: list[list[Any]] = []
+    for start in range(0, len(rows), _ROWS_A_TURN):
+        if start:
+            await asyncio.sleep(0)
+        some = rows[start : start + _ROWS_A_TURN]
+        for i, r in enumerate(some, start):
+            if r.keys() != want:
+                raise ValueError(
+                    f"insert {table}: row {i} keys differ from row 0 — "
+                    f"missing {sorted(want - r.keys())}, extra {sorted(r.keys() - want)}"
+                )
+        data += _insert_data(some, columns, type_names)
+    return data
+
+
 class QueryVector(list[float]):
     """A query embedding whose parameter text the client builds once, on its first bind.
     Never mutate one: the statements after that bind would send the old text."""
@@ -2861,7 +2889,7 @@ class CHClient:
         wrote as the server's summary counts them, its materialized views' rows included
         (0 for an answer without a summary). The class deadline follows the leading
         keyword. A raw INSERT
-        gets a deduplication token from its text and parameters, so the
+        gets a deduplication token of its own (`insert_dedup_token`), so the
         driver's retry after a peer close cannot land it twice. With `dedup=False` it
         gets none, for an `INSERT … SELECT` whose retry selects again what a cut attempt
         left, where a token, which names each block by its index, would drop the
@@ -2894,9 +2922,7 @@ class CHClient:
             # Refused before the schema guard and the pool slot; each attempt checks again.
             write_deadline.check("a ClickHouse insert")
         if inserts and dedup:
-            token = insert_dedup_token(
-                "sql", [sql], [{sql: sorted((params or {}).items())}], uuid.uuid4().hex
-            )
+            token = insert_dedup_token("sql", [sql], 1, uuid.uuid4().hex)
             extra = dedup_settings(token, extra)
 
         async def _q() -> int:
@@ -3007,8 +3033,10 @@ class CHClient:
             else:
                 async with rmt_carry.writing():
                     # A version row keeps the columns a newer build's migration added.
-                    for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
-                        refused |= await self._insert_by_org(table, batch, settings, required)
+                    batches = await rmt_carry.carry_unknown_columns(self, table, rows)
+                    for i, batch in enumerate(batches):
+                        part = settings if len(batches) == 1 else _part_token(settings, str(i))
+                        refused |= await self._insert_by_org(table, batch, part, required)
         finally:
             retention_stamps.reset_send_by(token)
         # Once per call, after the last batch, for the rows that landed; a marker that fails
@@ -3073,7 +3101,7 @@ class CHClient:
         refused = {}
         for org, some in by_org.items():
             try:
-                await self._insert_batch(table, some, _org_token(settings, org), required_columns)
+                await self._insert_batch(table, some, _part_token(settings, org), required_columns)
             except Exception as e:
                 if not (state := _move_refusal(e)):
                     raise
@@ -3188,20 +3216,6 @@ class CHClient:
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
             columns = await self._project_columns(table, columns, required_columns)
-        # Rows must agree on their key set: the column list comes from row 0,
-        # so a row missing a key would raise a bare KeyError deep in the
-        # driver (and a row with an extra key would silently drop it). Name
-        # the offending row and columns instead.
-        want = set(rows[0].keys())
-        for i, r in enumerate(rows):
-            have = set(r.keys())
-            if have != want:
-                missing = sorted(want - have)
-                extra = sorted(have - want)
-                raise ValueError(
-                    f"insert {table}: row {i} keys differ from row 0 — "
-                    f"missing {missing}, extra {extra}"
-                )
         # The driver asks the server for the column types of
         # every insert it is not told them for — one `DESCRIBE TABLE` round
         # trip per insert (thousands an hour for the ledgers, each a pooled
@@ -3211,7 +3225,7 @@ class CHClient:
         # the entry is dropped, and the insert runs again with the driver
         # reading the column types itself.
         type_names = await self._column_type_names(table, columns)
-        data = _insert_data(rows, columns, type_names)
+        data = await _value_lists(table, rows, columns, type_names)
 
         # One token per batch, drawn once here, so every
         # attempt below — loom's retry, the re-describe retries and the
@@ -3219,7 +3233,7 @@ class CHClient:
         # and ClickHouse keeps one copy. A caller's token names the row's
         # identity instead, so two writers of one row land it once.
         token = (settings or {}).get("insert_deduplication_token") or insert_dedup_token(
-            table, list(rows[0].keys()), rows, uuid.uuid4().hex
+            table, list(rows[0].keys()), len(rows), uuid.uuid4().hex
         )
         from server.core import rmt_carry
 
@@ -3343,7 +3357,7 @@ class CHClient:
                 if reprojected != columns:
                     columns = reprojected
                     type_names = await self._column_type_names(table, columns)
-                    data = _insert_data(rows, columns, type_names)
+                    data = await _value_lists(table, rows, columns, type_names)
                 elif not had_cache:
                     raise
                 else:
@@ -3773,13 +3787,17 @@ def _rows_by_org(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     return out
 
 
-def _org_token(settings: dict[str, Any] | None, org: str) -> dict[str, Any] | None:
-    """`settings` for one org's part of a refused batch: a caller's deduplication token
-    names that part, so the parts do not drop each other."""
+def _part_token(settings: dict[str, Any] | None, part: str) -> dict[str, Any] | None:
+    """`settings` for one part of a batch the client sends as several inserts, a refused
+    batch's org or a carried batch's rows with stored versions or without: a caller's
+    deduplication token names that part, so the parts do not drop each other. Without
+    one, each part's insert draws its own (`insert_dedup_token`). A carried batch sent
+    again after one part landed finds that part's keys stored and can split otherwise: it
+    may land a second copy of a version row, which the table's replacing merge collapses."""
     token = (settings or {}).get("insert_deduplication_token")
     if not token:
         return settings
-    return {**(settings or {}), "insert_deduplication_token": f"{token}:{org}"}
+    return {**(settings or {}), "insert_deduplication_token": f"{token}:{part}"}
 
 
 class _Executes(Protocol):
