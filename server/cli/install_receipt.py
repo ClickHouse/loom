@@ -11,12 +11,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
 from server import __version__
-from server.cli._paths import write_private
+from server.cli._paths import watch_writes, write_private
 from server.cli.install_diff import InstallPreview
 
 RECEIPT_VERSION = 1
@@ -425,10 +426,13 @@ class ReceiptRecorder:
         self.path = (path or receipt_path()).expanduser().absolute()
         self.receipt = load_receipt(self.path)
         self._before: dict[Path, bytes | None] = {}
+        self._modes: dict[Path, int | None] = {}
+        self._written: dict[Path, bytes | None] = {}
         self._missing_dirs: set[Path] = set()
         self._resources: dict[Path, str] = {}
         self.conflicts: list[str] = []
         self._mutated: set[str] = set()
+        self._prior_fingerprints: dict[str, str] = {}
 
     def _read_text(self, path: Path) -> str | None:
         return self.preview.read(path) if self.preview is not None else _read_text(path)
@@ -442,8 +446,17 @@ class ReceiptRecorder:
             parent = parent.parent
         try:
             self._before[path] = path.read_bytes()
+            self._modes[path] = stat.S_IMODE(path.stat().st_mode)
         except OSError:
             self._before[path] = None
+            self._modes[path] = None
+
+    def watch_writes(self):
+        """Record every path this install actually writes or deletes."""
+        return watch_writes(self._record_write)
+
+    def _record_write(self, path: Path, data: bytes | None) -> None:
+        self._written[path] = data
 
     def _before_text(self, path: Path) -> str | None:
         self._snapshot(path)
@@ -886,6 +899,19 @@ class ReceiptRecorder:
         if previous is not None:
             if not mutated:
                 change["fingerprint"] = previous["fingerprint"]
+                return True
+            owned_fingerprint = self._prior_fingerprints.get(identity, previous.get("fingerprint"))
+            if (
+                value is not _MISSING
+                and owned_fingerprint is not None
+                and fingerprint(value) != owned_fingerprint
+                and kind in ("mcp_entry", "cli_server", "toml_table", "env_key", "config_key")
+            ):
+                self.conflicts.append(
+                    f"{path}: conflicting entry changed since install; "
+                    "preserve it or remove it before installing"
+                )
+                return False
             return True
         if (
             mutated
@@ -1008,18 +1034,34 @@ class ReceiptRecorder:
                         removed.add(_identity(change))
         return removed
 
-    def rollback(self, after: dict[Path, str | None]) -> None:
-        for path, final in after.items():
-            before = self._before[path]
-            if self._read_text(path) != final or before == (
-                final.encode("utf-8") if final is not None else None
-            ):
+    def rollback(self) -> None:
+        written: list[Path] = []
+        for path, final in self._written.items():
+            if path not in self._before:
+                # A path the snapshot did not cover cannot be restored safely.
                 continue
+            before = self._before[path]
+            mode = self._modes.get(path)
+            try:
+                current = path.read_bytes() if path.exists() else None
+            except OSError:
+                continue
+            if current != final:
+                continue  # something changed after the installer wrote it
             if before is None:
                 path.unlink(missing_ok=True)
             else:
-                write_private(path, before.decode("utf-8"), newline="")
+                if current != before:
+                    write_private(path, before.decode("utf-8"), newline="")
+                if mode is not None:
+                    try:
+                        os.chmod(path, mode)
+                    except OSError:
+                        pass
+            written.append(path)
         for directory in sorted(self._missing_dirs, key=lambda p: len(p.parts), reverse=True):
+            if not any(directory in path.parents for path in written):
+                continue
             try:
                 directory.rmdir()
             except OSError:
@@ -1044,6 +1086,11 @@ class ReceiptRecorder:
         )
         from server.code.domain.clients import HOOK_INSTALL_CLIENTS
 
+        self._prior_fingerprints = {}
+        for _, entry in install_entries(self.receipt):
+            for old in entry.get("changes", []):
+                if isinstance(old, dict) and old.get("fingerprint"):
+                    self._prior_fingerprints.setdefault(_identity(old), old["fingerprint"])
         changed = forget_changes(self.receipt, self._removed_capture(clients, hook_failed))
         config_changes = self._shared_config_changes("", record_sessions=record_sessions)
         for client in clients:
@@ -1123,9 +1170,8 @@ class ReceiptRecorder:
                     "receipt",
                 )
             else:
-                after = {path: self._read_text(path) for path in self._before}
                 try:
                     save_receipt(self.receipt, self.path)
                 except OSError:
-                    self.rollback(after)
+                    self.rollback()
                     raise

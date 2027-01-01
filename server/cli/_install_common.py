@@ -251,25 +251,28 @@ def write_loom_config(
     line, when the file cannot be read as a JSON object."""
     path = loom_config_path()
     existing: dict[str, Any] = {}
-    before = ""
-    existed = path.exists()
-    if existed:
-        try:
-            before = path.read_text(encoding="utf-8")
+    try:
+        if preview is not None:
+            before = preview.read(path)
+            existed = before is not None
+            before = before or ""
+        else:
+            existed = path.exists()
+            before = path.read_text(encoding="utf-8") if existed else ""
+        if existed:
             existing = json.loads(before)
-        except (OSError, ValueError) as e:  # ValueError: not UTF-8, or not JSON
-            print(
-                f"ERROR ({label}): could not read {path} as JSON ({e}); nothing was written there.",
-                file=sys.stderr,
-            )
-            return False
-        if not isinstance(existing, dict):
-            print(
-                f"ERROR ({label}): {path} top level is not a JSON object; nothing was written "
-                "there.",
-                file=sys.stderr,
-            )
-            return False
+    except (OSError, ValueError) as e:  # ValueError: not UTF-8, or not JSON
+        print(
+            f"ERROR ({label}): could not read {path} as JSON ({e}); nothing was written there.",
+            file=sys.stderr,
+        )
+        return False
+    if existed and not isinstance(existing, dict):
+        print(
+            f"ERROR ({label}): {path} top level is not a JSON object; nothing was written there.",
+            file=sys.stderr,
+        )
+        return False
     # Thresholds also apply to hooks installed for a different client or server.
     changes: dict[str, Any] = {}
     if server_url is not None:

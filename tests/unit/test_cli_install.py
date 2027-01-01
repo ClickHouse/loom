@@ -2373,3 +2373,24 @@ def test_an_entry_to_paste_for_a_server_without_sign_in_asks_for_no_token(
     err = capsys.readouterr().err
     assert err.count(f"{_LOCAL}/mcp") == 2
     assert "Authorization" not in err and "<token>" not in err
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_fallback_printout_keeps_an_explicit_schema_profile(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str
+) -> None:
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    cli._install_one(
+        client,
+        token="T",
+        server_url="https://h",
+        name="loom",
+        dry_run=True,
+        toolset="core",
+        schema_profile="standard",
+    )
+    out = capsys.readouterr().out
+    assert out.count("toolset=core&schema_profile=standard") == 2
+    assert 'toolset=core"' not in out

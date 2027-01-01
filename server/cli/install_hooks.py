@@ -25,7 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,7 +39,7 @@ from server.cli._install_common import (
     resolve_install_path,
     write_loom_config,
 )
-from server.cli._paths import write_private
+from server.cli._paths import deleted_path, write_private, written_path
 from server.cli.install_diff import InstallPreview
 from server.cli.jsonc_edit import JsoncEditError, load_object, remove_nested_key
 from server.code.domain.clients import (
@@ -249,6 +249,8 @@ def _publish_bundle(target: Path, updates: list[tuple[Path, str | None, str]]) -
     try:
         _write_bundle_files(staging, target, updates)
         staging.rename(target)
+        for path, _, _ in updates:
+            written_path(target / path.relative_to(target))
     finally:
         # Only this invocation's temporary files are recursively cleaned up.
         shutil.rmtree(staging, ignore_errors=True)
@@ -294,6 +296,7 @@ def _prune_bundle_files(
             preview.add(path, before, None, "code hook bundle")
         if not dry_run:
             path.unlink()
+            deleted_path(path)
             remove_empty_directories(owners)
         removed = True
     if removed:
@@ -444,6 +447,7 @@ def _drop_wrappers(before: str, *, dry_run: bool, preview: InstallPreview | None
             print(f"would remove transcript capture {tilde(wrapper)}")
         else:
             wrapper.unlink(missing_ok=True)
+            deleted_path(wrapper)
             print(f"✓ cursor: removed transcript capture {tilde(wrapper)}")
 
 
@@ -603,6 +607,7 @@ def _put(path: Path, text: str, *, dry_run: bool) -> None:
             write_private(path, text, newline="")
         else:
             path.unlink(missing_ok=True)
+            deleted_path(path)
     except OSError as e:
         raise HookInstallError(f"could not write {tilde(path)} ({e})") from e
 
@@ -1012,6 +1017,7 @@ def chosen_clients(
     hook: bool | None,
     dry_run: bool,
     carried: Sequence[str] = (),
+    on_prompt: Callable[[str], None] | None = None,
 ) -> list[str]:
     """The clients whose code hook this run installs. A client named with --client gets it
     unless --no-hook. Auto-detect writes MCP entries only: `--hook` installs every detected
@@ -1052,7 +1058,13 @@ def chosen_clients(
         for client in new:
             print(f"To add the code hook: {install_line(['--client', client], carried)}")
         return []
-    return [c for c in new if _ask(c)]
+    chosen = []
+    for client in new:
+        if on_prompt is not None:
+            on_prompt(client)
+        if _ask(client):
+            chosen.append(client)
+    return chosen
 
 
 def _ask(client: str) -> bool:
@@ -1081,6 +1093,7 @@ def install_hooks(
     config: bool | None = None,
     name: str = "loom",
     preview: InstallPreview | None = None,
+    deferred_prunes: list[Callable[[], None]] | None = None,
 ) -> list[str]:
     """Install the code hook of each `chosen` client, printing what each got; the clients
     that failed. One failing client does not stop the others. Another of `clients` whose
@@ -1110,7 +1123,13 @@ def install_hooks(
             print(f"ERROR ({client}): {e}", file=sys.stderr)
             failed.append(client)
     if chosen:
-        prune_bundles(keep=run.bundle_name, dry_run=dry_run, preview=run.preview)
+        keep = run.bundle_name
+        if deferred_prunes is not None:
+            deferred_prunes.append(
+                lambda: prune_bundles(keep=keep, dry_run=dry_run, preview=run.preview)
+            )
+        else:
+            prune_bundles(keep=keep, dry_run=dry_run, preview=run.preview)
     return failed
 
 

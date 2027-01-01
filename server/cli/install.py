@@ -10,7 +10,7 @@ import json
 import os
 import shutil
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -43,7 +43,7 @@ from server.cli._install_common import (
     resolve_install_path,
     write_loom_config,
 )
-from server.cli._paths import write_private
+from server.cli._paths import write_private, written_path
 from server.cli.install_diff import InstallPreview, redact_text
 from server.cli.install_lock import InstallLockError, install_lock
 from server.cli.jsonc_edit import JsoncEditError, upsert_nested_key
@@ -286,7 +286,10 @@ def _install_claude_code_mcp(
     if dry_run:
         print(f"would run: {line}")
     elif claude_bin:
-        rc = _run_registration(argv, "claude")
+        try:
+            rc = _run_registration(argv, "claude")
+        finally:
+            written_path(claude_config_path())
         if rc == 0 and _registered_server("claude-code", name, mcp_url):
             print(f"✓ claude-code: registered {name} via `claude mcp add` (user scope)")
         else:
@@ -480,7 +483,10 @@ def _install_codex_mcp(
         print(f"would run: {line}")
         print(f"would append to {path} each of these tables it lacks:\n{tables}")
     elif shutil.which("codex"):
-        rc = _run_registration(argv, "codex")
+        try:
+            rc = _run_registration(argv, "codex")
+        finally:
+            written_path(path)
         if rc == 0 and _registered_server("codex", name, mcp_url):
             print(f"✓ codex: registered {name} via `codex mcp add` ({path})")
             _add_codex_tool_limits(path, name)
@@ -1164,40 +1170,87 @@ def _check_install_conflicts(
     return not recorder.conflicts
 
 
+_UNREADABLE = object()
+
+
+def _stored_record_sessions() -> object:
+    try:
+        config = json.loads(loom_config_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return _UNREADABLE
+    return config.get("record_sessions") if isinstance(config, dict) else None
+
+
+def _hook_state_key(client: str) -> str:
+    state = install_hooks.hook_state(client)
+    return str(state.bundle) if state.bundle else ""
+
+
 def _install_decisions(
     args: argparse.Namespace, token: str, clients: list[str], hook: bool | None
 ) -> None:
+    hook_states: dict[str, str] = {}
+
+    def note_hook_prompt(client: str) -> None:
+        hook_states[client] = _hook_state_key(client)
+
     args._chosen_clients = install_hooks.chosen_clients(
         clients,
         named=bool(args.client),
         hook=hook,
         dry_run=args.dry_run,
         carried=_carried(args, token),
+        on_prompt=note_hook_prompt,
     )
     sessions = RecordSessions(
         getattr(args, "record_sessions", None),
         [client for client in clients if client != "cursor" or client in args._chosen_clients],
     )
     answers = {}
+    decision_states: dict[str, object] = {}
     if not args.dry_run and sys.stdin.isatty():
+        states: dict[str, object] = {}
         for client in sessions.clients:
+            states[client] = (
+                install_hooks.cursor_capture_installed()
+                if client == "cursor"
+                else _stored_record_sessions()
+            )
+        for client in sessions.clients:
+            state = states[client]
             if client == "cursor":
-                stored = True if install_hooks.cursor_capture_installed() else None
+                stored = True if state else None
             else:
-                try:
-                    config = json.loads(loom_config_path().read_text(encoding="utf-8"))
-                except FileNotFoundError:
-                    config = {}
-                except (OSError, ValueError):
+                if state is _UNREADABLE:
                     continue  # The locked config writer reports unreadable configuration.
-                stored = config.get("record_sessions") if isinstance(config, dict) else None
+                stored = state
             answer = sessions.answer(client, stored, dry_run=False)
             if answer is not None:
                 answers[client] = answer
+                decision_states[client] = state
             if not isinstance(stored, bool) and sessions.flag is None:
                 break
     args._record_sessions_answers = answers
+    args._decision_states = decision_states
+    args._hook_decision_states = hook_states
     args._recording_decided = True
+
+
+def _decisions_changed(args: argparse.Namespace) -> bool:
+    for client, expected in getattr(args, "_decision_states", {}).items():
+        current = (
+            install_hooks.cursor_capture_installed()
+            if client == "cursor"
+            else _stored_record_sessions()
+        )
+        if current != expected:
+            return True
+    for client, expected in getattr(args, "_hook_decision_states", {}).items():
+        if _hook_state_key(client) != expected:
+            return True
+    return False
 
 
 def _on_this_machine(server_url: str) -> bool:
@@ -1317,6 +1370,12 @@ def _cmd_install(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return 1
+            if _decisions_changed(args):
+                print(
+                    "ERROR: install settings changed while prompting; retry install",
+                    file=sys.stderr,
+                )
+                return 1
             return _install_selected(args, token, clients, hook)
     except InstallLockError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -1339,14 +1398,27 @@ def _install_selected(
             return 1
     if not _check_install_conflicts(args, token=token, clients=clients, hook=hook, carried=carried):
         return 1
-    mcp_failed, hook_failed = _perform_install(
-        args,
-        token=token,
-        clients=clients,
-        hook=hook,
-        carried=carried,
-        record_sessions=getattr(args, "record_sessions", None),
-    )
+    deferred_prunes: list[Callable[[], None]] = []
+    if recorder is not None:
+        with recorder.watch_writes():
+            mcp_failed, hook_failed = _perform_install(
+                args,
+                token=token,
+                clients=clients,
+                hook=hook,
+                carried=carried,
+                record_sessions=getattr(args, "record_sessions", None),
+                deferred_prunes=deferred_prunes,
+            )
+    else:
+        mcp_failed, hook_failed = _perform_install(
+            args,
+            token=token,
+            clients=clients,
+            hook=hook,
+            carried=carried,
+            record_sessions=getattr(args, "record_sessions", None),
+        )
     if recorder is not None:
         try:
             recorder.collect(
@@ -1363,6 +1435,8 @@ def _install_selected(
         except (OSError, ValueError) as exc:
             print(f"ERROR: could not save install receipt ({exc})", file=sys.stderr)
             return 1
+    for prune in deferred_prunes:
+        prune()
     return _install_summary(
         clients, mcp_failed, hook_failed, server_url=args.server_url, dry_run=args.dry_run
     )
@@ -1401,6 +1475,7 @@ def _perform_install(
     carried: list[str],
     record_sessions: bool | None,
     preview: InstallPreview | None = None,
+    deferred_prunes: list[Callable[[], None]] | None = None,
 ) -> tuple[set[str], set[str]]:
     blocked: set[str] = getattr(args, "_blocked_mcp", set())
     active = [client for client in clients if client not in blocked]
@@ -1494,6 +1569,7 @@ def _perform_install(
             config=config,
             name=args.name,
             preview=preview,
+            deferred_prunes=deferred_prunes,
         )
     )
     if not capture_ok:

@@ -5,7 +5,45 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+
+_WriteObserver = Callable[[Path, bytes | None], None]
+_write_observer: ContextVar[_WriteObserver | None] = ContextVar("loom_write_observer", default=None)
+
+
+@contextmanager
+def watch_writes(observer: _WriteObserver) -> Iterator[None]:
+    """Report each file `write_private` or a journal helper writes or deletes."""
+    token = _write_observer.set(observer)
+    try:
+        yield
+    finally:
+        _write_observer.reset(token)
+
+
+def _observed(path: Path, data: bytes | None) -> None:
+    observer = _write_observer.get()
+    if observer is not None:
+        observer(path, data)
+
+
+def written_path(path: Path) -> None:
+    """Report a file an external tool wrote while a write watcher is active."""
+    if _write_observer.get() is None:
+        return
+    try:
+        data = path.read_bytes() if path.exists() else None
+    except OSError:
+        return
+    _observed(path, data)
+
+
+def deleted_path(path: Path) -> None:
+    """Report a file deleted while a write watcher is active."""
+    _observed(path, None)
 
 
 def write_private(path: Path, text: str, *, newline: str | None = None) -> Path:
@@ -28,6 +66,12 @@ def write_private(path: Path, text: str, *, newline: str | None = None) -> Path:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+    if _write_observer.get() is not None:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            data = None
+        _observed(path, data)
     return path
 
 

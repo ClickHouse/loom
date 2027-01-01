@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tomllib
@@ -54,6 +55,41 @@ _MISSING = object()
 
 class UninstallError(Exception):
     pass
+
+
+class _RemovalJournal:
+    """Restores the files an uninstall changed when the receipt cannot be saved."""
+
+    def __init__(self) -> None:
+        self._entries: dict[Path, tuple[bytes | None, bytes | None, int | None]] = {}
+
+    def record(
+        self, path: Path, before: bytes | None, after: bytes | None, mode: int | None
+    ) -> None:
+        existing = self._entries.get(path)
+        if existing is None:
+            self._entries[path] = (before, after, mode)
+        else:
+            self._entries[path] = (existing[0], after, existing[2])
+
+    def rollback(self) -> None:
+        for path, (before, after, mode) in self._entries.items():
+            try:
+                current = path.read_bytes() if path.exists() else None
+            except OSError:
+                continue
+            if current != after:
+                continue
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                if current != before:
+                    write_private(path, before.decode("utf-8"), newline="")
+                if mode is not None:
+                    try:
+                        os.chmod(path, mode)
+                    except OSError:
+                        pass
 
 
 def _tilde(path: Path) -> str:
@@ -118,6 +154,8 @@ class _Plan:
     client: str
     texts: dict[Path, str | None] = field(default_factory=dict)
     originals: dict[Path, str | None] = field(default_factory=dict)
+    inputs: dict[Path, bytes | None] = field(default_factory=dict)
+    modes: dict[Path, int | None] = field(default_factory=dict)
     created: set[Path] = field(default_factory=set)
     unlinks: set[Path] = field(default_factory=set)
     lines: list[str] = field(default_factory=list)
@@ -139,6 +177,7 @@ class _Run:
         diff: bool,
         force: bool,
         preview: InstallPreview | None,
+        journal: _RemovalJournal | None = None,
     ) -> None:
         self.receipt = receipt
         self.client = client
@@ -147,7 +186,13 @@ class _Run:
         self.diff = diff
         self.force = force
         self.preview = preview
+        self.journal = journal
         self.plan = _Plan(client)
+        self._config_cleanup_paths = {
+            Path(str(change["path"]))
+            for change in changes
+            if isinstance(change, dict) and change.get("_config_cleanup")
+        }
         self.verb = "would remove" if dry_run else "removed"
         self.message = ""
         self._consumers: list[str] | None = None
@@ -177,17 +222,20 @@ class _Run:
             paths.setdefault(path, set()).add(str(change.get("kind", "")))
         for path, kinds in paths.items():
             try:
-                text = (
-                    self.preview.read(path)
-                    if self.preview is not None
-                    else path.read_bytes().decode("utf-8")
-                    if path.exists()
-                    else None
-                )
+                if self.preview is not None:
+                    raw = None
+                    mode = None
+                    text = self.preview.read(path)
+                else:
+                    raw = path.read_bytes() if path.exists() else None
+                    text = raw.decode("utf-8") if raw is not None else None
+                    mode = stat.S_IMODE(path.stat().st_mode) if raw is not None else None
             except (OSError, UnicodeDecodeError) as e:
                 raise UninstallError(f"could not read {_tilde(path)} ({e})") from e
             self.plan.texts[path] = text
             self.plan.originals[path] = text
+            self.plan.inputs[path] = raw
+            self.plan.modes[path] = mode
             if text is None:
                 continue
             try:
@@ -736,7 +784,7 @@ class _Run:
             return None
         try:
             stripped = final.strip()
-            if path == loom_config_path():
+            if path == loom_config_path() or path in self._config_cleanup_paths:
                 if not stripped or not json.loads(final):
                     return None
             elif path in self.plan.created:
@@ -775,10 +823,18 @@ class _Run:
             return
         if not self.dry_run:
             for path, _, final in changed:
+                after = final.encode("utf-8") if final is not None else None
                 if final is None:
                     path.unlink(missing_ok=True)
                 else:
                     write_private(path, final, newline="")
+                if self.journal is not None:
+                    self.journal.record(
+                        path,
+                        self.plan.inputs.get(path),
+                        after,
+                        self.plan.modes.get(path),
+                    )
                 self.completed.update(self._pending.get(path, set()))
         for line in self.plan.lines:
             print(line)
@@ -809,23 +865,23 @@ def _clean_config(
     diff: bool,
     force: bool,
     preview: InstallPreview | None,
+    journal: _RemovalJournal | None = None,
 ) -> tuple[list[str], bool, str]:
-    changes: dict[tuple[str, ...], dict[str, Any]] = {}
+    collected: list[dict[str, Any]] = []
     for _, entry in install_entries(receipt):
         for change in entry.get("changes", []):
             if isinstance(change, dict) and change.get("kind") == "config_key":
-                changes[tuple(change.get("key_path") or [])] = {
-                    **change,
-                    "_config_cleanup": True,
-                }
+                collected.append({**change, "_config_cleanup": True})
+    changes = merge_changes([], collected)
     run = _Run(
         receipt,
         client="config",
-        changes=list(changes.values()),
+        changes=changes,
         dry_run=dry_run,
         diff=diff,
         force=force,
         preview=preview,
+        journal=journal,
     )
     try:
         run.run()
@@ -833,14 +889,12 @@ def _clean_config(
         return [], False, str(e)
     changed = run._changed()
     lines: list[str] = []
-    if changed:
-        cfg = loom_config_path()
-        final = run._final_text(cfg, run.plan.originals.get(cfg))
-        verb = "would remove" if dry_run else "removed"
+    verb = "would remove" if dry_run else "removed"
+    for path, _, final in changed:
         if final is None:
-            line = f"✓ config: {verb} {_tilde(cfg)}"
+            line = f"✓ config: {verb} {_tilde(path)}"
         else:
-            line = f"✓ config: {verb} Loom keys from {_tilde(cfg)}"
+            line = f"✓ config: {verb} Loom keys from {_tilde(path)}"
         lines.append(line)
         if preview is not None:
             preview.note(line)
@@ -879,6 +933,7 @@ def _remove_entry_phase(
     force: bool,
     preview: InstallPreview | None,
     resources: bool,
+    journal: _RemovalJournal | None = None,
 ) -> tuple[set[str], bool, bool]:
     complete: set[str] = set()
     drift = False
@@ -916,6 +971,7 @@ def _remove_entry_phase(
             diff=diff,
             force=force,
             preview=preview,
+            journal=journal,
         )
         try:
             run.run()
@@ -942,6 +998,7 @@ def _remove_entries(
     diff: bool,
     force: bool,
     preview: InstallPreview | None,
+    journal: _RemovalJournal | None = None,
 ) -> tuple[set[str], bool, bool]:
     complete, drift, failed = _remove_entry_phase(
         receipt,
@@ -951,6 +1008,7 @@ def _remove_entries(
         force=force,
         preview=preview,
         resources=False,
+        journal=journal,
     )
     ready = [(key, entry) for key, entry in selected if key in complete]
     complete, resource_drift, resource_failed = _remove_entry_phase(
@@ -961,6 +1019,7 @@ def _remove_entries(
         force=force,
         preview=preview,
         resources=True,
+        journal=journal,
     )
     return complete, drift or resource_drift, failed or resource_failed
 
@@ -1117,8 +1176,15 @@ def _uninstall_selected(
         key: entry for key, entry in receipt.get("installs", {}).items() if key not in selected_keys
     }
     preview = InstallPreview() if dry_run else None
+    journal = _RemovalJournal() if preview is None else None
     complete, drift, failed = _remove_entries(
-        receipt, selected, dry_run=dry_run, diff=diff, force=force, preview=preview
+        receipt,
+        selected,
+        dry_run=dry_run,
+        diff=diff,
+        force=force,
+        preview=preview,
+        journal=journal,
     )
     last = bool(selected) and len(complete) == len(selected) and not remaining
     receipt_clients = {entry.get("client") for _, entry in entries}
@@ -1127,7 +1193,12 @@ def _uninstall_selected(
     pending_config = None
     if selected and (last or purge_config) and not drift and not failed:
         _, cfg_drift, cfg_message = _clean_config(
-            receipt, dry_run=dry_run, diff=diff, force=force, preview=preview
+            receipt,
+            dry_run=dry_run,
+            diff=diff,
+            force=force,
+            preview=preview,
+            journal=journal,
         )
         if cfg_message:
             print(f"ERROR (config): {cfg_message}", file=sys.stderr)
@@ -1145,12 +1216,16 @@ def _uninstall_selected(
             else None,
             "receipt",
         )
+    save_failed = False
     try:
         _save_selected(receipt, complete, selected, dry_run=dry_run, pending_config=pending_config)
     except OSError as exc:
         print(f"ERROR: could not save install receipt ({exc})", file=sys.stderr)
+        if journal is not None:
+            journal.rollback()
         failed = True
-    if not dry_run:
+        save_failed = True
+    if not dry_run and not save_failed:
         for directory in sorted(directories, key=lambda path: len(path.parts), reverse=True):
             try:
                 directory.rmdir()

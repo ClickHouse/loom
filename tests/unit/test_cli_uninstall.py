@@ -3298,3 +3298,182 @@ def test_unreadable_hook_limits_config_prevents_unrecorded_client_writes(home: P
     before = _complete_snapshot(home)
     assert _install("--client", "vscode", "--no-hook", "--shunt-max-lines", "123") == 1
     assert _complete_snapshot(home) == before
+
+
+def test_receipt_save_failure_keeps_unselected_client_edits(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import server.cli.install_receipt as receipts
+
+    codex = cli.codex_config_path()
+    codex.parent.mkdir(parents=True)
+    codex.write_text('theme = "old"\n')
+    original = cli._perform_install
+
+    def perform(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if kwargs.get("preview") is None and not args[0].dry_run:
+            codex.write_text('theme = "new"\n')
+        return result
+
+    monkeypatch.setattr(cli, "_perform_install", perform)
+
+    def fail(*args, **kwargs):
+        raise OSError("receipt publication failed")
+
+    monkeypatch.setattr(receipts, "save_receipt", fail)
+    assert _install("--client", "vscode", "--no-hook") == 1
+    assert codex.read_text() == 'theme = "new"\n'
+
+
+def test_receipt_save_failure_restores_capture_wrapper_mode(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import server.cli.install_receipt as receipts
+
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    wrapper = hooks.bundles_dir() / hooks.bundle_version() / hooks._WRAPPER
+    original_mode = stat.S_IMODE(wrapper.stat().st_mode)
+    original = wrapper.read_bytes()
+    assert original_mode == 0o700
+
+    def fail(*args, **kwargs):
+        raise OSError("receipt publication failed")
+
+    monkeypatch.setattr(receipts, "save_receipt", fail)
+    assert _install("--client", "cursor", "--no-record-sessions") == 1
+    assert wrapper.read_bytes() == original
+    assert stat.S_IMODE(wrapper.stat().st_mode) == original_mode
+
+
+def test_receipt_save_failure_keeps_the_old_bundle_files(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import server.cli.install_receipt as receipts
+
+    assert _install("--client", "copilot") == 0
+    old = hooks.bundles_dir() / hooks.bundle_version()
+    shunt = old / "hooks" / "loom-code-shunt.mjs"
+    hook_path = home / ".copilot" / "hooks" / "loom-code-hook.json"
+    original_hooks = hook_path.read_bytes()
+    assert shunt.is_file()
+
+    monkeypatch.setattr(hooks, "bundle_version", lambda: "9.9.9")
+
+    def fail(*args, **kwargs):
+        raise OSError("receipt publication failed")
+
+    monkeypatch.setattr(receipts, "save_receipt", fail)
+    assert _install("--client", "copilot") == 1
+    assert hook_path.read_bytes() == original_hooks
+    assert shunt.is_file()
+
+
+def test_uninstall_receipt_save_failure_rolls_back_and_refuses_replacements(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import server.cli.uninstall as removal
+
+    assert _install("--client", "zed", "vscode", "--no-hook") == 0
+    zed = cli.resolve_install_path("zed")
+    original = zed.read_bytes()
+    real_save = removal.save_receipt
+    attempts = []
+
+    def fail_once(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise OSError("receipt publication failed")
+        return real_save(*args, **kwargs)
+
+    monkeypatch.setattr(removal, "save_receipt", fail_once)
+    assert _uninstall("--client", "zed") == 1
+    assert zed.read_bytes() == original
+
+    mine = '{"context_servers":{"loom":{"command":"mine"}}}'
+    zed.write_text(mine)
+    assert _install("--client", "zed", "--no-hook") == 1
+    assert zed.read_text() == mine
+
+
+def test_uninstall_cleans_shared_keys_from_every_config_file(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = home / "one" / "config.json"
+    second = home / "two" / "config.json"
+    monkeypatch.setenv("LOOM_CONFIG_FILE", str(first))
+    assert _install("--client", "vscode", "--no-hook", "--shunt-max-lines", "123") == 0
+    monkeypatch.setenv("LOOM_CONFIG_FILE", str(second))
+    assert _install("--client", "zed", "--no-hook", "--shunt-max-lines", "456") == 0
+    assert first.is_file() and second.is_file()
+    capsys.readouterr()
+    assert _uninstall("--all", "--diff") == 0
+    preview = capsys.readouterr().out
+    assert str(first) in preview and str(second) in preview
+    assert _uninstall("--all") == 0
+    assert not first.exists() and not second.exists()
+    assert not (home / ".loom/install-receipt.json").exists()
+
+
+def test_install_preview_keeps_shunt_limits_before_hook_config_write(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    flags = [
+        "--client",
+        "cursor",
+        "--shunt-max-lines",
+        "123",
+        "--shunt-read-cap",
+        "456",
+        "--no-record-sessions",
+    ]
+    assert _install(*flags, "--diff") == 0
+    out = capsys.readouterr().out
+    assert '+  "shunt_max_lines": 123' in out
+    assert '+  "shunt_read_cap": 456' in out
+    assert '+  "url": "https://loom.test"' in out
+    assert not (home / ".loom/config.json").exists()
+    assert _install(*flags) == 0
+    doc = json.loads((home / ".loom/config.json").read_text())
+    assert doc == {
+        "shunt_max_lines": 123,
+        "shunt_read_cap": 456,
+        "url": "https://loom.test",
+        "token": TOKEN,
+    }
+
+
+def test_record_sessions_answer_is_refused_when_state_changed_while_prompting(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = home / ".loom" / "config.json"
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    asked = []
+
+    def answer(prompt):
+        asked.append(prompt)
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"record_sessions": True}))
+        return "n"
+
+    monkeypatch.setattr("builtins.input", answer)
+    monkeypatch.setattr(cli, "_install_codex_mcp", lambda **kwargs: True)
+    assert _install("--client", "codex") == 1
+    assert asked
+    assert json.loads(config.read_text()) == {"record_sessions": True}
+
+
+def test_cursor_capture_answer_is_refused_when_state_changed_while_prompting(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    asked = []
+
+    def answer(prompt):
+        asked.append(prompt)
+        monkeypatch.setattr(hooks, "cursor_capture_installed", lambda: True)
+        return "n"
+
+    monkeypatch.setattr("builtins.input", answer)
+    assert _install("--client", "cursor") == 1
+    assert asked
