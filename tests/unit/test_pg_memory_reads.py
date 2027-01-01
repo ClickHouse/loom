@@ -249,7 +249,7 @@ async def test_served_heads_at_reads_the_served_heads_inside_the_read_scope(fake
     the head's typed columns and its row less the ciphertext, narrowed to the read scope's
     user and session. Fails when a narrowed reader is served a head of another user or
     session at an identity it names, or when the read selects a content key: it judges the
-    plain fields alone, and a sealed row's head holds no content in a sealed one."""
+    plain fields alone, and a sealed row's head holds no content in a sealed field."""
     mid = str(uuid.uuid4())
     typed = _head(memory_id=mid, content_sha256="ab")
     plain = pg_memory.encode_row({"tags": ["repo:x"], "lock_until": datetime(2026, 1, 1)})
