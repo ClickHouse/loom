@@ -8,9 +8,7 @@ from collections.abc import Sequence
 from server.code.app.search.go_evidence import _QUOTED, _declaration, go_source, package_selector
 from server.code.app.search.go_method_path import _members, receiver_body
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
-from server.code.app.search.priors import asks_for_implementation
 from server.code.app.search.state import _FIRST_PAGE
-from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.units import CodeUnit
 
 # A single named local result. A tuple, a container and a qualified
@@ -120,22 +118,25 @@ def select_go_result(
     text = _QUOTED.sub("_", query).replace("`", "")
     package = re.escape(selector.partition(".")[0])
     if any(c in text for c in ('"', "//", "/*", "~~~")) or re.search(
-        rf"\b(?:var|const)\s+{package}\b|\b{package}\s*:?=(?!=)", text
+        rf"\b(?:var|const)\s+(?:\w+\s*,\s*)*{package}\b|"
+        rf"\b{package}\b(?:\s*,\s*\w+)*\s*:?=(?!=)",
+        text,
     ):
         return ()
     calls = list(re.finditer(rf"(?<![\w.]){re.escape(selector)}{_ARGS}", text))
     if len(calls) != 1 or _arity(calls[0][1]) != _arity(head[1]):
         return ()
-    # An argument such as doc or test can look like a documentation or
-    # test request. Check the requested result independently of the setup.
-    if not asks_for_behavior_source(query) and not (
-        query.count("?") == 1
-        and asks_about_behavior(query)
-        and asks_for_implementation(query)
-        and not re.search(
-            r"\b(?:where|who|locate|references?|callers?|defined|declared)\b", query, re.I
-        )
-    ):
+    # An argument name or the condition on an input file can look like
+    # a documentation or location lookup. Keep requests for callers intact.
+    prose = text[: calls[0].start(1)] + text[calls[0].end(1) :]
+    prose = re.sub(
+        r"\b(returns? (?:for|on) (?:an? )?(?:non-?empty|empty|missing|invalid) )"
+        r"(?:files?|paths?)\b",
+        r"\1input",
+        prose,
+        flags=re.I,
+    )
+    if not asks_for_behavior_source(prose):
         return ()
     units = _members(source, ranked, duplicates)
     if units.get(source.symbol) is not source:

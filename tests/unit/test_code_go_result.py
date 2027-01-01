@@ -28,7 +28,10 @@ def _rows() -> list[CodeUnit]:
     ]
 
 
-@pytest.mark.parametrize("query", [_DIRECT, _LOCAL])
+@pytest.mark.parametrize(
+    "query",
+    [_DIRECT, _LOCAL, _DIRECT.replace("for an empty file", "on an invalid path")],
+)
 async def test_a_typed_result_reaches_only_its_own_method(query: str) -> None:
     st, rows = _state(), _rows()
     _pin(st, rows[0])
@@ -65,7 +68,18 @@ async def test_chaining_rechecks_the_type_after_each_call(steps: str) -> None:
     assert st.body_group == ("Page::Slice", "View::Size")
 
 
-@pytest.mark.parametrize("shadow", ["pack := alternate", "var pack Proxy", "pack = client"])
+@pytest.mark.parametrize(
+    "shadow",
+    [
+        "pack := alternate",
+        "var pack Proxy",
+        "var first, pack Proxy",
+        "pack = client",
+        "pack, ok := clients[id]",
+        "pack, ok = clients[id]",
+        "_, pack, valid := lookup(id)",
+    ],
+)
 async def test_a_shadowed_package_cannot_provide_the_type(shadow: str) -> None:
     rows, st = _rows(), _state()
     _pin(st, rows[0])
@@ -101,6 +115,8 @@ async def test_a_leading_hit_and_the_named_producer_keep_their_positions(index: 
         "With v := pack.Open(path, mode), what does other.v.Size() return?",
         "I set v, err := pack.Open(path, mode). What does v.Size() return?",
         "What does pack.Open(path, mode).Size() return and where is it defined?",
+        "I run pack.Open(buf, mode).Size(). What other methods call it and why?",
+        "I run pack.Open(test, mode).Size(). What other methods call it and why?",
         "Where is it defined? What does pack.Open(doc, mode).Size() return?",
         "Show the documentation. What does pack.Open(doc, mode).Size() return?",
         "List the callers. What does pack.Open(doc, mode).Size() return?",
@@ -117,6 +133,16 @@ async def test_neither_a_name_nor_a_different_receiver_establishes_the_call(q: s
     rows, st = _rows(), _state()
     _pin(st, rows[0])
     assert await place_related(st, rows, q, []) is rows
+    assert not st.body_group
+
+
+async def test_a_caller_request_keeps_the_method_that_makes_the_call() -> None:
+    st, rows = _state(), _rows()
+    rows[4] = _unit("Log", "func Log(p Page) { println(p.Size()) }", 27)
+    _pin(st, rows[0])
+    q = "I run pack.Open(buf, mode).Size(). What other methods call it and why?"
+    order = await _order(st, rows, q)
+    assert rows[4].unit_id in [u.unit_id for u in order[:5]]
     assert not st.body_group
 
 
