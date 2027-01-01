@@ -37076,7 +37076,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       runs N's statements (`tests/integration/test_pg_delivery_barrier.py`); the
       mixed-version gate does not check this rule.
 
-1387. **`knowledge.list` decides its store figures before it reads a page of the
+1393. **`knowledge.list` decides its store figures before it reads a page of the
       namespaces' documents by their names, a `repo` list and inspect's repository
       totals hold them back on every call, and a `repo` list's cap counts no namespace
       whose marks in the repository are all hidden** (no migration, no setting, no stored
