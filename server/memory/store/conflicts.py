@@ -34,6 +34,7 @@ from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.capture_review import VISIBLE_PROPOSAL_SQL
+from server.memory.domain.conflict_page import ROW_ORDER
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_conflict_allowlist, pg_memory
@@ -43,6 +44,9 @@ from server.memory.store.rows import CAPTURE_ORIGIN_SQL, version_over
 if TYPE_CHECKING:
     from server.memory.store.rows import MemoryRow
 
+# A page's order within a version, the rest of `loom.memory`'s sort key after `org`.
+_ROW_ORDER_SQL = ", ".join(ROW_ORDER)
+
 
 async def list_conflicted(
     org: str,
@@ -50,14 +54,17 @@ async def list_conflicted(
     *,
     scope: ReadFilters,
     before_version: int | None = None,
+    after: tuple[str, ...] | None = None,
     limit: int = 100,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Operator-surface listing: every conflicted row in the namespace that its label
-    scope admits, newest first and of one version the namespace's own first, each with
-    the class it stores (`source_class`) and the `namespace` it is stored in, a labelled
-    row's derived shadow, where a person's kept version shares the shared row's identity
-    and id. `before_version` cursor for pagination.
+    scope admits, newest first and within a version in the order of the rest of the
+    table's sort key (`conflict_page.ROW_ORDER`, the namespace last), so the order
+    is total. Each row carries the class it stores (`source_class`) and the `namespace` it
+    is stored in, a labelled row's derived shadow, where a person's kept version shares the
+    shared row's identity and id. The page starts below `before_version`, or, with `after`
+    (a position in `ROW_ORDER`), after that row among the rows of `before_version`.
 
     Every located row is returned, so the caller's cursor is that of the located page.
     `value` is None for a high row, whose value is not fetched, and for a row whose
@@ -76,8 +83,17 @@ async def list_conflicted(
         "tombstoned_at IS NULL",
     ]
     if before_version is not None:
-        where.append("version < {bv:UInt64}")
         params["bv"] = before_version
+        if after is None:
+            where.append("version < {bv:UInt64}")
+        else:
+            names = [f"after_{column}" for column in ROW_ORDER]
+            params.update(zip(names, after, strict=True))
+            bound = ", ".join(f"{{{name}:String}}" for name in names)
+            where.append(
+                "(version < {bv:UInt64} OR (version = {bv:UInt64} AND "
+                f"({_ROW_ORDER_SQL}) > ({bound})))"
+            )
     where.extend(scope_where(scope, params))
     # Locate, then fetch. `status = 'conflicted'` is not in the sort key, so
     # under FINAL a statement that selects `value` reads every value in the
@@ -92,7 +108,7 @@ async def list_conflicted(
                source_class, {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
-        ORDER BY version DESC, namespace
+        ORDER BY version DESC, {_ROW_ORDER_SQL}
         LIMIT {{limit:UInt32}}
         """,
         params=params,

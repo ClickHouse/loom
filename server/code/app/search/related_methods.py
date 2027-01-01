@@ -113,7 +113,12 @@ def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> t
 
 
 async def place_related(
-    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
+    *,
+    allow_callback: bool = True,
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
     if (
@@ -131,7 +136,7 @@ async def place_related(
     selected = _select(ranked, query, duplicates)
     if not selected:
         return ranked
-    if ranked[0].path.endswith(".go"):
+    if allow_callback and ranked[0].path.endswith(".go"):
         extended = await extend_callback(ranked, selected, duplicates, st.result.budget)
         if extended != selected:
             order = _place(st, ranked, query, duplicates, extended, priority=selected)

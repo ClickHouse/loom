@@ -3086,28 +3086,59 @@ The other labelled tables follow the same placement:
   the bound, whose first write the retention window has passed but not that of a readable
   version below it. The read drops the restored version before the rule that picks the
   deciding version runs and serves the one below, while the statement judges the restored
-  head. Where the namespace's history starts, which a read at a past time reports as
-  `before_retained_history` and `retained_from`, is read under the whole condition on each
-  version (`past_time.oldest_version`, `before_retained_history`), and a read that found
-  only versions the condition leaves out at the bound asks it as a read that found none.
-  Those statements pass over the versions the condition leaves out, so they run as private
-  work under the op's name and count in no `Server-Timing`. The statements that read the
-  versions of a key a read asks for (`past_time.versions_at`), its bounds
-  (`past_time.bounds_and_heads`) and the identity a read by key widens to
-  (`past_time.holders_at`) read the ones the condition leaves out too, since the guards
-  judge the version that decides whatever the caller may read, so a request whose scope
-  can leave one out holds its store figures back, and so does one under any scope in an
-  org that may hold a labelled row ([reading labelled rows](#reading-labelled-rows)). A
-  read by key at a past time widens past the caller's own identity when that identity's
-  newest version at the bound under each of the namespace's names is one the condition
-  leaves out (`past_time._holds`), as `past_time.holders_at` judges every other identity
-  and as a read with no time field falls back past a hidden head of its own.
-  `namespace.rollback` is bounded by the oldest version the caller reads of the namespace
-  and its derived shadow: of a name it reads whole every version stored under it, read by
-  that name with no label condition (`history.earliest_version_in_namespace`), and of a
-  name whose rows it may not read each version the condition admits
-  (`history.earliest_readable_version`). The upstream notes and the marks of a replaced
-  decision read a served shadow row under the shadow's target
+  head. The set a search at a past time ranks (`past_time_search.as_of_set`) takes each
+  key's head at the bound, whether its rows differ and its count of rows from the versions
+  the condition admits too, under each name apart for a request that reads a shadow of the
+  namespace (`past_time_search._by_name`), and keeps a key, or a name of it, only when the
+  condition admits a version of it that may decide then, judged as the naming statement
+  judges it (`past_time._admitted`). A hidden head that starts after the world time, above
+  a version the caller may read that holds then, then changes neither the version a leg
+  ranks, nor whether the key is ranked, nor the places of the other keys. A key whose
+  deciding version is hidden takes no place among the candidates, as a read by key answers
+  it as one that never existed, except with `as_of` where its head starts after the world
+  time and a version the caller may read is live: the set ranks that key and the guards
+  drop it, as they drop it in a namespace without the hidden version. As the naming
+  statement does, the set leaves out one key a read by key serves: a hidden version a
+  restore wrote with a snapshot's older first write, the head at the bound, whose first
+  write the retention window has passed but not that of a readable version below it, which
+  a read by key drops before the rule that picks the deciding version runs to serve the
+  one below. Under two names, a name whose deciding version is hidden counts for nothing,
+  and the set ranks the key by the other name's version where a read by key serves it.
+  Whether any version is `high`, and the newest version an expiry anonymized, are read
+  over every version: each only leaves a key out. A version tagged `consolidated` leaves
+  the key out when it is at or before the bound, hidden or not, as the list's gap
+  statement judges it, where the guards judge the 256 newest versions
+  (`app.past_time._by_meaning`), or when the condition admits it; a hidden one after the
+  bound changes nothing. A key the set leaves out for a hidden deciding version, whose
+  readable head today the history lacks or the retention window removes, counts in no gap
+  of the search, where a namespace without the hidden version ranks the key by its
+  readable version and counts it when it ranks: a search counts a key the head check
+  answers for only among its candidates, so that count still depends on the hidden
+  version. Under a scope that reads label columns the set reads them on every version of
+  the scope, and with `as_of` their start columns too, so the rows and bytes it reads grow
+  with hidden versions, and the request holds its store figures back by its scope
+  (`request_work.withhold_store_parts_under`). Where the namespace's history starts, which
+  a read at a past time reports as `before_retained_history` and `retained_from`, is read
+  under the whole condition on each version (`past_time.oldest_version`,
+  `before_retained_history`), and a read that found only versions the condition leaves out
+  at the bound asks it as a read that found none. Those statements pass over the versions
+  the condition leaves out, so they run as private work under the op's name and count in
+  no `Server-Timing`. The statements that read the versions of a key a read asks for
+  (`past_time.versions_at`), its bounds (`past_time.bounds_and_heads`) and the identity a
+  read by key widens to (`past_time.holders_at`) read the ones the condition leaves out
+  too, since the guards judge the version that decides whatever the caller may read, so a
+  request whose scope can leave one out holds its store figures back, and so does one
+  under any scope in an org that may hold a labelled row ([reading labelled
+  rows](#reading-labelled-rows)). A read by key at a past time widens past the caller's
+  own identity when that identity's newest version at the bound under each of the
+  namespace's names is one the condition leaves out (`past_time._holds`), as
+  `past_time.holders_at` judges every other identity and as a read with no time field
+  falls back past a hidden head of its own. `namespace.rollback` is bounded by the oldest
+  version the caller reads of the namespace and its derived shadow: of a name it reads
+  whole every version stored under it, read by that name with no label condition
+  (`history.earliest_version_in_namespace`), and of a name whose rows it may not read each
+  version the condition admits (`history.earliest_readable_version`). The upstream notes
+  and the marks of a replaced decision read a served shadow row under the shadow's target
   (`upstream.RowRef.under_target`): a condition whose target is the shadow holds none of
   its label sets and reads every row of it, and the row's edges are stored under the
   target. Each row is still answered under the name it was served from, with the marks of
