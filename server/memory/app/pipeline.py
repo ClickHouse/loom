@@ -39,7 +39,7 @@ from server.memory.api.models_bulk import (
     is_refused,
     refused_facts,
 )
-from server.memory.api.models_crud import MemoryDeleteInput
+from server.memory.api.models_crud import MemoryDeleteInput, MemoryDeleteOutput
 from server.memory.app import capture_review, link_suggestions, private_echo, user_corrections
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.extract import line_isolation
@@ -666,7 +666,9 @@ def _forget_actor(org: str) -> str:
 
 
 async def _audit_forgotten(
-    state: WorkflowState, removed: list[MemoryDeleteInput], unconfirmed: list[MemoryDeleteInput]
+    state: WorkflowState,
+    removed: list[tuple[MemoryDeleteInput, MemoryDeleteOutput]],
+    unconfirmed: list[MemoryDeleteInput],
 ) -> None:
     """The `memory.delete` audit rows of a request to forget: one for each delete that
     landed (`removed`), and one with `outcome: unconfirmed` for a delete that failed or
@@ -674,9 +676,10 @@ async def _audit_forgotten(
     then finds no live row to audit. A delete the handler refused is in neither list and
     leaves no row: it wrote no tombstone. A queued window that is retried sends its
     deletes again, so a delete that fails on each attempt leaves one `unconfirmed` row an
-    attempt. A row holds the subject the transport gives the op's own row, the op that
-    asked as `via`, and `queued` for a window replayed from the queue, whose row has the
-    replay's time and no request id. The tombstone stores the removed version's `actor`,
+    attempt. A row holds the subject the transport gives the op's own row, which names the
+    tombstone it wrote (`delete_audit_subject`; the input alone for an `unconfirmed` one),
+    the op that asked as `via`, and `queued` for a window replayed from the queue, whose
+    row has the replay's time and no request id. The tombstone stores the removed version's `actor`,
     `memory.set_from_messages` is not audited and its bulk write's row names the keys
     written, so these rows alone say who removed a key.
 
@@ -685,10 +688,15 @@ async def _audit_forgotten(
     counted (`audit.emit_many`), and the insert is shielded (`shielded`), since a cancelled
     one would drop its rows uncounted. Raises only a cancel that arrives during the
     insert, which then finishes on its own and which the drain waits for."""
+    from server.memory.app.handlers import delete_audit_subject
+
     marks: dict[str, Any] = {"via": "memory.set_from_messages"}
     if state.queued:
         marks["queued"] = True
-    subjects = [{**audit.input_subject(sent), **marks} for sent in removed]
+    subjects = [
+        {**delete_audit_subject(sent, out.model_dump(mode="json")), **marks}
+        for sent, out in removed
+    ]
     subjects += [
         {**audit.input_subject(sent), **marks, "outcome": "unconfirmed"} for sent in unconfirmed
     ]
@@ -733,7 +741,7 @@ class _ForgetDeletes:
 
     def __init__(self, state: WorkflowState) -> None:
         self.state = state
-        self.removed: list[MemoryDeleteInput] = []
+        self.removed: list[tuple[MemoryDeleteInput, MemoryDeleteOutput]] = []
         self.unconfirmed: list[MemoryDeleteInput] = []
 
     async def __aenter__(self) -> _ForgetDeletes:
@@ -762,7 +770,7 @@ class _ForgetDeletes:
                 self.unconfirmed.append(sent)
             raise
         if out.tombstoned:
-            self.removed.append(sent)
+            self.removed.append((sent, out))
 
 
 async def _retire_forgotten(state: WorkflowState, keys: set[str]) -> int:
@@ -820,7 +828,7 @@ async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[
             await deletes.send(
                 MemoryDeleteInput(**who, memory_key=key), expected_version=row.version
             )
-    return {sent.memory_key for sent in deletes.removed}
+    return {sent.memory_key for sent, _ in deletes.removed}
 
 
 async def _plan_segments(state: WorkflowState) -> list[Any]:

@@ -1207,10 +1207,12 @@ class MemoryDeleteOutput(BaseModel):
     # The session of the row it tombstoned, as for `removed_agent`; "" when nothing was
     # deleted.
     removed_session_id: str = ""
-    # The tombstone's version, the agent and the session of your own kept version of the
-    # key, when the call tombstoned it beside the user's row; 0 and "" when it did not.
+    # The version of the tombstone of your own kept version of the key, when the call
+    # tombstoned it beside the user's row; 0 when it did not.
     kept_version: int = 0
+    # The agent of that kept version; "" when the call tombstoned none.
     kept_agent: str = ""
+    # The session of that kept version; "" when the call tombstoned none.
     kept_session_id: str = ""
     # False when no live row of this key exists for the caller's user under any agent or
     # session (under the `*` agent with a session named, in that session) — already

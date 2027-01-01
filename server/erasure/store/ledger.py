@@ -967,9 +967,8 @@ async def trusted_row(
     tables one after another from its start, so a step checkpointed after it may be in
     the restored ledger without its deletes in a table copied earlier. Its status
     ("completed", "abandoned" for the recovery worker's terminal row, else the stored
-    one), `completed_at`, `verified_at` (its last census's time, to the second), and
-    `done`: the steps it names less those whose tables its last census found rows in
-    (`census.steps_to_reopen`). None for no such row, which a
+    one), `completed_at`, and `done`: the steps it names less those whose tables its last
+    census found rows in (`census.steps_to_reopen`). None for no such row, which a
     merge that kept only a later version also leaves: every step then runs again, but
     for a session saga whose census is before the point, which a copy that holds a row
     of the session does not carry (`restore_carry._ledger_unproven`)."""
@@ -984,8 +983,7 @@ async def trusted_row(
         # Not aliased `scope_type`: LIVE_LEDGER's WHERE reads the column of that name.
         "argMax(residue, version) AS residue, any(scope_type) AS saga_scope, "
         "max(mirror_marked) AS mirror_marked, "
-        "argMax(reference, version) AS reference, argMax(detail, version) AS detail, "
-        "argMax(verified_at, version) AS verified_at "
+        "argMax(reference, version) AS reference, argMax(detail, version) AS detail "
         "FROM loom.erasure_requests WHERE id = {id:UUID} AND org = {org:String} "
         "AND (last_checkpoint_at < {before:DateTime} OR actor = {actor:String}) AND "
         + LIVE_LEDGER
@@ -1012,7 +1010,6 @@ async def trusted_row(
         "mirror_marked": bool(row.get("mirror_marked")),
         "reference": str(row.get("reference") or ""),
         "detail": str(row.get("detail") or ""),
-        "verified_at": row.get("verified_at"),
     }
 
 

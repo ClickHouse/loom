@@ -590,10 +590,16 @@ def test_forget_request_over_a_protected_row_keeps_the_capture(
         "session_id": "-",
         "run_id": "-",
         "memory_key": PLAIN,
+        "tombstoned": True,
+        "removed_agent": AGENT,
+        "removed_session_id": "-",
         "via": "memory.set_from_messages",
     }
     rows = wait_until(audited, max_wait=30, description="the audit row of the forgotten key")
-    assert rows == [("process:loom", removed)]
+    ((actor, subject),) = rows
+    # It names the tombstone it wrote: its version, and the row's own agent and session.
+    assert int(subject.pop("version")) > 0
+    assert (actor, subject) == ("process:loom", removed)
 
 
 def test_consolidation_keeps_a_protected_member(team: _Team) -> None:

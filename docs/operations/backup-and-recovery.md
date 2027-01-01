@@ -873,9 +873,9 @@ loom restore-carry apply --file <file> --point <the time the backup started> --b
 No worker acts on a restored row before its removal is issued again. Start the deployment
 as usual once the apply exits 0, or exits 3 with nothing failed, each erasure it names
 sent again (one whose user the copy ties other spellings only after
-[its own steps](#when-the-copy-ties-a-user-other-spellings)), each key it leaves deleted where its writer deleted it, and each
-summary it leaves deleted where its text came from the deleted value
-([below](#a-backup-from-before-a-delete)).
+[its own steps](#when-the-copy-ties-a-user-other-spellings)), each key it leaves deleted
+where its writer deleted it, and each summary it leaves deleted where its text came from
+the deleted value ([below](#a-backup-from-before-a-delete)).
 
 Token revocations, bots and signing keys live in ClickHouse under ClickHouse-only, and in
 Postgres under the Postgres authority, beside the sessions' refresh grants and owed
@@ -1956,7 +1956,8 @@ restore-carry` records the removals before the restore and issues them again aft
 with every server and worker stopped ([connected-account authority after a
 restore](#connected-account-authority-after-a-restore), [restoring Lite](#restoring-lite)):
 
-- `loom restore-carry export --out <file>` writes [the record of removals](#the-record-of-removals) from the current store, before the restore.
+- `loom restore-carry export --out <file>` writes [the record of
+  removals](#the-record-of-removals) from the current store, before the restore.
 - `loom restore-carry apply --file <file> --point <time> --backup-end <time>` [issues it
   again](#the-apply-in-the-restored-copy) in the restored copy.
 
@@ -2017,14 +2018,15 @@ clear that failed partway writes no row, and its retry's row names the retry's o
 and version: the tombstones the failed attempt wrote are unproven.
 
 A delete call removes one row at most beside the caller's own kept version, its own
-identity's or, failing that, one of the user's, and its audit row names the version, agent and session of the tombstone it wrote,
-or that it wrote none: it counts for that tombstone alone, its own identity's included (an
-expiry of a later version may land before the row, and after a clear, writes under the
-clocks' skew can give two identities' tombstones of a key one version). A row an older
-build wrote names none of them: that call counts under its own agent and session, and for
-no other identity's tombstone, since a delete records its call after it retires what was
-derived from the row, so an expiry may land between its tombstone and that row, and a
-token whose read scope is its own session reads only that session.
+identity's or, failing that, one of the user's, and its audit row names the version, agent
+and session of the tombstone it wrote, or that it wrote none: it counts for that tombstone
+alone, its own identity's included (an expiry of a later version may land before the row,
+and after a clear, writes under the clocks' skew can give two identities' tombstones of a
+key one version). A row an older build wrote names none of them: that call counts under
+its own agent and session, and for no other identity's tombstone, since a delete records
+its call after it retires what was derived from the row, so an expiry may land between its
+tombstone and that row, and a token whose read scope is its own session reads only that
+session.
 
 Without one its entry says `unproven`: the apply leaves the copy's head of its key, names
 the line of the file that holds the entry, and exits 3; delete the key if its writer did.
@@ -2036,8 +2038,9 @@ later head of the key it leaves those of the value it removed beside that head, 
 line and exits 3 too. It counts only what its own delete removed past the file's proven
 deletes of the key, which their carry retires. The live search rows of a summary built
 from the key that the copy holds tombstoned go either way, as that tombstone removed the
-summary. A delete no op call made (the extraction's forget, a procedure's supersession),
-or older than the audit log keeps, is unproven too.
+summary. A delete no op call made (a procedure's supersession), one older than the audit
+log keeps, or one of a request to forget whose row reads `outcome: unconfirmed`, is
+unproven too.
 
 A delete of a row stored with no hash is told by the hash of its value; once a redaction
 replaced that value, any such tombstone in a scope with a point refusal is matched, and
@@ -2166,9 +2169,10 @@ hashes the candidates, and in clear the keys, the writer (`actor`), the class
 (`source_class`) and the label entries and removals the removed rows carry, the ids of the
 typed records the store holds of such a key or of a redacted version's key that a typed
 record may copy, with that key's versions and their content hashes, the keys and versions
-of the shared copies promoted from a redacted key, user ids, erasure scopes with the
-namespaces a namespace erasure's plan reaches, the reference (ticket id) a request named,
-blacklist patterns, grant subjects, the actors and requesters of the removals and the
+of the shared copies promoted from a redacted key, user ids, each with unsalted hashes of
+the emails and names an erasure of it pinned, which confirm a guessed one, erasure scopes
+with the namespaces a namespace erasure's plan reaches, the reference (ticket id) a request
+named, blacklist patterns, grant subjects, the actors and requesters of the removals and the
 reasons given for redactions and patterns: keep it as you keep the blacklist, off the
 machine with the backup.
 
@@ -2599,16 +2603,16 @@ copy's live version of the key under the other name below the newest such delete
 before the key's own, retiring what was derived from it as the carry of a delete retires
 it, with a trace a later export of the copy reads as a delete of that key of its own. A
 version the delete left there, such as a protected one its caller may not remove, has no
-such entry and stays, and so does one written there since, above the delete's version. Where the copy holds no row of that version, the store's
-tombstone of it, or such a later version, the search rows and `memory.set` chunks of it
-that a backup copied before the delete are retired within the delete's version and
-time, as the delete retired them, and a later version keeps its own. A version the file
-proves a `memory.delete` of its own key removed is left to that entry, unless an earlier
-apply tombstoned it for this key's delete and stopped, which the apply finishes, and each
-version takes one tombstone in a run. A delete of a row stored under the shadow retires what was
-derived from it where the store's delete did: its kind's record and its procedure's runs
-under the target, which a write under either name keeps them under, and the summaries
-built from the key under both names.
+such entry and stays, and so does one written there since, above the delete's version.
+Where the copy holds no row of that version, the store's tombstone of it, or such a later
+version, the search rows and `memory.set` chunks of it that a backup copied before the
+delete are retired within the delete's version and time, as the delete retired them, and a
+later version keeps its own. A version the file proves a `memory.delete` of its own key
+removed is left to that entry, unless an earlier apply tombstoned it for this key's delete
+and stopped, which the apply finishes, and each version takes one tombstone in a run. A
+delete of a row stored under the shadow retires what was derived from it where the store's
+delete did: its kind's record and its procedure's runs under the target, which a write
+under either name keeps them under, and the summaries built from the key under both names.
 
 A person's own kept version of a shared key goes alone, in the copy as in the store: a
 delete of it leaves the version under the other name, and a delete of the shared version
@@ -2665,8 +2669,8 @@ row beside an unmarked one, is scrubbed by its own entry. It prints one line per
 from eight times the write limit and the clocks' skew before the point, and one for each
 earlier entry it issues, does not carry or that fails, with a count of the rest; a pattern is
 named by its id, never its text. It exits 1 when one failed, after running the rest; run
-again, it issues only what the copy still lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census
-of the restored copy.
+again, it issues only what the copy still lacks. The erasure's receipt, from
+`erasure.status` of the same id, is then a census of the restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
 removals, the lower role or the expiry to come of a grant changed since, copy rules and
@@ -2687,12 +2691,13 @@ The apply does not carry a user's erasure when the copy's directory ties the use
 spellings than the store's did when the saga ran, or counts other addresses as the user's
 where the copy has another person's alias. Its line counts the spellings only the store
 tied and those only the copy ties, and the addresses only one of them held verified, and
-names none: the file holds their hashes alone. An `erasure.request` sent for the user has no such check. It deletes by the
-spellings the copy ties when it runs, so while the copy ties one more, it deletes rows the
-store kept, and other people's aliases at an address only the copy counts as the user's. First run the apply with `--apply`: it carries every other entry by the
-directory as it is, another erasure of the same user that pinned those spellings among
-them, and revokes the grants whose live rows would refuse the link below. Then, with every
-server and worker still stopped:
+names none: the file holds their hashes alone. An `erasure.request` sent for the user has
+no such check. It deletes by the spellings the copy ties when it runs, so while the copy
+ties one more, it deletes rows the store kept, and other people's aliases at an address
+only the copy counts as the user's. First run the apply with `--apply`: it carries every
+other entry by the directory as it is, another erasure of the same user that pinned those
+spellings among them, and revokes the grants whose live rows would refuse the link below.
+Then, with every server and worker still stopped:
 
 1. Find the account or alias that differs. A user's spellings are the user id and, when
    exactly one account holds that id as its login handle or its verified email, the handle
@@ -3466,10 +3471,10 @@ removed since. The restore ends both before any client reaches it:
    terms (a minute by default): run it again. A directory that ever ran a build before
    the erasure receipts' migration also needs `--older-commands-stopped <time>`
    ([above](#a-backup-from-before-a-delete)). The record holds no memory value, but it
-   holds digests of the deleted and redacted values and, in clear, keys, labels, user ids,
-   erasure scopes, blacklist patterns, grant subjects, actors and reasons
-   ([above](#a-backup-from-before-a-delete)). When the current directory is lost, nothing
-   records what was removed since the backup.
+   holds digests of the deleted and redacted values and of an erased user's emails and
+   names and, in clear, keys, labels, user ids, erasure scopes, blacklist patterns, grant
+   subjects, actors and reasons ([above](#a-backup-from-before-a-delete)). When the
+   current directory is lost, nothing records what was removed since the backup.
 
 2. Move the directory aside. On Linux and macOS, copy the backup to its path with
    `cp -a`. On Windows create a private destination with access limited to your account,

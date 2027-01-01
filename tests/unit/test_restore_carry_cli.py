@@ -1655,7 +1655,6 @@ def _ledger(status: str, steps: list[str], residue: str = "") -> dict[str, Any]:
         "residue": residue,
         "saga_scope": "user_id",
         "mirror_marked": 0,
-        "verified_at": None,
     }
 
 
@@ -8709,7 +8708,9 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     agent and session proves it when its audit row names no answer, as an older build's
     does, and an apply's own row none. A call whose row names its answer proves the
     tombstone whose version, agent and session it names, its own included, and none when
-    it wrote none. Any other call whose row names no row proves none."""
+    it wrote none. Any other call whose row names no row proves none. The row of a request
+    to forget, sent under any agent and session, names the row it removed; one whose delete
+    it could not confirm proves none, its own identity's included."""
     from server.core.hashing import sha256_value
     from server.memory.domain.delete_marks import (
         DELETE_VERSION_TRACE,
@@ -8797,7 +8798,7 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     versions.append(
         _version_row("n", "O", next(ids), 2, beta, agent="p", tombstoned_at=expired, **x5)
     )
-    for key in ("O2", "O3", "O4", "O5", "O6", "O8"):
+    for key in ("O2", "O3", "O4", "O5", "O6", "O8", "O9", "O10"):
         versions.append(
             _version_row("n", key, next(ids), 2, beta, agent="p", tombstoned_at=removed, **x5)
         )
@@ -8863,6 +8864,18 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
                 ("O8", {"tombstoned": False, "version": "2", **removed_by()}),
             )
         ),
+        # What `pipeline._audit_forgotten` writes: O9 went, O10's delete failed.
+        *(
+            call("memory.delete", later, **who, memory_key=key, via="memory.set_from_messages", **m)
+            for key, who, m in (
+                (
+                    "O9",
+                    {"agent": "*", "user_id": "x5", "session_id": "-"},
+                    {"tombstoned": True, "version": "2", **removed_by("p", "s1")},
+                ),
+                ("O10", {"agent": "p", **x5}, {"outcome": "unconfirmed"}),
+            )
+        ),
         call("memory.clear", later, user_id="", agent="c2", **stamped(expired)),
         call("memory.clear", later, user_id="*", agent="k", **stamped(removed, 1)),
     ]
@@ -8893,7 +8906,7 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
 
     every_a = [(agent, "A") for agent in removals]
     others = [("c2", "Y"), ("p", "O"), ("p", "O3"), ("p", "O4"), ("p", "O5"), ("p", "O6")]
-    others += [("p", "O7"), ("p", "O8")]
+    others += [("p", "O7"), ("p", "O8"), ("p", "O10")]
     others += [("p", "P"), ("p", "R"), ("p", "V"), ("p", "V2")]
     assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), *others])
     # Clears of user w from after the tombstones: an older build's row, one whose

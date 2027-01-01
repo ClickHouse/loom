@@ -48,6 +48,7 @@ from datetime import datetime  # noqa: E402
 
 import pytest  # noqa: E402
 
+from server.memory.api.models_crud import MemoryDeleteOutput  # noqa: E402
 from server.memory.app.pipeline import _step_bulk_write  # noqa: E402
 from server.memory.app.pipeline_state import WorkflowState  # noqa: E402
 
@@ -514,11 +515,7 @@ async def test_forget_retires_the_named_memories_and_writes_nothing_for_them(
     async def fake_delete(inp, *, expected_version=None):
         deleted.append((inp.memory_key, inp.agent, inp.user_id))
 
-        class _Out:
-            tombstoned = True
-            version = 1
-
-        return _Out()
+        return MemoryDeleteOutput(tombstoned=True, version=1)
 
     monkeypatch.setattr(bulk_set_mod, "handle_memory_bulk_set", capture)
     monkeypatch.setattr(memory_handlers, "handle_memory_delete", fake_delete)
@@ -565,10 +562,8 @@ async def test_forget_with_nothing_else_still_retires(monkeypatch: pytest.Monkey
     async def fake_delete(inp, *, expected_version=None):
         deleted.append(inp.memory_key)
 
-        class _Out:
-            tombstoned = False  # nothing live under that key any more
-
-        return _Out()
+        # nothing live under that key any more
+        return MemoryDeleteOutput(tombstoned=False, version=1)
 
     monkeypatch.setattr(bulk_set_mod, "handle_memory_bulk_set", capture)
     monkeypatch.setattr(memory_handlers, "handle_memory_delete", fake_delete)
@@ -661,10 +656,7 @@ async def test_a_phrased_forget_request_is_never_stored(monkeypatch: pytest.Monk
     async def fake_delete(inp, *, expected_version=None):
         deleted.append(inp.memory_key)
 
-        class _Out:
-            tombstoned = inp.memory_key == "user_bible_reading"
-
-        return _Out()
+        return MemoryDeleteOutput(tombstoned=inp.memory_key == "user_bible_reading", version=1)
 
     monkeypatch.setattr(bulk_set_mod, "handle_memory_bulk_set", capture)
     monkeypatch.setattr(memory_handlers, "handle_memory_delete", fake_delete)

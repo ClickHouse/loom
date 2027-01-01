@@ -435,19 +435,21 @@ def _forget_retires_only_its_own_sessions_row(url: str, me: dict) -> None:
         return [(row["actor"], json.loads(row["subject"])) for row in r.json()["rows"]]
 
     rows = wait_until(audited, max_wait=30, description="the audit row of the forgotten key")
-    assert rows == [
-        (
-            me["subject"],
-            {
-                **who,
-                "agent": "ingest-cli",
-                "session_id": "s1",
-                "run_id": "-",
-                "memory_key": key,
-                "via": "memory.set_from_messages",
-            },
-        )
-    ]
+    ((actor, subject),) = rows
+    # It names the tombstone it wrote, as the transport's row of a delete does.
+    assert int(subject.pop("version")) > 0
+    assert actor == me["subject"]
+    assert subject == {
+        **who,
+        "agent": "ingest-cli",
+        "session_id": "s1",
+        "run_id": "-",
+        "memory_key": key,
+        "tombstoned": True,
+        "removed_agent": "ingest-cli",
+        "removed_session_id": "s1",
+        "via": "memory.set_from_messages",
+    }
 
 
 def _refused_once_recording_is_off(url: str, mint_test_token, me: dict) -> None:

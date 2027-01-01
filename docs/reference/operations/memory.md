@@ -1061,9 +1061,9 @@ WHAT: Tombstone a memory by key (no undo: its value stays refused).
 | `version` | `int` | Nanosecond version of the tombstone row; when nothing was found, a fresh number that no row carries. |
 | `removed_agent` | `str` | The agent of the row it tombstoned: the call's own, or another of the user's when the call's agent and session held no live row of the key; "" when nothing was deleted. |
 | `removed_session_id` | `str` | The session of the row it tombstoned, as for `removed_agent`; "" when nothing was deleted. |
-| `kept_version` | `int` | The tombstone's version, the agent and the session of your own kept version of the key, when the call tombstoned it beside the user's row; 0 and "" when it did not. |
-| `kept_agent` | `str` |  |
-| `kept_session_id` | `str` |  |
+| `kept_version` | `int` | The version of the tombstone of your own kept version of the key, when the call tombstoned it beside the user's row; 0 when it did not. |
+| `kept_agent` | `str` | The agent of that kept version; "" when the call tombstoned none. |
+| `kept_session_id` | `str` | The session of that kept version; "" when the call tombstoned none. |
 | `found` | `bool` | False when no live row of this key exists for the caller's user under any agent or session (under the `*` agent with a session named, in that session) — already deleted, or never written. |
 | `next` | `str` | When nothing was deleted, why, and the user_id the key is live under when the call named no user (under the `*` agent with a session named, in that session); "" when a row was deleted. |
 | `dependents_tombstoned` | `int` | Consolidated summaries you can read built from this key (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |

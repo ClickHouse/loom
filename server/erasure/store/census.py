@@ -2459,8 +2459,9 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.erasure_requests": (
         "none: who asked for each erasure, kept with the ledger for 90 days; a person "
         "erasure stores a requester that is the person as its hash, and a user erasure "
-        "pins the person hashes of the user's verified emails in its detail, which the "
-        "Postgres ledger keeps in `person_hashes`"
+        "pins in its detail the person hashes of the user's verified emails, which the "
+        "Postgres ledger keeps in `person_hashes`, and the hashes of their spellings, of the "
+        "addresses that count as theirs and of the spellings that name them alone"
     ),
     "loom.knowledge_group_members": _GROUP_MEMBERS,
     # A Loom user's presents of their connected account to observed sources.

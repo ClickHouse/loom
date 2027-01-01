@@ -26,6 +26,7 @@ from server.auth.jwt import AuthInfo
 from server.code.app import member_writes
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.core.logging_config import request_id_var
+from server.memory.api.models_crud import MemoryDeleteOutput
 from server.memory.app import bulk_set as bulk_set_mod
 from server.memory.app import pipeline_state as pipeline_state
 from server.memory.app import private_echo
@@ -38,10 +39,15 @@ from server.memory.store import refusals as stored_refusals
 from server.observability import audit
 from server.operations.base import Role
 
+# The identity of the row each delete here answers that it tombstoned.
+_REMOVED = {"removed_agent": "other", "removed_session_id": "s0"}
 
-class _Out:
-    tombstoned = True
-    version = 1
+
+def _answer(tombstoned: bool = True) -> MemoryDeleteOutput:
+    """A delete's answer: the tombstone it wrote, or none for a key with no live row."""
+    return MemoryDeleteOutput(
+        tombstoned=tombstoned, version=7, found=tombstoned, **(_REMOVED if tombstoned else {})
+    )
 
 
 def _audit_rows(monkeypatch: pytest.MonkeyPatch, audited: list[dict[str, Any]]) -> None:
@@ -99,7 +105,7 @@ async def _write(
                 raise PreconditionFailedError("the row changed since it was read")
         deleted.append(inp.memory_key)
         rows.pop(inp.memory_key, None)
-        return _Out()
+        return _answer()
 
     async def _get_by_key(identity: Any, key: str, **_kw: Any) -> Any:
         row = rows.get(key)
@@ -383,7 +389,10 @@ async def test_an_imported_request_to_forget_without_one_agent_retires_nothing(
 
 def _subject(key: str, *, agent: str = "*", session_id: str = "-", **marks: Any) -> dict[str, Any]:
     """The audit subject of the delete of `key` a `dev/ns` request to forget sent, with the
-    `marks` its row holds beside the op that asked."""
+    `marks` its row holds beside the op that asked. It names the tombstone the delete
+    answered it wrote, by which a restore's record proves the removal
+    (`restore_carry._called`); one that raised answered none."""
+    answered = {"tombstoned": True, "version": "7", **_REMOVED}
     return {
         "org": "dev",
         "namespace": "ns",
@@ -393,6 +402,7 @@ def _subject(key: str, *, agent: str = "*", session_id: str = "-", **marks: Any)
         "run_id": "-",
         "memory_key": key,
         "via": "memory.set_from_messages",
+        **({} if "outcome" in marks else answered),
         **marks,
     }
 
@@ -515,7 +525,7 @@ async def test_a_delete_that_raises_is_audited_as_unconfirmed(
         live.discard(inp.memory_key)
         if inp.memory_key == "c_fails":
             raise failure()
-        return SimpleNamespace(tombstoned=tombstoned)
+        return _answer(tombstoned)
 
     audited: list[dict[str, Any]] = []
     _audit_rows(monkeypatch, audited)
@@ -584,7 +594,7 @@ async def test_a_delete_refused_before_its_write_leaves_no_audit_row(
             refuse(inp.memory_key)
         tombstoned = inp.memory_key in live
         live.discard(inp.memory_key)
-        return SimpleNamespace(tombstoned=tombstoned)
+        return _answer(tombstoned)
 
     audited: list[dict[str, Any]] = []
     _audit_rows(monkeypatch, audited)
@@ -660,7 +670,7 @@ async def test_a_protected_key_leaves_no_audit_row_and_the_window_goes_on(
         if inp.memory_key == "a_protected":
             raise MemoryProtectedError(inp.memory_key, "pin", "delete", memory_id="m1", version=1)
         live.discard(inp.memory_key)
-        return SimpleNamespace(tombstoned=True)
+        return _answer()
 
     audited: list[dict[str, Any]] = []
     _audit_rows(monkeypatch, audited)
@@ -688,7 +698,7 @@ async def test_a_token_outranks_the_stage_on_the_row_of_a_request_to_forget(
     row the transport writes for that caller's own `memory.delete` call."""
 
     async def delete(inp: Any, *, expected_version: int | None = None) -> Any:
-        return SimpleNamespace(tombstoned=True)
+        return _answer()
 
     audited: list[dict[str, Any]] = []
     _audit_rows(monkeypatch, audited)
@@ -755,7 +765,7 @@ async def test_a_request_to_forget_with_no_token_names_who_stands_behind_the_win
     request id, and without the mark it reads as its actor's act at that time."""
 
     async def delete(inp: Any, *, expected_version: int | None = None) -> Any:
-        return SimpleNamespace(tombstoned=True)
+        return _answer()
 
     audited: list[dict[str, Any]] = []
     _audit_rows(monkeypatch, audited)
@@ -787,7 +797,7 @@ async def test_a_cancel_during_the_audit_insert_keeps_the_rows(monkeypatch) -> N
         inserted.set()
 
     async def delete(inp: Any, *, expected_version: int | None = None) -> Any:
-        return SimpleNamespace(tombstoned=True)
+        return _answer()
 
     monkeypatch.setattr(audit, "emit_many", emit_many)
     monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)

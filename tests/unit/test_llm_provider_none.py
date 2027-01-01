@@ -37,6 +37,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core.errors import LLMDisabledError, error_class
+from server.memory.api.models_crud import MemoryDeleteOutput
 from server.operations.registry import ALL_OPERATIONS
 from tests.unit import test_code_ask_cache_v2 as _ask_cache
 from tests.unit import test_memory_search_handler_gates as _gates
@@ -1030,7 +1031,9 @@ def stored_rows(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     async def delete(body: Any, **kw: Any) -> Any:
         env.deleted.append(body)
-        return SimpleNamespace(tombstoned=True)
+        return MemoryDeleteOutput(
+            tombstoned=True, version=7, removed_agent="a", removed_session_id="s"
+        )
 
     async def nearest(identity: Any, msgs: Any, **kw: Any) -> list[dict[str, str]]:
         env.asked.append([m["content"] for m in msgs])
@@ -1048,7 +1051,8 @@ def _deleted(env: Any) -> list[tuple[str, ...]]:
 
 
 # A window whose user turn asks to forget the stored `user_journal`, and the audit subject
-# of that removal: the delete as it was sent, and the op that asked.
+# of that removal: the delete as it was sent, the tombstone it answered, and the op that
+# asked.
 _FORGET_TURNS = [("user", "Please forget that I keep a journal."), ("assistant", "Done.")]
 _FORGOTTEN = {
     "org": "o",
@@ -1058,6 +1062,10 @@ _FORGOTTEN = {
     "session_id": "-",
     "run_id": "-",
     "memory_key": "user_journal",
+    "tombstoned": True,
+    "version": "7",
+    "removed_agent": "a",
+    "removed_session_id": "s",
     "via": "memory.set_from_messages",
 }
 

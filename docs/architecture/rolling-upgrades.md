@@ -18525,22 +18525,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      person record existed then. A speaker saga N-1 resumes after N completed
      `speaker.entities` ignores that name. N pins the person hashes of the user's verified
      emails, and the hashes of the user's spellings, of the addresses that count as the
-     user's and of the spellings that name the user alone, in a user saga's ledger row (`detail`), which N-1 carries unchanged on its
-     checkpoints of that saga and reads only for a speaker saga, and under Postgres the
-     person hashes in its Postgres ledger row (`person_hashes`,
-     `159_erasure_ledger_person_hashes.sql`), a column N-1 never names, so the rows it
-     inserts leave it NULL. N pins the last three only while the saga has completed none of
-     `personal.retire`, `pg_personal.retire`, `person_aliases.delete` and
+     user's and of the spellings that name the user alone, in a user saga's ledger row
+     (`detail`), which N-1 carries unchanged on its checkpoints of that saga and reads only for
+     a speaker saga, and under Postgres the person hashes in its Postgres ledger row
+     (`person_hashes`, `159_erasure_ledger_person_hashes.sql`), a column N-1 never names, so
+     the rows it inserts leave it NULL. N pins the last three only while the saga has completed
+     none of `personal.retire`, `pg_personal.retire`, `person_aliases.delete` and
      `pg_person_aliases.delete`, which untie them in the directory: a saga N-1 began and N
-     resumes after one pins none, as N-1's own. The index is metadata N-1
-     never reads, added without `MATERIALIZE INDEX`, which would be a mutation: the parts
-     written or merged after the migration carry it, and a count reads an older part whole
-     until a merge rewrites it. A rollback below 384 after person records were written
-     leaves them:
-     an erasure N-1 completes reports no residue for them, so request it again once N
-     serves alone. `tests/unit/test_entity_records_store.py` checks the gate. The
-     mixed-version gate does not check this rule: it drives each build over HTTP, and no op
-     writes entity records yet, so it has no person-kind write to send.
+     resumes after one pins none, as N-1's own. The index is metadata N-1 never reads, added
+     without `MATERIALIZE INDEX`, which would be a mutation: the parts written or merged after
+     the migration carry it, and a count reads an older part whole until a merge rewrites it. A
+     rollback below 384 after person records were written leaves them: an erasure N-1 completes
+     reports no residue for them, so request it again once N serves alone.
+     `tests/unit/test_entity_records_store.py` checks the gate. The mixed-version gate does not
+     check this rule: it drives each build over HTTP, and no op writes entity records yet, so
+     it has no person-kind write to send.
 
 772. **A refused `namespace.restore` or `namespace.rollback` names its rows, and each
      refuses a deleted text before it writes a memory row** (no migration, no stored
@@ -20834,6 +20833,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      after a new upgrade, settles them from their deliveries, or `webhook_unknown` once
      the delivery records are gone. `tests/unit/test_owner_notices.py` checks the gate;
      the mixed-version gate does not check this rule.
+
 853. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
      (no migration; no stored form: the registry stores no key and no id). The rule is
      about an operator's entry whose remote `repo_key` reads no host from (a path, a
@@ -20957,6 +20957,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_source_worker_ops.py`, `tests/unit/test_source_worker_mirrored.py`
      and `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version
      gate does not check this rule.
+
 857. **The mirror latch is set when a mirror is made or written, and at boot while the
      registry names one** (no migration; the latch's row and table are N-1's). N
      registers a new mirror 5 seconds after a fresh proof set the knowledge mirror
@@ -38822,7 +38823,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       them with `tombstoned` and `version`, the tombstone's version as decimal text. Both
       name the caller's own kept version it tombstoned beside that row the same way, in
       `kept_version`, `kept_agent` and `kept_session_id`; N-1 writes none, so a kept version
-      an N-1 call removed beside the user's row is unproven. N's
+      an N-1 call removed beside the user's row is unproven. The row of each delete a
+      request to forget in a conversation made names its tombstone the same way; N-1's
+      holds the delete's input alone. N's
       `loom restore-carry export` counts a call whose row names its answer for the
       tombstone of that version, agent and session alone, its own identity's included, and
       a row that names no answer, N-1's, for none of another identity's tombstones. N's

@@ -683,7 +683,8 @@ of every row it wrote or left and every row under them is served
 
 A request to forget writes one row for each key it removed. `memory.set_from_messages`
 has no audit row of its own and the row of its bulk write names the keys it wrote, so
-only these rows say who removed a key. The row's `actor` is the subject that the row of
+only these rows say who removed a key. The row names the tombstone the delete wrote, as
+the row of a `memory.delete` call does. The row's `actor` is the subject that the row of
 a `memory.delete` call names for the same principal, so one `actor` filter finds a
 principal's `memory.delete` calls and the requests to forget in the windows they sent,
 queued ones included. A queued window is extracted later, with no token: its row names

@@ -277,8 +277,9 @@ def test_a_completion_is_stamped_after_the_bucket_read_and_its_receipt_carries_t
 ) -> None:
     """A user erasure reads the bucket's rules before it stamps its completion: the
     completed row lands within the receipt's insert, the writes of the waits it ends and
-    its own of the stamp (`restore_carry.margin`). The stores it reached are judged at that stamp, which the
-    receipt carries before the completed row is written and the row's record names."""
+    its own of the stamp (`restore_carry.margin`). The stores it reached are judged at that
+    stamp, which the receipt carries before the completed row is written and the row's
+    record names."""
     settings_override(document_object_store="s3", document_s3_bucket=BUCKET)
     order: list[tuple[str, Any]] = []
 

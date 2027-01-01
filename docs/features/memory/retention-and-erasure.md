@@ -1467,7 +1467,8 @@ flowchart TD
   mention resolves through every such namespace its reader can read. An admin's decision
   that tied a mention to another record stays, with its alias, where the person's record
   has since taken that mention's address. A user saga keeps the hashes of the verified
-  emails it keys in its ledger rows from its start, so its census, and its replay after
+  emails it keys, and of the user's spellings and addresses, in its ledger rows from its
+  start, so its census, and its replay after
   a ClickHouse restore, still find the person's records once a later step has untied
   those emails from the user in the directory. The records go last, once nothing they
   name is left, so a run cut short finds them again. A user erasure reaches every

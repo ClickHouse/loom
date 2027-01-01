@@ -14,8 +14,9 @@ no hash, and of the evidence, rejection reason, set-aside note and terms that he
 when it may serve the version's value, which give away a short or guessable one to
 enumeration, and in clear the keys, the writer, class and label entries and removals the
 removed rows carry, the ids of the typed records the store holds of a redacted version's
-key whose head may serve its value, user ids, erasure scopes with the namespaces a
-namespace erasure's plan reaches, the references requests named, blacklist patterns,
+key whose head may serve its value, user ids, each with unsalted hashes of the emails and
+names an erasure of it pinned, which confirm a guessed one, erasure scopes with the
+namespaces a namespace erasure's plan reaches, the references requests named, blacklist patterns,
 grant subjects, the actors and requesters of the removals and the reasons given for
 redactions and patterns, because issuing them again needs them: it is written
 owner-only.
@@ -217,7 +218,8 @@ _NAMED_DELETES = (
 # tombstones carry and their version (`handlers.clear_audit_subject`): each call's time
 # and those, 0 for a row that names none. An apply's own delete rows are left out: its
 # tombstones are marked, and a run again writes the row after a tombstone an earlier run
-# wrote.
+# wrote. So is the row of a request to forget whose delete failed or was cancelled
+# (`unconfirmed`, `pipeline._audit_forgotten`), which may have tombstoned nothing.
 _DELETE_CALLS = (
     "SELECT namespace, JSONExtractString(subject, 'user_id') AS user_id, "
     "JSONExtractString(subject, 'memory_key') AS memory_key, "
@@ -232,6 +234,7 @@ _DELETE_CALLS = (
     "JSONExtractString(subject, 'removed_session_id'))) AS calls "
     "FROM loom.audit_log WHERE org = {org:String} AND event_type = 'memory.delete' "
     "AND NOT JSONExtractBool(subject, 'restore_carry') "
+    "AND JSONExtractString(subject, 'outcome') != 'unconfirmed' "
     "AND (namespace, user_id, memory_key) IN {keys:Array(Tuple(String, String, String))} "
     "GROUP BY namespace, user_id, memory_key, agent, session_id"
 )
@@ -793,8 +796,8 @@ _BLACKLIST = (
 )
 # The ledger's erasures, completed or not, whose request the live ledger holds: the
 # export appends `LIVE_LEDGER` to this `WHERE`. With the `detail` of each, where a user's
-# saga pins its person hashes and the hashes of its spellings and their addresses
-# (`saga_steps.pin_person_hashes`).
+# saga pins its person hashes and the hashes of its spellings, their addresses and the
+# spellings that name the user alone (`saga_steps.pin_person_hashes`).
 _ERASURES = (
     "SELECT id, org, scope_type, scope_value, purge, requester, urgency, mirror_marked, "
     "reference, requested_at, status, completed_at, verified_at AS census_at, detail "
@@ -1018,8 +1021,10 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "rejection reason, set-aside note and terms that head holds when it may serve the "
         "version's value, which give away a short or guessable one to enumeration, and in clear "
         "the keys, the writer, class and label entries and removals the removed rows carry, the "
-        "ids of the typed records the store holds of such a key, user ids, erasure scopes with "
-        "the namespaces a namespace erasure's plan reaches, the references requests named, "
+        "ids of the typed records the store holds of such a key, user ids, each with unsalted "
+        "hashes of the emails and names an erasure of it pinned, which confirm a guessed one, "
+        "erasure scopes with the namespaces a namespace erasure's plan reaches, the references "
+        "requests named, "
         "blacklist patterns, grant subjects, the actors and requesters of the removals and the "
         "reasons given for redactions and patterns. Stop every server and worker first. Reads "
         "only.",
@@ -1888,14 +1893,13 @@ def _called(r: dict[str, Any], at: datetime, calls: list[_Call], *, named_only: 
     session or, when those hold none, one of the user's (`handle_memory_delete`), and asked
     for `r` when its audit row names `r`'s version, agent and session, its own included: an
     expiry of a later version may land before the row, and after a clear, writes under the
-    clocks' skew can give two
-    identities' tombstones of a key one version. One that names that it wrote none asked
-    for none. A row an older build wrote names no answer: its call asked for `r` when it
-    ran under `r`'s own agent and session, and which row any other one removed, if any,
-    cannot be told: it records its call after it retires what was derived from the row,
-    so an expiry may land in between, a retention window may drop the history that shows
-    it, and a token whose read scope is its own session reads that session alone, which
-    the row does not name."""
+    clocks' skew can give two identities' tombstones of a key one version. One that names that
+    it wrote none asked for none. A row an older build wrote names no answer: its call
+    asked for `r` when it ran under `r`'s own agent and session, and which row any other
+    one removed, if any, cannot be told: it records its call after it retires what was
+    derived from the row, so an expiry may land in between, a retention window may drop the
+    history that shows it, and a token whose read scope is its own session reads that
+    session alone, which the row does not name."""
     agent, session, version = str(r["agent"]), str(r["session_id"]), int(r["version"])
     return any(
         c.last >= at
