@@ -1638,9 +1638,8 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
     # `ungraded` / `graded` / a verdict (`pass`, `fail`);
     # "" = every run.
     grade: Literal["", "ungraded", "graded", "pass", "fail"] = ""
-    # Only the runs whose read receipts name this item: a memory key, a document's
-    # source URI or a skill's name, by `served_kind`. "" is no filter. A run opened
-    # inside an MCP session is found through its session's run.
+    # Only the runs whose read receipts name this item, a memory key or by `served_kind` a
+    # document's source URI or a skill's name, while you are served it; "" is no filter.
     served_key: str = Field(default="", max_length=2048)
     # What `served_key` names; default `memory`.
     served_kind: Literal["memory", "document", "skill"] = "memory"
@@ -1656,10 +1655,11 @@ class RunListOutput(HoldsPrivateNotes, AudienceEcho):
     # keys a page answer empty with `stored_keys_unread` in `degraded`. Those lists hold
     # only keys whose every row you read, judged in one read for the page within the op's
     # budget, after one wait for ClickHouse under the Postgres authority, which fails with
-    # Postgres down or busy as with ClickHouse behind.
+    # Postgres down or busy as with ClickHouse behind. A `served_key` not judged in time,
+    # after a failed wait or past its key read's ceiling lists no run, with the same note.
     runs: list[RunRow]
     # How many runs match the filters; null on a full page after the first.
     total: int | None = None
-    # With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs.
-    # Null without it.
+    # With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs and an
+    # `access_unchecked` gap when the item was not judged. Null without it.
     coverage: Coverage | None = None
