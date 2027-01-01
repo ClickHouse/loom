@@ -173,10 +173,17 @@ def test_module_bindings_can_replace_a_callback(source: str) -> None:
     assert place_python_callback(state, rows, _QUERY, [_unit("", 60, source, "other")]) is rows
 
 
-def test_a_direct_wrapper_on_the_page_keeps_its_slot() -> None:
+@pytest.mark.parametrize("method", [False, True])
+def test_a_direct_wrapper_on_the_page_keeps_its_slot(method: bool) -> None:
     rows, state = _case()
-    rows[1] = _unit("wrap", 20, "def wrap(fn, writer, callback): return fn")
+    if method:
+        source = _FACTORY.replace("wrap(send, writer, summarize)", "writer.wrap(send, summarize)")
+        rows[0] = _unit("capture", 10, source)
+        rows[1] = _unit("Writer::wrap", 20, "    def wrap(self, fn, callback): return fn")
+    else:
+        rows[1] = _unit("wrap", 20, "def wrap(fn, writer, callback): return fn")
     assert place_python_callback(state, rows, _QUERY, []) is rows
+    assert not state.body_group
 
 
 @pytest.mark.parametrize("refill", [False, True])

@@ -189,6 +189,11 @@ def place_python_callback(
         if u.symbol.count("::") == 2 and bare_name(u.symbol) in names
     }
     reads = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    reads.update(
+        n.func.attr
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+    )
     reserved = tuple(
         i
         for i, u in enumerate(page)
