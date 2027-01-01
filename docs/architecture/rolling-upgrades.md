@@ -36956,7 +36956,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reflection and an instance transfer's import are judged beside only the rows every
       reader of the namespace reads, and no write judged so is told of a pinned row that
       scope leaves out** (no migration, no setting, no stored form, no wire field;
-      `label_scope.judged_as`, `label_scope.judging`,
+      `label_scope.judged_as`, `label_scope.is_judged`,
       `namespace_labels.unattended_loader`). N binds the label scope of no principal around
       each of these writes, whoever the pass or the transfer runs for, so no row whose
       removal lapsed, and while the removals are unread no row that carries one, is their

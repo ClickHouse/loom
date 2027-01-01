@@ -389,7 +389,7 @@ async def pinned_key_holders(
     out holds the key too, marked `hidden`, so a write the request's per-item mode or a
     capped shadow keeps from its own set's rows is refused beside one rather than let
     stand beside it, and no refusal names it. A write with no caller hides no row, but for
-    one judged as no principal (`label_scope.judging`): the rows that scope leaves out are
+    one judged as no principal (`label_scope.is_judged`): the rows that scope leaves out are
     hidden from it, as from a request that cannot read them, so it is refused beside a
     hidden row's own text too and learns nothing of it. One that judges only its peers so
     (`label_scope.judging_peers`) takes a row under another agent, user or session as such
@@ -439,8 +439,8 @@ async def pinned_key_holders(
         return {}
     with label_scope.judging_peers():
         label = await label_scope.scope(writer.org, [target])
-        peers_hidden = label_scope.judging()
-    hides = not written.unattended or label_scope.judging()
+        peers_hidden = label_scope.is_judged()
+    hides = not written.unattended or label_scope.is_judged()
     holders: dict[tuple[str, str], PinnedHolder] = {}
     for r in rows:  # ranked, one per name: the first of a key and scope holds it
         held = PinnedHolder(

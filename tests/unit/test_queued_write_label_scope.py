@@ -13,7 +13,7 @@ namespace. Both are judged as no principal (`namespace_labels.unattended_loader`
 asked for the write, so neither retires, flags, supersedes or names such a row, nor
 answers the asker's row `conflicted` beside it, whether the asker holds the entry or not.
 No identity is stored for the replay, so none can widen it. Their pin guards hide a pinned
-row that scope leaves out (`label_scope.judging`), so such a row refuses a write of its own
+row that scope leaves out (`label_scope.is_judged`), so such a row refuses a write of its own
 text as of another and no refusal names it. With auth off every caller reads every row,
 and so does the replay.
 """
