@@ -761,6 +761,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
     "knowledge.app.writes._bulk_delete_served": "writer",
+    "knowledge.app.writes._bulk_heads_before_claims": "writer",
     "knowledge.app.writes._bulk_priors": "writer",
     "knowledge.app.writes._bulk_write": "writer",
     "knowledge.app.writes._claim_rows": "writer",

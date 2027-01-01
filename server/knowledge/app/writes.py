@@ -6170,6 +6170,29 @@ async def _moved_under_claim(
     )
 
 
+async def _bulk_heads_under_claim(
+    b: _Bulk, every: Sequence[_KnowledgeBulkEntry], heads: source_claims.Heads
+) -> tuple[dict[str, DocumentRow], dict[str, _KnowledgeBulkEntryOutcome]]:
+    """The heads a bulk write read under its claims (`heads.rows`) that the call decides
+    over, by source_uri (`_seen_all` under `b.scope`, less a tombstone it reads as none,
+    `_moved_under_claim`), and the `refused` outcome of each of `every` that the target's
+    holds keep over a head it is not served (`_unserved_held`). A hold placed since the
+    check before the claims counts: a call that may decide over a head it is not served
+    (`_Bulk.hides_heads`) reads the holds again whatever its entries are over, and the
+    removal decides from them. Every entry's source tags are then checked against the
+    holds (`_entries_holds_kept`), the refusal counting every entry of the batch, so a
+    refused one changes no word of it."""
+    org, ns = b.input.org, b.input.namespace
+    seen = await _seen_all(org, heads.rows, b.scope)
+    moved = await _moved_under_claim(b, heads.rows, seen)
+    seen = {uri: head for uri, head in seen.items() if uri not in moved}
+    held_out: dict[str, _KnowledgeBulkEntryOutcome] = {}
+    if b.hides_heads:
+        held_out = _unserved_held(every, heads.rows, seen, await _holds_under_claim(org, ns))
+    await _entries_holds_kept(org, ns, every, heads.rows, seen, named=len(b.input.entries))
+    return seen, held_out
+
+
 async def _store_bulk_under_claim(
     b: _Bulk,
     writing: list[tuple[_KnowledgeBulkEntry, _Embedded]],
@@ -6238,18 +6261,8 @@ async def _store_bulk_under_claim(
         unserved=[e.source_uri for e in every if b.unserved(e.source_uri)],
     )
     # `heads.rows` holds each address's row, which a version goes above; `seen` the ones
-    # the call decides over (`_seen_all`, `_moved_under_claim`).
-    seen = await _seen_all(org, heads.rows, b.scope)
-    moved = await _moved_under_claim(b, heads.rows, seen)
-    seen = {uri: head for uri, head in seen.items() if uri not in moved}
-    # A hold placed since the check before the claims: a call that may decide over a head it
-    # is not served reads the holds again whatever its entries are over, and the removal
-    # decides from them.
-    held_out: dict[str, _KnowledgeBulkEntryOutcome] = {}
-    if b.hides_heads:
-        held_out = _unserved_held(every, heads.rows, seen, await _holds_under_claim(org, ns))
-    # The refusal counts every entry of the batch, so a refused one changes no word of it.
-    await _entries_holds_kept(org, ns, every, heads.rows, seen, named=len(b.input.entries))
+    # the call decides over.
+    seen, held_out = await _bulk_heads_under_claim(b, every, heads)
     if held_out:
         b.outcomes.update(held_out)
         writing = [(e, text) for e, text in writing if e.source_uri not in held_out]
@@ -6859,15 +6872,7 @@ async def _bulk_write(
     # worker's batch reads none: its commit decides.
     committed = await documents_repo.head_versions(org, ns, uris) if source is None else {}
     priors = await _bulk_priors(input, uris, source)
-    seen = await _seen_all(org, priors, scope)
-    # Every address where the call is served no live document is judged, whatever it
-    # holds: a tombstone a labelled write left there is none.
-    none = [u for u in uris if not _live_id(seen.get(u))]
-    moved = frozenset(await documents_repo.moved_away(org, ns, none, scope))
-    seen = {uri: head for uri, head in seen.items() if uri not in moved}
-    hides = scope is not None and (
-        scope.leaves_out(ns) or await documents_repo.judges_deleted_heads(org, ns)
-    )
+    seen, moved, hides = await _bulk_heads_before_claims(org, ns, uris, priors, scope)
     # A worker's item states no author kind, as its put's write (`handle_knowledge_upsert`).
     kind = await writer_author_kind(stamp, "" if source is not None else None)
     b = _Bulk(
@@ -6919,6 +6924,32 @@ async def _bulk_write(
             raise
         # The rows are in: the batch's entries are written, as a single write's would be.
     return b, stored
+
+
+async def _bulk_heads_before_claims(
+    org: str,
+    ns: str,
+    uris: Sequence[str],
+    priors: Mapping[str, DocumentRow],
+    scope: LabelScope | None,
+) -> tuple[dict[str, DocumentRow], frozenset[str], bool]:
+    """A bulk write's heads before its claims: of `priors`, the newest row at each of its
+    entries' addresses `uris` that holds one, by source_uri, those the call decides over
+    (`_Bulk.seen`: `_seen_all` under `scope`), the addresses whose tombstone it reads as
+    none (`_Bulk.moved_away`), and whether it may decide over a head it is not served
+    (`_Bulk.hides_heads`). Every address of `uris` where the call is served no live
+    document is judged, whatever it holds, an empty one included: a tombstone a labelled
+    write left there is none (`documents.moved_away`). The call may decide over such a
+    head when its scope leaves a row of the target out or the target may hold such a
+    tombstone (`documents.judges_deleted_heads`), decided by no row."""
+    seen = await _seen_all(org, priors, scope)
+    none = [u for u in uris if not _live_id(seen.get(u))]
+    moved = frozenset(await documents_repo.moved_away(org, ns, none, scope))
+    seen = {uri: head for uri, head in seen.items() if uri not in moved}
+    hides = scope is not None and (
+        scope.leaves_out(ns) or await documents_repo.judges_deleted_heads(org, ns)
+    )
+    return seen, moved, hides
 
 
 async def _bulk_priors(
