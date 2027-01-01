@@ -1511,7 +1511,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/knowledge/app/document_reads.py", "_marks_apart", apart),
         # The heads of holders the caller may not reach: a mark would follow them, and the
         # scope the request reads the heads under was read before, counted.
-        ("server/memory/app/id_namespace.py", "_apart_read", apart),
+        ("server/memory/app/id_namespace.py", "apart_read", apart),
         # A member's unlink naming a reader whose verified spellings, which may include
         # another account tied by the same email, hold their own sign-in subject: refused
         # by the administrator check, it ends that subject's link alone and answers `ok`.

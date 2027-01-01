@@ -341,12 +341,13 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The decision reads that judge an active record by its writer's memory row too, a
     term rendered only under a scope that leaves rows out, which no handler case drives
-    them under: the active records of a key, of the namespace's own rows too, and a
-    version read by key and id."""
+    them under: the active records of a key, of the namespace's own rows too, with the
+    label columns of each writer's row, and a version read by key and id."""
     from server.memory.store import records as record_store
 
     await record_store.active_decision_records(ORG, NS, ["decision:k"], ch=ch)
     await record_store.active_decision_records(ORG, NS, ["decision:k"], own_rows=True, ch=ch)
+    await record_store.active_decision_records(ORG, NS, ["decision:k"], writer_labels=True, ch=ch)
     await record_store.decision_record_versions(ORG, NS, [("decision:k", _RECORD_ID)], ch=ch)
 
 

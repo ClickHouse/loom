@@ -2188,7 +2188,7 @@ async def test_an_audit_waits_for_publication_in_the_shadows_it_reads(
     async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=targets, shadows={shadow: (7,)})
 
-    async def published(_org: str, names: list[str]) -> bool:
+    async def published(_org: str, names: list[str], **_: object) -> bool:
         seen.extend(names)
         return True
 
@@ -2239,7 +2239,7 @@ async def test_a_postgres_down_at_the_citation_read_leaves_the_findings_uncited(
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
-    async def published(*_: object) -> bool:
+    async def published(*_: object, **__: object) -> bool:
         return False
 
     async def down(*_: object, **__: object) -> dict[Any, Any]:
@@ -2435,7 +2435,7 @@ async def test_under_postgres_the_sample_of_a_deleted_key_is_listed(
     ) -> set[str]:
         return {k for k in keys if k in tombstoned and (deleted or not tombstoned[k])}
 
-    async def _published(*_: object) -> bool:
+    async def _published(*_: object, **__: object) -> bool:
         return False
 
     async def _uncited(*_: object, **__: object) -> None:

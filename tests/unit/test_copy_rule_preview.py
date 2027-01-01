@@ -686,6 +686,102 @@ async def test_the_destination_read_answers_two_rows_a_key_and_the_same_outcome(
     assert outcome("s/free") == ("would_apply", "")
 
 
+# A removal entry of the destination the caller does not hold.
+_UNHELD = "r9#0:default_label"
+
+
+async def _hides_set_8_and_r9(org: str, targets: Any) -> label_scope.LabelScope:
+    """A caller served label set 7 of the destination's shadow, not set 8, and for whom
+    the destination's removal of `r9` lapsed."""
+    if TEAM not in (targets or ()):
+        return label_scope.LabelScope(targets=targets)
+    return label_scope.LabelScope(
+        targets=targets, shadows={naming.shadow_of(TEAM): (7,)}, unheld={TEAM: (_UNHELD,)}
+    )
+
+
+def _another(key: str, namespace: str = TEAM, label: str = "", **over: Any) -> str:
+    """An INSERT of a live row of the destination at `key` that is no copy of a source,
+    with the label columns `label` sets (`label_set_id = 8`, say) when it names any."""
+    row = _source(key, namespace=namespace, memory_id=str(uuid.uuid4()), **over)
+    if not label:
+        return f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {row}"
+    columns, values = label.split(" = ")
+    return f"INSERT INTO loom.memory ({_COLUMNS}, {columns}) VALUES {row[:-1]}, {values})"
+
+
+@needs_clickhouse
+async def test_a_row_the_caller_does_not_read_holds_the_key_against_nothing(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person is served none of these live rows, none of them the source's copy:
+    another identity's row of label set 8 in the destination's shadow, a memory at the
+    copy's identity there of set 8, and one under the destination's own name that carries
+    a removal the person does not hold. Another identity's row of set 7 and one under the
+    destination's own name, which the person reads, hold their keys. The person's preview
+    answers and audits as with none of the hidden rows there. Fails when a row the caller
+    does not read refuses a candidate as a collision."""
+    from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
+
+    shadow = naming.shadow_of(TEAM)
+    keys = ("a/other-identity", "b/here-in-the-shadow", "c/here-removed", "d/read", "e/read-set")
+    read = (
+        _another("d/read", agent="planner"),
+        _another("e/read-set", shadow, "label_set_id = 7", agent="planner"),
+    )
+    hidden = (
+        _another(keys[0], shadow, "label_set_id = 8", agent="planner"),
+        _another(keys[1], shadow, "label_set_id = 8", agent="-"),
+        _another(keys[2], label=f"reach_removed = ['{_UNHELD}']", agent="-"),
+    )
+    monkeypatch.setattr(label_scope, "_loader", _hides_set_8_and_r9)
+
+    async def call(*held: str) -> tuple[Any, ...]:
+        preview.ch = LocalCH(*_setup(*(_source(key) for key in keys)), *read, *held)
+        out = await run(PERSON)
+        subject = op.audit_subject(
+            MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks"),
+            out.model_dump(mode="json"),
+        )
+        return out.model_dump(), subject
+
+    beside = await call(*hidden)
+    assert beside == await call()
+    assert {r["memory_key"]: (r["status"], r["reason"]) for r in beside[0]["rows"]} == {
+        **dict.fromkeys(keys[:3], ("would_apply", "")),
+        **dict.fromkeys(keys[3:], ("refused", "collision")),
+    }
+
+
+@needs_clickhouse
+async def test_the_row_of_another_identity_read_is_a_live_one_the_caller_is_served() -> None:
+    """The key holds the copy's identity under both names, so the read answers one row of
+    another identity: a live one the caller is served before a live one it is not, which
+    sort first in the table. Fails when a row the caller is not served crowds out a live
+    one it reads, so a judgement less the rows the caller is not served finds the key
+    free."""
+    key, shadow = "t/crowded", naming.shadow_of(TEAM)
+    hidden = [
+        _another(key, label=f"reach_removed = ['{_UNHELD}']", agent=agent)
+        for agent in ("!bot", "#bot", "+bot")
+    ]
+    setup = (
+        *_setup(_copy(key, status="rejected")),
+        _labelled_copy(key, 7, tombstoned_at=_PAST),
+        *hidden,
+        _another(key, agent="planner"),
+    )
+    held = await copy_rules.memory_repo.rows_at_keys(
+        ORG,
+        TEAM,
+        [key],
+        label=label_scope.every_row(TEAM, shadow),
+        served=await _hides_set_8_and_r9(ORG, (TEAM,)),
+        ch=LocalCH(*setup),
+    )
+    assert [(r["agent"], r["served"]) for r in held if r["agent"] != "-"] == [("planner", True)]
+
+
 def _bulk(count: int) -> tuple[str, ...]:
     """`count` source memories tagged `runbook`, keyed `bulk/0000` upward."""
     return (

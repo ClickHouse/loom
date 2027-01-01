@@ -1016,6 +1016,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _JUDGED_VERSIONS,
     ),
     "server.core.schema.prechecks:_fill_copy": _WRITE,
+    # The label heads' copies of `loom.documents`: a refresh's of each address's newest row
+    # and the fill's of the rows the view never saw, each with its label columns.
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.document_label_heads:_fill_copy",
+            "server.knowledge.store.document_label_heads:fill",
+            "server.knowledge.store.document_label_heads:rewrite",
+        ),
+        _WRITE,
+    ),
     **dict.fromkeys(
         ("server.memory.store.declassify:heads", "server.memory.store.declassify:sql"), _BUILDER
     ),
@@ -1573,8 +1583,9 @@ PLAIN_SCOPE: dict[str, str] = {
         "record never reopens a decision a person deleted"
     ),
     "server.memory.domain.search_sql:label_of": (
-        "only with no loader installed (unit tests, the CLI), where `label_scope.scope` gives "
-        "the same; a search query whose scope was never loaded is refused otherwise"
+        "only with no loader installed or bound (unit tests, the CLI), where "
+        "`label_scope.scope` gives the same; a search query whose scope was never loaded is "
+        "refused otherwise"
     ),
     "server.knowledge.app.link_audits:_draw_starts": (
         "the addresses a source's audit draws start from, the same for every caller so the "
@@ -1582,8 +1593,9 @@ PLAIN_SCOPE: dict[str, str] = {
         "each owner it reads as a links read does (`item_links_read.visible`)"
     ),
     "server.knowledge.store.session_lexical:_label": (
-        "only with no loader installed (unit tests, the CLI), where `label_scope.scope` gives "
-        "the same; a read whose scope was never loaded is refused otherwise"
+        "only with no loader installed or bound (unit tests, the CLI), where "
+        "`label_scope.scope` gives the same; a read whose scope was never loaded is refused "
+        "otherwise"
     ),
 }
 # The modules that build a `LabelScope`: the helper and the request's loader.

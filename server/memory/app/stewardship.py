@@ -557,10 +557,15 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     removal would: it leaves out an item stored in the namespace's derived shadow, which
     a reader of its label is listed, and counts one whose row carries a removal, which a
     caller who lacks it is not. The items are read whatever their targets the scope
-    admits, and the targets' reads follow them, so the scope the targets are judged by
+    admits, and the targets' reads follow them, so the request's scope of the namespace
     decides the request's store figures before the items are read
-    (`request_work.withhold_store_parts_under`)."""
-    await request_work.withhold_store_parts_under(org, await revision_scope(org, namespace))
+    (`request_work.withhold_store_parts_under`), as `_target_events` decides them: the
+    scope's condition reads a label column wherever that of a memory's head read does
+    (`revision_scope`) or a document's (`documents.judged_scope`, which keeps the version
+    an open publication request lets in). A scope that reads a label column for that
+    version alone holds the figures back whatever this replica's org check has seen, so a
+    hidden item is timed as no item, whichever kind its target is."""
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
     with own_write_reads():
         rows = await store.namespace_state(org, namespace, _STATE_CAP)
     if len(rows) >= _STATE_CAP:

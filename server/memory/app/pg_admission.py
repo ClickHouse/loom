@@ -160,7 +160,9 @@ async def wait_searchable(
                 f"Earlier writes to {quoted_name(naming.target_of(namespace))} are still being "
                 "published. Try again shortly."
             )
-        await asyncio.sleep(pause)
+        # The last pause ends at the deadline, so the wait ends past it by its two backlog
+        # reads alone.
+        await asyncio.sleep(min(pause, max(0.0, deadline - time.monotonic())))
         pause = min(pause * 2, 0.05)
 
 
@@ -250,7 +252,9 @@ async def _confirm_until(
                     "a replica the cluster lists did not answer in time"
                 )
             raise ProjectionBehindError("earlier writes are not on every replica yet")
-        await asyncio.sleep(pause)
+        # The last pause ends at the deadline, so the wait ends past it by one read of the
+        # markers alone.
+        await asyncio.sleep(min(pause, max(0.0, deadline - time.monotonic())))
         pause = min(pause * 2, 0.05)
 
 
