@@ -839,12 +839,23 @@ async def test_a_comparison_member_or_guard_alone_cannot_start_a_walk(statement:
     assert not repo.reads
 
 
-async def test_a_callback_that_binds_self_cannot_identify_the_owning_class() -> None:
+@pytest.mark.parametrize(
+    "original, replacement",
+    [
+        ("def deliver():", "def deliver(self=other):"),
+        ("await self.prepare", "global self; await self.prepare"),
+        ("schedule(deliver())", "def unused(): schedule(deliver())"),
+        ("schedule(deliver())", "unused = lambda: schedule(deliver())"),
+    ],
+)
+async def test_the_receiver_and_call_must_belong_to_the_enclosing_method(
+    original: str, replacement: str
+) -> None:
     repo = _worker()
-    repo.root["content"] = repo.root["content"].replace(
-        "def deliver():", "def deliver(self=other):"
-    )
-    await _find(repo, _WORKER)
+    repo.root["content"] = repo.root["content"].replace(original, replacement)
+    repo.suffix = "self = OtherQueue()\n"
+    result = await _find(repo, _WORKER)
+    assert not result.retrieval_work.get("called_helpers")
     assert not repo.reads
 
 

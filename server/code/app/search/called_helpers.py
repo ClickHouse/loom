@@ -93,6 +93,24 @@ def _nested_sites(unit: CodeUnit, lines: list[str]) -> tuple[_Sites, tuple[int, 
     if len(children) != 1:
         return None
     child = children[0]
+    # The callback must close over this receiver and be invoked in this scope.
+    if any(
+        isinstance(
+            n,
+            (
+                ast.Global,
+                ast.Nonlocal,
+                ast.Lambda,
+                ast.ClassDef,
+                ast.GeneratorExp,
+                ast.Yield,
+                ast.YieldFrom,
+            ),
+        )
+        or (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n not in (fn, child))
+        for n in ast.walk(fn)
+    ):
+        return None
     # A setter stored before scheduling can change the handler through an alias.
     if any(
         namespace_access(n)
