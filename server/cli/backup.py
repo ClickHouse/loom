@@ -59,7 +59,7 @@ from server.core.backup_groups import (
     truncate_statement,
 )
 from server.core.backup_points import Attempt, PointRow, PointStatus
-from server.core.ch import query_tag, set_query_tag
+from server.core.ch import UNTIMED, query_tag, set_query_tag
 from server.core.ch_names import database, names_schema, quote, telemetry_database
 from server.core.datetimes import iso_utc_ms
 from server.core.past_time import CLOCK_MARGIN_S
@@ -76,8 +76,9 @@ POLL_S: Final = 5.0  # not a setting: the pace of a wait's reads, which changes 
 # another backup or restore where the server runs one at a time.
 WAIT_S: Final = 600.0  # not a setting: a run that gives up runs again at its next schedule
 FOLD_ROUNDS: Final = 3
-BACKUP_ENDS: Final = frozenset({"BACKUP_CREATED", "BACKUP_FAILED"})
-RESTORE_ENDS: Final = frozenset({"RESTORED", "RESTORE_FAILED"})
+# The cancelled ones are a copy an operator killed.
+BACKUP_ENDS: Final = frozenset({"BACKUP_CREATED", "BACKUP_FAILED", "BACKUP_CANCELLED"})
+RESTORE_ENDS: Final = frozenset({"RESTORED", "RESTORE_FAILED", "RESTORE_CANCELLED"})
 NO_DESTINATION: Final = (
     "LOOM_BACKUP_DESTINATION is not set: name a named collection on a bucket "
     "(s3:<collection>) or a backup disk (disk:<disk>)"
@@ -568,7 +569,8 @@ async def _take(run: _Run, head: int, *, full: bool, quiet: bool, ch: Any) -> Ou
     base_dest = destination(settings.backup_destination, base.detail["path"]) if base else None
     backup_id = "loom-" + path.replace("/", "-")
     step = time.monotonic()
-    await ch.execute(backup_statement(tables, dest, backup_id=backup_id, base=base_dest))
+    statement = backup_statement(tables, dest, backup_id=backup_id, base=base_dest)
+    await ch.execute(statement, settings=UNTIMED)
     # A run ends within RUNNING_STALE of its point, so no later run reads its `running` row
     # as stale while it goes on; a BACKUP still in progress then goes on in the server.
     limit = RUNNING_STALE.total_seconds() - (time.monotonic() - run.started)
@@ -1424,6 +1426,6 @@ async def _restore_error(
 ) -> str:
     """Send a `RESTORE … ASYNC` and wait for it: the error it ended with, '' when it
     restored."""
-    await ch.execute(statement, settings=coded)
+    await ch.execute(statement, settings={**coded, **UNTIMED})
     status, error, _ = await _poll(restore_id, RESTORE_ENDS, cluster, ch)
     return "" if status == "RESTORED" else error or status

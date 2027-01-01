@@ -2140,7 +2140,8 @@ async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
     key = _key(org, name)
     if sources.source_origin(key) == "config":
         raise ValidationError(
-            f"{name!r} comes from the deployment's configuration; change it there and swap",
+            f"{quoted_name(name)} comes from the deployment's configuration; change it there "
+            "and swap",
             code="SOURCE_FROM_CONFIG",
         )
     src = _registered(org, name)
@@ -2149,7 +2150,9 @@ async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
         return key, src  # auth off: dev mode
     subject = subject_in(auth, org)
     # Names no namespace: the caller may not see them all.
-    refusal = f"principal {subject!r} does not administer tracker source {name!r}"
+    refusal = (
+        f"principal {quoted_name(subject)} does not administer tracker source {quoted_name(name)}"
+    )
     if not src.namespaces:
         # A row whose namespaces did not parse names none, and nobody
         # administers none (`all([])` would admit it).

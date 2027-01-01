@@ -2109,7 +2109,15 @@ def test_list_memory_activity_keeps_off_record_and_active_runs() -> None:
     def listed(fold: str) -> tuple[list[str], int]:
         page = asyncio.run(
             runs_store.list_runs(
-                ch, "o", "n", where=[fold], params={}, limit=10, offset=0, order_by="started_desc"
+                ch,
+                "o",
+                "n",
+                where=[fold],
+                params={},
+                limit=10,
+                offset=0,
+                order_by="started_desc",
+                pass_figures=True,
             )
         )
         n = asyncio.run(runs_store.count_runs(ch, "o", "n", where=[fold], params={}))
