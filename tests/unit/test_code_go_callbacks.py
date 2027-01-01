@@ -153,13 +153,14 @@ async def test_the_search_keeps_the_direct_call_when_extras_cannot_fit(
     assert sorted(u.unit_id for u in ordered) == [u.unit_id for u in rows]
 
 
+@pytest.mark.parametrize("cut", ["", "Go callback", "also retrieval"])
 @pytest.mark.parametrize("size", [3, 5])
 @pytest.mark.parametrize(
     "query",
     ["What happens when I call v.Draw()?", "How does v.Draw() report errors?"],
 )
 async def test_the_direct_pair_keeps_its_space_on_a_short_or_tight_page(
-    monkeypatch: pytest.MonkeyPatch, size: int, query: str
+    monkeypatch: pytest.MonkeyPatch, size: int, query: str, cut: str
 ) -> None:
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
     view = _unit(
@@ -175,6 +176,16 @@ async def test_the_direct_pair_keeps_its_space_on_a_short_or_tight_page(
         for i, u in enumerate([view, *_POOL])
     ]
     st = _state()
+    if cut:
+        budget = Budget(5000)
+        st.result.budget = budget
+        parse = bounded_parse.parse
+
+        def stop(*args: Any) -> Any:
+            budget.started -= 10
+            return parse(*args)
+
+        monkeypatch.setattr(bounded_parse, "parse", stop)
     repo = cast(Any, Mock(spec_set=[]))
     order = await _order_window(
         repo,
@@ -190,7 +201,13 @@ async def test_the_direct_pair_keeps_its_space_on_a_short_or_tight_page(
         exclude_unit_ids=None,
         allow_forwarded=True,
     )
-    assert [u.unit_id for u in order[:5]] == ["View", "Draw", "Action", "report", "compile"]
+    assert [u.unit_id for u in order[:3]] == ["View", "Draw", "Action"]
+    if cut:
+        assert st.result.partial and "Go callback" in st.result.partial_reason
+        if cut == "also retrieval":
+            st.result.legs_timed_out = ["lexical"]
+    else:
+        assert [u.unit_id for u in order[3:5]] == ["report", "compile"]
     cards = budget_units(order[:size], 0, bodies="none")[0]
     cap = sum(map(estimate_unit_tokens, [cards[0], *order[1:3], *cards[3:]]))
     assert budget_units(order[:size], cap)[0][2].elided
@@ -207,7 +224,11 @@ async def test_the_direct_pair_keeps_its_space_on_a_short_or_tight_page(
         embedder=None,
         question=query,
     )
-    assert st.result.units[1:3] == order[1:3]
+    if cut == "also retrieval":
+        assert st.result.units[2].elided
+    else:
+        assert st.result.units[1:3] == order[1:3]
+    assert st.result.partial == bool(cut)
     assert st.result.tokens_returned <= cap
 
 
@@ -314,6 +335,12 @@ def test_a_package_variable_can_initialize_the_field_outside_a_function(
 def test_other_visible_writes_compete_even_across_comments(statement: str) -> None:
     extra = _unit("View::Reset", 75, f"func (v *View) Reset(s string) {{ {statement} }}")
     assert select_callback([*_POOL, extra], 0, 5) == (6, 3)
+
+
+@pytest.mark.parametrize("values", ['format: backup("fallback")', 'nil, backup("fallback")'])
+def test_a_send_can_supply_a_different_callback(values: str) -> None:
+    body = f"func register(ch chan View) {{ ch <- View{{{values}}} }}"
+    assert select_callback([*_POOL, _unit("register", 85, body)], 0, 5) == (6, 3)
 
 
 @pytest.mark.parametrize(

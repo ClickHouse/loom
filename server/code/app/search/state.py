@@ -131,10 +131,12 @@ class CodeSearchResult:
         )
 
     @property
+    def incomplete_retrieval(self) -> bool:
+        return bool(self.failure_reason or self.legs_timed_out or self.connectivity_gap)
+
+    @property
     def partial(self) -> bool:
-        return bool(self.failure_reason or self.legs_timed_out or self.connectivity_gap) or (
-            self.budget is not None and self.budget.partial
-        )
+        return self.incomplete_retrieval or (self.budget is not None and self.budget.partial)
 
     @property
     def partial_reason(self) -> str:

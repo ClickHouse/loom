@@ -16,6 +16,8 @@ from server.code.domain.deadline import Budget
 from server.code.domain.extract import bounded_parse, lang_go
 from server.code.domain.units import CodeUnit
 
+CALLBACK_STAGE = "Go callback"
+
 
 def _field(node: Any, name: str) -> Any:
     return node.child_by_field_name(name) if node else None
@@ -261,7 +263,7 @@ def _setter(units: Sequence[CodeUnit], owner: str, field: str) -> str:
     keyed = re.compile(rf"\b{re.escape(field)}\s*:")
     # A result type before the opening brace of a function is not a literal.
     positional = re.compile(
-        rf"(?:^|[&=,:(\{{]|\breturn|\bcase)[ \t\r]*{re.escape(owner)}\s*{{(?!\s*(?:}}|\w+\s*:))",
+        rf"(?:^|[&=,:(\{{\[]|<-|\breturn|\bcase)\s*{re.escape(owner)}\s*{{(?!\s*(?:}}|\w+\s*:))",
         re.M,
     )
     # Slices, arrays and maps let an element omit its type and even its '&'.
@@ -415,7 +417,7 @@ async def extend_callback(
     if len(direct) != 2 or ")(" not in ranked[direct[0]].body:
         return direct
     if deadline and not deadline.left_ms():
-        deadline.drop("Go callback")
+        deadline.drop(CALLBACK_STAGE)
         return direct
     try:
         async with asyncio.timeout(deadline.left_ms() / 1000 if deadline else None):
@@ -424,9 +426,9 @@ async def extend_callback(
             )
     except TimeoutError:
         if deadline:
-            deadline.drop("Go callback")
+            deadline.drop(CALLBACK_STAGE)
         return direct
     if deadline and not deadline.left_ms():
-        deadline.drop("Go callback")
+        deadline.drop(CALLBACK_STAGE)
         return direct
     return direct + extra
