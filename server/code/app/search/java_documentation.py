@@ -30,6 +30,7 @@ from server.code.domain.units import CodeUnit, budget_units
 
 _LINK = re.compile(r"\{@link(?:plain)?\s+([A-Z]\w*)?#(\w+)(?=[(}\s])")
 _METHOD_LINK = re.compile(r"\{@link(?:plain)?\s+#(\w+)\((\w+)\)(?=[}\s])")
+_CHAIN = re.compile(r"(?<![\w$.])([a-z]\w*)((?:\.[a-z]\w* *\([^()]*\)){2,})")
 _TYPE = re.compile(r"\b[A-Z]\w*\b")
 _TYPE_ARGS = r"(?: *<[A-Z]\w*(?: *, *[A-Z]\w*)*>)?"
 
@@ -415,6 +416,81 @@ def _linked_peer(
     return (pool.index(owners[peer]),)
 
 
+def _example_start(body: str) -> int | None:
+    # Keep the entire paragraph or list item that introduces the example.
+    if "*/" in body or not body.endswith("\n") or body.count("<pre>") != 1:
+        return None
+    before, _, code = body.partition("<pre>")
+    blocks = list(re.finditer(r"(?m)^[ \t]*\*[ \t]*<(li|p)>", before))
+    if not blocks:
+        return None
+    block = blocks[-1]
+    close = f"</{block[1]}>"
+    if close in before[block.end() :] or close not in code.partition("</pre>")[2]:
+        return None
+    return block.start()
+
+
+def _configured_example(
+    page: list[CodeUnit], head: CodeUnit, text: str, request: str
+) -> tuple[int, ...]:
+    """Match a fluent setup and operation in the example and a setting in its continuation."""
+    root = page[0]
+    owner = root.symbol.rpartition("::")[2]
+    if _example_start(head.body) is None or any(
+        u.kind == "function" and u.symbol != f"{root.symbol}.{owner}" for u in page
+    ):
+        return ()
+    chains = _CHAIN.findall(text)
+    if len(chains) != 1:
+        return ()
+    receiver, setup = chains[0]
+    actions = re.findall(rf"(?<![\w$.]){receiver}\.([a-z]\w*) *\(", request)
+    # A word before a call, as in "For writer.send()", can look like a type.
+    declarations = re.sub(rf"\b{receiver}(?=\.[a-z]\w* *\()", "", text)
+    if len(set(actions)) != 1 or _variable_type(declarations, receiver) != owner:
+        return ()
+    example = head.body.partition("<pre>")[2].partition("</pre>")[0]
+    code = _INERT.sub(lambda m: " " if m[0].startswith("/") else m[0][0] * 2, example)
+    names = re.findall(rf"\b{owner}\s+([a-z]\w*)\s*=\s*new\s+{owner}\s*\(", code)
+    if (
+        len(names) != 1
+        or not re.search(rf"(?<![\w$.]){names[0]}\.{actions[0]}\s*\(", code)
+        or not any(
+            obj == names[0] and call.replace(" ", "") == setup.replace(" ", "")
+            for obj, call in _CHAIN.findall(code)
+        )
+    ):
+        return ()
+    settings = re.findall(
+        rf'(?<![\w$.]){receiver}\.([a-z]\w*) *\( *(true|false|""|[+-]?\d+) *\)', text
+    )
+    # _class_doc checked the prefix and class name. The declaration must
+    # also start on the line that the leading outline identifies.
+    for index, u in enumerate(page):
+        if (
+            u.path == head.path
+            and u.kind == "other"
+            and u.via == "both"
+            and u.start_line == head.end_line + 1
+        ):
+            source = u.body.partition("\n")[2]
+            tail, _, after = source.partition("*/")
+            declaration = len(source) - len(after.lstrip())
+            if u.start_line + source.count("\n", 0, declaration) != root.start_line:
+                continue
+            if any(
+                method != actions[0]
+                and method != setup[1:].partition("(")[0].strip()
+                and (signature := _link_signature(tail, "", method))
+                and len(signature) == 1
+                and _argument(signature[0], arg)
+                for method, arg in settings
+            ):
+                return (index,)
+    return ()
+
+
 def _group(
     ranked: list[CodeUnit],
     duplicates: list[CodeUnit],
@@ -462,6 +538,8 @@ def _group(
         if not (doc := _class_doc(u, ranked)):
             continue
         if u.path == root.path:
+            if pair := _configured_example(page, u, text, request):
+                return (*pair, i)
             if peer := _linked_peer(pool, owners, text, request, calls, doc):
                 return (*peer, i)
             if (
@@ -795,7 +873,21 @@ def fit_documentation(
     elif len(docs) == 1:
         index = docs[0]
         rest = [i for i in group if i != index]
-        if len(rest) == 1:
+        if len(rest) == 1 and page[rest[0]].kind == "other":
+            unit = page[index]
+            start = _example_start(unit.body)
+            if start is None:
+                return None
+            replacement = unit.model_copy(
+                update={
+                    "body": unit.body[start:],
+                    "start_line": unit.start_line + unit.body.count("\n", 0, start),
+                    "signature": "",
+                    "description": "",
+                    "granularity": "window",
+                }
+            )
+        elif len(rest) == 1:
             index = rest[0]
             replacement = _short_outline(page[index])
         else:
