@@ -531,3 +531,18 @@ async def test_a_restored_row_whose_document_is_back_under_an_earlier_mark_stays
     ]
     assert await _selected(*earlier, head("k")) == ["k"]
     assert await _selected(*earlier, head("k", tombstoned=True)) == ["k"]
+
+
+async def test_a_decision_stored_apart_settles_once_its_gone_document_is_judged() -> None:
+    """A labelled write stored the decision in the derived shadow, so its head under the
+    namespace's name is the move's tombstone. Its own live edge at a document that went
+    with no privacy cause selects the key. Once the cascade dropped that edge, or wrote it
+    `kept` for a row a person stands behind, with the edge at the live document left,
+    nothing selects it. Fails when a key judged whole (`judged_whole`) is selected again at
+    each sweep of its namespace."""
+    stored_apart = [head("k", tombstoned=True), doc("a.md", gone=True), doc("b.md")]
+    standing = edge("k", "b.md", "live")
+    assert await _selected(*stored_apart, edge("k", "a.md", "live"), standing) == ["k"]
+    assert await _selected(*stored_apart, standing) == []
+    kept = edge("k", "a.md", "kept", cause="deleted", kept_by="pinned")
+    assert await _selected(*stored_apart, kept, standing) == []

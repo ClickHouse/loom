@@ -221,6 +221,7 @@ async def purge_decisions(
     vectors: Literal["now", "window"],
     due_by: datetime | None = None,
     saga: str = "",
+    other_name: bool = True,
 ) -> int:
     """Remove these extractor decisions with every version, under every `memory_id` the
     key ever held, and every derived copy. Another identity's key raises ValueError.
@@ -230,7 +231,8 @@ async def purge_decisions(
     `saga`: the erasure whose receipt counts the content keys the purge deletes ('' for
     none). Idempotent. Answers the keys confirmed purged (edges written `deleted`); the
     caller calls again with the rest. A key's rows under the namespace's other name, where a
-    labelled write stored the decision, go too (`purge_keys`' `both_names`)."""
+    labelled write stored the decision, go too (`purge_keys`' `both_names`), unless
+    `other_name` is False: a caller that keeps the row there a person stands behind."""
     confirmed = await purge_keys(
         org,
         keys,
@@ -241,7 +243,7 @@ async def purge_decisions(
         vectors=vectors,
         due_by=due_by,
         saga=saga,
-        both_names=True,
+        both_names=other_name,
     )
     return len(confirmed)
 
@@ -887,20 +889,33 @@ async def _label_heads(
 ) -> dict[IdentityKey, MemoryRow]:
     """The head each key's label is read from, by the key's identity: its newest row
     under the namespace's name (`heads`), or for a key with none there, its newest row
-    under the key's other name, where a move stored it. The memory retention window takes
-    each row by the window of its own name, so it may remove the tombstone a move left
-    here while the row the move stored stays. A row there that is itself a move's
-    tombstone (`labels.left_by_a_move`, left by a move back here) stands for no head: the
-    decision's row here is gone, and the tombstone carries no label of it."""
-    missing = {other_name(ident): ident for ident in identities if ident not in heads}
+    under the key's other name, where a move stored it (`heads_under_other_name`). The
+    memory retention window takes each row by the window of its own name, so it may
+    remove the tombstone a move left here while the row the move stored stays."""
+    missing = [ident for ident in identities if ident not in heads]
     if not missing:
         return dict(heads)
+    return {**heads, **await heads_under_other_name(missing)}
+
+
+async def heads_under_other_name(
+    identities: Sequence[IdentityKey],
+) -> dict[IdentityKey, MemoryRow]:
+    """Each key's newest row under the key's other name (`proposal_review.other_name`:
+    the derived shadow, where a labelled write stored a decision with its identity and
+    id), tombstoned or not, by the key's identity in `identities`. A row there that is
+    itself a move's tombstone (`labels.left_by_a_move`, left by a move back under the
+    first name) stands for no row: the key lives on under the first name, and the
+    tombstone holds nothing of it. What it answers decides what a purge takes, so it is a
+    decision read."""
+    if not identities:
+        return {}
+    wanted = {other_name(ident): ident for ident in identities}
     with decision_reads():
-        elsewhere = await memory_rows_by_identity_keys(
-            list(missing), sequential=True, include_tombstoned=True
+        found = await memory_rows_by_identity_keys(
+            list(wanted), sequential=True, include_tombstoned=True
         )
-    stored = {missing[o]: row for o, row in elsewhere.items() if not left_by_a_move(row)}
-    return {**heads, **stored}
+    return {wanted[o]: row for o, row in found.items() if not left_by_a_move(row)}
 
 
 async def _own_ids(
