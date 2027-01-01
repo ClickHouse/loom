@@ -3028,11 +3028,11 @@ class BackendUnavailableError(LoomServerError):
     answers it so too where the request's check of the item sets could not be verified and
     neither read nor refused that row's set. A `knowledge.source.consolidate` confirm
     answers it so, before any count is read, when the caller's removal entries of a
-    namespace it counts cannot be judged: they could not be read, the gate check of a
-    lapsed one could not verify, or the org holds more of them than `label_removals_max`,
-    which hide copies from every caller. Nothing was changed, so it is `retryable`, but
-    past `label_removals_max` the same confirm is refused again until the org holds fewer
-    entries or an operator raises `LOOM_LABEL_REMOVALS_MAX`.
+    namespace it counts cannot be judged: they or the caller's label scope could not be
+    read, the gate check of a lapsed one could not verify, or the org holds more of them
+    than `label_removals_max`, which hide copies from every caller. Nothing was changed,
+    so it is `retryable`, but past `label_removals_max` the same confirm is refused again
+    until the org holds fewer entries or an operator raises `LOOM_LABEL_REMOVALS_MAX`.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it
     when the directory's read of that handle ended at its bound with no handle that is

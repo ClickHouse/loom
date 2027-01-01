@@ -116,22 +116,16 @@ async def copies_served(
     if not names:
         return frozenset()
     try:
-        with request_work.uncollected():
-            scope = await label_scope.scope(org, names)
+        scope = await _copies_scope(org, names)
     except Exception as e:  # an unread scope withholds the counts, or refuses a write
         if refuse_unread:
             raise namespace_labels.LabelStateUnavailable(retryable=True) from e
         degradations.partial(op, "label_scope_unread", e)
-        scope = None
-    kept = frozenset() if scope is None else _copies_kept(scope, names, op, refuse_unread)
-    if len(kept) < len(names):
-        request_work.withhold_store_parts()
-    return kept
+        return _withholding(frozenset(), names)
+    return _withholding(_copies_kept(scope, names, op, refuse_unread), names)
 
 
-async def copies_served_apart(
-    org: str, namespaces: Iterable[str], *, op: str, unread: str
-) -> frozenset[str]:
+async def copies_served_apart(org: str, namespaces: Iterable[str], *, op: str) -> frozenset[str]:
     """Those of `namespaces` whose every stored copy of a source the request's caller is
     served, each judged apart (`LabelScope.leaves_out`), for a figure an op shows beside
     the counts `copies_served` decides and decides nothing by: the item counts of the
@@ -139,20 +133,32 @@ async def copies_served_apart(
     caller does not hold, or whose gate check could not verify, is left out alone, and
     removals unread or past `label_removals_max` leave out every one. None of that is
     noted: the op's counts note the removals (`copies_served`), and a null figure says
-    the rest. A scope that cannot be read keeps none, noted in `degraded` under `unread`,
-    an effect of the figure's own. The scope is taken inside `request_work.uncollected()`,
-    and where it leaves one out the request's store figures are held back. A request with
-    no caller keeps every one."""
+    the rest. A scope that cannot be read keeps none, noted in `degraded` under an effect
+    of the figure's own (`opens_label_scope_unread`). The scope is taken as
+    `copies_served` takes it, and where it leaves one out the request's store figures are
+    held back. A request with no caller keeps every one."""
     names = sorted(set(namespaces))
     if not names:
         return frozenset()
     try:
-        with request_work.uncollected():
-            scope = await label_scope.scope(org, names)
-        kept = frozenset(n for n in names if not scope.leaves_out(n))
+        scope = await _copies_scope(org, names)
     except Exception as e:  # noqa: BLE001 — an unread scope withholds the figure, not the op
-        degradations.partial(op, unread, e)
-        kept = frozenset()
+        degradations.partial(op, "opens_label_scope_unread", e)
+        return _withholding(frozenset(), names)
+    return _withholding(frozenset(n for n in names if not scope.leaves_out(n)), names)
+
+
+async def _copies_scope(org: str, names: list[str]) -> LabelScope:
+    """The request's label scope over `names`, taken inside `request_work.uncollected()`:
+    the decision serves no row, so the run's record takes none of the sets it lets in."""
+    with request_work.uncollected():
+        return await label_scope.scope(org, names)
+
+
+def _withholding(kept: frozenset[str], names: list[str]) -> frozenset[str]:
+    """`kept`, with the request's store figures held back where it leaves one of `names`
+    out (`request_work.withhold_store_parts`): the rows the op reads are the same for every
+    caller, but their size moves with what they count."""
     if len(kept) < len(names):
         request_work.withhold_store_parts()
     return kept

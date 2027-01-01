@@ -28,7 +28,7 @@ from server.auth import namespace_labels
 from server.core import label_scope, naming
 from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
-from server.knowledge.app import consolidate
+from server.knowledge.app import consolidate, served_counts
 from server.observability import degradations
 from tests.unit.test_consolidate import (
     MIRROR,
@@ -365,11 +365,13 @@ def test_an_offer_judges_each_namespace_apart_and_notes_nothing_the_counts_note(
     items: list[int | None],
     noted: list[str],
 ) -> None:
-    """Fails when a gate check that could not verify in one namespace an offer opens nulls
-    the items of a source in another, or when the offers' judgment notes
-    `label_scope_unread` or `label_removals_past_bound`, which the dialog reads as the
-    reason the counts are withheld: those come only from the decision on the counts, and
-    an offers' scope that cannot be read is noted under its own effect."""
+    """Fails when a gate check that could not verify in a namespace only an offer opens
+    nulls the items of a source in another, or notes `label_scope_unread`, which the dialog
+    reads as the reason the counts are withheld; when an offers' scope that cannot be read
+    is not noted under its own effect; or when removals unread or past their bound leave
+    an offered source's items counted. Those two cases cannot tell whether the offers
+    repeat the note the counts wrote, which `degraded` lists once:
+    `test_the_offers_repeat_no_note_of_the_counts` checks that."""
     world.under.append(OPS)
     world.rows[(OPS, "notes")] = _src(OPS, "notes", tenant_key="notion:ws2")
     world.held[f"source:notes@{OPS}"] = {"n1"}
@@ -387,3 +389,18 @@ def test_an_offer_judges_each_namespace_apart_and_notes_nothing_the_counts_note(
     effects = [n.removeprefix("knowledge.source.consolidate: ").split(" (")[0] for n in notes]
     assert effects == noted
     assert ("held_items", f"source:notes@{OPS}") not in world.reads
+
+
+@pytest.mark.parametrize("unread", ["removals", "past_bound"])
+def test_the_offers_repeat_no_note_of_the_counts(
+    monkeypatch: pytest.MonkeyPatch, unread: Unread
+) -> None:
+    """Fails when the offers' judgment over removals unread or past `label_removals_max`
+    counts an offered source's items or notes anything: the counts note those removals,
+    and the dialog reads `label_scope_unread` and `label_removals_past_bound` as their
+    reason."""
+    _labels(monkeypatch, unread=unread)
+    degradations.begin()
+    kept = asyncio.run(served_counts.copies_served_apart(ORG, [OPS, TEAM], op=consolidate.OP))
+    assert kept == frozenset()
+    assert degradations.current() == []

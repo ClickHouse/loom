@@ -529,8 +529,8 @@ export interface ConsolidateAnswer {
   /** '' when `counts_withheld`: such a caller's confirm is refused. */
   preview_sha256: string;
   /** Your labels may hide a copy in a namespace the consolidation counts, or Loom could
-   *  not judge them: no count is answered, and only an admin whose labels hide no copy
-   *  there confirms it. */
+   *  not judge them: no count is answered, only an admin whose labels hide no copy there
+   *  confirms it, and no admin confirms it while Loom cannot judge them. */
   counts_withheld: boolean;
   /** `<provider>: <effect>` notes of what the answer left out: a dry run that could not
    *  check a namespace for the caller lists none of its sources under an offer and notes
