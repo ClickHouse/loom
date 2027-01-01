@@ -217,7 +217,12 @@ def _receiver(
         _outline_source(cls),
     )
     parsed = _module(source, cls.path)
-    if not source.startswith(f"class {owner}:") or not parsed:
+    # Python normalizes identifiers but the index keeps the source spelling.
+    if (
+        not source.startswith(f"class {owner}:")
+        or not parsed
+        or owner not in parsed[1].get_identifiers()
+    ):
         return ()
     body = _class_body(parsed[0], parsed[1], owner, members)
     if not body or binding_counts(ast.walk(parsed[0])).keys() & _OVERRIDES:

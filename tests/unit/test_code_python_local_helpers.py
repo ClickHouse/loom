@@ -94,6 +94,17 @@ def _case(method: bool) -> list[CodeUnit]:
     return rows
 
 
+@pytest.mark.parametrize("name", ["Cafe\u0301", "\u212aelvin"])
+async def test_normalized_class_names_keep_the_existing_order(name: str) -> None:
+    rows, state = _case(True), _state()
+    for unit in rows:
+        unit.symbol = unit.symbol.replace("Writer", name)
+        unit.body = unit.body.replace("Writer", name)
+    query = f"What does {name}().render(row) return?"
+    assert await place_related(state, rows, query, []) is rows
+    assert not state.body_group
+
+
 async def test_named_constructor_keeps_the_same_prefix_on_a_deeper_retry() -> None:
     rows = _case(True)
     rows[1], rows[4] = rows[4], rows[1]
