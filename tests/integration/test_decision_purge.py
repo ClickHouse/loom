@@ -842,8 +842,11 @@ async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
     before their purge, and the pass that deletes them audits each. While the history's
     mutation is held back the decision waits, and the next passes find the rows again
     through their history alone and audit none again; the decision is purged once they
-    are gone. The namespace's other row and a conversation's chunk naming a derived key
-    stay. Answers the namespace."""
+    are gone. What names the person's row or a derived key beside it goes too: the row's
+    suggestion with its rejection, its correction, and each key's procedure runs and
+    learning candidates, any agent's, since every derived key is taken whole. The
+    namespace's other row, a suggestion about it and a conversation's chunk naming a
+    derived key stay. Answers the namespace."""
     from server.memory.app import decision_cascade
     from server.memory.store import decision_purge as store
     from server.settings import settings
@@ -855,7 +858,14 @@ async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
     decision_id = (await lineage.rows(org, ns))[decision]["memory_id"]
     await _write_derived(org, ns)
     await _link(org, ns, DERIVED_KEYS, decision)
+    derived_print, kept_print = await _write_key_rows(org, ns)
     chunk = await _conversation_chunk(org, ns, "note:p")
+    beside = {"loom.learnings_queue", "loom.memory_user_corrections", "loom.procedure_runs"}
+    assert beside <= set(await _derived_left(org, ns, DERIVED_KEYS))
+    assert await _prints_left(org, [derived_print]) == {
+        "loom.memory_suggestions": 1,
+        "loom.memory_suggestion_rejections": 1,
+    }
     await lineage.privacy_remove(org, ns, URI, cause="rolling_expired")
 
     held = True
@@ -907,6 +917,8 @@ async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
     assert live and all(rows == [] for rows in live)
     assert await _derived_left(org, ns, DERIVED_KEYS) == {"loom.memory_chunks": 1}
     assert await _chunk_left(org, chunk) == 1
+    assert await _prints_left(org, [derived_print]) == {}
+    assert await _prints_left(org, [kept_print]) == {"loom.memory_suggestions": 1}
     assert await _ids_left(org, ns, decision, [decision_id]) == {}
     assert await _derived_left(org, ns, ["note:kept"])
     return ns
