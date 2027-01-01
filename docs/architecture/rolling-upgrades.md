@@ -39278,6 +39278,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_run_reliance.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1456. **An assistant answer over a cut read claims a lower bound only for a count the
+      cut can only lower** (no migration, no setting, no stored form; two wire fields
+      added, `insights.query`'s `counts` on each entry of `columns` and `tested` on each
+      entry of `doc_sets`, and two values added to `charts_dropped`'s `reason`,
+      `counts_misassigned` and `partial_values`; `receipts._insights`,
+      `receipts._knowledge`, `receipts._live_call`, `charts.check`). N marks a column
+      `counts: true` when a count is its outermost function or it is a comparison's count
+      (`Report.counted`), and a set `tested: true` when a `multiIf` tests it and it is not
+      the set after `FROM` (`Report.tested`). An answer reads the results of its own
+      process's calls. N's answer refuses a chart over a result with a cut tested set as
+      `counts_misassigned`, and as `partial_values` a chart whose `y` is no count over a
+      cut document set or an incomplete `knowledge.query`, a composite's query part
+      included, or any chart of a live call, or a composite's live part, that answered
+      `partial`, whose columns name no measure. Its instructions say that no count is a
+      bound when a cut set is tested, that any other value over a cut set covers only the
+      documents it kept, and that a live source whose call answered `partial` answered in
+      part, with none of its figures a bound. N-1 sends neither field, which a client
+      reads as false; its answer titles each such chart " (lower bound)" and tells the
+      model any count over a cut set is at least the one shown. While both serve, the same
+      question can get such a chart on N-1 and none on N. An N-1 dashboard or chat app
+      shows either new reason as a chart that could not be drawn, the words of a reason it
+      does not know. Nothing is stored in another shape, and a rollback needs no step.
+      `tests/unit/test_assistant_receipts.py` and `tests/unit/test_insights_doc_sets.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

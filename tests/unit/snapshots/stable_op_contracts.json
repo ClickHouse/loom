@@ -334,6 +334,8 @@
       "too_many_series",
       "too_many_charts",
       "rows_cut",
+      "counts_misassigned",
+      "partial_values",
       "screened"
      ],
      "required": true,
@@ -5685,6 +5687,12 @@
       "object"
      ]
     },
+    "columns[].counts": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "columns[].name": {
      "required": true,
      "type": [
@@ -6526,6 +6534,12 @@
      "required": false,
      "type": [
       "integer"
+     ]
+    },
+    "doc_sets[].tested": {
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "doc_sets[].truncated": {
@@ -39177,6 +39191,8 @@
       "too_many_series",
       "too_many_charts",
       "rows_cut",
+      "counts_misassigned",
+      "partial_values",
       "screened"
      ],
      "required": true,
@@ -41418,6 +41434,8 @@
       "too_many_series",
       "too_many_charts",
       "rows_cut",
+      "counts_misassigned",
+      "partial_values",
       "screened"
      ],
      "required": true,

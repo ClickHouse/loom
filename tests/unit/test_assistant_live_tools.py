@@ -632,6 +632,11 @@ def test_live_query_offers_its_calls_and_never_the_page_read_a_cut_s_next_names(
     assert {"op", "source", "sql"} <= set(call["properties"]) and "promql" not in call["properties"]
     assert "required" not in call and "PromQL" not in call["description"]
     assert offered["function"]["description"] == context.LIVE_SQL_DESCRIPTION
+    # A call that answered partial names no count, so the model gives none of it as a bound.
+    for described in (context.LIVE_DESCRIPTION, context.LIVE_SQL_DESCRIPTION):
+        assert "a call that answers partial read only part of its rows" in described
+        assert "say its live source answered in part, naming the source" in described
+        assert "give no figure of it as a bound" in described
 
 
 def _cut(

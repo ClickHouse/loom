@@ -291,11 +291,14 @@ _LIVE_CALLS: Final = (
     "`params`"
 )
 # What holds for each call: it counts as one tool call (`tools._counted`), so a request of
-# many calls spends the answer's tool calls as that many requests would, and one that
-# answers carries its `cite` marker.
+# many calls spends the answer's tool calls as that many requests would, one that answers
+# carries its `cite` marker, and one that answers partial bounds none of its figures, whose
+# columns name no measure (`receipts._live_call`).
 _LIVE_PER_CALL: Final = (
     "; each call counts as one tool call, and each that answers carries the `cite` marker a "
-    "live citation writes."
+    "live citation writes; a call that answers partial read only part of its rows, so say "
+    "its live source answered in part, naming the source, and give no figure of it as a "
+    "bound."
 )
 LIVE_DESCRIPTION: Final = f"{_LIVE_CALLS}{_LIVE_PER_CALL}"
 LIVE_SQL_DESCRIPTION: Final = (
