@@ -139,13 +139,16 @@ def _place_path(
         or not _eligible(st, ranked, query, fixed=path.fixed)
     ):
         return ranked
-    # The direct path can include guards and callback evidence. Keep
-    # its earlier slots when it already covers both declarations.
-    if _eligible(st, ranked, query) and set(path.selected).issubset(
-        select_go(ranked, query, duplicates)
-    ):
-        return ranked
-    order = _place(st, ranked, path.query, duplicates, path.selected, fixed=path.fixed)
+    direct = select_go(ranked, query, duplicates) if _eligible(st, ranked, query) else ()
+    if direct:
+        # Leave a complete path or a possible callback to the direct selector.
+        # A method in another file can follow its guards when a slot remains.
+        root, helper = path.selected
+        if direct[0] != root or helper in direct or ")(" in ranked[root].body:
+            return ranked
+        order = _place(st, ranked, query, duplicates, (*direct, helper), priority=direct)
+    else:
+        order = _place(st, ranked, path.query, duplicates, path.selected, fixed=path.fixed)
     if order is not ranked:
         st.group_question = path.subject
     return order

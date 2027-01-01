@@ -117,10 +117,14 @@ _INNER = _unit(
 )
 
 
+@pytest.mark.parametrize("cross_file", [False, True])
+@pytest.mark.parametrize("saturation", [0.0, 0.5])
 async def test_an_existing_direct_call_keeps_all_its_helpers_and_its_short_page(
     monkeypatch: pytest.MonkeyPatch,
+    cross_file: bool,
+    saturation: float,
 ) -> None:
-    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    monkeypatch.setattr(settings, "code_search_file_saturation", saturation)
     method = _unit(
         "Bundle::Visit",
         "func (b *Bundle) Visit(fn Visitor) error { b.check(); return b.visit(fn, nil) }",
@@ -132,12 +136,25 @@ async def test_an_existing_direct_call_keeps_all_its_helpers_and_its_short_page(
         u.model_copy(update={"score": 1 / i})
         for i, u in enumerate([_TYPE, a, method, *rest, _INNER, guard], 1)
     ]
+    if cross_file:
+        rows[-2].path = "visit.go"
     query = "What does bundle.Visit(fn) return?"
     for k in (2, 5):
         st = _state()
         order = await _order(st, rows, query, k=k)
         assert [u.unit_id for u in order[:4]] == [u.unit_id for u in (_TYPE, method, guard, _INNER)]
-        assert st.body_group == (method.unit_id, guard.unit_id, _INNER.unit_id)
+        direct = (method.unit_id, guard.unit_id)
+        assert st.body_group == (direct if cross_file else (*direct, _INNER.unit_id))
+        assert st.supporting_ids == ((_INNER.unit_id,) if cross_file else ())
+
+
+@pytest.mark.parametrize("start", ["what order", "which order"])
+async def test_a_request_for_traversal_order_needs_no_return_verb(start: str) -> None:
+    rows = [_TYPE, _WRAP, *_fill(), _INNER]
+    st = _state()
+    order = await place_related(st, rows, f"With Bundle.Visit, {start} do I get?", [])
+    assert order[2].unit_id == _INNER.unit_id
+    assert st.body_group == (_WRAP.unit_id, _INNER.unit_id)
 
 
 async def test_a_named_method_keeps_its_slot_and_gets_its_private_implementation(

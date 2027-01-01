@@ -48,7 +48,7 @@ def _question(query: str) -> tuple[str, str] | None:
         or not (
             asks_about_behavior(request)
             or re.search(
-                r"\b(?:what|which) (?:are|[^?]{1,80}\b(?:order|returns?|runs?))\b", request, re.I
+                r"\b(?:what|which) (?:are|[^?]{0,80}\b(?:order|returns?|runs?))\b", request, re.I
             )
         )
     ):
