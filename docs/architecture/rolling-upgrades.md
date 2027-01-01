@@ -35589,33 +35589,39 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_backlinks_evidence_count.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1332. **The curator's model step and `curator.status` take an id held at several keys as
-      one proposal, its newest row, and the status judges the proposals under the
-      namespace's own name alone** (no migration, no setting, no stored form, no wire
-      field; `curator_opinions._eligible`, `curator_opinions.current_opinions`,
-      `curator.opinion_rows`, which also answers the name a row is stored under). One id
-      can name copies at several keys, as a namespace restored into itself under another
-      agent holds it. Of the newest-first rows the read returns, N takes the first of
-      each id: its newest row the pass, or the caller's label scope, reads. N's pass
-      asks about that copy alone, and N's `opinions` section lists the id once, under
-      that copy's key, with its opinions judged against that copy's content hash. N-1's
-      pass takes up each copy of such an id that has no opinion on its content, so it
-      can ask about the id once for each copy, send each call the text of whichever copy
-      its read of texts by id answered last, and store each opinion under the hash
-      prefix of the copy it took up. N-1's section lists the id once for each copy the
-      caller reads, each entry judged against the oldest copy's content hash it read.
-      N's section judges no row of the derived shadow, which the pass never reads; N-1's
-      also lists each shadow row the caller reads whose id has a stored opinion, such as
-      a person's kept version beside a proposal, with an entry of its own. While both
-      serve, the same `curator.status` call can serve a verdict on one build and a
-      withheld entry on the other, with a different number of entries, and a pass on N-1
-      can make calls a pass on N would not. An opinion N-1 stored under the newest
-      copy's prefix from an older copy's text is served by N until that copy's content
-      or the guide's revision changes. Stored rows are not rewritten. A rollback needs
-      no step. `tests/unit/test_curator_opinions.py` checks N's side; the mixed-version
-      gate does not check this rule.
+1347. **The curator's model step asks about each text the copies of an id hold, a
+      request's step about the copy whose content it was filed on, and `curator.status`
+      judges an id once, by its newest row the caller reads under the namespace's own
+      name** (no migration, no setting, no stored form, no wire field;
+      `curator_opinions._eligible`, `_chosen`, `run_step` and `current_opinions`;
+      `curator.opinion_rows`, which also answers the name a row is stored under and, by
+      id, every copy of an id; `curator.opinion_texts`, which answers by id and version).
+      One id can name copies at several keys, as a namespace restored into itself under
+      another agent holds it. N's pass takes up, of each id, the newest copy of each
+      content hash that has no opinion at the guide's revision, and sends each call the
+      text of the copy it took up. N's request step reads every copy of each id the
+      request names and asks about the copy whose content has the prefix filed. N's
+      `opinions` section lists each id once, under the key of its newest row the caller's
+      label scope admits under the namespace's own name, and judges it against that row's
+      content hash; a row of the derived shadow takes no entry. A caller whose scope
+      leaves the newest copy out is so served a verdict on the copy it reads once a pass
+      has asked about that copy's text. N-1's pass takes up every copy that has no opinion
+      on its content, copies of one content twice, and sends each call the text its read
+      of texts by id answered last for the id, which can be another copy's: it can store
+      an opinion under one copy's prefix on the other copy's text. N serves such an
+      opinion as it serves any, to a caller whose newest readable copy holds that prefix,
+      until that copy's content or the guide's revision changes, and N's pass does not ask
+      about that content again before then. N-1's request step reads the newest row of
+      each id alone and skips a request filed on an older copy's prefix, so such a request
+      gets its opinion only from a step on N. N-1's section lists an id once for each row
+      of it the caller reads, a shadow row included, each entry judged against the content
+      hash of the oldest row of the id it read. While both serve, one `curator.status`
+      call can serve a verdict on one build and a withheld entry, or another number of
+      entries, on the other, and a pass on either build can make calls the other would
+      not. Stored rows are not rewritten. A rollback needs no step.
+      `tests/unit/test_curator_opinions.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
-||||||| 3ba7f724ac0
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
