@@ -92,6 +92,7 @@ READS: dict[str, frozenset[str]] = {
             "head_labels",
             "head_reach",
             "head_versions",
+            "heads_owed_among",
             "heads_owed_at",
             "heads_owed_in",
             "held_items",

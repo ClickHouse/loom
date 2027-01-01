@@ -937,23 +937,31 @@ async def owed_prefixes(org: str, namespace: str, prefixes: list[str], actor: st
     return {str(r["lo"]) for r in rows}
 
 
-async def owed_heads_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
-    """(address, revision, deleted) of the namespace's heads, live and tombstone, any
-    writer, whose own delivery is owed or parked, in address order and at most `limit`:
-    the deliveries in primary-key order, and for each the head at its address."""
-    if pg.unstorable([org, namespace]):
+async def owed_heads_in(
+    org: str, namespaces: Sequence[str], *, limit: int
+) -> list[tuple[str, str, int, bool]]:
+    """(namespace, address, revision, deleted) of the heads of `namespaces`, live and
+    tombstone, any writer, whose own delivery is owed or parked, in (namespace, address)
+    order and at most `limit` over them all, in one statement: the deliveries in
+    primary-key order, and for each the head at its address."""
+    names = sorted({n for n in namespaces if not pg.unstorable(n)})
+    if pg.unstorable(org) or not names:
         return []
     rows = await pg.fetch(
-        "SELECT d.source_uri, h.revision, h.deleted FROM loom.knowledge_deliveries d "
+        "SELECT d.namespace, d.source_uri, h.revision, h.deleted FROM loom.knowledge_deliveries d "
         "CROSS JOIN LATERAL (SELECT h.revision, h.deleted FROM loom.knowledge_heads h "
         "WHERE NOT d.settled AND h.org = d.org AND h.namespace = d.namespace "
         "AND h.source_uri = d.source_uri AND h.version = d.version LIMIT 1) h "
-        "WHERE d.org = (SELECT $1::text) AND d.namespace = $2 ORDER BY d.source_uri LIMIT $3",
+        "WHERE d.org = (SELECT $1::text) AND d.namespace = ANY($2::text[])"
+        " ORDER BY d.namespace, d.source_uri LIMIT $3",
         org,
-        namespace,
+        names,
         limit,
     )
-    return [(str(r["source_uri"]), int(r["revision"]), bool(r["deleted"])) for r in rows]
+    return [
+        (str(r["namespace"]), str(r["source_uri"]), int(r["revision"]), bool(r["deleted"]))
+        for r in rows
+    ]
 
 
 async def owed_heads_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:

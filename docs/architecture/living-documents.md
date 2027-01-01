@@ -1537,7 +1537,8 @@ write left when it moved the document into the shadow takes no place on the page
 marks it held are still open ([labels](labels.md#reading-a-shadow)). Under the Postgres
 authority both orders judge too, by the committed heads, a moved document's tombstone
 whose moved row waits on its publication to ClickHouse, and answer 503 while Postgres
-does not answer or more than 1,000 heads of the shadow wait (`documents._moved_in`). The tag, date,
+does not answer or more than 1,000 heads of the listed namespaces' shadows wait
+together (`documents._moved_in`). The tag, date,
 `property_equals`, `exclude_replaced` and withhold filters reach that statement as a term
 over the two key columns (`documents.documents_term`), built only when one is set, from
 the clauses the list by time uses, so each keeps the same documents in either order. A

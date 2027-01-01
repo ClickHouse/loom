@@ -2573,6 +2573,19 @@ async def prefixes_owed(org: str, namespace: str, prefixes: list[str], actor: st
 async def heads_owed_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
     """(address, revision, deleted) of the namespace's heads, any writer, whose newest
     commit still waits on its publication to ClickHouse under the Postgres authority
+    (`heads_owed_among`)."""
+    return [
+        (uri, rev, gone)
+        for _, uri, rev, gone in await heads_owed_among(org, [namespace], limit=limit)
+    ]
+
+
+async def heads_owed_among(
+    org: str, namespaces: Sequence[str], *, limit: int
+) -> list[tuple[str, str, int, bool]]:
+    """(namespace, address, revision, deleted) of the heads of `namespaces`, any writer,
+    whose newest commit still waits on its publication to ClickHouse under the Postgres
+    authority, parked ones included, at most `limit` over them all, in one statement
     (`pg_documents.owed_heads_in`); none under the ClickHouse authority, where a write
     lands before it answers."""
     from server.core import pg
@@ -2581,7 +2594,7 @@ async def heads_owed_in(org: str, namespace: str, *, limit: int) -> list[tuple[s
         return []
     from server.knowledge.store import pg_documents
 
-    return await pg_documents.owed_heads_in(org, namespace, limit=limit)
+    return await pg_documents.owed_heads_in(org, namespaces, limit=limit)
 
 
 async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
@@ -3124,7 +3137,7 @@ async def list_deleted(
         params["c_at"], params["c_uri"] = before
         where += " AND (superseded_at, source_uri) < ({c_at:DateTime}, {c_uri:String})"
     where += excluded_sql(params, exclude)
-    moved = await _moved_in(org, [namespace], label)
+    moved = await _moved_term(params, org, [namespace], label)
     where += _judged_sql(params, [namespace], prefixes, label, moved=moved)
     return await (ch or _default_client()).query_all(
         f"""SELECT namespace, source_uri, title, toString(source_class) AS source_class,
@@ -3186,7 +3199,7 @@ async def deleted_heads_and(
         [namespace],
         f" AND source_uri IN ({hidden} AND superseded_at IS NOT NULL)",
         scope,
-        moved=await _moved_in(org, [namespace], scope),
+        moved=await _moved_term(params, org, [namespace], scope),
     )
     return f"""
           AND (superseded_at IS NULL
@@ -3200,7 +3213,7 @@ def _judged_sql(
     label: label_scope.LabelScope,
     *,
     deleted_term: str = "",
-    moved: Collection[tuple[str, str]] | None = None,
+    moved: MovedTerm | None = None,
     org: str = "org",
     negated: bool = False,
 ) -> str:
@@ -3218,12 +3231,12 @@ def _judged_sql(
     already in `params`, and `org` names the parameter of the org. `negated` keeps the
     rows the term leaves out instead (`outranked_and`).
 
-    `moved`, under the Postgres authority, are the (target, address) pairs where the
+    `moved`, under the Postgres authority, holds at the (target, address) pairs where the
     request reads the target's head as none by the committed heads while the shadow's head
-    there waits on its publication to ClickHouse (`_moved_unpublished`): a tombstone a
-    labelled write left whose moved row ClickHouse may not hold yet. A target's deleted
-    row is left out at each of them too. None, under the ClickHouse authority, binds no
-    term; a list binds one for every target, an empty list too (`_moved_sql`).
+    there waits on its publication to ClickHouse (`_moved_sql` over `_moved_in` or
+    `_moved_unpublished`): a tombstone a labelled write left whose moved row ClickHouse may
+    not hold yet. A target's deleted row is left out at each of them too. None, under the
+    ClickHouse authority, binds no term.
 
     With `deleted_term`, a term that holds for a row of the read that answers from a
     target's deleted document at its address (`moved_and`), it keeps every other row, and
@@ -3246,7 +3259,7 @@ def _judged_sql(
                OR ({target_sql()}, source_uri, (version, namespace)) IN"""
     having = "countIf(superseded_at IS NULL) = 0"
     judged_at = f"source_uri IN ({in_shadow})"
-    at_moved = None if moved is None else _moved_sql(params, targets, moved)
+    at_moved = moved
     if deleted_term:
         admitted = label_scope.namespaces_sql(label, params, prefix="jdl")
         columns, judged = f"{columns}, {admitted} AS admitted", "jd_target, source_uri"
@@ -3282,30 +3295,53 @@ def _judged_sql(
           AND {"NOT " if negated else ""}{term}"""
 
 
-def _moved_sql(
-    params: dict[str, Any], targets: Sequence[str], moved: Collection[tuple[str, str]]
-) -> Callable[[str], str]:
+# The term `_moved_sql` renders over the column that names a row's target.
+MovedTerm = Callable[[str], str]
+
+
+def _moved_sql(params: dict[str, Any], moved: Mapping[str, Sequence[str]]) -> MovedTerm:
     """The term over a target's name in a column (`namespace`, `jd_target`) and
-    `source_uri` that holds at each of `moved`'s (target, address) pairs, of `targets`: each
-    target's addresses in a list of strings of their own, tested with `has` (over 3,000
-    moved addresses and 1,000,000 rows, `has` of one list of (target, address) pairs took
-    about 25 times as long on clickhouse-local). A backlog of the shadow's publication can
-    list more addresses than one form field carries: bound in as many parameters as they
-    take (`ch_params.one_of_unfolded`), one term over all. Every target binds its list, an
-    empty one too, under names that start with `jd_moved`, the same on every call."""
-    terms = []
-    for i, target in enumerate(targets):
-        at = sorted({uri for t, uri in moved if t == target})
-        listed, bound = ch_params.one_of_unfolded("source_uri", at, f"jd_moved{i}")
-        params.update(bound)
-        params[f"jd_moved{i}_target"] = target
-        terms.append((f"jd_moved{i}_target", listed))
+    `source_uri` that holds at each of `moved`'s addresses of its target: the address in
+    the list of every moved address (`jd_moved_at`), which the table's key reads by, and
+    the pair in the list of the pairs' keys (`jd_moved`, `_moved_key`). Two lists
+    whatever the number of targets: a term for each target, joined with `OR`, took about 9
+    times as long over 200 targets and 1,000 addresses, and `has` of one list of (target,
+    address) tuples about 25 times as long over 3,000 of one target (clickhouse-local). A
+    backlog of the shadows' publication can list more addresses than one form field
+    carries: each list is bound in as many parameters as it takes
+    (`ch_params.array_unfolded`). Both are bound, empty too, once, and rendered over any
+    column."""
+    pairs = sorted((target, uri) for target, uris in moved.items() for uri in uris)
+    at, bound = ch_params.one_of_unfolded(
+        "source_uri", sorted({uri for _, uri in pairs}), "jd_moved_at"
+    )
+    params.update(bound)
+    keys, bound = ch_params.array_unfolded([_moved_key(*pair) for pair in pairs], "jd_moved")
+    params.update(bound)
 
     def at_moved(column: str) -> str:
-        ors = ") OR (".join(f"{column} = {{{name}:String}} AND {listed}" for name, listed in terms)
-        return f"(({ors}))"
+        key = f"concat(toString(length({column})), ':', {column}, source_uri)"
+        return f"({at} AND has({keys}, {key}))"
 
     return at_moved
+
+
+def _moved_key(target: str, uri: str) -> str:
+    """The key `_moved_sql` tests a (target, address) pair by: the target's length in
+    bytes, a colon, the target and the address, which no two pairs share."""
+    return f"{len(target.encode())}:{target}{uri}"
+
+
+async def _moved_term(
+    params: dict[str, Any],
+    org: str,
+    namespaces: Sequence[str],
+    label: label_scope.LabelScope,
+) -> MovedTerm | None:
+    """`_moved_sql` over `_moved_in`'s addresses, its values set in `params`; None where
+    `_moved_in` finds none to judge."""
+    moved = await _moved_in(org, namespaces, label)
+    return None if moved is None else _moved_sql(params, moved)
 
 
 def _in_shadow_sql(prefixes: str, org: str = "org") -> str:
@@ -3337,7 +3373,7 @@ async def judged_and(
     its publication too (`_moved_in`)."""
     if not await judges_deleted_heads(org, *namespaces):
         return ""
-    moved = await _moved_in(org, namespaces, scope)
+    moved = await _moved_term(params, org, namespaces, scope)
     return _judged_sql(params, namespaces, prefixes, scope, moved=moved, org=org_param)
 
 
@@ -3361,16 +3397,13 @@ async def outranked_and(
     nothing."""
     if not await judges_deleted_heads(org, *namespaces):
         return ""
-    moved = await _moved_in(org, namespaces, scope)
+    moved = await _moved_term(params, org, namespaces, scope)
     outranked = _judged_sql(params, namespaces, prefixes, scope, moved=moved, negated=True)
-    targets = sorted({target_of(n) for n in namespaces})
-    params["jo_targets"] = targets
+    params["jo_targets"] = sorted({target_of(n) for n in namespaces})
     judged_at = f"source_uri IN ({_in_shadow_sql(prefixes)})"
     if moved is not None:
-        # The same parameters `_judged_sql` bound, narrowed as the read is.
-        judged_at = (
-            f"({judged_at} OR ({_moved_sql(params, targets, moved)('namespace')}{prefixes}))"
-        )
+        # Narrowed as the read is.
+        judged_at = f"({judged_at} OR ({moved('namespace')}{prefixes}))"
     return (
         " AND (namespace, source_uri) NOT IN (SELECT namespace, source_uri FROM loom.documents"
         " FINAL WHERE org = {org:String} AND namespace IN {jo_targets:Array(String)}"
@@ -3422,26 +3455,31 @@ async def moved_and(
     label = await label_scope.scope(org, [target])
     moved = None
     if pg.enabled():
-        moved = [(target, uri) for uri in await _moved_unpublished(org, namespace, label, at)]
+        found = await _moved_unpublished(org, namespace, label, at)
+        moved = _moved_sql(params, {target: found})
     return _judged_sql(params, [namespace], where, label, deleted_term=deleted, moved=moved)
 
 
-# The most heads of a derived shadow owed to ClickHouse that the moved addresses are judged
-# over, as a speaker erasure bounds the owed heads it reads
-# (`speaker_documents.MAX_OWED_HEADS`).
-MAX_SHADOW_OWED = 1000  # not a setting: past it a shadow's owed heads are not read in part
+# The most heads owed to ClickHouse that the moved addresses are judged over, of one derived
+# shadow for a read of one namespace (`_moved_unpublished`) and of every shadow of the
+# namespaces a list reads, once a request (`_moved_in`), as a speaker erasure bounds the
+# owed heads it reads (`speaker_documents.MAX_OWED_HEADS`).
+MAX_SHADOW_OWED = 1000  # not a setting: past it owed heads are not read in part
 # The request's memos: what `_moved_unpublished` found, by org, target and the addresses
-# asked (None for every one), the addresses or the class of the error it failed with past
-# `MAX_SHADOW_OWED`, and the class of the error of a Postgres authority that did not answer,
-# by org and target (`authority_unanswered`).
+# asked (None for every one), and what `_moved_in` found, by org and targets, the addresses
+# or the class of the error it failed with past `MAX_SHADOW_OWED`; and the class of the
+# error of a Postgres authority that did not answer, by org and target
+# (`authority_unanswered`).
 _MOVED = "documents.moved_unpublished"
+_MOVED_IN = "documents.moved_in"
 _UNANSWERED = "documents.moved_unanswered"
 
 
 class ShadowOwedTooMany(Exception):
-    """More heads of a namespace's derived shadow wait on their publication to ClickHouse
-    than the moved addresses are judged over (`MAX_SHADOW_OWED`): a part of them could
-    leave a moved document's tombstone counted, so no read that judges one is answered."""
+    """More heads of the derived shadows a read judges wait on their publication to
+    ClickHouse than the moved addresses are judged over (`MAX_SHADOW_OWED`): a part of them
+    could leave a moved document's tombstone counted, so no read that judges one is
+    answered."""
 
 
 def authority_unanswered(org: str, namespace: str, error: Exception) -> None:
@@ -3510,39 +3548,88 @@ async def _moved_owed(
 
 async def _moved_in(
     org: str, namespaces: Sequence[str], label: label_scope.LabelScope
-) -> list[tuple[str, str]] | None:
-    """The (target, address) pairs `_moved_unpublished` finds under `label` for
-    `namespaces`' targets, for a read that keeps a target's deleted rows judged across both
-    names (`_judged_sql`): the lists that keep deleted documents, the stale list's page and
-    a legal hold's page of documents. None under the ClickHouse authority, where a write
-    lands before it answers, and where no target is one a labelled write moves a document
-    out of (`judges_deleted_heads`): the deployment, the names and the org's label state
-    decide it, never a row. Each target's read is the request's one (a memo). A Postgres
-    authority that does not answer fails the read, as it fails every read of the request
-    that takes the term; past `MAX_SHADOW_OWED` of a shadow's owed heads it fails with a
-    503 (`shadow_owed_too_many`), since a part of them could leave a moved document's
-    tombstone listed."""
+) -> dict[str, list[str]] | None:
+    """By target of `namespaces`, the addresses where the head under the target's derived
+    shadow waits on its publication to ClickHouse, parked ones included, and the request,
+    under `label`, reads the target's head as none (`moved_away`, which reads the committed
+    heads beside ClickHouse's rows), for a read that keeps a target's deleted rows judged
+    across both names (`_judged_sql`): the lists that keep deleted documents, the stale
+    list's document filter and page, and a legal hold's page of documents and its counts.
+    Every shadow's owed heads are read in one statement, at most `MAX_SHADOW_OWED` over
+    them all (`heads_owed_among`), and judged for each target that holds one; once a
+    request (`request_work.memo`) and as private work (`uncounted_in_request`), as
+    `_moved_unpublished` reads one shadow's. None under the ClickHouse authority, where a
+    write lands before it answers, and where no target is one a labelled write moves a
+    document out of (`judges_deleted_heads`): the deployment, the names and the org's label
+    state decide it, never a row. A Postgres authority that does not answer, here or first
+    elsewhere in the request (`authority_unanswered`), fails the read with an error of its
+    class, as it fails every read of the request that takes the term. More owed heads than
+    `MAX_SHADOW_OWED` fail it with a 503 (`shadow_owed_too_many`), since a part of them
+    could leave a moved document's tombstone listed; parked deliveries count, and hold
+    until an operator retries them (`postgres.parked_knowledge_deliveries`)."""
     from server.core import pg
 
     if not pg.enabled():
         return None
-    targets = [
+    judged = [
         t for t in sorted({target_of(n) for n in namespaces}) if await judges_deleted_heads(org, t)
     ]
+    targets = tuple(judged)
     if not targets:
         return None
-    moved: list[tuple[str, str]] = []
+    key = (org, targets)
+    memo, unanswered = request_work.memo(_MOVED_IN), request_work.memo(_UNANSWERED)
+    if key in memo:
+        if memo[key] is ShadowOwedTooMany:
+            raise _owed_too_many()
+        return {t: list(uris) for t, uris in memo[key].items()}
     for target in targets:
-        try:
-            moved += [(target, uri) for uri in await _moved_unpublished(org, target, label, None)]
-        except ShadowOwedTooMany as e:
-            raise BackendUnavailableError(
-                "More documents of the namespace's derived shadow wait on their publication"
-                " to ClickHouse than a list judges; resend the call once they are published.",
-                reason="shadow_owed_too_many",
-                retry_after_s=5,
-            ) from e
+        if (org, target) in unanswered:
+            raise unanswered[(org, target)]("Postgres did not answer")
+    try:
+        moved = await _moved_among(org, targets, label)
+    except (pg.PostgresUnavailableError, pg.PgPoolBusyError) as e:
+        for target in targets:
+            authority_unanswered(org, target, e)
+        raise
+    except ShadowOwedTooMany as e:
+        memo[key] = ShadowOwedTooMany
+        raise _owed_too_many() from e
+    memo[key] = moved
+    return {t: list(uris) for t, uris in moved.items()}
+
+
+async def _moved_among(
+    org: str, targets: Sequence[str], label: label_scope.LabelScope
+) -> dict[str, list[str]]:
+    """`_moved_in`'s reads: at most `MAX_SHADOW_OWED` owed heads of the targets' shadows,
+    then their judgement for each target that holds one; every target answers a list."""
+    shadows = [shadow_of(t) for t in targets]
+    moved: dict[str, list[str]] = {t: [] for t in targets}
+    with uncounted_in_request():
+        heads = await heads_owed_among(org, shadows, limit=MAX_SHADOW_OWED + 1)
+        if len(heads) > MAX_SHADOW_OWED:
+            raise ShadowOwedTooMany(", ".join(shadows))
+        owed: dict[str, list[str]] = {}
+        for shadow, uri, _, _ in heads:
+            owed.setdefault(target_of(shadow), []).append(uri)
+        for target, uris in owed.items():
+            moved[target] = sorted(await moved_away(org, target, uris, label))
     return moved
+
+
+def _owed_too_many() -> BackendUnavailableError:
+    """The 503 a read that judges the moved addresses of `_moved_in` answers past
+    `MAX_SHADOW_OWED` owed heads."""
+    return BackendUnavailableError(
+        f"More than {MAX_SHADOW_OWED:,} documents of the listed namespaces' derived shadows"
+        " wait on their publication to ClickHouse, parked deliveries included, so the list"
+        " cannot tell which deleted documents to leave out. Resend once they are published;"
+        " parked deliveries (postgres.parked_knowledge_deliveries in the health report) wait"
+        " for an operator to retry them.",
+        reason="shadow_owed_too_many",
+        retry_after_s=5,
+    )
 
 
 def _unkept_sql(

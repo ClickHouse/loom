@@ -13151,7 +13151,8 @@ write moved out of the caller's reach while, under the Postgres memory authority
 moved copy waits on its publication to ClickHouse; in an org that may hold labelled rows
 the list answers 503 while Postgres does not answer, and 503 `BACKEND_UNAVAILABLE` with
 `reason: "shadow_owed_too_many"` while more than 1,000 of the shadow's documents wait on
-that publication. Another person's own kept version of a shared
+that publication, parked ones included
+([errors](../reference/errors.md#common-errors-and-what-to-do)). Another person's own kept version of a shared
 document, live or deleted, counts only for that person, so the shared document's deletion
 is listed to every other reader. `deleted_only` combines with no filter, order or
 delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). A page

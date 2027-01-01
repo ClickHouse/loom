@@ -38155,14 +38155,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `documents.deleted_heads_and`). Under the Postgres authority, in an org that may
       hold labelled rows, N's `knowledge.list` with `include_superseded` (by time and by
       folder), with `deleted_only` and in the `stale_since` order, and a legal hold's
-      page of documents and its counts per source, read at most 1,000 of the derived
-      shadow's owed heads once a request, as private work, and leave out the tombstone a
+      page of documents and its counts per source (`knowledge.legal_hold.get` with
+      `documents`, `waiting_only` or `if_removed`), read at most 1,000 owed heads of the
+      derived shadows of the namespaces they list, in one Postgres statement once a
+      request, as private work, and leave out the tombstone a
       labelled write left under the namespace where the committed heads leave the address
       empty for the caller. N-1 lists and counts that tombstone as a deleted document, and
       gives its open marks a place on the stale list's page, until the moved row reaches
       ClickHouse, so while both builds serve, a caller who does not read the moved row's
       set can be listed it on N-1 and not on N. While Postgres does not answer, N answers
-      such a list and a hold's page 503, and past 1,000 owed heads of the shadow 503
+      such a list and a hold's page 503, and past 1,000 owed heads of those shadows 503
       `BACKEND_UNAVAILABLE` with `reason: "shadow_owed_too_many"`; either way it leaves a
       hold's counts per source out (`degraded` names `hold_counts_unread`), where N-1
       answers them from ClickHouse. Where no moved row waits on its publication and

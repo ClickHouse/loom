@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import dataclasses
 import tempfile
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -34,7 +34,7 @@ from typing import Any
 import pytest
 
 import server.core.ch as ch_mod
-from server.core import pg, request_work
+from server.core import naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.ttl_cache import clear_all
 from server.knowledge.api.models_knowledge import KnowledgeListInput
@@ -155,22 +155,27 @@ def world() -> Iterator[Any]:
 
 @dataclasses.dataclass
 class Owed:
-    """What the Postgres authority's stubs were asked: the owed heads of a name, as (name,
-    the most it reads), and the addresses its committed heads were read at, by name."""
+    """What the Postgres authority's stubs were asked: the owed heads, as (the shadows one
+    statement reads, the most it reads), and the addresses its committed heads were read
+    at, by name."""
 
-    pages: list[tuple[str, int]] = dataclasses.field(default_factory=list)
+    pages: list[tuple[tuple[str, ...], int]] = dataclasses.field(default_factory=list)
     judged: list[tuple[str, str]] = dataclasses.field(default_factory=list)
 
 
-def _authority(monkeypatch: pytest.MonkeyPatch, owed: Collection[str]) -> Owed:
-    """The Postgres authority, whose heads of the shadow at `owed` wait on their
-    publication to ClickHouse: its owed heads (`documents.heads_owed_in`) list them, and
-    its committed heads there (`documents._newest_rows`) are the tombstone under the
-    namespace and the moved row, of `MOVED_SET` and live, under the shadow; every other
-    address is read as ClickHouse holds it. Each read notes a Postgres statement in the
-    request's work, as the server's client does."""
+def _authority(
+    monkeypatch: pytest.MonkeyPatch, owed: Collection[str] | Mapping[str, Collection[str]]
+) -> Owed:
+    """The Postgres authority, whose heads of a shadow at its `owed` addresses (a list:
+    SHADOW's) wait on their publication to ClickHouse: its owed heads
+    (`documents.heads_owed_among`) list them, and its committed heads there
+    (`documents._newest_rows`) are the tombstone under the shadow's target and the moved
+    row, of `MOVED_SET` and live, under the shadow; every other address is read as
+    ClickHouse holds it. Each read notes a Postgres statement in the request's work, as the
+    server's client does."""
     real = documents._newest_rows
     asked = Owed()
+    by_shadow = dict(owed) if isinstance(owed, Mapping) else {SHADOW: owed}
     tombstone = {
         "version": 2,
         "superseded_at": datetime(2026, 5, 14, 12),
@@ -180,24 +185,30 @@ def _authority(monkeypatch: pytest.MonkeyPatch, owed: Collection[str]) -> Owed:
     }
     moved = {**tombstone, "superseded_at": None, "label_set_id": MOVED_SET}
 
-    async def heads_owed_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
-        asked.pages.append((namespace, limit))
+    async def heads_owed_among(
+        org: str, namespaces: Collection[str], *, limit: int
+    ) -> list[tuple[str, str, int, bool]]:
+        asked.pages.append((tuple(sorted(namespaces)), limit))
         request_work.note_pg_statement(1.0)
-        listed = sorted(owed) if namespace == SHADOW else []
-        return [(uri, 3, False) for uri in listed][:limit]
+        listed = [
+            (n, u, 3, False) for n in sorted(namespaces) for u in sorted(by_shadow.get(n, ()))
+        ]
+        return listed[:limit]
 
     async def newest_rows(
         org: str, namespace: str, uris: list[str], *a: Any, **kw: Any
     ) -> dict[str, dict[str, Any]]:
-        at = [u for u in uris if u in owed]
+        target = naming.target_of(namespace)
+        owed_here = set(by_shadow.get(naming.shadow_of(target), ()))
+        at = [u for u in uris if u in owed_here]
         asked.judged += [(namespace, u) for u in at]
         request_work.note_pg_statement(1.0)
-        rest = await real(org, namespace, [u for u in uris if u not in owed], *a, **kw)
-        row = tombstone if namespace == NS else moved
+        rest = await real(org, namespace, [u for u in uris if u not in owed_here], *a, **kw)
+        row = tombstone if namespace == target else moved
         return {**rest, **{u: {**row, "source_uri": u} for u in at}}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(documents, "heads_owed_in", heads_owed_in)
+    monkeypatch.setattr(documents, "heads_owed_among", heads_owed_among)
     monkeypatch.setattr(documents, "_newest_rows", newest_rows)
     return asked
 
@@ -372,8 +383,96 @@ async def test_a_backlog_at_the_cap_binds_within_one_form_field_each(
     waiting = FieldBoundCH(tmp_path / "waiting", *setup)
     with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
         assert _rows(await _reads(waiting)[read]()) == expected
-    assert asked.pages == [(SHADOW, documents.MAX_SHADOW_OWED + 1)]
+    assert asked.pages == [((SHADOW,), documents.MAX_SHADOW_OWED + 1)]
     assert sorted(uri for _, uri in asked.judged if _ == NS) == backlog
+
+
+# A second namespace, whose own document at MOVED was deleted with no labelled write.
+NS2 = f"{NS}-b"
+SHADOW2 = naming.shadow_of(NS2)
+SERVED2 = [_doc(NS2, "b.md", 1, 10), _doc(NS2, MOVED, 1, 13), _doc(NS2, MOVED, 2, 14, deleted=True)]
+
+
+def _long(tag: str, count: int) -> list[str]:
+    """`count` owed addresses of about 140 bytes: 500 of them pass what one form field
+    carries."""
+    return [f"f/owed-{tag}/{n:05d}-{'x' * 120}.md" for n in range(count)]
+
+
+@pytest.mark.parametrize("read", ["list_with_chunk_counts", "directory_entries"])
+async def test_a_moved_address_of_one_namespace_leaves_the_others_tombstone_listed(
+    read: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A list of two namespaces, each of whose derived shadows owes ClickHouse 500 heads,
+    each list longer than one form field and the two at the cap together. MOVED is owed in
+    NS's shadow alone, where a labelled write moved NS's document; NS2 deleted its own
+    document at MOVED with no labelled write. Fails when the owed heads of the two shadows
+    are read in more than one statement, when a list binds one of them in one parameter
+    longer than a form field carries, or when a namespace's moved address leaves out the
+    other namespace's tombstone there, or keeps its own: the list answers as the one where
+    the moved row landed, NS2's tombstone listed."""
+    _scoped(monkeypatch, READS_ANOTHER_SET)
+    setup = ["SET enable_quantized_codec = 1", ddl("documents"), ddl("chunks")]
+    setup += [ddl("chunk_supersessions"), *SERVED, *SERVED2]
+    (tmp_path / "landed").mkdir()
+    (tmp_path / "waiting").mkdir()
+    both = [NS, NS2]
+    reads = {
+        "list_with_chunk_counts": lambda ch: documents.list_with_chunk_counts(
+            ORG, both, include_superseded=True, ch=ch
+        ),
+        "directory_entries": lambda ch: documents.directory_entries(
+            ORG, both, prefix="", limit=50, include_superseded=True, ch=ch
+        ),
+    }
+    _authority(monkeypatch, {})
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        expected = _rows(await reads[read](FieldBoundCH(tmp_path / "landed", *setup, MOVED_ROW)))
+    owed = {SHADOW: sorted([MOVED, *_long("a", 499)]), SHADOW2: _long("b", 500)}
+    asked = _authority(monkeypatch, owed)
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        assert _rows(await reads[read](FieldBoundCH(tmp_path / "waiting", *setup))) == expected
+    assert asked.pages == [(tuple(sorted((SHADOW, SHADOW2))), documents.MAX_SHADOW_OWED + 1)]
+    if read == "list_with_chunk_counts":
+        assert (NS2, MOVED, 1) in expected and (NS, MOVED, 1) not in expected
+    else:
+        assert (NS2, "f/", 1) in expected and (NS, "f/", 1) in expected
+
+
+@pytest.mark.parametrize("read", ["list_with_chunk_counts", "directory_entries"])
+@pytest.mark.parametrize("count", [1, 200])
+async def test_a_list_of_many_namespaces_reads_their_owed_heads_in_one_statement(
+    read: str, count: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A list of `count` namespaces, no head of their shadows owed. Fails when it sends
+    Postgres more than one statement, one a shadow, or binds the moved addresses in more
+    than two lists, a term a namespace: the owed heads of every shadow are read at once,
+    and the statement's moved term does not grow with the namespaces it lists."""
+    names = [NS, *(f"{NS}-{n:03d}" for n in range(count - 1))]
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return []
+
+    _scoped(monkeypatch, READS_ANOTHER_SET)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    ch = RecordedCH(ddl("documents"), ddl("chunks"), ddl("chunk_supersessions"), *SERVED)
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        if read == "list_with_chunk_counts":
+            await documents.list_with_chunk_counts(ORG, names, include_superseded=True, ch=ch)
+        else:
+            await documents.directory_entries(
+                ORG, names, prefix="", limit=50, include_superseded=True, ch=ch
+            )
+    assert len(sent) == 1 and "knowledge_deliveries" in sent[0][0]
+    assert sent[0][1][1] == sorted(naming.shadow_of(n) for n in names)
+    params = ch.answers[0][1]
+    assert {p: v for p, v in params.items() if p.startswith("jd_moved")} == {
+        "jd_moved": [],
+        "jd_moved_at": [],
+    }
 
 
 @pytest.mark.parametrize("read", sorted(_reads(None)))
@@ -396,7 +495,7 @@ async def test_a_backlog_past_the_cap_fails_the_lists_read_once(
                 await _reads(ch)[read]()
             assert refused.value.extra["reason"] == "shadow_owed_too_many"
             assert refused.value.status_code == 503
-    assert (asked.pages, asked.judged) == ([(SHADOW, documents.MAX_SHADOW_OWED + 1)], [])
+    assert (asked.pages, asked.judged) == ([((SHADOW,), documents.MAX_SHADOW_OWED + 1)], [])
 
 
 @pytest.mark.parametrize("read", sorted(_reads(None)))
@@ -431,15 +530,17 @@ async def test_an_authority_that_does_not_answer_fails_the_lists_asked_once(
     lists the tombstone of a move whose row waits on its publication; when each list of
     one request asks the authority again, or asks it at all once another read of the
     request found it not answering (`documents.authority_unanswered`)."""
-    asked: list[str] = []
+    asked: list[tuple[str, ...]] = []
 
-    async def heads_owed_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
-        asked.append(namespace)
+    async def heads_owed_among(
+        org: str, namespaces: Collection[str], *, limit: int
+    ) -> list[tuple[str, str, int, bool]]:
+        asked.append(tuple(namespaces))
         raise error("Postgres did not answer")
 
     _scoped(monkeypatch, READS_ANOTHER_SET)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(documents, "heads_owed_in", heads_owed_in)
+    monkeypatch.setattr(documents, "heads_owed_among", heads_owed_among)
     ch = LocalCH(ddl("documents"), ddl("chunks"), ddl("chunk_supersessions"), *SERVED)
     with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
         if first == "said":
@@ -447,4 +548,4 @@ async def test_an_authority_that_does_not_answer_fails_the_lists_asked_once(
         for call in _reads(ch).values():
             with pytest.raises(error):
                 await call()
-    assert asked == ([SHADOW] if first == "read" else [])
+    assert asked == ([(SHADOW,)] if first == "read" else [])
