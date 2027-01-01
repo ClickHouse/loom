@@ -64,9 +64,13 @@ _FINDER_IDS = [
 ]
 
 
-async def _statement(finder: _Finder, asked: dict[str, Any], **bound: Any) -> tuple[str, dict]:
+async def _statement(
+    finder: _Finder, asked: dict[str, Any], *, run_id: str | None = None, **bound: Any
+) -> tuple[str, dict]:
     ch = _Statements()
-    await finder(org="o", namespace="n", agent="a", user_id="u1", ch=ch, **asked, **bound)
+    await finder(
+        org="o", namespace="n", agent="a", user_id="u1", run_id=run_id, ch=ch, **asked, **bound
+    )
     ((sql, params),) = ch.calls
     return sql, params
 
@@ -139,6 +143,7 @@ def test_the_asks_reads_are_handed_the_bound_of_its_search() -> None:
         "user_id": "u1",
         "session_id": "s1",
         "session_ids": [],
+        "run_id": None,
     }
     several = search.model_copy(update={"session_id": None, "session_ids": ["s1", "s2"]})
     bound = completion._identity_kwargs(several)
@@ -260,7 +265,7 @@ async def test_a_bounded_identifier_read_serves_rows_of_its_session_alone() -> N
 
     async def served(**bound: Any) -> list[str]:
         rows = await lookups.find_by_identifier(
-            org="o", namespace="n", identifiers=["PR-1"], user_id="u1", ch=ch, **bound
+            org="o", namespace="n", identifiers=["PR-1"], user_id="u1", run_id=None, ch=ch, **bound
         )
         return sorted(r["memory_key"] for r in rows)
 
@@ -455,6 +460,7 @@ _REACH: dict[str, Any] = {
     "user_id": "u1",
     "session_id": "s1",
     "session_ids": ["s1", "s2"],
+    "run_id": "r1",
 }
 
 
@@ -467,19 +473,20 @@ async def _parent_classes(**reach: Any) -> tuple[str, dict[str, Any]]:
 
 async def test_an_added_chunks_parent_classes_are_read_inside_the_reads_bounds() -> None:
     """Fails when a chunk the ask adds is classed, or held, by a row of its parent key
-    under another agent, user or session than the read's. A read that names none of them
-    issues the statement without their terms."""
+    under another agent, user, session or run than the read's. A read that names none of
+    them issues the statement without their terms."""
     sql, params = await _parent_classes(**_REACH)
     terms = (
         ("agent = {agent:String}", "agent"),
         ("user_id = {user_id:String}", "user_id"),
         ("session_id = {session_id:String}", "session_id"),
         ("session_id IN {session_ids:Array(String)}", "session_ids"),
+        ("run_id = {run_id:String}", "run_id"),
     )
     for term, name in terms:
         assert sql.count(f" AND {term}") == 1 and params[name] == _REACH[name]
         sql = sql.replace(f" AND {term}", "")
-    plain, plain_params = await _parent_classes(session_id=None, session_ids=[])
+    plain, plain_params = await _parent_classes(session_id=None, session_ids=[], run_id=None)
     assert sql == plain
     assert plain_params == {k: v for k, v in params.items() if k not in _REACH}
     # shared rows carry no writer's agent: a shared read names none
@@ -514,7 +521,7 @@ async def test_under_postgres_the_parent_classes_take_the_same_bounds(
     await lookups.with_parent_classes(
         [dict(_CHUNK)], org="o", namespace="n", ch=_Statements(), **reach
     )
-    assert asked == [{**_REACH, "agent": agent, "run_id": None}]
+    assert asked == [{**_REACH, "agent": agent}]
 
 
 async def test_the_ask_reads_its_added_chunks_parents_under_the_bound_of_its_search(

@@ -86,6 +86,7 @@ async def _aggregate(ch: Any, ns: str) -> dict[str, Any] | None:
         predicate="spent",
         session_id=None,
         session_ids=[],
+        run_id=None,
     )
 
 
@@ -188,6 +189,7 @@ async def test_a_failed_liveness_read_returns_no_aggregate(ch: Any, ns: str) -> 
         predicate="spent",
         session_id=None,
         session_ids=[],
+        run_id=None,
     )
     assert out is None
     assert failing.statements, "the aggregate issued no statement"
@@ -280,6 +282,7 @@ async def test_the_liveness_read_is_bounded_by_the_matched_keys(ch: Any) -> None
             predicate="spent",
             session_id=None,
             session_ids=[],
+            run_id=None,
         )
     finally:
         set_query_tag("")

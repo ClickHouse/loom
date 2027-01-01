@@ -266,8 +266,8 @@ def _launch_observation_leg(ctx: SearchContext) -> asyncio.Task[Any] | None:
     # An observation is no memory row: `reviewed_only` and an entity type serve none, nor
     # does a pack (the one search with a `_serve_line`), as it carries no stage or tags the
     # pack could judge; the row it quotes still ranks in the fact leg. A hard tag filter
-    # rides its statement (`tag_filter`), and so do the read's user, session and session
-    # set, spelled as on the fact leg: the row it quotes is inside those bounds.
+    # rides its statement (`tag_filter`), and so do the read's user, session, session set
+    # and run, spelled as on the fact leg: the row it quotes is inside those bounds.
     if (
         _stated_value_update
         and not input.reviewed_only
@@ -285,6 +285,7 @@ def _launch_observation_leg(ctx: SearchContext) -> asyncio.Task[Any] | None:
                     user_id=input.user_id,
                     session_id=input.session_id,
                     session_ids=list(input.session_ids or []),
+                    run_id=input.run_id,
                     query_vec=ctx.query_vec,
                     embedding_model=embedder.model_name,
                     entity_filter=entities_for(ctx, ns),

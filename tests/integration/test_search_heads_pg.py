@@ -208,6 +208,8 @@ async def test_usage_rows_answer_as_the_clickhouse_statement(
         user_id=scope.get("user_id"),
         session_id=scope.get("session_id"),
         session_ids=scope.get("session_ids", []),
+        agent=None,
+        run_id=None,
     )
     assert by_key(on_postgres) == by_key(on_clickhouse)
     assert len(by_key(on_clickhouse)[("n", "k1")][0]) == copies  # k1's live copies in scope
@@ -219,7 +221,13 @@ async def test_a_counter_row_raises_the_usage_rows_evidence(
     conn, _ch = stores
     org = unique_org("search-heads-counter")
     await _write(ch_client, conn, org, _COPIES[:1])
-    everyone: dict[str, Any] = {"user_id": None, "session_id": None, "session_ids": []}
+    everyone: dict[str, Any] = {
+        "agent": None,
+        "user_id": None,
+        "session_id": None,
+        "session_ids": [],
+        "run_id": None,
+    }
     (row,) = await pg_memory.usage_rows(org, ["n"], ["k1"], **everyone)
     await conn.execute(
         "INSERT INTO loom.memory_usage_counters (org, namespace, memory_id, evidence_count, "

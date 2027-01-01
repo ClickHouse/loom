@@ -1399,6 +1399,7 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
         markers=["root cause"],
         session_id=None,
         session_ids=[],
+        run_id=None,
     )
     calls += ch.query_all_calls
     assert len(calls) == 6 + 1

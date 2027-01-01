@@ -920,8 +920,10 @@ async def test_ask_shape_carries_the_user_and_session_the_read_filters_on() -> N
 
     base = await _shape(_input(), settings)
     assert base == await _shape(
-        _input(query="something else", org="o2", namespace="n2", run_id="r1"), settings
+        _input(query="something else", org="o2", namespace="n2", run_id="-"), settings
     )
+    # A run the ask filters on is part of the shape: its own precedent.
+    assert base != await _shape(_input(run_id="r1"), settings)
     # A body user filters the read under namespace scope too: its own precedent.
     assert base != await _shape(_input(user_id="alice"), settings)
     assert await _shape(_input(user_id="alice"), settings) != await _shape(

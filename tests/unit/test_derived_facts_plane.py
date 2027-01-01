@@ -51,7 +51,7 @@ async def _agg_where(**kw) -> tuple[str, dict[str, Any]]:
     return the captured (agg_sql, params) so we can assert the WHERE shape.
     predicate is omitted so no verb-synonym LLM call fires."""
     ch = _GrabCH([[{"cnt": 0}]])
-    bound = {"session_id": None, "session_ids": [], **kw}
+    bound = {"session_id": None, "session_ids": [], "run_id": None, **kw}
     out = await ms.fetch_derived_aggregate(ch, org="dev", namespace="ns", **bound)
     assert out is None  # cnt==0 path
     return ch.calls[0]
@@ -145,7 +145,7 @@ async def test_aggregate_result_shaping_count_sum_and_span() -> None:
     ]
     ch = _GrabCH([[agg_row], items])
     out = await ms.fetch_derived_aggregate(
-        ch, org="dev", namespace="ns", subject="user", session_id=None, session_ids=[]
+        ch, org="dev", namespace="ns", subject="user", session_id=None, session_ids=[], run_id=None
     )
     assert out is not None
     assert out["count"] == 3
@@ -159,7 +159,7 @@ async def test_aggregate_result_shaping_count_sum_and_span() -> None:
 async def test_empty_match_returns_none() -> None:
     ch = _GrabCH([[{"cnt": 0}]])
     out = await ms.fetch_derived_aggregate(
-        ch, org="dev", namespace="ns", session_id=None, session_ids=[]
+        ch, org="dev", namespace="ns", session_id=None, session_ids=[], run_id=None
     )
     assert out is None
 
@@ -216,7 +216,13 @@ async def test_aggregate_predicate_in_list_includes_class_verbs() -> None:
 
     ch = _GrabCH([[{"cnt": 0}]])
     out = await ms.fetch_derived_aggregate(
-        ch, org="dev", namespace="ns", predicate="spent", session_id=None, session_ids=[]
+        ch,
+        org="dev",
+        namespace="ns",
+        predicate="spent",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
     )
     assert out is None
     sql, params = ch.calls[0]
@@ -244,6 +250,7 @@ async def test_aggregate_predicate_in_list_is_the_given_verbs_and_the_class() ->
         verbs=[spend, "splurg"],
         session_id=None,
         session_ids=[],
+        run_id=None,
     )
     _sql, params = ch.calls[0]
     assert set(params["verbs"]) == {spend, "splurg"} | expand_predicate_class(spend)
@@ -553,7 +560,13 @@ async def test_both_statements_keep_only_operands_of_a_memory_that_holds_facts()
 
     ch = _GrabCH([[{"cnt": 1, "s": 2.0, "a": 2.0}], [{"object": "tea", "numeric_value": 2.0}]])
     out = await ms.fetch_derived_aggregate(
-        ch, org="dev", namespace="ns", category="drinks", session_id=None, session_ids=[]
+        ch,
+        org="dev",
+        namespace="ns",
+        category="drinks",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
     )
     assert out is not None and out["count"] == 1
     matched = (
@@ -594,7 +607,13 @@ async def test_the_aggregate_names_the_strictest_class_of_the_memories_it_counts
     a memory that names no class counts as copied."""
     ch = _GrabCH([[{"cnt": 1, "s": 2.0, "source_classes": classes}], [{"object": "tea"}]])
     out = await ms.fetch_derived_aggregate(
-        ch, org="dev", namespace="ns", category="drinks", session_id=None, session_ids=[]
+        ch,
+        org="dev",
+        namespace="ns",
+        category="drinks",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
     )
     assert out is not None and out["source_class"] == served
     sql, _ = ch.calls[0]
@@ -621,6 +640,7 @@ async def test_only_a_read_for_memory_ask_leaves_out_a_memory_on_probation(
         probation=probation,
         session_id=None,
         session_ids=[],
+        run_id=None,
     )
     held = f" AND NOT {probationary_sql()})"
     scalars, items = (sql for sql, _ in ch.calls)
@@ -676,6 +696,7 @@ async def test_an_aggregate_for_memory_ask_counts_no_memory_on_probation(
         probation=probation,
         session_id=None,
         session_ids=[],
+        run_id=None,
     )
     assert out is not None
     assert (out["count"], out["sum"], out["source_class"]) == (count, 2.0 * count, served)

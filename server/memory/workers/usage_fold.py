@@ -808,7 +808,17 @@ async def _lookup_org_ids(
                 break
             pass_context.check_stop()
             try:
-                ids[org] = await newest_key_ids(org, keys_by_org[org], ch=ch)
+                # A worker's pick names no reader: every agent, user, session and run.
+                ids[org] = await newest_key_ids(
+                    org,
+                    keys_by_org[org],
+                    agent=None,
+                    user_id=None,
+                    session_id=None,
+                    session_ids=(),
+                    run_id=None,
+                    ch=ch,
+                )
             except Exception as e:  # noqa: BLE001 — the fold goes on without this org's credits
                 if not errors:  # an outage fails every org: one line, the counts below
                     log.warning("usage fold: acted id lookup failed for org %s: %s", org, e)

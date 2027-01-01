@@ -30,6 +30,7 @@ def _run(**kw):
             identifiers=["117585"],
             session_id=None,
             session_ids=[],
+            run_id=None,
             ch=ch,
             **kw,
         )
@@ -94,6 +95,7 @@ def test_long_numbers_match_on_digits_alone() -> None:
             ch=_CH(),
             session_id=None,
             session_ids=[],
+            run_id=None,
         )
     )
     assert "replaceRegexpAll(content_excerpt, '[^0-9]', '')" in seen["sql"]
