@@ -470,8 +470,9 @@ the same tag run publishes:
 
 The Loom repository doubles as the [Homebrew tap](../guides/local-memory-server-without-docker.md#how-clickhouse-loom-runs-locally-without-docker).
 The `homebrew` job needs permission to open pull requests. It reads the wheel URL
-and SHA-256 from PyPI after publication. Review the two changed lines and check
-that the Homebrew workflow installs the formula and reads back a memory on
+and SHA-256 from PyPI after publication. Review the two changed lines. A maintainer
+with write access must [approve the workflow runs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)
+on the generated pull request. Check that Homebrew installs the formula and reads back a memory on
 macOS and Linux. Merge the pull request to make the version available through
 `brew upgrade`. Rerunning the job leaves an open pull request or an existing pin
 in place.

@@ -9,6 +9,14 @@ class ClickhouseLoomLite < Formula
 
   depends_on "python@3.13"
 
+  on_macos do
+    depends_on arch: :arm64
+    depends_on macos: :sonoma
+  end
+
+  # The py-rust-stemmers wheel has no room for an absolute library ID.
+  preserve_rpath
+
   def install
     virtualenv_create(libexec, "python3.13", system_site_packages: false)
     system "python3.13", "-m", "pip", "--python", libexec/"bin/python", "install",
