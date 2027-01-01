@@ -291,7 +291,7 @@ def _functions(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
     return [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
 
 
-def _server_modules() -> list[tuple[str, str, ast.AST]]:
+def _server_modules() -> list[tuple[str, str, ast.Module]]:
     out = []
     for path in sorted((ROOT / "server").rglob("*.py")):
         text = path.read_text()
