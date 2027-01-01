@@ -13209,7 +13209,9 @@ namespace it may read, and not left out by its label) and leaves the others reti
 whose row the caller is served that stay retired: `replaced` (a newer row or another
 writer's took the key, or a person deleted, blacklisted or redacted its text since) and
 `expired` (retired more than 14 days ago). A decision whose restore failed counts in
-neither, and the answer notes the degradation `decisions_deferred`. The
+neither, and the answer notes the degradation `decisions_deferred`. A decision a person
+already restored with `memory.restore` is left as it is and counts in neither; one a
+restore of another of its documents brought back counts as restored. The
 `decision_cascade` worker's next pass restores a decision the restore left retired, one
 the caller is not served or whose restore failed, only if the pass runs within 14 days
 of the decision's retirement and `decision_cascade_enabled` is on: a restore in the

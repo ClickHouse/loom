@@ -677,10 +677,15 @@ that org's admins gave it, audited in the org.
   may show notes them where its answer is used: the gate checks of a label scope each time
   a read takes the scope (`namespace_labels._note_taken`), and a links read's check of a
   namespace only for a row it found there and kept, never for one withheld from reads
-  ([links](links.md#resolution-and-visibility)). A stored answer served for an idempotent
-  retry writes them again, and the routes outside the op registry write their own
-  (`tests/unit/test_raw_route_platform_access.py` holds every such route that calls the gate
-  to it).
+  ([links](links.md#resolution-and-visibility)). The row of the collection a per-item
+  decision's id is found in names the decision's key and the item's entry once the list
+  of the decision's item admits the caller, and carries an entry no reader is served
+  before then, a call the list refuses included, as the call's restricted-access row
+  there does, where the call leaves one
+  ([per-item decisions](decision-lineage.md#per-item-decisions)). A stored answer served
+  for an idempotent retry writes them again, and the routes outside the op registry write
+  their own (`tests/unit/test_raw_route_platform_access.py` holds every such route that
+  calls the gate to it).
 - **In another org the operator is `platform:<subject>`** (`principals.subject_in`,
   `actor_in`, `in_org`, and `context.caller_in` for the request's caller). Its grants and
   aliases are read under that subject, so a member of the org who shares the operator's
