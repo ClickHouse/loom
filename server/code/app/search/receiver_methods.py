@@ -1,0 +1,249 @@
+"""Select methods called on the instance named in a behavior question."""
+
+from __future__ import annotations
+
+import ast
+import re
+
+from server.code.app.search.python_bindings import (
+    binding_counts,
+    namespace_access,
+    writes_attribute,
+)
+from server.code.domain.anchor import unnumbered
+from server.code.domain.idents import spelled_names
+from server.code.domain.symbol_body import python_function, retained_source_lines
+from server.code.domain.units import CodeUnit, _python_class_without_doc_prefix
+
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+_BODY_CHARS = 4096
+_HELPERS = 3
+
+
+def _method(unit: CodeUnit) -> _Function | None:
+    if (
+        unit.kind != "function"
+        or unit.granularity != "unit"
+        or unit.elided
+        or unit.start_line < 1
+        or not 0 < len(unit.body) <= _BODY_CHARS
+    ):
+        return None
+    lines = retained_source_lines(
+        dict(content=unit.body, start_line=unit.start_line, end_line=unit.end_line)
+    )
+    if not lines:
+        return None
+    source = "".join(lines)
+    # A copied docstring is harmless. A missing decorator can change the receiver.
+    if unit.body[: -len(source)].strip() not in source:
+        return None
+    fn = python_function(source)
+    if not fn or fn.decorator_list or fn.name != unit.symbol.rpartition("::")[2]:
+        return None
+    args = fn.args.posonlyargs or fn.args.args
+    if not args or args[0].arg != "self" or binding_counts(ast.walk(fn))["self"] != 1:
+        return None
+    if any(
+        namespace_access(n)
+        or (isinstance(n, ast.Attribute) and n.attr == "__class__")
+        or isinstance(n, (ast.Lambda, ast.ClassDef, ast.GeneratorExp))
+        or (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n is not fn)
+        for n in ast.walk(fn)
+    ):
+        return None
+    return fn
+
+
+def _question(root: CodeUnit, fn: _Function, owner: str, query: str) -> str | None:
+    """Return the setting to trace, or an empty string for a single call chain."""
+    # The shared question parser imports search through the answer handlers.
+    from server.code.app.answer_excerpts import called_names
+    from server.code.app.search import function_question as question
+
+    if (
+        not query.endswith("?")
+        or not re.search(rf"\b{re.escape(owner)}\b", query)
+        or any(mark in query for mark in ("```", "~~~", "->", "::"))
+        or question._LOOKUP.search(query)
+        or question._OTHER_SUBJECT.search(query)
+        or question._ASSERTION.search(query)
+        or question._asks_for_its_callers(query)
+        or not question._call_context(query, [root], qualified=False)
+        or called_names(query) - {fn.name}
+    ):
+        return None
+    # A lower-case instance name is evidence only alongside the exact class name.
+    name = re.escape(fn.name)
+    members = list(re.finditer(rf"\b(?:(\w+)\.)?{name}\b", query))
+    if (
+        len(members) != 1
+        or members[0][1] not in (None, owner, owner.lower())
+        or query[: members[0].start()].endswith(".")
+    ):
+        return None
+    query = re.sub(rf"\b{re.escape(owner.lower())}\.{name}\b", f"{owner}.{fn.name}", query)
+    if question.named_function([root.symbol], query) != 0:
+        return None
+    fields = {a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
+    fields.update(
+        n.attr
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "self"
+    )
+    names, _ = spelled_names(query, 16)
+    extra = set(names) - {(owner,), (fn.name,), (owner, fn.name)} - {(x,) for x in fields}
+    if len(names) == 16:
+        return None
+    if not extra:
+        return ""
+    if len(extra) == 1 and len(key := extra.pop()) == 1 and key[0].isupper() and "_" in key[0]:
+        return key[0]
+    return None
+
+
+def _calls(fn: _Function) -> set[str]:
+    # Defaults and annotations run at definition time. A standalone call
+    # whose result is discarded need not explain the value the caller sees.
+    nodes = list(ast.walk(ast.Module(body=fn.body, type_ignores=[])))
+    discarded = {n.value for n in nodes if isinstance(n, ast.Expr)}
+    return {
+        n.func.attr
+        for n in nodes
+        if isinstance(n, ast.Call)
+        and n not in discarded
+        and isinstance(n.func, ast.Attribute)
+        and isinstance(n.func.value, ast.Name)
+        and n.func.value.id == "self"
+    }
+
+
+def _reads_setting(fn: _Function, key: str) -> bool:
+    return any(
+        isinstance(n, ast.Subscript)
+        and isinstance(n.ctx, ast.Load)
+        and isinstance(n.slice, ast.Constant)
+        and n.slice.value == key
+        for n in ast.walk(ast.Module(body=fn.body, type_ignores=[]))
+    )
+
+
+def _base(ranked: list[CodeUnit], scope: str) -> tuple[str, CodeUnit] | None:
+    root = ranked[0]
+    outlines = [u for u in ranked if u.path == root.path and unnumbered(u.symbol) == scope]
+    if len(outlines) != 1:
+        return None
+    outline = outlines[0]
+    if (
+        outline.kind != "class_skeleton"
+        or outline.symbol != scope
+        or outline.elided
+        or len(outline.body) > _BODY_CHARS
+        or not 0 < outline.start_line < root.start_line <= root.end_line <= outline.end_line
+    ):
+        return None
+    module, _, owner = scope.rpartition("::")
+    header = _python_class_without_doc_prefix(outline).body.partition("\n")[0]
+    match = re.fullmatch(rf"class\s+{re.escape(owner)}\s*\(\s*(\w+)\s*\)\s*:\s*", header)
+    if not match or match[1] == owner:
+        return None
+    return f"{module}::{match[1]}", outline
+
+
+def _unchanged(
+    ranked: list[CodeUnit], methods: dict[str, list[int]], chain: list[_Function]
+) -> bool:
+    # An earlier method or the constructor can replace a later call's target.
+    names = {f.name for f in chain}
+    if names & _calls(chain[-1]):
+        return False
+    constructors = methods.get("__init__", [])
+    if len(constructors) > 1 or methods.keys() & {"__getattribute__", "__setattr__"}:
+        return False
+    if constructors:
+        constructor = _method(ranked[constructors[0]])
+        if not constructor:
+            return False
+        chain = [constructor, *chain]
+    return not any(writes_attribute(ast.walk(fn), names) for fn in chain)
+
+
+def select_receiver(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
+    """Keep the leading method and its short chain of same-file instance calls."""
+    if len(ranked) < 2:
+        return ()
+    root = ranked[0]
+    scope, _, name = root.symbol.rpartition("::")
+    owner = scope.rpartition("::")[2]
+    if (
+        not root.path.endswith(".py")
+        or scope.count("::") != 1
+        or not owner.isidentifier()
+        or not name.isidentifier()
+        or owner not in query
+        or name not in query
+        or not (fn := _method(root))
+    ):
+        return ()
+    query = " ".join(query.split())
+    key = _question(root, fn, owner, query)
+    if key is None:
+        return ()
+    base = _base(ranked, scope) if key else None
+    methods: dict[str, list[int]] = {}
+    words = set(re.findall(r"\w+", query)) - {name}
+    for i, unit in enumerate(ranked[1:], 1):
+        parent, _, leaf = unnumbered(unit.symbol).rpartition("::")
+        if unnumbered(parent).endswith(f"::{owner}") and leaf == name:
+            return ()
+        if (
+            unit.kind == "class_skeleton"
+            and leaf == owner
+            and (unit.path != root.path or unit.symbol != scope)
+        ):
+            return ()
+        if unit.path != root.path:
+            continue
+        if parent == scope or (base and parent == base[0]):
+            if leaf in words:
+                return ()
+            methods.setdefault(leaf, []).append(i)
+    selected = [0]
+    chain = [fn]
+    for _ in range(_HELPERS):
+        calls = _calls(fn)
+        if name in calls or len(calls) > 12:
+            return ()
+        # Missing candidates do not make one of several calls more relevant.
+        if not key and len(chain) == 1 and len(calls) != 1:
+            return ()
+        candidates = [i for call in calls for i in methods.get(call, ())]
+        if key:
+            candidates = [i for i in candidates if key in ranked[i].body]
+        if len(candidates) != 1:
+            break
+        index = candidates[0]
+        unit = ranked[index]
+        if (
+            index in selected
+            or not (fn := _method(unit))
+            or len(methods[fn.name]) != 1
+            or any(
+                unit.start_line <= ranked[i].end_line and ranked[i].start_line <= unit.end_line
+                for i in selected
+            )
+        ):
+            return ()
+        if unit.symbol != f"{scope}::{fn.name}" and (
+            not base
+            or unit.end_line >= base[1].start_line
+            or re.search(rf"\b{re.escape(fn.name)}\b", base[1].body)
+        ):
+            return ()
+        if key and not _reads_setting(fn, key):
+            return ()
+        selected.append(index)
+        chain.append(fn)
+        if key:
+            break
+    return tuple(selected) if len(selected) > 1 and _unchanged(ranked, methods, chain) else ()
