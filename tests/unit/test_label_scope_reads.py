@@ -203,10 +203,6 @@ _OWN_ROWS_REMOVALS = (
     "rows what `namespaces_sql` leaves out; the expiry worker passes no scope and reads "
     "every row"
 )
-_SPELLINGS = (
-    "the entity spellings a search's filter adds: a spelling only a row the request may not "
-    "read holds matches no row the search serves"
-)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -294,8 +290,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.graph_holders:carried_by",
             "server.memory.app.graph_holders:edge_holders",
             "server.memory.app.graph_holders:live_holders",
-            "server.memory.app.key_supersession:keys_held_elsewhere",
-            "server.memory.app.key_supersession:live_rows",
             "server.memory.app.observe:_mark_session_ready",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",
@@ -420,6 +414,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.identity.app.namespace_audit:coordination_as_memory",
             "server.identity.app.namespace_audit:version_churn",
+            "server.knowledge.app.drafts:term",
             "server.knowledge.app.lexical_leg:_held_ranked",
             "server.knowledge.app.lexical_leg:_held_rows",
             "server.knowledge.app.lexical_leg:_holding_copies",
@@ -544,6 +539,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:_locate_then_preview",
             "server.memory.store.reads:_rows_sql",
             "server.memory.store.record_query:_matching_records",
+            "server.memory.store.record_query:_read_records",
             "server.memory.store.review_queue:_counted",
             "server.memory.store.review_queue:_other_ctes",
             "server.memory.store.review_queue:_recorded",
@@ -588,7 +584,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.capacity:_pg_live_heads",
             "server.memory.store.capacity:live_heads",
             "server.memory.store.capacity:vector_rows",
-            "server.memory.store.embeddings:holds_user_rows",
             "server.memory.store.embeddings:namespace_vector_rows",
             "server.memory.store.entity_identity:taxonomy_versions",
             "server.memory.store.history:earliest_version_in_namespace",
@@ -998,7 +993,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.identity.app.namespace_validate:_severity": (
         "reads the severity kept beside each check's statement without running the statement"
     ),
-    "server.memory.store.entities:held_entity_spellings": _SPELLINGS,
     "server.memory.store.pg_memory:scoped_heads_by_ids": (
         "reads the heads of ids by the names alone (`label_scope.pg_key`), with their label "
         "fields, and `reads.heads_by_ids` judges each with `admits`, so a hidden head reads "

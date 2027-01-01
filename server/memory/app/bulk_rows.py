@@ -1162,8 +1162,8 @@ def advise_branches(state: _BulkWriteState, entries: Sequence[_BulkSetEntry]) ->
 
 def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) -> None:
     """A repeat of a merged or rejected row answers that row's verdict, as the same
-    memory.set again would, and is listed under it in the `plan`; a merge's repeat
-    reinforces the merge target."""
+    memory.set again would, and is listed under it in the `plan` as that row is
+    (`BulkVerdictPlan.file`); a merge's repeat reinforces the merge target."""
     # only `_settle_repeat` gives a step COPY, so it repeats one
     repeated = cast(_Step, step.repeats)
     src, res = repeated.result, step.result
@@ -1171,11 +1171,12 @@ def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) ->
     res.peers = list(src.peers)
     res.next = src.next
     res.pinned_blocker_id = src.pinned_blocker_id
+    apart = id(repeated.row) in plan.decided_apart
     if src.conflict_verdict == "merge":
-        plan.merged.append(res.memory_key)
+        plan.file("merge", res.memory_key, apart=apart)
         _note_restatement(state, *plan.merged_into.get(id(repeated.row), ("", "")))
     elif src.conflict_verdict == "rejected":
-        plan.rejected_pinned.append(res.memory_key)
+        plan.file("rejected", res.memory_key, apart=apart)
 
 
 def _carried_tags(state: _BulkWriteState, entry: Any) -> list[str]:

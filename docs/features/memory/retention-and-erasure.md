@@ -1785,6 +1785,9 @@ What the receipt does not cover:
 - backups, point-in-time recovery, WAL and standbys of either service;
 - copies made outside Loom, such as a table built in an org's own Postgres from the
   [SQL surface](../../reference/sql-surface.md);
+- what a reader was already shown and kept, under any scope (a chat saved in a
+  person's browser, for 30 days from last use; an answer the chat app posted; a result
+  a caller stored), which only a person erasure's receipt lists (`held_outside`);
 - an unrelated row written after the census, outside its erasure scope;
 - for a user scope, document originals in the bucket and their earlier versions, which
   the census counts for a namespace scope only.
@@ -1888,8 +1891,11 @@ during an upgrade, and any erasure whose census a read receipt or citation credi
 landed after. With `--resume` it deletes only their orphan row links, the read receipts
 and citation credits that landed after their census and the rows of the history of
 shared copies stamped before it ([maintenance](../../operations/maintenance.md#erasure)),
-and re-centres the clustered document copies a previous build's erasure left
-([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)). See
+re-centres the clustered document copies a previous build's erasure left
+([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)),
+and for a namespace erasure runs `label_reached.erase` again over the rows of other
+namespaces its names reach that its plan admits
+([labels](../../architecture/labels.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 At each pass the `erasure_recovery` worker reads the erasures of the last 89 days that are

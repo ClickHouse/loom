@@ -9,10 +9,10 @@ from typing import Any
 
 from server.auth import authz, machines
 from server.auth.context import current_auth
+from server.auth.fail_closed import private_answer
 from server.clients._checked_access import CheckedAccess
 from server.core import request_work
 from server.core.ch import get_client, set_query_tag
-from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError, ValidationError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
@@ -97,7 +97,7 @@ async def add(
     `tier` and `tier_override` what its admission stores."""
     if not request_work.mark_mirrored():
         raise accounts.unavailable()
-    with private_work():
+    with private_answer():
         return await _add(
             input,
             name=name,
@@ -213,7 +213,7 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
     """A probe admits the owner or an administrator while retaining that caller's standing."""
     if not request_work.mark_mirrored():
         raise accounts.unavailable()
-    with private_work():
+    with private_answer():
         deadline = time.monotonic() + settings.knowledge_source_probe_timeout_s
         authority = await accounts.resolve_probe(source, deadline=deadline)
         checked = source_probes.sample(source.items, source.kind)
@@ -278,7 +278,7 @@ async def update(
     """Only the owner chooses new reads with their connection; provider waits hold no lease."""
     if not request_work.mark_mirrored():
         raise accounts.unavailable()
-    with private_work():
+    with private_answer():
         deadline = time.monotonic() + settings.knowledge_source_probe_timeout_s
         authority = await accounts.resolve(
             source.org,

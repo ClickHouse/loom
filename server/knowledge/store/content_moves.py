@@ -376,24 +376,33 @@ async def flipped_onto(shard: int) -> list[Move]:
     """The flipped moves onto `shard` whose drop no run has claimed (`claim_drop`): until
     the target's next backup holds what they copied, no backup or batch log does, and a
     run claims the drop only once one does."""
-    return await _open_onto(shard, "flipped")
+    rows = await pg.fetch(
+        f"SELECT {_COLUMNS} FROM loom.content_moves "
+        "WHERE target = $1 AND ended_at IS NULL AND step = 'flipped' ORDER BY org, namespace",
+        shard,
+    )
+    return [_move(r) for r in rows]
+
+
+# The namespace of move `m` still has the id the move started with: a namespace erasure
+# gives it a fresh one and drops both copies of the old one.
+_SAME_ID = (
+    "EXISTS (SELECT 1 FROM loom.content_namespaces n WHERE n.org = m.org "
+    "AND n.namespace = m.namespace AND n.ns_id = m.ns_id)"
+)
 
 
 async def claimed_onto(shard: int) -> list[Move]:
-    """The open moves onto `shard` whose drop a run claimed (`claim_drop`). A whole restore
-    names those it points at the shard it restores into (`retarget`), read on the lost shard
-    until then and on the new one after. No worker runs a move, so each one's source copy
-    stays, and every erasure batch of its namespace writes it (`draining`), until
-    `loom content move` runs it again."""
-    return await _open_onto(shard, "dropping")
-
-
-async def _open_onto(shard: int, step: str) -> list[Move]:
+    """The open moves onto `shard` whose drop a run claimed (`claim_drop`) and whose
+    namespace keeps the id it moved with. A whole restore names those it points at the
+    shard it restores into (`retarget`), read on the lost shard until then and on the new
+    one after. No worker runs a move, so each one's source copy stays, and every erasure
+    batch of its namespace writes it (`draining`), until `loom content move` runs it
+    again."""
     rows = await pg.fetch(
-        f"SELECT {_COLUMNS} FROM loom.content_moves "
-        "WHERE target = $1 AND ended_at IS NULL AND step = $2 ORDER BY org, namespace",
+        f"SELECT {_COLUMNS} FROM loom.content_moves m WHERE target = $1 "
+        f"AND ended_at IS NULL AND step = 'dropping' AND {_SAME_ID} ORDER BY org, namespace",
         shard,
-        step,
     )
     return [_move(r) for r in rows]
 
@@ -453,7 +462,15 @@ async def retarget(conn: Any, lost: int, into: int) -> None:
     """Point every move onto `lost` whose drop a run claimed at `into`, in the transaction
     of `conn` that sets `lost` `replaced`: the whole restore of `lost` brought what such a
     move copied back on `into` from the backup the claim waited for, and its run goes on
-    with the drop from there."""
+    with the drop from there. One whose namespace an erasure renumbered since the claim
+    ends `dropped` instead, as its next run would end it (`content_move.move`): the erasure
+    drops both copies of the old id, and the restore deletes the rows its backup holds of
+    that id."""
+    await conn.execute(
+        "UPDATE loom.content_moves m SET step = 'dropped', ended_at = now() "
+        f"WHERE ended_at IS NULL AND step = 'dropping' AND target = $1 AND NOT {_SAME_ID}",
+        lost,
+    )
     await conn.execute(
         "UPDATE loom.content_moves SET target = $2 "
         "WHERE ended_at IS NULL AND step = 'dropping' AND target = $1",

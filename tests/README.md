@@ -24,7 +24,7 @@ Marks must be registered (`strict_markers`). An unknown mark fails collection.
 | `provider`          | calls a real LLM or embedding provider                                | skips without its key                                                             |
 | `local_model`       | runs the local embedder's libraries: a tokenizer count, a model build | `local-model`; elsewhere a case skips without the libraries or the files it needs |
 | `recovery`          | kills, restarts or resumes a worker, saga or migration mid-flight     | `integration`                                                                     |
-| `oldest_clickhouse` | an integration file whose behaviour depends on the ClickHouse release | `integration`, and `integration-oldest` on the oldest release Loom runs on        |
+| `oldest_clickhouse` | an integration case whose behaviour depends on the ClickHouse release | `integration`, and `integration-oldest` on the oldest release Loom runs on        |
 
 `pytest.mark.flaky` (rerunfailures) hides a flake instead of fixing it. The inventory lists every use as a smell.
 
