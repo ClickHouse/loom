@@ -2444,7 +2444,7 @@ async def test_on_the_real_tables_the_census_counts_the_admitted_reached_rows_le
 @pytest.fixture
 def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The census's reads over fakes: what each reached namespace still stores, a held
-    document among them, and the Postgres heads."""
+    document among them, the drafts at its addresses, and the Postgres heads."""
     seen: dict[str, Any] = {"counted": [], "pg": [], "rows": {}, "before": None}
 
     async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
@@ -2467,12 +2467,19 @@ def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["pg"].append((ns, reach))
         return {"pg:loom.working_memory": 1} if ns == "d" else {}
 
+    async def reached_drafts(
+        org: str, ns: str, sets: Any, entries: Any, admitted: Any
+    ) -> dict[str, list[str]]:
+        seen["drafts_read"].append((ns, admitted))
+        return {u: list(ids) for u, ids in seen["drafts"].items()}
+
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
     monkeypatch.setattr(steps_labels, "count_reached", count_reached)
     monkeypatch.setattr(steps_labels, "reached_documents", documents)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     monkeypatch.setattr(label_reach.pg_steps, "count_pg_reached", count_pg_reached)
+    monkeypatch.setattr(steps_labels, "reached_drafts", reached_drafts)
 
     async def reached_turns(
         org: str, ns: str, sets: Any, entries: Any, admitted: Any, *, target: Any
@@ -2490,7 +2497,7 @@ def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["reached"].append(reached)
         return {"loom.memory_evidence": len(named)} if named else {}
 
-    seen |= {"turns": {}, "turns_read": [], "reached": []}
+    seen |= {"turns": {}, "turns_read": [], "reached": [], "drafts": {}, "drafts_read": []}
     monkeypatch.setattr(steps_labels, "reached_turns", reached_turns)
     monkeypatch.setattr(projection_failures, "held_link_turns", held_link_turns)
     monkeypatch.setattr(derived_erasure, "shadow_turns", shadow_turns)
@@ -2528,6 +2535,21 @@ async def test_the_census_counts_what_a_late_write_left_where_the_step_erased(
         ("c~derived", None),
         ("d", None),
     ]
+
+
+async def test_the_census_counts_the_reached_drafts_a_late_write_left(
+    census: dict[str, Any],
+) -> None:
+    """A draft with a reached version, stored after the step read, is counted by its id as
+    the step would take it, at an address no hold covers; one at a held address waits
+    for the release, and a derived shadow, which stores no draft, is not read for one.
+    Fails when the census leaves such drafts out, so a saga completes beside them."""
+    census["drafts"] = {"doc-late": ["d1", "d2"], "doc-held": ["d3"]}
+    counts = await _residue("org")
+    assert counts[f"{label_reach.REACHED_RESIDUE}{steps_labels.DRAFTS}"] == 2
+    assert census["drafts_read"] == [("d", None)]
+    census["drafts"] = {"doc-held": ["d3"]}
+    assert f"{label_reach.REACHED_RESIDUE}{steps_labels.DRAFTS}" not in await _residue("org")
 
 
 async def test_the_census_counts_by_the_plan_and_nothing_without_one(

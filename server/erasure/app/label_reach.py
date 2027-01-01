@@ -185,21 +185,22 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
 
 
 async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> dict[str, int]:
-    """The namespace census's count of what the step leaves, by `REACHED_RESIDUE` key and
-    table: for the erased label names of the scope, read again as the step reads them, the
-    reached rows the request's plan admits that each other namespace still stores: in each
-    table the step erases from, the document versions at an address no hold covers, and
-    under the Postgres authority the heads it erases or blanks. None once the step ran, but
-    a row stored after its read by a write that checked its label against the names'
-    incarnations right before the bump and inserted after the read, or that stores a label
-    as rows carry it (`labels.record_write`), or by a derivation that read a reached row
-    before the step: the census fails the saga with it, and the step runs again. A row
-    stored after the census stays (`loom erasure-re-verify --completed-since`). In a
-    derived shadow it also counts the turns a capture stored apart that the reached rows
-    still stored there name, as the step reads them (`_turns`), and only those. Not
-    counted: an episode, which a version that stays may still carry, and a row the plan
-    leaves, which the step records for `outside`. Nothing without a plan. Decision
-    statements."""
+    """The namespace census's count of what the step leaves, by `REACHED_RESIDUE` key
+    and table: for the erased label names of the scope, read again as the step reads
+    them, the reached rows the request's plan admits that each other namespace still
+    stores: in each table the step erases from, the document versions at an address no
+    hold covers, in a namespace other than a derived shadow the document drafts at such
+    an address (`_reached_drafts`), and under the Postgres authority the heads it erases
+    or blanks. None once the step ran, but a row stored after its read by a write that
+    checked its label against the names' incarnations right before the bump and inserted
+    after the read, or that stores a label as rows carry it (`labels.record_write`), or
+    by a derivation that read a reached row before the step: the census fails the saga
+    with it, and the step runs again. A row stored after the census stays
+    (`loom erasure-re-verify --completed-since`). In a derived shadow it also counts the
+    turns a capture stored apart that the reached rows still stored there name, as the
+    step reads them (`_turns`), and only those. Not counted: an episode, which a version
+    that stays may still carry, and a row the plan leaves, which the step records for
+    `outside`. Nothing without a plan. Decision statements."""
     out: dict[str, int] = {}
     with decision_reads():
         passes = await _planned(org, namespace, row)
@@ -217,6 +218,10 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
             held = await legal_holds.held_documents(org, n, [d.uri for d in docs]) if docs else {}
             if versions := sum(len(d.versions) for d in docs if d.uri not in held):
                 counts[steps_labels.DOCUMENTS] = versions
+            if not is_shadow(n):  # a derived shadow stores no draft
+                drafts, held_drafts = await _reached_drafts(org, n, r, admitted)
+                if left := sum(len(ids) for u, ids in drafts.items() if u not in held_drafts):
+                    counts[steps_labels.DRAFTS] = left
             if pg.enabled():
                 kept = None if admitted is None else tuple(admitted)
                 reach = pg_steps.LabelReach(sets, entries, kept)
@@ -355,10 +360,9 @@ async def _erase_drafts(
     becomes a `DRAFT_WAIT_SCOPE` row keeping the versions it named, carries `reference`,
     and the release takes it (`release_reached`). Meanwhile no read serves it: the
     removal it carries names an incarnation no reader holds. The drafts' rows erased."""
-    found = await steps_labels.reached_drafts(org, n, r.label_set_ids, r.entries, admitted)
+    found, held = await _reached_drafts(org, n, r, admitted)
     if not found:
         return 0
-    held = await legal_holds.held_documents(org, n, sorted(found))
     await hold_waits.record_waits(
         org,
         n,
@@ -370,6 +374,16 @@ async def _erase_drafts(
     )
     ids = [i for uri, of_uri in found.items() if uri not in held for i in of_uri]
     return await steps_labels.delete_drafts(org, n, ids) if ids else 0
+
+
+async def _reached_drafts(
+    org: str, n: str, r: labels.Reached, admitted: Sequence[int] | None
+) -> tuple[dict[str, list[str]], dict[str, tuple[int, ...]]]:
+    """The document drafts of `n` with a version `r` reaches that `admitted` admits, by
+    address (`steps_labels.reached_drafts`), and those of their addresses a hold covers
+    (`legal_holds.held_documents`), as the step and the census read them."""
+    found = await steps_labels.reached_drafts(org, n, r.label_set_ids, r.entries, admitted)
+    return found, (await legal_holds.held_documents(org, n, sorted(found)) if found else {})
 
 
 async def _turns(

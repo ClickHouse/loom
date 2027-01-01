@@ -10122,20 +10122,21 @@ label state, and a writer whose insert comes long after checks again right befor
 insert. A write that checked right before the bump can still store its row after the step
 read what the name reaches, and so can a restore, its reconcile or a declassify rewrite,
 which store the labels rows carry as they are, and a derivation (an embedding, a record, a
-summary) that read a reached row before the step deleted it and copies the row's label.
-So the namespace's residue census reads the reached rows again as the step reads them and
+summary) that read a reached row before the step deleted it and copies the row's label. So
+the namespace's residue census reads the reached rows again as the step reads them and
 counts those the request's plan admits that are still stored (`label_reach.residue`): the
 rows of each table the step erases from (`steps_labels.count_reached`), the document
-versions at an address no hold covers, and under the Postgres authority the heads
-(`steps_pg.count_pg_reached`), each as `label_reached:<table>`. A count fails the
-erasure's try and reopens `label_reached.erase`, whose next run erases them. An episode is
-not counted, since a version that stays may still carry its label. A row of such a write
-or derivation stored after the census stays once the erasure completed: that needs its
-check, or its read, and its insert further apart than the erasure's steps from the bump to
-the census. No reader holds its label, and it stays until
-`loom erasure-re-verify --completed-since` counts it for the completed erasure and, with
-`--resume`, runs the step again under the request's plan
-([maintenance](../operations/maintenance.md#erasure)), or a later erasure of the name
+versions at an address no hold covers, the document drafts at such an address, by their
+ids, outside a derived shadow, which stores none (`label_reach._reached_drafts`), and
+under the Postgres authority the heads (`steps_pg.count_pg_reached`), each as
+`label_reached:<table>`. A count fails the erasure's try and reopens
+`label_reached.erase`, whose next run erases them. An episode is not counted, since a
+version that stays may still carry its label. A row of such a write or derivation stored
+after the census stays once the erasure completed: that needs its check, or its read, and
+its insert further apart than the erasure's steps from the bump to the census. No reader
+holds its label, and it stays until `loom erasure-re-verify --completed-since` counts it
+for the completed erasure and, with `--resume`, runs the step again under the request's
+plan ([maintenance](../operations/maintenance.md#erasure)), or a later erasure of the name
 erases it. A plan that names the label sets it admits fixes them when the erasure is
 requested (`labels.reach_plan`), so a late row stored under a set first stored after the
 request is outside it: the step, its census and the re-verify leave the row, which
