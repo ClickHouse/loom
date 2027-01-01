@@ -2184,6 +2184,15 @@ _IN_DIRECTORY_OF = (
 )
 _NAMESPACE = "namespace = {ns:String}"
 IN_NAMED_GIVEN = _IN_DIRECTORY_OF.replace("<of>", f" AND {_NAMESPACE}")
+_HEAD = "SELECT 1 FROM loom.memory_embeddings FINAL WHERE {names}"
+UNTERMED_JOINED = (_HEAD + _TERM).replace(" AND namespace = {ns:String}", "")
+_CHAINED = "SELECT 1 FROM <t> FINAL WHERE {names} AND namespace = {ns:String}"
+UNTERMED_CHAINED = _CHAINED.replace("<t>", "loom.memory_record_versions").replace(
+    " AND namespace = {ns:String}", ""
+)
+_SOURCE = "loom.namespaces"
+_FROM_SOURCE = "SELECT 1 FROM {_SOURCE} WHERE org = {org:String}"
+PLACED = _FROM_SOURCE.replace("{_SOURCE}", "loom.chunk_ivf")
 
 
 async def replaced(ch, org):
@@ -2294,6 +2303,22 @@ async def converted_bounded_by_a_directory_read_its_replacement_names(ch, org, n
     params = {"org": org, "ns": ns}
     names = await label_scope.where(params, org=org, targets=[ns])
     return await ch.query_all(IN_NAMED_GIVEN.format(names=names), params)
+
+
+async def converted_with_the_term_of_a_concatenation_replaced_away(ch, org, ns):
+    params = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return await ch.query_all(UNTERMED_JOINED.format(names=names), params)
+
+
+async def converted_through_a_chain_of_replaces(ch, org, ns):
+    params = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return await ch.query_all(UNTERMED_CHAINED.format(names=names), params)
+
+
+async def replaced_in_a_placeholder_named_as_a_constant(ch, org):
+    return await ch.query_all(PLACED, {"org": org})
 """
 
 
@@ -2330,6 +2355,9 @@ def test_the_check_reads_a_statement_built_by_replace_or_another_call() -> None:
         "replaced_and_added_to_a_call": {"memory_record_fields"},
         "converted_with_the_term_of_its_field_replaced_away": {"memory_chunks"},
         "converted_bounded_by_a_directory_read_its_replacement_names": {"memory_versions"},
+        "converted_with_the_term_of_a_concatenation_replaced_away": {"memory_embeddings"},
+        "converted_through_a_chain_of_replaces": {"memory_record_versions"},
+        "replaced_in_a_placeholder_named_as_a_constant": {"chunk_ivf"},
     }
     converted = {name: fn for name, fn in reads.items() if name.startswith("converted")}
     termed = [

@@ -11,12 +11,13 @@ module string assigned before, a literal or an f-string (`ONE = _ALL.replace("<o
 alone, in a concatenation or as an element of a tuple, list or dict, is that text with the
 module strings it and the replacement are built of (a name, a side of `+`, an f-string's
 field that is a name) written out and the replacement made across all of it, as Python
-makes it, and reads what that text reads alone. One built any other way
-(`_ALL.format(p="")`, `textwrap.dedent(_ALL)`, `_sql(_ALL)`, `_ALL.replace(...).strip()`,
-a `replace` in an f-string's field, or in a tuple, dict or `+` beside a call) reads what
-each name its value uses reads, but a dict's keys, which a lookup does not read. A name
-assigned a value built of itself (`_ALL = _ALL.strip()`) reads what it read before. A call
-adds the strings and names handed to it, never the statement the called function builds
+makes it, and reads what that text reads, and what each name it could not write out
+(`{X.strip()}`) reads. One built any other way (`_ALL.format(p="")`,
+`textwrap.dedent(_ALL)`, `_sql(_ALL)`, `_ALL.replace(...).strip()`, a `replace` in an
+f-string's field, or in a tuple, dict or `+` beside a call) reads what each name its value
+uses reads, but a dict's keys, which a lookup does not read. A name assigned a value built
+of itself (`_ALL = _ALL.strip()`) reads what it read before. A call adds the strings and
+names handed to it, never the statement the called function builds
 (`_EVIDENCE = _recorded(...)`), which the census judges by that function's own reads.
 Whether a constant names a table (`TABLE = "loom.documents"`) is read from its own text,
 before the names its value uses; one assigned a value with no text of its own built of
@@ -174,7 +175,8 @@ def _replaced(node: ast.AST, constants: Mapping[str, str]) -> str | None:
     """`X.replace(old, new)` of a string `old`, on a text or on a name of `constants`, as
     that text with its fields of `constants` expanded (`_expanded`) and `old` replaced by
     the text of `new`, its fields expanded too, across all of it, as Python replaces it
-    in the whole string; None for any other node."""
+    in the whole string; None for any other node. A field `old` spells (`{T}`) is left
+    for the replacement, even where a module string shares its name."""
     if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -193,7 +195,8 @@ def _replaced(node: ast.AST, constants: Mapping[str, str]) -> str | None:
     given = _part(new, constants)
     if held is None or given is None:
         return None
-    return _expanded(held, constants).replace(old.value, _expanded(given, constants))
+    literal = frozenset(_FIELD.findall(old.value))
+    return _expanded(held, constants, literal).replace(old.value, _expanded(given, constants))
 
 
 def _expanded(text: str, constants: Mapping[str, str], seen: frozenset[str] = frozenset()) -> str:
