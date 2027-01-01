@@ -309,20 +309,41 @@ def _beside_reason(batch: Batch, memory_key: str) -> str | None:
     author = batch.beside_authors.get(memory_key)
     if author is None:
         return None
-    kept = next((e for e in own_edges(beside.memory_id, edges) if e.state == "kept"), None)
-    return decision_lineage.frozen_by(beside, kept, content_author=author)
+    return decision_lineage.frozen_by(
+        beside, _beside_kept(batch, memory_key), content_author=author
+    )
+
+
+def _beside_kept(batch: Batch, memory_key: str) -> LineageEdge | None:
+    """The `kept` edge of the row beside the key's head (`Batch.beside`), None for none."""
+    beside = batch.beside.get(memory_key)
+    if beside is None:
+        return None
+    own = own_edges(beside.memory_id, batch.edges[memory_key])
+    return next((e for e in own if e.state == "kept"), None)
 
 
 def _kept_beside_by(batch: Batch, memory_key: str, cause: str) -> str:
     """Why a removal under `cause` leaves the row beside the key's head (`Batch.beside`)
     as it is: the reason a person or a process stands behind it (`_beside_reason`), '' for
     none and under a provider's terms. A delete then tombstones the head alone
-    (`retire_for_privacy`) and purges the namespace's name alone (`act_deletes`, a restore
-    written to the key's `deleted` edges, `decision_purge.purge_decisions`), as the expiry
-    does (`decision_rederive._expire_key`), once the row's history there lost the delete's
-    texts (`_redact_kept_whole`), and a version plan leaves the row, whose history loses
-    the plan's (`_take_beside`)."""
+    (`retire_for_privacy`) and purges the namespace's name alone (`act_deletes`, which
+    writes a restore the row's `kept` edge records to the key's `deleted` edges,
+    `_restored_beside`), as the expiry does (`decision_rederive._expire_key`), once the
+    row's history there lost the delete's texts (`_redact_kept_whole`), and a version plan
+    leaves the row, whose history loses the plan's (`_take_beside`)."""
     return "" if cause in TERMS_CAUSES else _beside_reason(batch, memory_key) or ""
+
+
+def _restored_beside(batch: Batch, memory_key: str, kept: str) -> bool:
+    """Whether the row a delete leaves beside the key's head for the reason `kept`
+    (`_kept_beside_by`; '' for none) has a person's restore on its own `kept` edge
+    (`decision_lineage.restore_recorded`), whatever reason comes first: the purge writes
+    it, the one reason the row cannot show (`decision_purge.purge_decisions`)."""
+    beside = batch.beside.get(memory_key)
+    if not kept or beside is None:
+        return False
+    return decision_lineage.restore_recorded(beside, _beside_kept(batch, memory_key))
 
 
 def _keeps_beside(batch: Batch, memory_key: str, cause: str) -> bool:
@@ -1709,24 +1730,26 @@ async def act_deletes(
     """Phase 2: purge the keys, one call per cause, the keys whose row beside the head a
     person or a process stands behind (`_kept_beside_by`) in a call of their own for each
     reason, which purges the namespace's name alone once that row's history there lost the
-    texts the delete takes (`_redact_kept_whole`), and writes a restore to the key's
-    `deleted` edges, which the lineage worker's residue pass cannot read from the row
-    (`decision_purge.purge_decisions`); audit the confirmed ones. For a provider's terms
+    texts the delete takes (`_redact_kept_whole`), and writes a restore the row's `kept`
+    edge records, whatever reason comes first, to the key's `deleted` edges, since the
+    lineage worker's residue pass cannot read it from the row (`_restored_beside`,
+    `decision_purge.purge_decisions`); audit the confirmed ones. For a provider's terms
     the rows derived from the keys go first (`purge_derived_of`), and a key whose derived
     rows are not all confirmed gone waits for the next pass. Answers the keys still
     holding edges that are not deleted (unconfirmed: a mutation still running, or a
     redaction under the other name waiting), or every key of a call that failed."""
-    by_cause: dict[tuple[str, str], list[str]] = defaultdict(list)
+    by_cause: dict[tuple[str, str, bool], list[str]] = defaultdict(list)
     for memory_key, verdict in ready:
         kept = _kept_beside_by(batch, memory_key, verdict.cause)
-        by_cause[(verdict.cause, kept)].append(memory_key)
+        restored = _restored_beside(batch, memory_key, kept)
+        by_cause[(verdict.cause, kept, restored)].append(memory_key)
         # Its purge takes both names, or the row kept there loses the decision's texts.
         batch.acted_there.add(memory_key)
     purging = {memory_key for memory_key, _verdict in ready}
     # The keys whose row under the other name stays: no derived purge takes them whole.
-    apart = {k for (_cause, kept), keys in by_cause.items() if kept for k in keys}
+    apart = {k for (_cause, kept, _restored), keys in by_cause.items() if kept for k in keys}
     pending: list[str] = []
-    for (cause, kept), memory_keys in sorted(by_cause.items()):
+    for (cause, kept, restored), memory_keys in sorted(by_cause.items()):
         due = due_by(batch, memory_keys, now)
         if cause in TERMS_CAUSES:
             try:
@@ -1760,6 +1783,7 @@ async def act_deletes(
                     vectors="window",
                     due_by=due,
                     kept_there=kept,
+                    restored=restored,
                 )
             left: set[str] = set()
             if confirmed < len(keys):

@@ -237,6 +237,7 @@ async def purge_decisions(
     due_by: datetime | None = None,
     saga: str = "",
     kept_there: str = "",
+    restored: bool = False,
 ) -> int:
     """Remove these extractor decisions with every version, under every `memory_id` the
     key ever held, and every derived copy. Another identity's key raises ValueError.
@@ -248,11 +249,12 @@ async def purge_decisions(
     caller calls again with the rest. A key's rows under the namespace's other name, where a
     labelled write stored the decision, go too (`purge_keys`' `both_names`), unless
     `kept_there` names why a person or a process stands behind the row there
-    (`lineage.frozen_reason`): that row stays. A restore, the one reason the row itself
-    cannot show, is written to `kept_by` of the `deleted` edges the confirm writes, so the
-    lineage worker's residue pass leaves the row (`decision_residue`); it judges a row kept
-    for any other reason from the row at each turn, and purges it once nothing freezes
-    it."""
+    (`lineage.frozen_reason`): that row stays. `restored`: the row's own `kept` edge
+    records a person's restore, whatever reason comes first
+    (`decision_lineage.restore_recorded`); the one reason the row itself cannot show, it is
+    written to `kept_by` of the `deleted` edges the confirm writes, so the lineage worker's
+    residue pass leaves the row (`decision_residue`). That pass judges any other kept row
+    from the row at each turn, and purges it once nothing freezes it."""
     confirmed = await purge_keys(
         org,
         keys,
@@ -264,7 +266,7 @@ async def purge_decisions(
         due_by=due_by,
         saga=saga,
         both_names=not kept_there,
-        kept_by=RESTORED if kept_there == RESTORED else "",
+        kept_by=RESTORED if kept_there and restored else "",
     )
     return len(confirmed)
 

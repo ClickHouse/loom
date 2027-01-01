@@ -1872,14 +1872,14 @@ async def test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_t
     build revised there from v1 to v2. A privacy removal took a.md and m.md, the sources of
     both versions, so no version stays and the decision is deleted whole: the namespace's
     head is tombstoned, which closes the decision's active record, and its name purged
-    alone, under the pinned row, whose reason the purge writes to the key's `deleted`
-    edges. Before that purge the row's history there loses v1's text
-    as decided, as proposed and as it read before its record changed, read from the records
-    and memory versions the purge deletes, and keeps v2's, its own, in either form; while
-    that redaction's mutation runs past its call, the purge waits and the key stays marked,
-    and the next pass, which finds those versions redacted, purges it. Fails when the texts
-    are read from the active records, which the tombstone closed, and the delete leaves v1's
-    text in the history the pinned row's `memory.history` serves."""
+    alone, under the pinned row; the purge writes only a restore to the key's `deleted`
+    edges, and no one restored this row. Before that purge the row's history there loses
+    v1's text as decided, as proposed and as it read before its record changed, read from
+    the records and memory versions the purge deletes, and keeps v2's, its own, in either
+    form; while that redaction's mutation runs past its call, the purge waits and the key
+    stays marked, and the next pass, which finds those versions redacted, purges it. Fails
+    when the texts are read from the active records, which the tombstone closed, and the
+    delete leaves v1's text in the history the pinned row's `memory.history` serves."""
     head = _row(NS)
     world = _World(monkeypatch, head, STATED)
     await _open_gates(monkeypatch)

@@ -10,7 +10,9 @@ and a row written in the last hour are no residue; a served row a person stands 
 stays unless a provider's terms or the orphaned purge took the decision; a served row
 whose author is not read waits; a purge is put off while the mutation tables are behind,
 goes over the head version the pass judged and leaves a key written since; each head the
-purge took is audited under its row's label; the page's cursor and the leg's schedule."""
+purge took is audited under its row's label; the page's cursor and the leg's schedule; a
+purge of the cascade or the expiry that keeps a restored row there marks its edges, and
+the turn leaves that row."""
 
 from __future__ import annotations
 
@@ -34,8 +36,11 @@ from server.memory.app import (
     decision_cascade_acts,
     decision_lineage,
     decision_purge,
+    decision_rederive,
     decision_residue,
+    decision_versions_read,
 )
+from server.memory.domain.decision_rederive import PENDING
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
     EXTRACTOR_AGENT,
@@ -45,6 +50,7 @@ from server.memory.domain.lineage import (
     LineageEdge,
 )
 from server.memory.store import decision_sources
+from server.memory.store.decision_rederivations import Rederivation
 from server.observability import audit
 from server.settings import settings
 from server.workers import pass_context
@@ -647,24 +653,10 @@ async def test_a_stop_before_a_group_purges_nothing(monkeypatch: pytest.MonkeyPa
     assert world.purged == [] and world.audited == [] and world.failures == []
 
 
-@pytest.mark.parametrize("kept", ["restored", "pinned"], ids=["restored", "pinned then unpinned"])
-async def test_a_row_the_cascade_kept_beside_its_purge_is_judged_at_the_residue_turn(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kept: str
-) -> None:
-    """The decision is served under both names of its key (a supersede that failed), and a
-    privacy removal deletes it while a person stands behind its row in the shadow: a
-    restore the cascade wrote on its edge, or a pin. The cascade keeps that row and purges
-    the namespace's name alone (`act_deletes`), whose confirm writes every edge of the key
-    `deleted`, on clickhouse-local, a restore in `kept_by`. Then the lineage worker's
-    residue turn reads the shadow, where the row is pinned no longer. Fails when that turn
-    purges the restored row, whose restore lived on the edge the purge wrote `deleted` and
-    which the row itself cannot show, or leaves the row whose pin was removed: with nothing
-    freezing it and its document removed for privacy, the cascade deletes such a row
-    (R9)."""
-    ch = KeptCH(tmp_path, ddl("memory_versions"), ddl("decision_sources"))
-    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
-    key = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
-    edge = LineageEdge(
+def _edge_of(key: Any, *, restored: bool) -> LineageEdge:
+    """The edge of `key`'s row M1 from a.md: `kept`, a restore in `kept_by`, as the cascade
+    writes a person's restore, or `live`."""
+    return LineageEdge(
         org=ORG,
         key=key,
         doc_namespace="docs",
@@ -678,27 +670,25 @@ async def test_a_row_the_cascade_kept_beside_its_purge_is_judged_at_the_residue_
         quotes=(),
         outcome_quote_sha256="",
         check_flags=(),
-        state="kept" if kept == RESTORED else "live",
+        state="kept" if restored else "live",
         cause="retention",
-        kept_by=RESTORED if kept == RESTORED else "",
+        kept_by=RESTORED if restored else "",
         pass_id="",
         doc_user_id="u",
         version=4,
     )
+
+
+async def _kept_world(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, edge: LineageEdge
+) -> tuple[KeptCH, list[Any]]:
+    """The key's edge and its memory version on clickhouse-local, and the real purge of
+    the namespace's name alone over fakes of its deletes, its lineage link erase and its
+    pages' focus; answers the client and the purges of the key's other name."""
+    ch = KeptCH(tmp_path, ddl("memory_versions"), ddl("decision_sources"))
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     await ch.insert(decision_sources.TABLE, [decision_sources._row(edge, edge.version)])
-    await ch.execute(_version("decision:k1", M1))
-    batch = decision_cascade_acts.Batch(
-        org=ORG,
-        namespace=NS,
-        pass_id="p1",
-        heads={"decision:k1": _row("decision:k1", M1, namespace=NS)},
-        edges={"decision:k1": [edge]},
-        live=lambda _ref: False,
-        causes={("decision:k1", "docs", "a.md"): ("retention", None)},
-        counts=Counter(),
-        beside={"decision:k1": _row("decision:k1", M1, pinned=kept == "pinned")},
-        beside_authors={"decision:k1": SYNC_WORKER_ACTOR},
-    )
+    await ch.execute(_version(edge.key[4], edge.memory_id))
     there: list[Any] = []
 
     async def nothing_stated(org: str, key: Any) -> decision_purge.Stated:
@@ -722,25 +712,139 @@ async def test_a_row_the_cascade_kept_beside_its_purge_is_judged_at_the_residue_
     monkeypatch.setattr(decision_purge.decision_lineage_links, "erase_purged", erase_purged)
     monkeypatch.setattr(decision_purge, "_focus_resting", nothing)
     monkeypatch.setattr(decision_purge, "_purge_other_name", under_other_name)
+    return ch, there
+
+
+async def _residue_turn(monkeypatch: pytest.MonkeyPatch, ch: KeptCH) -> _Pass:
+    """The lineage worker's residue turn over `ch`, the key's row in the shadow served,
+    pinned no longer."""
+    world = _Pass(monkeypatch)
+    world.local = ch  # type: ignore[assignment]
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    world.head("decision:k1", M1)
+    await world.run()
+    assert world.pages == [""]
+    return world
+
+
+@pytest.mark.parametrize(
+    ("restored", "pinned"),
+    [(True, False), (False, True), (True, True)],
+    ids=["restored", "pinned then unpinned", "restored, then pinned, then unpinned"],
+)
+async def test_a_row_the_cascade_kept_beside_its_purge_is_judged_at_the_residue_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, restored: bool, pinned: bool
+) -> None:
+    """The decision is served under both names of its key (a supersede that failed), and a
+    privacy removal deletes it while a person stands behind its row in the shadow: a
+    restore the cascade wrote on its edge, a pin, or a restore and then a pin, which
+    `lineage.frozen_reason` names first. The cascade keeps that row and purges the
+    namespace's name alone (`act_deletes`), whose confirm writes every edge of the key
+    `deleted`, on clickhouse-local, a restore in `kept_by` whatever reason came first. Then
+    the lineage worker's residue turn reads the shadow, where the row is pinned no longer.
+    Fails when that turn purges a restored row, whose restore lived on the edge the purge
+    wrote `deleted` and which the row itself cannot show, or leaves the row whose pin was
+    removed and that no one restored: with nothing freezing it and its document removed
+    for privacy, the cascade deletes such a row (R9)."""
+    key = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
+    edge = _edge_of(key, restored=restored)
+    ch, there = await _kept_world(monkeypatch, tmp_path, edge)
+    batch = decision_cascade_acts.Batch(
+        org=ORG,
+        namespace=NS,
+        pass_id="p1",
+        heads={"decision:k1": _row("decision:k1", M1, namespace=NS)},
+        edges={"decision:k1": [edge]},
+        live=lambda _ref: False,
+        causes={("decision:k1", "docs", "a.md"): ("retention", None)},
+        counts=Counter(),
+        beside={"decision:k1": _row("decision:k1", M1, pinned=pinned)},
+        beside_authors={"decision:k1": SYNC_WORKER_ACTOR},
+    )
     now = datetime.fromtimestamp(OLD / 10**9 + 86400, UTC)
     ready = [("decision:k1", decision_cascade_acts.Verdict("delete", "retention"))]
     assert await decision_cascade_acts.act_deletes(batch, ready, now) == []
     assert there == [] and batch.counts["deleted"] == 1
     [found] = await decision_sources.shadow_keys(ORG, NS, 10)
-    mark = RESTORED if kept == RESTORED else ""
+    mark = RESTORED if restored else ""
     assert (found.standing_edges, found.purges) == (0, ((M1, "retention", mark),))
 
-    world = _Pass(monkeypatch)
-    world.local = ch  # type: ignore[assignment]
-    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
-    world.head("decision:k1", M1)  # pinned no longer
-    await world.run()
-    assert world.pages == [""]
-    if kept == RESTORED:
+    world = await _residue_turn(monkeypatch, ch)
+    if restored:
         assert world.purged == [] and world.audited == []
     else:
         assert world.purged == [["decision:k1"]]
         assert [s["reason"] for s in world.audited] == ["source_removed:retention"]
+
+
+async def test_an_expiry_that_keeps_a_restored_then_pinned_row_there_writes_the_restore(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A person restored the decision's row in the shadow, which the cascade recorded on
+    the row's edge, then pinned it. A privacy removal's late rows leave the decision no
+    version, so the expiry purges it whole (`decision_rederive._expire_key`) through the
+    real purge on clickhouse-local, which keeps that row and takes the namespace's name
+    alone. Then the pin is removed. Fails when the purge writes no restore to the key's
+    `deleted` edges because the pin comes first, and the residue turn then purges the row
+    a person restored."""
+    key = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
+    ch, there = await _kept_world(monkeypatch, tmp_path, _edge_of(key, restored=True))
+    late = [
+        Rederivation(
+            key=key,
+            record_id="v1",
+            removal_id="rm-1",
+            cause="retention",
+            due_at=datetime.fromtimestamp(OLD / 10**9, UTC),
+            sources=(("docs", "a.md"),),
+            state=PENDING,
+            released=True,
+            version=1,
+        )
+    ]
+    unmoved = [late, []]  # pending as read, then gone with the purge
+    ended: list[Any] = []
+
+    @asynccontextmanager
+    async def lease(*args: Any, **kw: Any) -> AsyncIterator[None]:
+        yield None
+
+    async def heads_there(idents: Any) -> dict[Any, Any]:
+        return {i: _row("decision:k1", M1, pinned=True) for i in idents}
+
+    async def authors(org: str, ns: str, rows: Any) -> dict[str, str]:
+        return {r.memory_key: SYNC_WORKER_ACTOR for r in rows}
+
+    async def head(org: str, key: Any) -> SimpleNamespace:
+        return _row("decision:k1", M1, namespace=NS)
+
+    async def versions(org: str, ns: str, keys: Any, **kw: Any) -> dict[Any, Any]:
+        return {}
+
+    async def pending(org: str, key: Any, rows: Any) -> list[Any]:
+        return unmoved.pop(0)
+
+    async def purged(org: str, key: Any, rows: Any, **kw: Any) -> int:
+        ended.extend(rows)
+        return len(rows)
+
+    monkeypatch.setattr(decision_rederive, "_head", head)
+    monkeypatch.setattr(decision_rederive, "review_lease", lease)
+    monkeypatch.setattr(decision_rederive, "_unmoved", pending)
+    monkeypatch.setattr(decision_rederive, "_purged", purged)
+    monkeypatch.setattr(decision_versions_read, "versions", versions)
+    monkeypatch.setattr(
+        decision_rederive, "expiry_plan", lambda *_a, **_k: SimpleNamespace(current=None)
+    )
+    monkeypatch.setattr(decision_purge, "heads_under_other_name", heads_there)
+    monkeypatch.setattr(decision_lineage, "content_authors_of", authors)
+    assert await decision_rederive._expire_key(ORG, key, late) == 1
+    assert there == [] and ended == late
+    [found] = await decision_sources.shadow_keys(ORG, NS, 10)
+    assert (found.standing_edges, found.purges) == (0, ((M1, "retention", RESTORED),))
+
+    world = await _residue_turn(monkeypatch, ch)
+    assert world.purged == [] and world.audited == []
 
 
 async def test_a_row_the_residue_turn_kept_goes_once_its_pin_is_removed(

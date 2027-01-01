@@ -16,11 +16,12 @@ its newest version there, and that version is older than `SETTLE_NS` (the extrac
 a row before its edges). Two purges of this build take the namespace's name alone and
 leave the key's rows in the shadow on purpose: a decision move's (`moved`: the decision
 lives on where it moved), which the pass leaves, and one that keeps the row there a person
-or a process stands behind (`decision_purge.purge_decisions`' `kept_there`). That purge
-writes a restore, the one reason the row itself cannot show, to `kept_by` of the edges it
-writes `deleted`, and the pass leaves a key so marked; it judges a row kept for any other
-reason from the row, as it judges every residue row, so a row whose pin is removed goes at
-the next turn, as the cascade deletes a row once nothing freezes it. Every other purge of
+or a process stands behind (`decision_purge.purge_decisions`' `kept_there`). When the
+row's own `kept` edge records a restore, whatever reason comes first, that purge writes
+the restore, the one reason the row itself cannot show, to `kept_by` of the edges it
+writes `deleted` (`restored`), and the pass leaves a key so marked; it judges any other
+kept row from the row, as it judges every residue row, so a row whose pin is removed goes
+at the next turn, as the cascade deletes a row once nothing freezes it. Every other purge of
 this build takes both names, so no residue key calls for a retire.
 
 Each residue key is judged as the cascade judges a decision's row in the shadow, over

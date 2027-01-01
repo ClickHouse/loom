@@ -554,6 +554,7 @@ async def test_phase_two_purges_by_cause_in_the_window_and_leaves_the_unconfirme
         "vectors": "window",
         "due_by": T0 + PURGE_DUE_BY,
         "kept_there": "",
+        "restored": False,
     }
     assert fake.purge_actors == [CASCADE_ACTOR]
     assert batch.counts == Counter(deleted=1)

@@ -656,10 +656,12 @@ plan's redaction. The purge then takes the namespace's name alone, as the expiry
 lists no decision version for the row kept in the shadow. That purge also writes every
 edge of the key `deleted` (`purge_decisions`' `kept_there`, the expiry's alike), so the row
 kept in the shadow leaves the cascade: no later removal of a document it cites reaches it.
-A restore, the one reason the row itself cannot show, is written to `kept_by` of those
-edges, and the lineage worker's residue pass leaves a row so marked; it judges a row kept
-for any other reason from the row at each turn, so a row whose pin is removed goes at its
-next turn, as R9 deletes a row once nothing freezes it ([residue in the derived
+When the row's own `kept` edge records a restore, whatever reason comes first (a person
+may restore the row and then pin it), the purge writes the restore to `kept_by` of those
+edges (`purge_decisions`' `restored`), since the row itself cannot show it, and the
+lineage worker's residue pass leaves a row so marked. It judges any other kept row from
+the row at each turn, so a row whose pin is removed goes at its next turn, as R9 deletes
+a row once nothing freezes it ([residue in the derived
 shadow](#residue-in-the-derived-shadow)). With no one behind the row beside, or under a
 provider's terms, a delete tombstones both rows and its purge takes both names ([the
 decision purge](#the-decision-purge)).
@@ -1582,11 +1584,11 @@ key's newest version in the shadow, and that version is more than an hour old (t
 extractor writes a row, then its edges). Two purges of this build take the namespace's
 name alone on purpose: a decision move's (`moved`: the decision lives on where it moved),
 which the pass leaves, and one that keeps the row there a person or a process stands
-behind ([deciding](#deciding)). That purge writes a restore, which the row itself cannot
-show, to `kept_by` of its `deleted` edges, and the pass leaves a key so marked; a row kept
-for any other reason is judged from the row, as every residue row is, so it stays while
-pinned, attested, edited or with an outcome recorded, and goes at the turn after that
-ends. A key with an edge that is not `deleted` is the
+behind ([deciding](#deciding)). When the row's own `kept` edge records a restore,
+whatever reason comes first, that purge writes the restore, which the row itself cannot
+show, to `kept_by` of its `deleted` edges, and the pass leaves a key so marked; any other
+kept row is judged from the row, as every residue row is, so it stays while pinned,
+attested, edited or with an outcome recorded, and goes at the turn after that ends. A key with an edge that is not `deleted` is the
 cascade's, which judges its row in the shadow ([the decision purge](#the-decision-purge)).
 
 A cut page marks the pass behind, as the cascade's does, so the next page is read at the

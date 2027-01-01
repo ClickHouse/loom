@@ -38322,8 +38322,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1431. **The lineage worker purges the rows a purge of the namespace's name alone left in
       its derived shadow, and a purge that keeps a restored row there marks its edges**
       (no migration, no setting, no wire field; `decision_residue.sweep`,
-      `decision_sources.shadow_keys`, `decision_purge.purge_decisions`' `kept_there`,
-      `decision_purge.purge_other_name`'s `held_at`, `decision_cascade._residue_leg`).
+      `decision_sources.shadow_keys`, `decision_purge.purge_decisions`' `kept_there` and
+      `restored`, `decision_purge.purge_other_name`'s `held_at`,
+      `decision_cascade._residue_leg`).
       This rule lands in the same release as rule 1430, so the build before N has
       neither. N's lineage worker reads each namespace's derived shadow, a page of 2,000
       of the extractor's keys a turn, at a process's first turn of the namespace, at each
@@ -38341,10 +38342,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       Under a provider's terms the rows derived from the decision go first. Each head it
       takes is audited `deleted` under its row's label and counted in the pass's
       `deleted`. N's cascade and expiry, where they keep the row a person stands behind
-      there and purge the namespace's name alone (rule 1430), write a restore, the one
-      reason the row cannot show, to `kept_by` of the edges they write `deleted`; a row
-      they keep for any other reason is judged from the row at each turn and goes once
-      nothing freezes it. N-1 keeps no row beside a purge and writes no `kept_by` on a
+      there and purge the namespace's name alone (rule 1430), write a restore the row's
+      own `kept` edge records, whatever reason comes first, to `kept_by` of the edges
+      they write `deleted`, since the row cannot show it; any other row they keep is
+      judged from the row at each turn and goes once nothing freezes it. N-1 keeps no row beside a purge and writes no `kept_by` on a
       `deleted` edge, so every row a restore keeps there carries its mark when N reads it.
       N-1 reads no shadow, and its purges take the namespace's name alone, so while both
       builds serve, a decision an N-1 replica purged stays served to the shadow's readers,
