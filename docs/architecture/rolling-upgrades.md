@@ -36310,14 +36310,16 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   rule 777; skipped where the base build has the column);
 - in an org whose public grants this build turned on, a grant of a collection to `public`
   is refused by a base build as a grant to the reserved subject, 422 `public_reserved`,
-  and its dry run with a 422; while a base build without the audience gate serves, this
-  build refuses the dry run with a 503 `rollout_incomplete` and a 30-second retry, and
-  beside one with the gate it grants the collection after its dry run, which the base
-  build serves, and never its child, to a read for the audience `public`, and the base
-  build's `audit.list` answers the dry run's record with no field the caller's reach,
-  read scope or removal entries decide and not the hash this build answered
-  (`public_grant_across`, rule 867; a base build that answers the dry run itself is
-  printed and not judged);
+  and its dry run with a 422, asked once the base build lists the collection to its
+  creator (it keeps the org's collection tree until its next watermark poll, and until
+  then answers for the collection as for one that does not exist, 403 with no reason);
+  while a base build without the audience gate serves, this build refuses the dry run
+  with a 503 `rollout_incomplete` and a 30-second retry, and beside one with the gate it
+  grants the collection after its dry run, which the base build serves, and never its
+  child, to a read for the audience `public`, and the base build's `audit.list` answers
+  the dry run's record with no field the caller's reach, read scope or removal entries
+  decide and not the hash this build answered (`public_grant_across`, rule 867; a base
+  build that answers the dry run itself is printed and not judged);
 - an assistant chat answer whose `loom` object names a namespace its asker cannot read
   is answered by this build over the home namespace, with `namespaces_read` and the
   name counted in `namespaces_unread_count`, and by a base build that does not read the
