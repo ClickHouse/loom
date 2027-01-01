@@ -2998,11 +2998,12 @@ written, a copy a caller asks for is refused where a live version of its key at 
 identity, under either name, is locked (423 `LOCKED`) or pinned (409 `PINNED_CONFLICT`),
 naming nothing of one the caller is not served, and where a pinned row of another identity
 in the destination holds the key, as the caller's `memory.set` is; a copy rule's run
-writes over no live version but its own copy. A copy whose label cannot
-be stored is refused with the label rule's reason (`label_too_wide`,
-`derived_from_mirror`), the copy rule's refused item for a run. A copy whose writer has
-no principal behind it, a caller with none bound to the request or a rule whose owner
-names no subject, is labelled as [a derivation leg's](#derivation-legs) row is
+writes over no live version but its own copy, and the owner's run takes one its caller is
+not served for none, proposing under a new id ([copy rules](copy-rules.md#outcome)). A
+copy whose label cannot be stored is refused with the label rule's reason
+(`label_too_wide`, `derived_from_mirror`), the copy rule's refused item for a run. A copy
+whose writer has no principal behind it, a caller with none bound to the request or a rule
+whose owner names no subject, is labelled as [a derivation leg's](#derivation-legs) row is
 (`labels.derive_label`), which names the source.
 A copy does not carry items, so a source row whose label carries them is never copied:
 422 `derived_from_mirror`, with no namespace named.
@@ -7743,9 +7744,21 @@ tombstoned one included.
     the derived shadow, it refuses when its read of that document under the claim finds
     no live row it is served, since a head read so carries no label set
     ([storage authority](storage-authority.md#knowledge-documents)).
-  - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
-    one the caller is not served, writes over that copy and keeps its id: the copy decides
-    the outcome, and the answer and its audit row name the id.
+  - **A copy rule's key.** A person's preview and the owner's run take a copy of the
+    source that their caller is not served for none, and a proposal over it takes a new
+    id ([copy rules](copy-rules.md#outcome)). Still, a live row at the key that is not the
+    source's copy refuses the proposal as `collision` whether or not the caller is served
+    it, and so does a lock or a pin on a hidden copy the proposal would write over or
+    supersede. A requested run judges every copy, since it writes on the owner's standing,
+    and so does a service account's preview, so an outcome a copy the service account is
+    not served decided answers as `collision`. A proposal the owner's run wrote beside an
+    accepted copy it is not served leaves two live copies of the source across the two
+    names, and a call that reads both is answered by the accepted one. The bound of 25
+    undecided proposals counts those the caller is not served, so a new match beside them
+    can answer `deferred`. Under the ClickHouse authority a run on another replica within
+    its watermark poll of a new label set (`acl_watermark_poll_seconds`) may not read the
+    proposal just written under that set, and writes the source's proposal again over it,
+    one more version and audit row.
   - **A move's `old_edges_kept`.** `memory.move` answers `old_edges_kept: false` when only
     a row its caller cannot read keeps the old key's edges, so a live link out of the old
     key beside that answer tells the caller that such a row rests there
