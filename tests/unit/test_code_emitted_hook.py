@@ -91,7 +91,21 @@ def test_only_a_behavior_question_about_one_named_hook_can_select(query: str) ->
         _SOURCE.replace("parts.append", "messages.append"),
         _HEAD + _CALL * 2 + _RETURN,
         _SOURCE.replace("if enabled:", "if False:"),
+        _HEAD + "    enabled = False\n" + _CALL + _RETURN,
+        _HEAD + "    return 'def load(self): pass', {}\n" + _CALL + _RETURN,
+        _HEAD + _CALL + "        return 'def load(self): pass', {}\n" + _RETURN,
+        _HEAD + _CALL + "    parts.clear()\n" + _RETURN,
+        _HEAD + _CALL + "    del parts[:]\n" + _RETURN,
+        _HEAD + _CALL + "        parts.pop()\n" + _RETURN,
+        _HEAD + _CALL + "        parts[0] = 'pass'\n" + _RETURN,
+        _HEAD + _CALL + "    alias = parts\n    alias.clear()\n" + _RETURN,
         _SOURCE.replace("if parts else", "if False else"),
+        _SOURCE.replace("else 'pass'}", "else 'pass'!r}"),
+        _SOURCE.replace("else 'pass'}", "else 'pass':.0}"),
+        _SOURCE.replace(r"load(self):\n    ", "load(self): pass  # example():"),
+        _SOURCE.replace(r"load(self):\n    ", "load(self): return 'example():").replace(
+            "else 'pass'}", "else 'pass'}'"
+        ),
         _SOURCE.replace("self.", 'self." "').replace('()")', '()")  # self.__orbit_after_load__()'),
         _SOURCE.replace("def load(self):", "Example"),
         _SOURCE.replace("sep.join(parts)", "sep.join(messages)"),
@@ -114,6 +128,18 @@ def test_another_generator_in_the_package_makes_the_call_ambiguous() -> None:
     assert select_emitted_hook([public, generator, other], _QUERY, []) == ()
     assert select_emitted_hook([public, generator], _QUERY, [other]) == ()
     assert select_emitted_hook([public, generator], _QUERY, [generator]) == ()
+
+
+def test_a_builder_can_fill_in_an_earlier_line_and_append_more_code() -> None:
+    head = "def render(enabled, setup, name, args):\n    parts = ['pass'] if setup else []\n"
+    tail = (
+        "    parts.append('return self')\n"
+        "    if setup and args:\n"
+        "        parts[0] = 'self.prepare()'\n"
+    )
+    source = head + _CALL + tail + _RETURN.replace("load(self)", "{name}(self, {args})")
+    public = _unit("record", _PUBLIC, 1)
+    assert select_emitted_hook([public, _unit("render", source, 20)], _QUERY, []) == (1,)
 
 
 @pytest.mark.parametrize(
@@ -149,6 +175,22 @@ def test_the_front_page_connects_the_hook_to_the_generator_file() -> None:
     assert select_emitted_hook([entry, unrelated, generator], _QUERY, []) == ()
     comment = _unit("orbit", "def orbit():\n    pass  # __orbit_after_load__\n", 1)
     assert select_emitted_hook([entry, comment, generator], _QUERY, []) == ()
+
+
+def test_the_generator_cannot_push_its_documentation_off_the_page() -> None:
+    entry = _unit("record", "def record():\n    return factory()\n", 1, "src/orbit/api.py")
+    public = _unit("orbit", _PUBLIC.replace("record", "orbit"), 1)
+    generator = _unit("render", _SOURCE, 20)
+    others = [_unit(f"read{i}", f"def read{i}():\n    pass\n", 50 + i * 3) for i in range(3)]
+    ranked = [entry, *others, public, generator]
+    state = _SearchState(
+        CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
+    )
+    assert place_related(state, ranked, _QUERY, []) == ranked
+    assert not state.body_group
+    retained = [entry, *others[:2], public, others[2], generator]
+    assert select_emitted_hook(retained, _QUERY, []) == (5,)
+    assert select_emitted_hook([entry, *others[:2], generator, public], _QUERY, []) == (3,)
 
 
 def test_a_topical_match_cannot_replace_source_or_ranking_evidence() -> None:

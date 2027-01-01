@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
-from itertools import chain, pairwise
+from itertools import chain
 
 from server.code.app.search.priors import is_generated_file
 from server.code.app.search.python_bindings import binding_counts
@@ -57,22 +57,76 @@ def _returns_method(fn: ast.FunctionDef, parts: str) -> bool:
         value = value.elts[0]
     if not isinstance(value, ast.JoinedStr) or not value.values:
         return False
-    first = value.values[0]
-    if not isinstance(first, ast.Constant) or not str(first.value).startswith("def "):
+    fields = value.values
+    if isinstance(fields[-1], ast.Constant) and not str(fields[-1].value).strip():
+        fields = fields[:-1]
+    if not fields or not isinstance(field := fields[-1], ast.FormattedValue):
         return False
-    for prefix, field in pairwise(value.values):
-        if not isinstance(prefix, ast.Constant) or not isinstance(field, ast.FormattedValue):
-            continue
-        body = field.value
-        if isinstance(body, ast.IfExp):
-            if not isinstance(body.test, ast.Name) or body.test.id != parts:
-                continue
-            body = body.body
-        match body:
-            case ast.Call(func=ast.Attribute(attr="join"), args=[ast.Name(id=name)], keywords=[]):
-                if name == parts and str(prefix.value).rstrip().endswith("):"):
-                    return True
+    # The joined lines must occupy the method body. A representation can quote the call.
+    if field.conversion != -1 or field.format_spec is not None:
+        return False
+    header = "".join(str(v.value) if isinstance(v, ast.Constant) else "_" for v in fields[:-1])
+    if not re.fullmatch(r"""def [^\W\d]\w*\(\s*self\b[^()#'"\n]*\):\s*""", header):
+        return False
+    body = field.value
+    if isinstance(body, ast.IfExp):
+        if not isinstance(body.test, ast.Name) or body.test.id != parts:
+            return False
+        body = body.body
+    match body:
+        case ast.Call(func=ast.Attribute(attr="join"), args=[ast.Name(id=name)], keywords=[]):
+            return name == parts
     return False
+
+
+def _keeps_call(fn: ast.FunctionDef, stmt: ast.Expr, parts: str) -> bool:
+    counts = binding_counts(ast.walk(fn))
+    if counts[parts] != 1:
+        return False
+    args = fn.args
+    switches = {
+        a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs) if counts[a.arg] == 1
+    }
+    guard = next((s for s in fn.body if isinstance(s, ast.If) and stmt in s.body), None)
+    if guard:
+        if not isinstance(guard.test, ast.Name) or guard.test.id not in switches:
+            return False
+        switches.remove(guard.test.id)
+    elif stmt not in fn.body:
+        return False
+
+    # An independent option can stay off even when the hook is on.
+    path: list[ast.stmt] = []
+    for step in fn.body[:-1]:
+        if isinstance(step, ast.If):
+            if step is guard:
+                path.extend(step.body)
+                continue
+            test = step.test
+            if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+                test = test.values[0]
+            if isinstance(test, ast.Name) and test.id in switches:
+                path.extend(step.orelse)
+                continue
+        path.append(step)
+
+    # A single binding still permits clearing the list or handing it to another writer.
+    nodes = _binding_nodes(ast.Module(body=path, type_ignores=[]))
+    uses: set[ast.expr] = {
+        n
+        for n in nodes
+        if isinstance(n, ast.Name) and n.id == parts and isinstance(n.ctx, ast.Load)
+    }
+    for node in nodes:
+        if isinstance(node, (ast.Return, ast.Raise, ast.Yield, ast.YieldFrom)):
+            return False
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"append", "extend"}
+        ):
+            uses.discard(node.func.value)
+    return not uses
 
 
 def _emits(unit: CodeUnit, duplicates: list[CodeUnit], call: str) -> bool:
@@ -105,15 +159,8 @@ def _emits(unit: CodeUnit, duplicates: list[CodeUnit], call: str) -> bool:
         0 <= row < len(lines)
         and stmt.lineno == stmt.end_lineno
         and call.encode() in lines[row].encode()[stmt.col_offset : stmt.end_col_offset]
-        and (
-            stmt in fn.body
-            or any(
-                isinstance(s, ast.If) and isinstance(s.test, ast.Name) and stmt in s.body
-                for s in fn.body
-            )
-        )
-        and binding_counts(ast.walk(fn))[parts] == 1
         and _returns_method(fn, parts)
+        and _keeps_call(fn, stmt, parts)
     )
 
 
@@ -157,7 +204,9 @@ def select_emitted_hook(
     ):
         return ()
     mention = re.compile(rf"\b{re.escape(name)}\b")
-    for entry in ranked[:_FIRST_PAGE]:
+    # A new hit takes the last slot away from the current page.
+    retained = _FIRST_PAGE - int(i >= _FIRST_PAGE)
+    for entry in ranked[:retained]:
         if (
             entry.path == unit.path
             and entry.via == "both"
