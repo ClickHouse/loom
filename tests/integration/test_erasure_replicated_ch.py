@@ -39,6 +39,8 @@ _TABLES = (
     "entity_type_rows",
     "entity_communities",
     "documents",
+    # each document's newest row, which a view writes on the source schema (none here)
+    "document_label_heads",
     "memory_code_links",
     "memory_event_refs",
     "memory_versions",
@@ -223,6 +225,11 @@ def _seed(raw: Any, db: str, org: str) -> None:
             f"INSERT INTO {db}.documents (org, namespace, source_uri, content, version, user_id)"
             f" VALUES ('{org}', '{NS}', 'doc://a', 'text', {version}, '{who}')"
         )
+        # the label head row the documents' view writes
+        raw.command(
+            f"INSERT INTO {db}.document_label_heads (org, namespace, source_uri, version,"
+            f" user_id) VALUES ('{org}', '{NS}', 'doc://a', {version}, '{who}')"
+        )
 
 
 async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
@@ -233,6 +240,8 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
 
     org = unique_org("erasure-repl")
     _seed(raw, db, org)
+    # a census after the seed: the seeded head rows took ingested_at from now()
+    census = (await ch.query_one("SELECT now() AS t"))["t"]
 
     # the user's chunk and the summary's
     assert await steps_memory.delete_memory_chunks_by_user(org, USER, ch=ch) == 2
@@ -246,6 +255,14 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
     assert await steps_memory.delete_shared_by_user(org, USER, ch=ch) == 1
     assert await steps_memory.delete_memory_versions_by_user(org, USER, ch=ch) == 2
     assert await steps_memory.delete_documents_by_user(org, USER, ch=ch) == 1
+    # the user's head row, which their deleted document row left: as the re-verify of a saga
+    # without the head step counts and deletes it, the keys of the rows that stay bound,
+    # then the step itself
+    assert await steps_memory.label_heads_left(org, "user_id", USER, before=census, ch=ch) == 1
+    assert (
+        await steps_memory.delete_label_heads_left(org, "user_id", USER, before=census, ch=ch) == 1
+    )
+    assert await steps_memory.delete_label_heads_by_user(org, USER, ch=ch) == 0
     counts = await bulk_tombstone_scope(org=org, namespace=NS, user_id=USER, ch=ch)
     assert counts == {
         "loom.memory": 1,
@@ -285,6 +302,10 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
         {"o": org},
     ).result_rows
     assert superseded == [("u2", True)]
+    heads = raw.query(
+        f"SELECT user_id FROM {db}.document_label_heads WHERE org = %(o)s", {"o": org}
+    ).result_rows
+    assert heads == [("u2",)]
 
 
 async def test_the_consolidated_step_binds_its_pairs_on_replicated_tables(

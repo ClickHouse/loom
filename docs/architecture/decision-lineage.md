@@ -1595,13 +1595,20 @@ address) and, for a team, its group's entity address. A basis says how the field
 (sent with no support), `reviewed` (sent by a person signed in) or `self` (the writing
 agent, for the decision maker only). A read (`decision_people.read_people`) serves a
 decision maker equal to the extractor (`loom-decisions`) as no one, one equal to the
-writing agent with no stored basis as `self`, and a ref it cannot parse as the name alone.
-The record reads (`memory.record.query`, at any time, and `memory.record.history`) serve
-such a decision's record with an empty maker and no maker basis or ref, each of those
-fields `absent` (`decision_people.served_record`). `memory.record.conflicts` leaves out
-the maker, maker basis and maker ref rows of a fold whose prior or incoming record names
-the extractor (`decision_people.served_conflicts`): as served, that record holds no maker,
-and an empty field disagrees with nothing.
+writing agent with no stored basis as `self`, and a ref it does not read as the stored
+name alone, with no person key and no group. A read takes a person's name, keys and group
+from a ref only when its text is of a form the read and the stored people-field match
+(`record_rewrites.ref_holds`), which reads a ref's `keys` in ClickHouse, cannot read
+apart: a JSON object that names no member twice, whose members are each a text or a list
+of texts, with no unpaired surrogate in a member name or a text and no character around it
+but the spaces JSON allows. Every ref a decision write stores is such a text; a record
+write can store another text as a ref, which a read does not read. The record reads
+(`memory.record.query`, at any time, and `memory.record.history`) serve the record of a
+decision whose maker is the extractor with an empty maker and no maker basis or ref, each
+of those fields `absent` (`decision_people.served_record`). `memory.record.conflicts`
+leaves out the maker, maker basis and maker ref rows of a fold whose prior or incoming
+record names the extractor (`decision_people.served_conflicts`): as served, that record
+holds no maker, and an empty field disagrees with nothing.
 
 An older build stored the extractor as the decision maker of every decision it mined. Once
 every live server runs the build that never stores the extractor as a maker
