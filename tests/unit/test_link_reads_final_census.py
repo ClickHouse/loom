@@ -3,9 +3,10 @@
 No read of `memory_evidence` or `memory_belief_sources` uses FINAL. The
 evidence key is minted per insert, and the query-time merge would drag the wide
 `content` column through for nothing (20.28 vs 2.71 MiB on the same granules).
-A link read picks each link's latest row itself (`latest_links_sql`): for the
-source passages and the evidence support count, FINAL read 43% more rows over
-keys whose links are spread across parts, and the same rows on a key 10,000
+A read that needs a key's newest row takes it itself, in one of the orders of
+`link_rows`. A link read takes it through `latest_links_sql`: for the source
+passages and the evidence support count, FINAL read 43% more rows over keys
+whose links are spread across parts, and the same rows on a key 10,000
 memories link. This census pins that, so a new reader that says
 FINAL on either table fails here.
 

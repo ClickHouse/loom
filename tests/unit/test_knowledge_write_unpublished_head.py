@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.core import errors, label_scope, naming, pg
+from server.core import diagnostics, errors, label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending
 from server.core.store import governance_outbox
@@ -67,6 +67,9 @@ class _Kept(_Claimed):
         self.kept_revision: dict[str, int] = {}  # the revision a kept head's text was written as
         self.kept_deleted: set[str] = set()  # the kept heads that are deleted ones
         self.commits = 0  # how many commits were sent
+        # How many of them private work sent inside a request (`labels.unserved_apart`),
+        # which `commits` leaves out.
+        self.commits_apart = 0
         self.head_reads = 0  # how many times the heads' versions were read
         # How many times the heads' facts (`document_heads`) or the newest rows'
         # columns (`head_columns`) were read.
@@ -100,7 +103,10 @@ class _Kept(_Claimed):
         }
 
     async def insert_many(self, rows: list[Any], **kw: Any) -> int:
-        self.commits += 1
+        if diagnostics.codes_only():
+            self.commits_apart += 1
+        else:
+            self.commits += 1
         for row in rows:
             uri = row["source_uri"]
             if self.kept.get(uri, 0) > kw["over"].get(uri, 0):
@@ -446,9 +452,16 @@ def test_a_bulk_delete_answers_an_unpublished_head_its_caller_is_not_served_as_n
     Fails when `knowledge.bulk_delete` refuses the call 409 over that head, which the same
     call over an empty ONE never does, so the refusal tells the caller a document it
     cannot read is there: the call answers, commits, retires and records what the call
-    over an empty address does, and leaves the row below as it is."""
+    over an empty address does. The row below, which the call removes after its pass as
+    private work, stays, its tombstone refused by the head above it."""
     _lacks_the_removal(monkeypatch)
-    empty = asyncio.run(_bulk_delete_op()).model_dump()
+    store.apart[naming.shadow_of("a")] = {}  # the target's derived shadow holds nothing
+
+    def answered() -> Any:
+        with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+            return asyncio.run(_bulk_delete_op()).model_dump()
+
+    empty = answered()
     filed, commits = _filed(records), store.commits
     records.clear()
     if below:
@@ -457,8 +470,9 @@ def test_a_bulk_delete_answers_an_unpublished_head_its_caller_is_not_served_as_n
         store.documents[ONE] = row
         commits = store.commits
     store.kept[ONE], store.kept_removed[ONE] = HEAD, (REMOVAL,)
-    assert asyncio.run(_bulk_delete_op()).model_dump() == empty
+    assert answered() == empty
     assert (_filed(records), store.commits) == (filed, commits)
+    assert store.commits_apart == (1 if below else 0)
     assert store.retired == set() and store.own_retirements == []
     assert store.documents == ({ONE: row} if below else {})
 

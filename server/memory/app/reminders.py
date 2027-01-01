@@ -20,10 +20,14 @@ the counts of `waiting`: the pending proposals with the days the oldest has wait
 open problem reports, the pending drafts, from the namespace's newest stored finding
 counts its critical audit findings and validation errors, or that the counts stopped
 being stored, the schema checks that failed or went out of date, and the assigned
-sources whose copies are withheld with the earliest time a deletion is due.
-`domain.reminders` holds the rule and the brief. A posted brief is never
-rewritten: its counts are those of the moment it was posted, and it holds numbers only,
-never a key, a term, a text or a source's name of what it counts.
+sources whose copies are withheld with the earliest time a deletion is due. The inbox's
+readers are not known, so each is counted in the label scope of no principal
+(`namespace_labels.unattended_loader`), the rows every reader of the namespace reads: none
+that carries a removal entry whose rule lapsed, none of the derived shadow, and past
+`label_removals_max` none that carries an entry. A turn whose removal entries cannot be
+read posts and cancels nothing. `domain.reminders` holds the rule and the brief. A posted
+brief is never rewritten: its counts are those of the moment it was posted, and it holds
+numbers only, never a key, a term, a text or a source's name of what it counts.
 """
 
 from __future__ import annotations
@@ -34,12 +38,13 @@ import logging
 import time
 from datetime import datetime
 
-from server.auth import revocation
+from server.auth import namespace_labels, revocation
 from server.auth.machines import fleet_at
-from server.core import org_registry, pg
+from server.core import label_scope, org_registry, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.leases import LeaseBusy, cluster_lease
+from server.core.listed_names import quoted_name
 from server.identity.app import restricted_access
 from server.knowledge.app import copy_freshness, marks_read, schema_checks
 from server.knowledge.app import drafts as draft_reads
@@ -106,8 +111,9 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     `document_drafts_pending` is the number of agents' document drafts waiting for a
     person, as the worklist counts them (none at a withheld document), zero included, and
     `document_drafts_oldest_days` the whole days the oldest has waited, present when it
-    has waited at least a day. The eight are read side by side. A count that cannot be
-    read raises, and nothing is posted from a partial read."""
+    has waited at least a day. The eight are read side by side, each under the request's
+    label scope, which the pass binds to the scope of no principal (`_counted`). A count
+    that cannot be read raises, and nothing is posted from a partial read."""
     drafts_read = (
         pg_learnings.quality_counts(org, [namespace], private_drafts=True)
         if pg.enabled()
@@ -156,6 +162,26 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
         counts["schema_checks_failing"] = checks
     # Present only when a source is withheld: a present key means at least one.
     return {**counts, **sources}
+
+
+async def _counted(
+    org: str, namespace: str, now: datetime
+) -> tuple[stewardship.Attention, dict[str, int]]:
+    """The namespace's stewardship attention and `waiting` counts, read under the current
+    label scope, which `_turn` binds to the scope of no principal. A scope whose removal
+    entries could not be read (`removals_unverified`) hides every row that carries one,
+    though a reader of the inbox may read it: the turn raises before it counts, so it
+    neither posts from counts that leave such rows out nor cancels a reminder on them.
+    Past `label_removals_max` the scope hides every row that carries an entry, as the
+    reader who holds none of them does, and the turn counts under it."""
+    if (await label_scope.scope(org, [namespace])).removals_unverified:
+        raise namespace_labels.LabelStateUnavailable(
+            f"the removal entries of {quoted_name(namespace)} could not be read"
+        )
+    derived = await stewardship.attention(org, namespace, now)
+    if derived.too_large:
+        raise RuntimeError(f"{namespace} holds more items under stewardship than a pass reads")
+    return derived, await waiting(org, namespace, now)
 
 
 def _cursor(stored: str) -> tuple[str, str]:
@@ -227,10 +253,9 @@ async def _turn(org: str, namespace: str, inbox: str, now: datetime, done: dict[
         if served == curator_gates.RESTRICTED:
             # Raises when the row is not written: the turn ends before any read.
             await restricted_access.note_worker_access(WORKER, org=org, namespace=namespace)
-        derived = await stewardship.attention(org, namespace, now)
-        if derived.too_large:
-            raise RuntimeError(f"{namespace} holds more items under stewardship than a pass reads")
-        counts = await waiting(org, namespace, now)
+        # The inbox's readers are not known: every count reads what all of them read.
+        with label_scope.judged_as(namespace_labels.unattended_loader()):
+            derived, counts = await _counted(org, namespace, now)
         if not rules.anything_waits(derived.by_state, derived.nobody_to_act, counts):
             for task in open_:
                 done["cancelled"] += await tasks.cancel_reminder(task, "nothing waits")
