@@ -38639,10 +38639,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and decides only the changes asked of its memories, each by its asks there and with
       the text of the last of them, and is told of a change asked only of another copy of
       the memory as of one nobody asked for, and is told no decision made apart from its
-      asks. N reads the open changes the caller is shown
-      5,000 a statement, the next below the last while one comes back full, and its list
-      and worklist hold at most 1,000 cards, with `truncated` on the list and `capped` on
-      the worklist past them. N-1 counts every open change of the namespace, whoever may
+      asks. N reads the open changes the caller is shown 5,000 a statement, the next below
+      the last while one comes back full, and refuses such a read that needs more than
+      256 MiB (503 `open_changes_past_ceiling`), where N-1 sets no ceiling of its own. Its
+      list and worklist hold at most 1,000 cards, with `truncated` on the list and `capped`
+      on the worklist past them. N-1 counts every open change of the namespace, whoever may
       read it, files the ask N refuses, lists every card with the text of the change's last
       ask and sends no `truncated`, which a client reads as false. N-1 also decides a
       change none of whose asks is in the caller's read scope, since its read of the one
