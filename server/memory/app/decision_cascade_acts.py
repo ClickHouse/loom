@@ -1941,6 +1941,7 @@ async def settle_in_shadow(
     taken: Mapping[str, str],
     counts: Counter[str],
     here: Collection[str] = (),
+    whole: Collection[str] = (),
 ) -> Settled:
     """What the cascade does before the lineage worker's residue pass purges keys of
     `namespace` whose edges all read `deleted` and whose rows a purge of the namespace's
@@ -1951,8 +1952,11 @@ async def settle_in_shadow(
     (`decision_purge.own_forms`, from the row's text: the records went with that purge), as
     a delete's redaction keeps it (`_redact_kept_whole`); for a key of `here`, whose row a
     move stored back under the namespace's name, so do its versions there
-    (`_redact_here`). The rows derived from each key of
-    `taken` (key → its purge's cause) under a provider's terms go first
+    (`_redact_here`). For a key of `whole`, one of `here` a speaker erasure's purge took
+    whole, the history under the other name loses every text the key holds but the row's
+    own (`decision_purge.key_texts`): that purge asked for every version there, a person's
+    too, and the row's own words stay served under the namespace's name. The rows derived
+    from each key of `taken` (key → its purge's cause) under a provider's terms go first
     (`purge_derived_of`), audited naming no document (`_Unaddressed`). Answers the keys of
     `taken` whose purge may run, those not under a provider's terms and those whose
     derived rows are all gone, and whether a key is left."""
@@ -1969,10 +1973,11 @@ async def settle_in_shadow(
     left = False
     for k in kept:
         keeping = decision_purge.own_forms(rows[k], ())
+        goes = await decision_purge.key_texts(org, batch.key(k)) if k in whole else set()
         left |= await _redact_kept(
             batch,
             k,
-            goes=(),
+            goes=goes,
             keeping=keeping,
             scrubbed=(),
             behind=False,

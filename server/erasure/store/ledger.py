@@ -507,10 +507,10 @@ async def open_user_erasures(org: str, *, ch: _CHClient | None = None) -> list[s
 
 
 async def speaker_erasures(org: str, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The org's speaker erasures in the live ledger (`LIVE_LEDGER`), each with its id
-    (`eid`), whether it completed (`done`) and when it was requested (`requested_s`, Unix
-    seconds). What it answers decides what the lineage worker purges, so it is a decision
-    read."""
+    """The org's speaker erasures, each with its id (`eid`), whether it completed (`done`)
+    and when it was requested (`requested_s`, Unix seconds), a row past the ledger's live
+    days left out as every ledger read but the fences leaves it. What it answers decides
+    what the lineage worker purges, so it is a decision read."""
     ch = ch or _default_client()
     with decision_reads():
         return await ch.query_all(

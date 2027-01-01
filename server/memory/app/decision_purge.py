@@ -119,7 +119,11 @@ from server.memory.domain.lineage import (
 )
 from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import pipeline_actor
-from server.memory.domain.redaction_lineage import SOURCE_REMOVAL_SCRUB_REASON, statement_hashes
+from server.memory.domain.redaction_lineage import (
+    SOURCE_REMOVAL_SCRUB_REASON,
+    is_content_hash,
+    statement_hashes,
+)
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
@@ -391,6 +395,18 @@ async def whole_texts(org: str, key: MemoryKey, row: MemoryRow) -> WholeTexts:
     stated = await stated_by_key(org, key)
     goes = {h for forms in stated.statements for h in forms}
     return WholeTexts(goes, own_forms(row, stated.statements), stated.versions)
+
+
+async def key_texts(org: str, key: MemoryKey) -> set[str]:
+    """The content hashes of every memory version of the decision `key` under both names
+    of its namespace, whatever the caller reads (`records.writer_versions`' `every_name`):
+    every text the key holds, a redacted one too, since a redaction keeps the hash. What
+    a speaker erasure's purge of the whole key asked for (`decision_residue`)."""
+    namespace, agent, user_id, session_id, memory_key = key
+    writer = (agent, user_id, session_id, memory_key)
+    with decision_reads():
+        history = await records.writer_versions(org, namespace, [writer], every_name=True)
+    return {v.content_sha256 for v in history.get(writer, []) if is_content_hash(v.content_sha256)}
 
 
 async def stating_under_other_name(
