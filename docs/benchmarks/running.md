@@ -2779,9 +2779,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     namespace before anything is written, and an error or an empty page refuses the run. The
     two runs of a task get the same request but for the tool's address, whose path starts
     with a prefix of the task's own. A task succeeds when a document the reply relies on is
-    among the query's relevant ones; a run past its budget fails. A run is broken when it
-    ends with no reply, or when today's server left one of its relayed calls with no reply,
-    a server error, a 429 or a 401, since an agent whose search failed still replies and its
+    among the query's relevant ones; a run past its budget fails. A run is broken when the
+    agent command crashes or answers outside the contract, or when today's server left one
+    of its relayed calls with no reply by the time the run ended, or answered it with a
+    server error, a 429 or a 401, since an agent whose search failed still replies and its
     task would count as a failure of today's path. A task whose run broke on either path is
     left out and replaced by the next test query while the broken tasks stay within a tenth
     of those asked; past that no task starts and the verdict stays unresolved. No row is

@@ -3,6 +3,7 @@ search tool is served on a local port."""
 
 from __future__ import annotations
 
+import asyncio
 import socket
 from types import SimpleNamespace
 from typing import Any
@@ -32,16 +33,24 @@ def test_the_agents_verdict_passes_fails_and_stays_unresolved_under_the_tasks_as
     worse = [(i % 3 == 0 and i % 150 != 0, i % 3 == 0) for i in range(n)]
     lost = [(False, i % 2 == 0) if i < n // 5 else (True, True) for i in range(n)]
 
-    passed = agents.agents_row(even, broken=2)
+    passed = agents.agents_row(even, broken=2, asked=n)
     assert (passed["verdict"], passed["tasks"], passed["broken"]) == ("pass", n, 2)
     assert passed["lower"] == 0.0 and passed["shard_success"] == passed["today_success"]
     assert passed["detail"].startswith(f"lower bound +0.00 points over {n} tasks")
-    assert agents.agents_row(worse, broken=0)["verdict"] == "pass"  # two tasks lost
-    failed = agents.agents_row(lost, broken=0)
+    assert agents.agents_row(worse, broken=0, asked=n)["verdict"] == "pass"  # two tasks lost
+    failed = agents.agents_row(lost, broken=0, asked=n)
     assert failed["verdict"] == "fail" and failed["lower"] < gates.ANSWER_MARGIN
-    short = agents.agents_row(even[:-1], broken=0)
+    short = agents.agents_row(even[:-1], broken=0, asked=n)
     assert short["verdict"] == "unresolved" and short["detail"].startswith("unresolved: ")
-    for row, verdict in ((passed, "pass"), (failed, "fail"), (short, "fail")):
+    # Enough tasks paired, but more broken ones than the share of those asked allows.
+    most = int(agents.BROKEN_MAX * 2 * n)
+    assert agents.agents_row(even, broken=most, asked=2 * n)["verdict"] == "pass"
+    shaky = agents.agents_row(even, broken=most + 1, asked=2 * n)
+    assert shaky["verdict"] == "unresolved" and shaky["detail"].startswith("unresolved: ")
+    assert shaky["detail"].endswith(
+        f"{most + 1} left out as broken runs, more than 10% of the {2 * n} asked"
+    )
+    for row, verdict in ((passed, "pass"), (failed, "fail"), (short, "fail"), (shaky, "fail")):
         results = {"answers": {gates.ANSWER_AGENTS: row}}
         checks = {c.name: c for c in gates.hosted_answers(results, gates.Model()).checks}
         assert checks["agents' tasks"].verdict == verdict
@@ -102,6 +111,22 @@ async def test_an_agent_broken_past_the_share_starts_no_other_task(monkeypatch) 
     # round or after it.
     assert [t["query"] for t in row["per_task"]] == ["q0", "q1"]
     assert (row["tasks"], row["broken"], row["verdict"]) == (0, 2, "unresolved")
+
+
+async def test_the_verdict_is_unresolved_past_the_share_whatever_the_tasks_asked(
+    monkeypatch,
+) -> None:
+    _runs(monkeypatch, {("q3", "today"), ("q4", "shard")})
+    monkeypatch.setattr(agents, "ANSWER_QUERIES", 3)
+    monkeypatch.setattr(agents, "BROKEN_MAX", 0.1)
+    one_at_a_time: Any = SimpleNamespace(agent_concurrency=1)
+
+    row = await agents.paired_runs(_tasks(12), 10, SERVED, one_at_a_time, lambda usd: None)
+
+    # Three tasks paired, the least a verdict needs, but two broken are more than a tenth of
+    # the ten asked: q5 does not start, and the pairs decide nothing.
+    assert [t["query"] for t in row["per_task"]] == ["q0", "q1", "q2", "q3", "q4"]
+    assert (row["tasks"], row["broken"], row["verdict"]) == (3, 2, "unresolved")
 
 
 async def test_the_tasks_stop_when_the_queries_run_out(monkeypatch) -> None:
@@ -180,13 +205,16 @@ async def test_the_tool_reads_a_call_as_todays_transport_and_refuses_a_bad_one()
 
 def _today() -> Starlette:
     """Today's server as the relay reaches it: it answers the status each body's `q` names,
-    for the run token "t", with the run id the call carried and a Retry-After, gzipped."""
+    for the run token "t", with the run id the call carried and a Retry-After, gzipped; a
+    `q` of "slow" is answered after half a second."""
 
     async def today(request: Request) -> JSONResponse:
         if request.headers.get("authorization") != "Bearer t":
             return JSONResponse({"detail": "unauthenticated"}, status_code=401)
         q = (await request.json())["q"]
-        status = {"ok": 200, "bad": 422, "busy": 429, "crash": 500, "down": 503}[q]
+        if q == "slow":
+            await asyncio.sleep(0.5)
+        status = {"ok": 200, "slow": 200, "bad": 422, "busy": 429, "crash": 500, "down": 503}[q]
         headers = {"X-Run-Seen": request.headers.get("x-loom-run-id", ""), "Retry-After": "2"}
         return JSONResponse({"results": [], "q": q}, status_code=status, headers=headers)
 
@@ -216,7 +244,7 @@ async def test_the_relay_answers_as_today_and_notes_the_runs_it_left_unanswered(
     assert "content-encoding" not in got["ok"].headers
     assert expired.status_code == 401
     # A 429, a server error and a 401 to the run's token leave the run unanswered.
-    assert relay.state.unanswered == {2, 3, 4}
+    assert relay.state.unanswered == agents.Unanswered({2, 3, 4})
 
     async with httpx.AsyncClient(base_url=nowhere) as down:
         relay = agents.relay_app(down)
@@ -224,7 +252,7 @@ async def test_the_relay_answers_as_today_and_notes_the_runs_it_left_unanswered(
             lost = await c.post("/5/v1/knowledge.search", json={"q": "ok"}, headers=sent)
     assert lost.status_code == 502
     assert lost.json()["detail"]["message"].startswith("today's knowledge.search: ")
-    assert relay.state.unanswered == {5}
+    assert relay.state.unanswered == agents.Unanswered({5})
 
 
 async def test_a_run_todays_server_left_unanswered_is_broken_and_its_task_replaced(
@@ -253,10 +281,43 @@ async def test_a_run_todays_server_left_unanswered_is_broken_and_its_task_replac
             served = {"shard": agents.Served("shard", "s"), "today": today}
             row = await agents.paired_runs(_tasks(6), 4, served, ARGS, lambda usd: None)
 
-    assert relay.state.unanswered == {1, 2}
+    assert relay.state.unanswered == agents.Unanswered({1, 2})
     assert [t["today"] for t in row["per_task"]] == [True, None, None, True, True, True]
     counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
     assert counts == [4, 2, 0, 2]
+
+
+async def test_a_run_that_ends_before_today_answers_its_call_is_broken(monkeypatch) -> None:
+    async def agent_run(task, served, held, args) -> agent_command.CommandResult:
+        relied = [{"kind": "document", "namespace": "beir-arguana", "key": "beir:d1"}]
+        if served.token == "t":
+            # Today's server is slow for q1, and the agent's own client gives up first: it
+            # replies relying on nothing while the relayed call is still open.
+            q, gives_up = ("slow", 0.1) if task.query_id == "q1" else ("ok", 5.0)
+            async with httpx.AsyncClient(base_url=served.base_url, timeout=gives_up) as client:
+                sent = _bearer(served.token)
+                try:
+                    await client.post("/v1/knowledge.search", json={"q": q}, headers=sent)
+                except httpx.TimeoutException:
+                    relied = []
+        usage = {"calls": 1, "input_tokens": 0, "output_tokens": 0}
+        reply = {"relied_on": relied, "models": [], "usage": usage}
+        return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    monkeypatch.setattr(agents, "BROKEN_MAX", 0.5)
+    async with agents.serving(_today()) as url, httpx.AsyncClient(base_url=url) as up:
+        relay = agents.relay_app(up)
+        async with agents.serving(relay) as relayed:
+            today = agents.Served(relayed, "t", relay.state.unanswered)
+            served = {"shard": agents.Served("shard", "s"), "today": today}
+            row = await agents.paired_runs(_tasks(4), 3, served, ARGS, lambda usd: None)
+
+    assert [t["today"] for t in row["per_task"]] == [True, None, True, True]
+    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    assert counts == [3, 1, 0, 1]
+    # Today's server answered the call later, with a 200: the run broke while it was open.
+    assert relay.state.unanswered == agents.Unanswered()
 
 
 async def test_todays_search_is_probed_in_each_namespace_and_refused_without_a_page() -> None:

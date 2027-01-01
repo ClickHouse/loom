@@ -4,7 +4,8 @@ once with its one search tool on each path, and the verdict of the pairs (`paire
 The shard path's tool is served by this process (`tool_app`, `serving`). Today's
 `knowledge.search` is asked once before anything is written (`today_probe`), and this
 process relays the agents' calls to it, noting the runs in which it left a call unanswered
-(`relay_app`). Each reply's model dollars are priced from its usage (`reply_usd`).
+(`relay_app`, `Unanswered`). Each reply's model dollars are priced from its usage
+(`reply_usd`).
 """
 
 from __future__ import annotations
@@ -14,8 +15,9 @@ import asyncio
 import contextlib
 import os
 import socket
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Container, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from statistics import fmean
 from typing import Any
 
@@ -74,6 +76,24 @@ class Task:
     query_id: str
     text: str
     relevant: frozenset[str]
+
+
+@dataclass
+class Unanswered:
+    """The runs in which today's server left a call unanswered (`relay_app`): those with a
+    call it failed, and those with a call still open, whose run may have ended with no reply
+    to it."""
+
+    failed: set[int] = field(default_factory=set)
+    open: Counter[int] = field(default_factory=Counter)
+
+    def __contains__(self, run: object) -> bool:
+        return run in self.failed or run in self.open
+
+    def close(self, run: int) -> None:
+        self.open[run] -= 1
+        if not self.open[run]:
+            del self.open[run]
 
 
 @dataclass(frozen=True)
@@ -138,22 +158,29 @@ def reply_usd(reply: Mapping[str, Any]) -> float:
     )
 
 
-def agents_row(pairs: Sequence[tuple[bool, bool]], broken: int) -> dict[str, Any]:
+def agents_row(pairs: Sequence[tuple[bool, bool]], broken: int, asked: int) -> dict[str, Any]:
     """The agents' verdict from each task's success on the shard path and on today's:
     `pass` when the paired bootstrap's lower bound of the shard path minus today's, in
     points of success, stays above `ANSWER_MARGIN` over at least `ANSWER_QUERIES` tasks;
-    `unresolved` under that many, else `fail`."""
+    `unresolved` under that many or with more `broken` tasks than `BROKEN_MAX` of the
+    `asked`, else `fail`."""
     n = len(pairs)
     b = paired_bootstrap([float(shard) - float(today) for shard, today in pairs])
     shard = fmean(float(s) for s, _ in pairs) if n else 0.0
     today = fmean(float(t) for _, t in pairs) if n else 0.0
     lower = b.lb * 100
-    verdict = "unresolved" if n < ANSWER_QUERIES else "pass" if lower > ANSWER_MARGIN else "fail"
+    too_broken = broken > BROKEN_MAX * asked
+    if n < ANSWER_QUERIES or too_broken:
+        verdict = "unresolved"
+    else:
+        verdict = "pass" if lower > ANSWER_MARGIN else "fail"
     detail = (
         f"lower bound {lower:+.2f} points over {n} tasks, {shard:.3f} of them answered with a "
         f"relevant citation on the shard path against {today:.3f} on today's; {broken} left "
         "out as broken runs"
     )
+    if too_broken:
+        detail += f", more than {BROKEN_MAX:.0%} of the {asked} asked"
     return {
         "verdict": verdict,
         "detail": f"unresolved: {detail}" if verdict == "unresolved" else detail,
@@ -205,8 +232,9 @@ async def paired_runs(
     (`agents_row`). Task `i`'s run reaches a path's tool under `/{i}` (`ROUTE`), and a run
     whose path left a call unanswered is broken. A task broken on either path is left out
     and replaced by the next of `tasks`, while the broken ones stay within `BROKEN_MAX` of
-    `want`; past it no task starts. Each reply's model dollars go to `spent` as it
-    arrives; a run that ended with no reply leaves its dollars unread, and is counted."""
+    `want`; past it no task starts and the verdict is unresolved. Each reply's model
+    dollars go to `spent` as it arrives; a run that ended with no reply leaves its dollars
+    unread, and is counted."""
     held = [s.token for s in served.values()]
     outcomes: dict[int, dict[str, bool | None]] = {}
     unread = unanswered = 0
@@ -215,15 +243,15 @@ async def paired_runs(
         nonlocal unread, unanswered
         found: dict[str, bool | None] = {}
         for path in PATHS:
-            at = served[path]
-            run = replace(at, base_url=f"{at.base_url}/{i}")
-            result = await agent_run(tasks[i], run, held, args)
+            tool = served[path]
+            reached = replace(tool, base_url=f"{tool.base_url}/{i}")
+            result = await agent_run(tasks[i], reached, held, args)
             if result.reply is None:
                 unread += 1
             else:
                 spent(reply_usd(result.reply))
             found[path] = cited(result, tasks[i].relevant)
-            if i in at.unanswered:
+            if i in tool.unanswered:
                 unanswered += 1
                 found[path] = None
         outcomes[i] = found
@@ -236,14 +264,14 @@ async def paired_runs(
 
     paired = 0
     while paired < want and len(outcomes) < len(tasks) and within():
-        at = len(outcomes)
-        more = range(at, min(at + want - paired, len(tasks)))
+        start = len(outcomes)
+        more = range(start, min(start + want - paired, len(tasks)))
         # A task is taken as a slot frees (`load.bounded`): none starts past the share.
         await load.bounded((one(i) for i in more if within()), args.agent_concurrency)
         paired = len(outcomes) - broken()
     ran = [outcomes[i] for i in range(len(outcomes))]
     pairs = [(bool(o["shard"]), bool(o["today"])) for o in ran if None not in o.values()]
-    row = agents_row(pairs, broken())
+    row = agents_row(pairs, broken(), want)
     row["unread_runs"] = unread
     row["unanswered_runs"] = unanswered
     row["per_task"] = [
@@ -310,28 +338,32 @@ def relay_app(today: httpx.AsyncClient) -> Starlette:
     """Today's `knowledge.search` as an agent's tool at `ROUTE`: each call sent on through
     `today`, a client of today's server, and answered with today's reply, both with their
     headers but the connection's own (`HOP_HEADERS`). The app's `state.unanswered` holds
-    the runs in which today's server left a call unanswered: no reply, a server error, a
-    429, or a 401, since the agents send the run's one token, which today's probe checked,
-    and a later 401 is that token expiring or revoked. Any other 4xx is the op refusing the
-    call, as the shard path's tool does."""
+    the runs in which today's server left a call unanswered (`Unanswered`): a call still
+    open, no reply, a server error, a 429, or a 401, since the agents send the run's one
+    token, which today's probe checked, and a later 401 is that token expiring or revoked.
+    Any other 4xx is the op refusing the call, as the shard path's tool does."""
+    left = Unanswered()
 
     async def knowledge_search(request: Request) -> Response:
         run = request.path_params["run"]
         sent = [(k, v) for k, v in request.headers.items() if k not in HOP_HEADERS]
+        left.open[run] += 1
         try:
             got = await today.post(
                 "/v1/knowledge.search", content=await request.body(), headers=sent
             )
+            if got.status_code >= 500 or got.status_code in (401, 429):
+                left.failed.add(run)
         except httpx.HTTPError as e:
-            app.state.unanswered.add(run)
+            left.failed.add(run)
             return refusal(502, "unavailable", f"today's knowledge.search: {e}")
-        if got.status_code >= 500 or got.status_code in (401, 429):
-            app.state.unanswered.add(run)
+        finally:
+            left.close(run)
         kept = {k: v for k, v in got.headers.items() if k not in REPLY_DROPPED}
         return Response(got.content, got.status_code, headers=kept)
 
     app = Starlette(routes=[Route(ROUTE, knowledge_search, methods=["POST"])])
-    app.state.unanswered = set()
+    app.state.unanswered = left
     return app
 
 
