@@ -264,6 +264,8 @@ def _exclude(units: list[CodeUnit], ids: list[str], work: dict[str, int]) -> lis
 def _stable_prefix(
     st: _SearchState, distinct: list[CodeUnit], duplicates: list[CodeUnit], query: str
 ) -> bool:
+    if st.constructor_pending:
+        return False
     # Decay can mix the tail back into the prefix unless the first hit
     # already guarantees the same skip at every page size.
     if 0.0 < settings.code_search_file_saturation < 1.0 and not _saturation_skip_reason(

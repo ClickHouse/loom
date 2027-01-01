@@ -10,7 +10,7 @@ from server.code.app.search.priors import (
     asks_for_implementation,
     structural_kind,
 )
-from server.code.app.search.state import _SearchState
+from server.code.app.search.state import _POOL_KEEP, _SearchState
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.idents import embedded_idents
@@ -110,7 +110,7 @@ def place_constructor(
     ):
         return ranked
     i = _owner(ranked, parts[0], parts[1])
-    if i is None or i >= top_k:
+    if i is None or i >= _POOL_KEEP:
         return ranked
     owner = ranked[i]
     if owner.via != "both" or _noise_path(owner.path, prose=True) or is_ci_or_docs_path(owner.path):
@@ -131,6 +131,10 @@ def place_constructor(
     ):
         return ranked
     if not (0 < owner.start_line <= body.start_line < body.end_line <= owner.end_line):
+        return ranked
+    if i >= top_k:
+        # A wider retry will place the constructor and skip method grouping.
+        st.constructor_pending = True
         return ranked
     # The outline can span the whole class but omit the lines that set its fields.
     # Move the units with their own provenance, before the page and cursor split.
