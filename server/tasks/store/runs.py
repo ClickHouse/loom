@@ -47,6 +47,10 @@ DERIVED_LIMIT = 500
 # The receipt kinds a run's read lists: an item an answer recalled and a kept catch-up
 # position. A list read's entries, a source's copy and a live leg's rows are not.
 RECALLED_KINDS = (MEMORY, DOCUMENT, SKILL, CODE_CATCH_UP)
+# Of those, the kinds whose receipt names a stored row a later reader's labels may hide:
+# a run's read lists one only once it is judged. A catch-up position names the scope its
+# reader asked for, and code carries no label.
+JUDGED_KINDS = (MEMORY, DOCUMENT, SKILL)
 # The recorded (hash, version) pairs of one item an answer keeps.
 RECEIPT_PAIRS = 32
 # Bytes past which the receipt read of `receipted_items` spills its grouping to disk; one
@@ -1043,20 +1047,22 @@ async def receipted_items(
     reported: Sequence[Reported],
     *,
     memory_in: Sequence[str],
+    kinds: Sequence[str] = RECALLED_KINDS,
     others: Sequence[str] = (),
     keys: Sequence[str] = (),
     limit: int = DERIVED_LIMIT,
 ) -> list[Served]:
-    """The items the receipts under `label` name in `ns` and in `others`, a memory item
-    only in a namespace of `memory_in`, the reported ones of `ns` first, then last served
-    first, each with its recorded (hash, version, past time) triples, those of the version
-    its report names and then the highest: at most `limit` items and `RECEIPT_PAIRS`
-    triples of each, with one more of each where there are more, so `cut_receipts` tells
-    a cut answer. `others` are the other namespaces the caller named and may read: a
-    receipt of one counts only inside the label's window. `keys` keeps the items of those
-    keys alone. A memory item of a namespace `memory_in` leaves out takes no place in the
-    limit. No caller-shaped row or memory ceiling refuses the read; a read stopped at its
-    time bound raises `BackendTimeoutError`, as one past the read deadline does."""
+    """The items of `kinds` the receipts under `label` name in `ns` and in `others`, a
+    memory item only in a namespace of `memory_in`, the reported ones of `ns` first, then
+    last served first, each with its recorded (hash, version, past time) triples, those of
+    the version its report names and then the highest: at most `limit` items and
+    `RECEIPT_PAIRS` triples of each, with one more of each where there are more, so
+    `cut_receipts` tells a cut answer. `others` are the other namespaces the caller named
+    and may read: a receipt of one counts only inside the label's window. `keys` keeps the
+    items of those keys alone. An item of a kind `kinds` leaves out, and a memory item of
+    a namespace `memory_in` leaves out, takes no place in the limit. No caller-shaped row
+    or memory ceiling refuses the read; a read stopped at its time bound raises
+    `BackendTimeoutError`, as one past the read deadline does."""
     # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The triples are sorted
     # before they are cut, or which of them survive would differ between two calls. Of
@@ -1080,7 +1086,7 @@ async def receipted_items(
         "reported": [entry.key for entry in reported],
         "named": [entry.version for entry in reported],
         "memory": MEMORY,
-        "recalled": list(RECALLED_KINDS),
+        "recalled": list(kinds),
         "pairs": RECEIPT_PAIRS + 1,
         "lim": limit + 1,
     }
@@ -1273,6 +1279,7 @@ __all__ = [
     "DERIVED_LIMIT",
     "HOLLOW",
     "HOLLOW_UNSERVED",
+    "JUDGED_KINDS",
     "LINKED_HEAD_COLUMNS",
     "LIST_ORDERS",
     "MEMORY_ACTIVE",

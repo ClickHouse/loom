@@ -182,11 +182,12 @@ async def handle_memory_list(
     decisions (`_ledger_keys`): the list op is the widest read a token can make. With
     `code_states` each entry of today's list carries the state of the code it is linked
     to. Under Postgres it reads once ClickHouse holds every memory row the namespace
-    committed that the caller's label scope admits (503 PROJECTION_BEHIND past the wait;
+    committed that the caller's label scope admits, and every one the caller committed in
+    its derived shadow where it reads a label set (503 PROJECTION_BEHIND past the wait;
     `pg_validation.admit`'s `scope`): a write answers at its commit, and the caller's own
-    write is listed. With a time field the list is read from the version history
-    (`past_time_list`), which waits there as every read of another time does
-    (`past_time.read_scope`). A decision filter lists decisions only
+    write is listed, a labelled one too. With a time field the list is read from the
+    version history (`past_time_list`), which waits there as every read of another time
+    does (`past_time.read_scope`). A decision filter lists decisions only
     (`decision_filters.decisions_only`), and is refused at another time. A list that names
     a person, by a person filter or by a tag filter that names a people tag, withholds its
     store parts (`request_work.withhold_store_parts`), today and at another time."""

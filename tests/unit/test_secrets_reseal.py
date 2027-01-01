@@ -973,6 +973,26 @@ def test_the_doctor_tells_values_to_reseal_from_values_to_enter_again(
     )
 
 
+def test_the_doctor_counts_sealed_values_when_the_close_runs_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count answers at once under a 0.5 s bound, and the client's close takes a second:
+    the line is the count, and the close runs to its end. Fails with 'not checked:
+    TimeoutError' and the close cut."""
+    from server.cli import doctor
+    from tests.unit.test_cli_doctor import slow_doctor_close
+
+    monkeypatch.setattr(settings, "sealing_secret", SEALING)
+    closes = slow_doctor_close(monkeypatch, 1.0)
+    monkeypatch.setattr(doctor, "_SEALING_READ_S", 0.5)
+    monkeypatch.setattr(cli, "stored_roots", AsyncMock(return_value=(Counter(sealing=5), False)))
+    assert doctor._doctor_sealing_check()[1:] == (
+        doctor.PASS,
+        f"sealed under the sealing root; 5 value(s). {FEED_NOT_CHECKED}",
+    )
+    assert closes == ["closed"]
+
+
 def test_the_doctor_fails_a_refused_sealing_configuration_without_clickhouse(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
