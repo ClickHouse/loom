@@ -38094,7 +38094,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pg_memory_reads.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1422. **Each stored row of a memory keeps its own code links and event refs** (migration
+1426. **Each stored row of a memory keeps its own code links and event refs** (migration
       `559_memory_code_link_identity_keys.sql`): the sort keys of
       `loom.memory_code_links` and `loom.memory_event_refs` gain the writer of the row a
       link or a ref was made from (`agent`, `user_id`, `session_id`, `memory_key`),
