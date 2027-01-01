@@ -1919,12 +1919,8 @@ between cells](../operations/cell-move.md).
   org listed `moving`, `sealed`, `moved` or `incoming`, from the listing with no read, and
   `takes_work` refuses their items. The cell-wide retention sweeps leave out the same orgs'
   rows (`org_registry.pg_unfenced_sql`), since the fence would fail a multi-org delete whole
-  on one of them, and a walk over namespaces passes them by (`org_registry.fenced`). The
-  redacted operand sweep reads each namespace once, so it passes by a `moved` org alone and
-  holds at an org listed `moving`, `sealed` or `incoming` until its move has ended; it
-  reads no org that arrives on the cell behind its cursor, where a `memory.redact` of a
-  version deletes that version's operands. A sweep that reads its rows before it deletes
-  them (the context offloads', the upload jobs')
+  on one of them, and a walk over namespaces passes them by (`org_registry.fenced`). A sweep
+  that reads its rows before it deletes them (the context offloads', the upload jobs')
   leaves those orgs out of both statements, so an org fenced between the two keeps its rows.
   The offloads sweep deletes the objects before the heads, so an org fenced inside its batch
   keeps its expired heads without their objects. No read serves an expired head, and the
@@ -1934,7 +1930,10 @@ between cells](../operations/cell-move.md).
   whose rows its delete takes as any org's, as the ClickHouse partition drop does. It reads
   the orgs it leaves out when it begins (`governance_outbox.fenced_orgs`) and leaves them
   out of its reads and of the day's delete, which also leaves out an org fenced since, so
-  the delete removes only rows the check read.
+  the delete removes only rows the check read. The redacted operand sweep reads each
+  namespace once, so it passes by a `moved` org alone and holds at an org listed `moving`,
+  `sealed` or `incoming` until its move has ended; it reads no org that arrives on the cell
+  behind its cursor, where a `memory.redact` of a version deletes that version's operands.
 - **Inserts.** A waited batch that a move's constraint refuses with `VIOLATED_CONSTRAINT` is
   sent again one org at a time, so the other orgs' rows land. The insert then raises 503
   `ORG_MOVING` naming the orgs whose rows were refused, one org's batch included, after
