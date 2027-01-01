@@ -39529,7 +39529,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_rollback_anonymized_versions.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1463. **A decision move's purge deletes no change request the other store lacks** (no
+1464. **A decision move's purge deletes no change request the other store lacks** (no
       migration, no setting, no wire field). On N a move draws a version stamp before its
       copy, once no change request of its source at or below the stamp can still land:
       inside the fence a forget takes over the source under ClickHouse alone, and under
