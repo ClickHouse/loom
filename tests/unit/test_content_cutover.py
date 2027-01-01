@@ -12,6 +12,7 @@ run's model alone, or the run ended when another writer changed the row."""
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import uuid
@@ -23,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_placement, pg
+from server.core import content_directory, content_placement, pg, pg_cursors
 from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
 from server.core.listed_names import LISTED_BYTES, quoted_scope
@@ -34,6 +35,8 @@ from server.knowledge.domain import content_postings, segments
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
 from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
+from server.knowledge.store import content_cutover as cutover_store
+from server.knowledge.store import content_restores
 from server.settings import settings
 
 AT = datetime(2026, 3, 4, 5, 6, 7)
@@ -113,6 +116,39 @@ def test_segments_are_cut_from_the_text_by_the_chunks_windows() -> None:
     assert [(s.window_start, s.window_end) for s in found] == [(0, 11), (11, 21), (21, 27)]
     # Chunks with no stored start are found in the text in order.
     assert segments.join(cc.version_segments(_chunks(text, starts=False), text)) == text
+
+
+def test_a_segment_keeps_its_chunks_heading_level_index_and_noise_label() -> None:
+    """Fails when the copy drops what main's outline and the stack's noise filter read
+    from a chunk's metadata: its heading's level and index, and its noise label."""
+    text = "## Setup\nfirst\n## Setup\nsecond\n"
+    chunks = [
+        cc.OldChunk(0, "first\n", start=9, path=("Setup",), depth=2),
+        cc.OldChunk(1, "second\n", start=24, path=("Setup",), depth=2, section_idx=1, noise=True),
+    ]
+    for found in (cc.version_segments(chunks, text), cc.version_segments(chunks)):
+        kept = [(s.path, s.depth, s.section_idx, s.noise) for s in found]
+        assert kept == [(("Setup",), 2, 0, False), (("Setup",), 2, 1, True)]
+
+
+def test_the_copy_reads_a_chunks_metadata_as_mains_outline_does() -> None:
+    """Fails when the copy parses a chunk's metadata apart from `read_structure`: a bool or
+    negative level, index or start reads as none, an empty heading is no part of the path,
+    and metadata that does not parse reads empty."""
+    row = {"chunk_idx": 2, "content": "x", "context": "", "hidden": 0, "hidden_reason": "",
+           "hidden_passage": ""}  # fmt: skip
+    meta = {"section_path": ["Ops", ""], "section_depth": True, "section_idx": -1,
+            "char_start": True, "speakers": ["Ana"], "noise": True}  # fmt: skip
+    c = cutover_store._chunk({**row, "chunk_metadata": json.dumps(meta)})
+    assert (c.start, c.path, c.depth, c.section_idx, c.speakers, c.noise) == (
+        None,
+        ("Ops",),
+        0,
+        0,
+        ("Ana",),
+        True,
+    )
+    assert cutover_store._chunk({**row, "chunk_metadata": "not json"}) == cc.OldChunk(2, "x")
 
 
 def test_a_version_without_its_text_is_rebuilt_from_its_chunks() -> None:
@@ -299,8 +335,8 @@ def _org(
             raise fails[namespace]
         return True
 
-    monkeypatch.setattr(content_cutover.store, "namespaces", registered_namespaces)
-    monkeypatch.setattr(content_cutover.pg_cursors, "namespaces", synced_namespaces)
+    monkeypatch.setattr(cutover_store, "namespaces", registered_namespaces)
+    monkeypatch.setattr(pg_cursors, "namespaces", synced_namespaces)
     monkeypatch.setattr(content_cutover, "cutover_namespace", cutover_namespace)
     return tried
 
@@ -416,10 +452,10 @@ async def test_a_restarted_copy_logs_its_namespace_quoted(
     async def delete_pairs(*_: Any) -> None:
         raise Stop
 
-    monkeypatch.setattr(content_cutover.store, "done", not_done)
+    monkeypatch.setattr(cutover_store, "done", not_done)
     monkeypatch.setattr(content_cutover, "_place", made_before)
-    monkeypatch.setattr(content_cutover.content_directory, "writer_client", writer_client)
-    monkeypatch.setattr(content_cutover.content_restores, "delete_pairs", delete_pairs)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_restores, "delete_pairs", delete_pairs)
     caplog.set_level(logging.INFO, logger=content_cutover.__name__)
     with pytest.raises(Stop):
         await content_cutover.cutover_namespace("acme", namespace)

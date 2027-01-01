@@ -17,7 +17,12 @@ that outlived its worker included (a git step's job ends shortly after its own t
 `sandbox.JobOptions`; a checkout gc runs until it finishes). A lock file there that is also
 older than the timeout of Loom's git steps is one a stopped git left: a shell's or an
 agent's git does not live that long. `remove_stale` removes those, and leaves a younger
-one, whose step then fails as before."""
+one, whose step then fails as before.
+
+A fetch keeps the pack it receives with a `.keep` that reads `fetch-pack <pid> on <host>`,
+and removes that `.keep` once it has moved the refs. One a stopped fetch left keeps its pack
+out of every gc, so `remove_stale` removes it by the same rule. The pack stays: a later
+fetch may already point a ref into it, and the next gc merges it."""
 
 from __future__ import annotations
 
@@ -25,6 +30,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import stat
 import time
 from collections.abc import AsyncIterator, Iterator
@@ -39,9 +45,29 @@ from server.core.file_lock import lock_exclusive
 logger = logging.getLogger("loom.code_index.git_locks")
 
 CHECKOUT_LOCK = "loom-tier-lock"  # in <checkout>/.git/
-# The lock files git takes at the top of a git directory; every `*.lock` under refs/ too.
-# config.lock is the submodule steps': `git submodule sync` rewrites .git/config.
-_TOP_LOCKS = ("index.lock", "HEAD.lock", "shallow.lock", "packed-refs.lock", "config.lock")
+# The lock files git takes at the top of a git directory. config.lock is the submodule
+# steps': `git submodule sync` rewrites .git/config. gc.pid.lock is a gc's: while it is
+# there no later gc starts.
+_TOP_LOCKS = (
+    "index.lock",
+    "HEAD.lock",
+    "shallow.lock",
+    "packed-refs.lock",
+    "config.lock",
+    "gc.pid.lock",
+)
+# Every `*.lock` under these too: a ref's, and a reflog's, which a checkout's gc takes first
+# when it expires them (a mirror keeps no reflogs).
+_LOCK_TREES = ("refs", "logs")
+# The commit-graph's, which a gc killed while it writes the graph leaves: every later gc
+# then exits 128 on it.
+_GRAPH_LOCKS = (
+    ("objects/info", "commit-graph.lock"),
+    ("objects/info/commit-graphs", "commit-graph-chain.lock"),
+)
+# What git's fetch writes in the `.keep` of the pack it received (index-pack's
+# `--keep=<message>`, then a newline). A host name is at most 255 bytes.
+_FETCH_KEEP = re.compile(rb"(fetch-pack \d+ on [^\n]{1,255})\n?")
 
 
 class CheckoutHeld(Exception):
@@ -165,16 +191,18 @@ def _held(checkout: Path | str) -> _Hold | None:
 
 def remove_stale(git_dir: Path, bound_s: float, *, who: str) -> None:
     """Remove each git lock file in `git_dir` whose mtime is at least `bound_s` ago:
-    `_TOP_LOCKS` at its top, every `*.lock` under its refs/, and the same in each submodule
-    store under its modules/ (as `submodule_stores` finds them). Only regular files are
-    removed, by name relative to a directory opened without following a link, so nothing
-    outside `git_dir` is read or removed.
+    `_TOP_LOCKS` at its top, `_GRAPH_LOCKS`, every `*.lock` under its refs/ and logs/, a
+    fetch's `.keep` in objects/pack (`_FETCH_KEEP`, leaving its pack), and the same in each
+    submodule store under its modules/ (as `submodule_stores` finds them). Only regular
+    files are removed, by name relative to a directory opened without following a link, so
+    nothing outside `git_dir` is read or removed. One the unlink refuses is logged and
+    stays, and the git step fails on it as before.
 
-    The caller holds the directory's host lock, which every Loom git there holds too, so
-    no git Loom started can take a lock here meanwhile; `check_held()` before each
-    removal keeps a pass that lost its entry's lease from removing any. Between the stat
-    and the unlink only a git Loom did not start could replace the file: that window is
-    accepted."""
+    The caller holds what keeps Loom's git out of `git_dir` meanwhile: a checkout's lock
+    (`holding`), or both of a mirror's fetch and gc locks (`mirror_locks.fetching`).
+    `check_held()` before each removal keeps a pass that lost its entry's lease from
+    removing any. Between the stat and the unlink only a git Loom did not start could
+    replace the file: that window is accepted."""
     try:
         top = os.open(git_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
@@ -197,16 +225,54 @@ def _walk(folder: int, name: str) -> Iterator[tuple[str, list[str], list[str], i
 
 
 def _remove_in(git_fd: int, git_dir: str, bound_s: float, who: str) -> None:
-    """`remove_stale` of one repository's own locks: its top ones and those under refs/."""
+    """`remove_stale` of one repository's own locks: its top ones, the commit-graph's,
+    a fetch's pack `.keep`s and those under refs/ and logs/."""
     for name in _TOP_LOCKS:
         _remove_if_stale(git_fd, name, git_dir, bound_s, who)
-    for path, _, files, fd in _walk(git_fd, "refs"):
-        for name in files:
-            if name.endswith(".lock"):
-                _remove_if_stale(fd, name, os.path.join(git_dir, path), bound_s, who)
+    for folder, name in _GRAPH_LOCKS:
+        fd = _open_dir(git_fd, folder)
+        if fd is not None:
+            try:
+                _remove_if_stale(fd, name, os.path.join(git_dir, folder), bound_s, who)
+            finally:
+                os.close(fd)
+    fd = _open_dir(git_fd, "objects/pack")
+    if fd is not None:
+        packs = os.path.join(git_dir, "objects", "pack")
+        try:
+            for name in os.listdir(fd):
+                if name.startswith("pack-") and name.endswith(".keep"):
+                    _remove_if_stale(fd, name, packs, bound_s, who, fetch_keep=True)
+        finally:
+            os.close(fd)
+    for tree in _LOCK_TREES:
+        for path, _, files, fd in _walk(git_fd, tree):
+            for name in files:
+                if name.endswith(".lock"):
+                    _remove_if_stale(fd, name, os.path.join(git_dir, path), bound_s, who)
 
 
-def _remove_if_stale(folder: int, name: str, where: str, bound_s: float, who: str) -> None:
+def _open_dir(folder: int, path: str) -> int | None:
+    """The directory `path` in the directory `folder`, each part opened without following
+    a link; None when one is missing or not a real directory."""
+    fd = folder
+    for part in path.split("/"):
+        try:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        except OSError:
+            return None
+        finally:
+            if fd != folder:  # a parent this loop opened
+                os.close(fd)
+        fd = child
+    return fd
+
+
+def _remove_if_stale(
+    folder: int, name: str, where: str, bound_s: float, who: str, *, fetch_keep: bool = False
+) -> None:
+    """Remove the git lock `name` in `folder`, or with `fetch_keep` the pack `.keep` a
+    fetch wrote (`_fetch_of`), when it is a regular file at least `bound_s` old."""
     try:
         st = os.stat(name, dir_fd=folder, follow_symlinks=False)
     except OSError:
@@ -214,16 +280,46 @@ def _remove_if_stale(folder: int, name: str, where: str, bound_s: float, who: st
     age = time.time() - st.st_mtime  # a future mtime is young
     if not stat.S_ISREG(st.st_mode) or age < bound_s:
         return
+    path = os.path.join(where, name)
+    if fetch_keep:
+        fetch = _fetch_of(folder, name)
+        if fetch is None:
+            return  # Loom's shared-pack `.keep`, an operator's or a push's
+        what, after = f"pack keep {path} of {fetch}", "; the pack stays for the next gc"
+    else:
+        what, after = f"git lock {path}", ""
     check_held()
     try:
         os.unlink(name, dir_fd=folder)
     except FileNotFoundError:
         return
+    except OSError as e:  # a read-only mount or no write access
+        logger.warning("%s: %s not removed: %s", who, what, e)
+        return
     logger.warning(
-        "%s: removed git lock %s (%.0f s old, past the %.0f s bound of a git step); no git "
-        "Loom started on this host runs there",
+        "%s: removed %s (%.0f s old, past the %.0f s bound of a git step); no git Loom "
+        "started on this host runs there%s",
         who,
-        os.path.join(where, name),
+        what,
         age,
         bound_s,
+        after,
     )
+
+
+def _fetch_of(folder: int, name: str) -> str | None:
+    """The `fetch-pack <pid> on <host>` the `.keep` `name` in `folder` reads; None when it
+    reads anything else or cannot be read. Opened without following a link and without
+    blocking on a FIFO put there since the stat."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except OSError:
+        return None
+    try:
+        text = os.read(fd, 512)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    match = _FETCH_KEEP.fullmatch(text)
+    return match.group(1).decode(errors="replace") if match else None

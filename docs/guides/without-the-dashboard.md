@@ -1919,8 +1919,9 @@ A 503 is a retry: another run of the rule is writing, or a rolling upgrade is un
 A run that was made answers 200 and is recorded, and the job reads its `outcome`:
 
 - `ran`: the rule was evaluated and `applied` proposals were written; exit 0.
-- `waiting`: the rule already held 25 undecided proposals when the run started, so
-  nothing was proposed; exit 0. The reviewers of the namespace decide some.
+- `waiting`: the rule already held 25 undecided proposals that every reader of the
+  namespace reads when the run started, so nothing was proposed; exit 0. The reviewers of
+  the namespace decide some.
 - `refused`: the owner lost a grant or was revoked, the source or the destination became
   restricted, the rule became too wide, or this server cannot evaluate its conditions;
   exit 1. The owner or an administrator changes that state.

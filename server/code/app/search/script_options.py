@@ -1,0 +1,385 @@
+"""Calls that process options named in a JavaScript or TypeScript question."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from typing import Any, NamedTuple
+
+from server.code.app.search.priors import is_generated_file
+from server.code.app.search.script_evidence import (
+    _LOOKUP,
+    _MAX_BODY,
+    _MAX_READS,
+    _code,
+    _only,
+    _production,
+    parse_script,
+)
+from server.code.app.search.state import _FIRST_PAGE
+from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.deadline import Budget
+from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.extract.lang_typescript_nodes import _grammar_for
+from server.code.domain.extract.treesitter import ParsedFile
+from server.code.domain.extract.ts_call_sites import _FUNCTIONS, ScriptCalls
+from server.code.domain.idents import EMBEDDED_IDENT_RE
+from server.code.domain.index.question_kind import asks_about_behavior
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import CodeUnit
+
+
+def option_fields(root: CodeUnit, query: str) -> set[str]:
+    """Recognize behavior questions about several fields, without an explicit call."""
+    from server.code.app.search import function_question as question
+
+    if (
+        not _production(root)
+        or root.via != "both"
+        or root.elided
+        or root.namespace
+        or is_generated_file(root.path)
+        or len(root.body) > _MAX_BODY
+        or len(query) > 2048
+        or not query.endswith("?")
+        or "(" in query
+        or ")" in query
+        or "```" in query
+        or "~~~" in query
+    ):
+        return set()
+    # A URL supplied as a value can contain words such as "example".
+    prose = re.sub(r"""(['"])https?://[^'"\s]+\1""", " ", query)
+    names = {n for n in EMBEDDED_IDENT_RE.findall(prose) if n[0].islower() and "::" not in n}
+    if (
+        not 2 <= len(names) <= 8
+        or _LOOKUP.search(prose)
+        or re.search(r"\b(?:headings?|sections?|anchors?|chapters?)\b", prose, re.I)
+        or not (asks_about_behavior(prose) or question._RESULT_QUESTION.search(prose))
+        or not question._implementation_request(query)
+    ):
+        return set()
+    return names
+
+
+def uses_options(root: CodeUnit, query: str, headings: set[str]) -> bool:
+    names = option_fields(root, query)
+    if not headings <= names or root.body.startswith(continuation_prefixes()):
+        return False
+    # File decay must be independent of parser availability. Only simple
+    # arguments in the retained source can identify an option heading.
+    body = _code(root).partition("{" if root.symbol.count("::") == 2 else "=>")[2]
+    # A parenthesized list in a callback or a signature declares parameters.
+    # Count only arguments of a call statement or an assigned call result.
+    calls = re.findall(
+        r"(?:^|[;{}=])\s*(?:await\s+)?[A-Za-z_$][\w$]*\s*\(([^(){};]*)\)\s*(?=[;}])", body
+    )
+    passed = {
+        match[1]
+        for arguments in calls
+        for arg in arguments.split(",")
+        if (match := re.fullmatch(r"(?:[#\w$]+\??\.)*(\w+)", arg.strip())) and match[1] in names
+    }
+    return len(passed) >= 2 and headings <= passed
+
+
+def _runtime_field(node: Any, body: Any) -> bool:
+    # A type query can contain the same member expression as a value read.
+    # Keep object literal keys, which describe the result at runtime.
+    for _ in range(48):
+        if node == body:
+            return True
+        if (
+            not node
+            or node.type.endswith(("_type", "_signature"))
+            or node.type
+            in {
+                "ambient_declaration",
+                "interface_declaration",
+                "type_alias_declaration",
+                "type_annotation",
+                "type_arguments",
+                "type_parameters",
+                "type_predicate",
+                "type_query",
+            }
+        ):
+            return False
+        node = node.parent
+    return False
+
+
+class _Function(NamedTuple):
+    body: Any
+    calls: ScriptCalls
+    exported: bool
+
+    def reads(self, fields: set[str]) -> set[str]:
+        return {
+            word
+            for word in fields
+            for node in self.calls._occurrences(word.encode()) or []
+            if self.body.start_byte <= node.start_byte < self.body.end_byte
+            and node.type in {"identifier", "property_identifier", "shorthand_property_identifier"}
+            and _runtime_field(node, self.body)
+        }
+
+    def arguments(self, name: str) -> list[Any]:
+        """A declaration, write or parameter with this spelling can shadow the helper."""
+        arguments = []
+        for site in self.calls._occurrences(name.encode()) or []:
+            callee = site
+            if name.startswith("#"):
+                callee = site.parent
+                if (
+                    callee.type != "member_expression"
+                    or callee.child_by_field_name("object").type != "this"
+                ):
+                    return []
+            call = callee.parent
+            if call.type != "call_expression" or call.child_by_field_name("function") != callee:
+                return []
+            scope = call
+            while scope and scope != self.body:
+                if scope.type in _FUNCTIONS or scope.type == "class_body":
+                    return []
+                scope = scope.parent
+            if not scope or not (args := call.child_by_field_name("arguments")):
+                return []
+            arguments.append(args)
+        return arguments
+
+
+def _parse(unit: CodeUnit, deadline: Budget | None) -> _Function | None:
+    if (
+        (deadline and not deadline.left_ms())
+        or unit.elided
+        or unit.granularity != "unit"
+        or unit.start_line < 1
+        or not 0 < len(unit.body) <= _MAX_BODY
+        or unit.body.startswith(continuation_prefixes())
+    ):
+        return None
+    lines = retained_source_lines(
+        dict(content=unit.body, start_line=unit.start_line, end_line=unit.end_line)
+    )
+    if not lines:
+        return None
+    code = "".join(lines)
+    if "\\u" in code or re.search(r"\b(?:eval|with)\s*\(", code):
+        return None
+    method = unit.symbol.count("::") == 2
+    data = ("class Context {\n" + code + "\n}" if method else code).encode()
+    tree = parse_script(unit.path, data)
+    if not tree or tree.root_node.has_error or not (node := _only(tree.root_node)):
+        return None
+    exported = node.type == "export_statement"
+    if exported:
+        node = node.child_by_field_name("declaration")
+    if not node:
+        return None
+    if method:
+        fn = _only(node.child_by_field_name("body"))
+        if (
+            not fn
+            or fn.type != "method_definition"
+            or any(c.type in {"static", "get", "set"} for c in fn.children)
+        ):
+            return None
+        name = fn.child_by_field_name("name")
+    else:
+        # A const binding cannot be reassigned by another chunk in the file.
+        kind = node.child_by_field_name("kind")
+        decl = _only(node)
+        if not kind or kind.type != "const" or not decl or decl.type != "variable_declarator":
+            return None
+        name = decl.child_by_field_name("name")
+        fn = decl.child_by_field_name("value")
+        if not fn or fn.type != "arrow_function":
+            return None
+    if (
+        not name
+        or name.text != bare_name(unit.symbol).encode()
+        or not (body := fn.child_by_field_name("body"))
+    ):
+        return None
+    file = ParsedFile(path=unit.path, lang=_grammar_for(unit.path), tree=tree, source=data)
+    return _Function(body, ScriptCalls(file), exported)
+
+
+def _passed(args: Any) -> set[str]:
+    names = set()
+    for arg in args.named_children:
+        if arg.type == "member_expression":
+            arg = arg.child_by_field_name("property")
+        if arg and arg.type in {"identifier", "property_identifier"}:
+            names.add(arg.text.decode())
+    return names
+
+
+def _direct(
+    root: CodeUnit, candidates: dict[int, CodeUnit], fields: set[str], deadline: Budget | None
+) -> tuple[int, ...]:
+    helpers = {
+        i: u
+        for i, u in candidates.items()
+        if u.path == root.path
+        and u.symbol.rpartition("::")[0] == root.symbol.partition("::")[0]
+        and bare_name(u.symbol) in root.body
+    }
+    if not helpers or not (caller := _parse(root, deadline)):
+        return ()
+    selected = {}
+    for i, unit in helpers.items():
+        calls = caller.arguments(bare_name(unit.symbol))
+        if len(calls) != 1 or not (passed := _passed(calls[0]) & fields):
+            continue
+        if (fn := _parse(unit, deadline)) and (used := fn.reads(fields)) & passed:
+            selected[i] = used
+    if (
+        not 1 <= len(selected) <= 2
+        or len({field for names in selected.values() for field in names}) < 2
+    ):
+        return ()
+    # A constructor can be much larger than the two helpers deciding the
+    # result. The first card is pinned even when only the helpers fit.
+    return (0, *selected) if len(selected) == 1 else tuple(selected)
+
+
+def _literal_source(
+    ranked: list[CodeUnit],
+    method: CodeUnit,
+    caller: _Function,
+    query: str,
+    deadline: Budget | None,
+) -> tuple[int, ...]:
+    """Keep a called export already on the page when it contains the requested keys."""
+    keys = set(re.findall(r"\b[A-Za-z]\w*(?:-\w+)+\b", query))
+    if not 2 <= len(keys) <= 8:
+        return ()
+    matches = []
+    for i, unit in enumerate(ranked[:_FIRST_PAGE]):
+        name = bare_name(unit.symbol)
+        if (
+            unit.via != "both"
+            or not _production(unit)
+            or is_generated_file(unit.path)
+            or unit.symbol.count("::") != 1
+            or unit.path == method.path
+            or unit.path.rpartition("/")[0] != method.path.rpartition("/")[0]
+            or not name.isidentifier()
+            or not caller.arguments(name)
+            or not all(k in unit.body for k in keys)
+            or any(
+                other is not unit and bare_name(unnumbered(other.symbol)) == name
+                for other in ranked
+            )
+        ):
+            continue
+        fn = _parse(unit, deadline)
+        if (
+            fn
+            and fn.exported
+            and all(
+                any(
+                    node.type == "string_fragment"
+                    and node.parent.type == "string"
+                    and _runtime_field(node, fn.body)
+                    for node in fn.calls._occurrences(k.encode()) or []
+                )
+                for k in keys
+            )
+        ):
+            matches.append(i)
+    return tuple(matches) if len(matches) == 1 else ()
+
+
+def _private(
+    ranked: list[CodeUnit],
+    candidates: dict[int, CodeUnit],
+    fields: set[str],
+    query: str,
+    deadline: Budget | None,
+) -> tuple[int, ...]:
+    """Follow this.#method only within the same class and file."""
+    for root in ranked[:2]:
+        if (
+            root.symbol.count("::") != 2
+            or not _production(root)
+            or root.via != "both"
+            or is_generated_file(root.path)
+        ):
+            continue
+        owner = root.symbol.rpartition("::")[0]
+        helpers = {
+            i: unit
+            for i, unit in candidates.items()
+            if unit.path == root.path
+            and unit.symbol.startswith(owner + "::#")
+            and (unit.end_line < root.start_line or unit.start_line > root.end_line)
+        }
+        if len(helpers) != 2 or not (caller := _parse(root, deadline)):
+            continue
+        direct = [i for i, u in helpers.items() if caller.arguments(bare_name(u.symbol))]
+        if len(direct) != 1:
+            continue
+        (first,) = direct
+        (second,) = helpers.keys() - {first}
+        one, two = ranked[first], ranked[second]
+        head = _parse(one, deadline)
+        if not head or not head.arguments(bare_name(two.symbol)):
+            continue
+        tail = _parse(two, deadline)
+        if not tail:
+            continue
+        left, right = head.reads(fields), tail.reads(fields)
+        if left - right and right - left:
+            return first, second, *_literal_source(ranked, one, head, query, deadline)
+    return ()
+
+
+def select_options(
+    ranked: list[CodeUnit],
+    duplicates: list[CodeUnit],
+    fields: set[str],
+    query: str,
+    deadline: Budget | None,
+) -> tuple[int, ...]:
+    from server.code.app.search.function_question import group_subject
+
+    counts = Counter((u.path, unnumbered(u.symbol)) for u in [*ranked, *duplicates])
+    root = ranked[0]
+    if (
+        any(counts[u.path, u.symbol] != 1 for u in ranked[:2] if u.kind == "function")
+        or any(u.kind == "function" and bare_name(unnumbered(u.symbol)) in fields for u in ranked)
+        or any(u.namespace for u in duplicates)
+    ):
+        return ()
+    candidates = {
+        i: u
+        for i, u in enumerate(ranked[1:], 1)
+        if u.path in {root.path, ranked[1].path}
+        and u.via == "both"
+        and _production(u)
+        and not is_generated_file(u.path)
+        and len(u.body) <= _MAX_BODY
+        and counts[u.path, u.symbol] == 1
+        and (u.path != root.path or u.end_line < root.start_line or u.start_line > root.end_line)
+        and any(name in u.body for name in fields)
+    }
+    if len(candidates) > _MAX_READS:
+        return ()
+    selected = _direct(root, candidates, fields, deadline) or _private(
+        ranked, candidates, fields, query, deadline
+    )
+    for i, j in zip(selected, selected[1:], strict=False):
+        one, two = ranked[i], ranked[j]
+        if one.path == two.path and not (
+            one.end_line < two.start_line or two.end_line < one.start_line
+        ):
+            return ()
+    if selected and group_subject(
+        query, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)
+    ):
+        return selected
+    return ()

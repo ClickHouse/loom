@@ -15053,28 +15053,28 @@ export interface ConsolidateRetiring {
   namespace: string;
   /** The registration's name. */
   name: string;
-  /** Item addresses it holds a live copy of. */
-  items?: number;
-  /** Of those, the items the survivor holds too. */
-  shared?: number;
-  /** Items only this registration holds. */
-  only_here?: number;
-  /** The addresses of items only it holds, each only where its list admits the caller and a read serves it, at most 200; the rest are counted in `only_here`. */
+  /** Item addresses it holds a live copy of; null when counts_withheld. */
+  items?: number | null;
+  /** Of those, the items the survivor holds too; null when counts_withheld. */
+  shared?: number | null;
+  /** Items only this registration holds; null when counts_withheld. */
+  only_here?: number | null;
+  /** The addresses of items only it holds, each only where its list admits the caller and a read serves it, at most 200; the rest are counted in `only_here`. Empty… */
   only_here_named?: string[];
-  /** More items only it holds than `only_here_named` names. */
-  only_here_named_truncated?: boolean;
+  /** More items only it holds than `only_here_named` names; null when counts_withheld. */
+  only_here_named_truncated?: boolean | null;
   /** Labelled and kept rows carrying a per-item copy of an item only it holds, among the first 2,000 of its copies, at most 1,000: served to nobody after it is… */
-  labelled_rows?: number;
-  /** More such rows than counted: past 1,000, or among copies not read. */
-  labelled_rows_truncated?: boolean;
+  labelled_rows?: number | null;
+  /** More such rows than counted: past 1,000, or among copies not read; null where labelled_rows is. */
+  labelled_rows_truncated?: boolean | null;
   /** Served decisions mined from its copies in its namespace. */
   decisions?: number;
   /** Of those, the decisions a person confirmed or pinned, or whose outcome was recorded: they stay, citing the survivor's copy where it holds the item. */
   decisions_kept?: number;
   /** Whether `extend` can add its items to the survivor's: the survivor reads an item list that lacks an entry of its list. */
   extendable?: boolean;
-  /** What the confirm does: retire it; extend the survivor's items and leave it until the survivor holds them; or keep it with keep_reason. */
-  outcome?: "retire" | "extend" | "keep";
+  /** What the confirm does: retire it; extend the survivor's items and leave it until the survivor holds them; or keep it with keep_reason. Null when… */
+  outcome?: "retire" | "extend" | "keep" | null;
   /** A confirm: whether its outcome is in place. */
   done?: boolean;
 }
@@ -15100,8 +15100,8 @@ export interface ConsolidateOpened {
   namespace: string;
   /** The source's name. */
   name: string;
-  /** Item addresses it holds a live copy of. */
-  items?: number;
+  /** Item addresses it holds a live copy of; null where your labels may hide a copy in its namespace. */
+  items?: number | null;
 }
 
 export interface KnowledgeSourceConsolidateOutput {
@@ -15113,7 +15113,7 @@ export interface KnowledgeSourceConsolidateOutput {
   dry_run: boolean;
   /** Each registration named to retire: what it holds against the survivor and what the confirm does with it, in the order sent. */
   retiring?: ConsolidateRetiring[];
-  /** A dry run: people who read a copy the confirm retires, not one it keeps or extends, through grants and would not read the survivor, each named only where you… */
+  /** A dry run: people who read a copy the confirm retires, or may retire where its outcome is null, not one it keeps or extends, through grants and would not read… */
   losing_reach?: string[];
   /** More lose reach than `losing_reach` names: past 200, or admitted only by a grant on a collection above a retiring one that you may not list. */
   losing_reach_truncated?: boolean;
@@ -15121,8 +15121,10 @@ export interface KnowledgeSourceConsolidateOutput {
   losing_reach_count?: number;
   /** A dry run: the grants that keep `losing_reach` reading, at most 50. */
   offers?: ConsolidateGrantOffer[];
-  /** A dry run: send it back to confirm. It covers the registrations, the options and the live grants on every collection named and above, never the counts. */
+  /** A dry run: send it back to confirm. It covers the registrations, the options and the live grants on every collection named and above, never the counts. '' when… */
   preview_sha256?: string;
+  /** True when your labels may hide a copy in a namespace the consolidation counts, or the org's removal entries could not be read or number more than… */
+  counts_withheld?: boolean;
 }
 
 export interface KnowledgeSourceExcludeInput {

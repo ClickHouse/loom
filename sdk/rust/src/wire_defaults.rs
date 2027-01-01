@@ -13145,25 +13145,25 @@ fn default_knowledge_source_check_output_transcription() -> Option<KnowledgeSour
 fn default_knowledge_source_check_output_transcription_unread() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_consolidate_retiring_items() -> Integer {
+fn default_consolidate_retiring_items() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_consolidate_retiring_shared() -> Integer {
+fn default_consolidate_retiring_shared() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_consolidate_retiring_only_here() -> Integer {
+fn default_consolidate_retiring_only_here() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_consolidate_retiring_only_here_named() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_consolidate_retiring_only_here_named_truncated() -> bool {
+fn default_consolidate_retiring_only_here_named_truncated() -> Option<bool> {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_consolidate_retiring_labelled_rows() -> Integer {
+fn default_consolidate_retiring_labelled_rows() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_consolidate_retiring_labelled_rows_truncated() -> bool {
+fn default_consolidate_retiring_labelled_rows_truncated() -> Option<bool> {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_consolidate_retiring_decisions() -> Integer {
@@ -13175,7 +13175,7 @@ fn default_consolidate_retiring_decisions_kept() -> Integer {
 fn default_consolidate_retiring_extendable() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_consolidate_retiring_outcome() -> ConsolidateRetiringOutcome {
+fn default_consolidate_retiring_outcome() -> Option<ConsolidateRetiringOutcome> {
     serde_json::from_str("\"retire\"").expect("schema default")
 }
 fn default_consolidate_retiring_done() -> bool {
@@ -13199,7 +13199,7 @@ fn default_consolidate_grant_offer_role() -> ConsolidateGrantOfferRole {
 fn default_consolidate_grant_offer_keeps() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_consolidate_opened_items() -> Integer {
+fn default_consolidate_opened_items() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_consolidate_grant_offer_opens() -> Vec<ConsolidateOpened> {
@@ -13217,6 +13217,9 @@ fn default_knowledge_source_consolidate_output_offers() -> Vec<ConsolidateGrantO
 }
 fn default_knowledge_source_consolidate_output_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_consolidate_output_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_exclude_output_excluded() -> Integer {
     serde_json::from_str("0").expect("schema default")

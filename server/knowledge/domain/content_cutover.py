@@ -117,7 +117,8 @@ def source_of(tags: Iterable[object], source_uri: str, sources: Sources) -> tupl
 class OldChunk:
     """One chunk row main keeps of a version: its index, text and context, where its
     window starts in the version's text (None when the row holds no start), its heading
-    path and speakers, its hidden mark and its embedding (empty when not embedded)."""
+    path and speakers, its hidden mark, its embedding (empty when not embedded), and its
+    heading's level and index and noise label, as its metadata records them."""
 
     chunk: int
     text: str
@@ -127,6 +128,9 @@ class OldChunk:
     speakers: tuple[str, ...] = ()
     mark: ChunkMark = ChunkMark()
     embedding: Sequence[float] = ()
+    depth: int = 0
+    section_idx: int = 0
+    noise: bool = False
 
 
 @dataclass(frozen=True)
@@ -209,7 +213,16 @@ def rebuilt(chunks: Sequence[OldChunk]) -> tuple[str, list[int]]:
 
 def _windows(chunks: Sequence[OldChunk], starts: Sequence[int], text: str) -> list[ChunkWindow]:
     return [
-        ChunkWindow(at, min(at + len(c.text), len(text)), c.path, c.speakers, c.mark)
+        ChunkWindow(
+            at,
+            min(at + len(c.text), len(text)),
+            c.path,
+            c.speakers,
+            c.mark,
+            depth=c.depth,
+            section_idx=c.section_idx,
+            noise=c.noise,
+        )
         for c, at in zip(chunks, starts, strict=True)
     ]
 

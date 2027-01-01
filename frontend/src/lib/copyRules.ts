@@ -268,7 +268,7 @@ export function previewSummary(answer: CopyRuleRun, namespace: string): PreviewS
   if (copied > 0) lines.push(`${fmtInt(copied)} ${isAre(copied)} already in ${namespace}.`);
   if (waits > 0)
     lines.push(
-      `${fmtInt(waits)} ${waits === 1 ? "waits" : "wait"}: a rule holds at most ${RUN_BOUNDS.pending} undecided proposals, counting any that some readers do not see` +
+      `${fmtInt(waits)} ${waits === 1 ? "waits" : "wait"}: a rule holds at most ${RUN_BOUNDS.pending} undecided proposals that every reader here sees` +
         (undecided > 0 ? `, and you see ${fmtInt(undecided)} undecided now.` : "."),
     );
   if (held > 0) lines.push(`${fmtInt(held)} ${isAre(held)} held back.`);
@@ -514,7 +514,7 @@ export function runWords(outcome: string, reason: string | null | undefined): st
   const unknown = (code: string) => `Stopped for a reason this dashboard does not know (${code}).`;
   if (outcome === "ran") return null;
   if (outcome === "waiting")
-    return `Waiting: the rule holds ${RUN_BOUNDS.pending} undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more.`;
+    return `Waiting: the rule holds ${RUN_BOUNDS.pending} undecided proposals that every reader here sees, its limit. Decide some and the next run proposes more.`;
   if (outcome !== "refused" && outcome !== "failed") return unknown(outcome);
   if (reason == null) return "Stopped. The reason is shown to the rule's owner and to readers of the source.";
   if (outcome === "failed") return Object.hasOwn(RUN_FAILED_BY, reason) ? RUN_FAILED_BY[reason] : RUN_FAILED;
