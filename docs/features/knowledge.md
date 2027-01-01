@@ -13914,8 +13914,8 @@ of them and why, `complete` (false unless the extraction kept every value of the
 [datasets](../architecture/document-extraction.md#datasets)), the `snapshot_id` serving it
 and, with `sample_rows` (up to 50), its first rows: those of the first 20 datasets of the
 source, so a workbook of more sheets reads the others by `dataset_id`. Over MCP a dataset
-that holds no sample row, in this answer or in `knowledge.dataset_approve`'s, keeps its empty
-`rows` and has each column's `name` fenced as a query result's is
+that holds no sample row, in this answer or in `knowledge.dataset_approve`'s, keeps its
+empty `rows` and has each column's `name` fenced as a query result's is
 ([copied text](provenance.md#copied-text-reaching-a-model)).
 
 | `schema_state`        | Means                                                               |

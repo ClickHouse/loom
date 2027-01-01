@@ -9322,9 +9322,9 @@ def test_a_query_result_s_column_names_reach_claude_code_fenced(
     of a composite read, and whether the result read rows or none, which the reply says
     with an empty `rows`. A name that holds text shaped like its block's closing marker
     has that marker's code written `_`, and is otherwise fenced exactly as written. A
-    column's type is served as written, and a client that parses `structuredContent` is sent it as the
-    op answers it. Fails when a column's name reaches the model as written in any of
-    them."""
+    column's type is served as written, and a client that parses `structuredContent` is
+    sent it as the op answers it. Fails when a column's name reaches the model as written
+    in any of them."""
     answer, result_of = _held_result(held, [_MARKED_COLUMN, "n"], rows)
     op_name = _RESULT_HOLDERS[held]
     shown, noted = _mcp_reply(monkeypatch, op_name, answer)
