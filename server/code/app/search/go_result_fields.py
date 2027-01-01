@@ -50,6 +50,8 @@ def _observed(
     fields = re.findall(rf"(?<![\w.]){obj}\.([A-Z]\w*)\b(?!\s*[=(])", text)
     if (
         len(fields) != 1
+        # The binding and the two reads must account for every use of the result.
+        or len(re.findall(rf"\b{obj}\b", text)) != 3
         or not re.search(rf"(?<![\w.]){obj}\s*:=\s*\w+\.{bare_name(method.symbol)}\(", text)
         or not (decl := _declaration(method))
         or not (outer := receiver_body(decl))
@@ -206,7 +208,7 @@ def _collects(branch: Any, result: str, fields: set[str]) -> bool:
     return False
 
 
-def _diverts(step: Any, params: set[str], closures: set[str]) -> bool:
+def _diverts(step: Any, params: set[str]) -> bool:
     """An omitted statement must not exit early or redirect an input."""
     for use in (step, *named_descendants(step, stop_at="func_literal")):
         if (
@@ -214,16 +216,7 @@ def _diverts(step: Any, params: set[str], closures: set[str]) -> bool:
             or _text(use, "function") == "panic"
         ):
             return True
-        if use.type == "func_literal":
-            name, value = _binding(use.parent.parent)
-            if value != use:
-                return True
-            closures.add(name)
-        if use.type != "identifier":
-            continue
-        if _text(use) in closures:
-            return True
-        if _text(use) in params:
+        if use.type == "identifier" and _text(use) in params:
             site = use.parent
             if (
                 site.type == "parenthesized_expression"
@@ -234,15 +227,60 @@ def _diverts(step: Any, params: set[str], closures: set[str]) -> bool:
     return False
 
 
+def _scan_index(switch: Any, obj: str) -> tuple[str, str] | None:
+    """A scanner dispatches on an input element or a literal sentinel."""
+    key = _text(switch, "value")
+    sources = set()
+    for use in named_descendants(switch.parent):
+        if use == switch:
+            break
+        if use.type != "identifier" or _text(use) != key:
+            continue
+        if use.parent.type == "var_spec" and not _field(use.parent, "value"):
+            continue
+        step = use.parent.parent
+        if _text(step, "left") != key or not (value := _one(step, "right")):
+            return None
+        if value.type in {"rune_literal", "int_literal", "interpreted_string_literal"}:
+            continue
+        source, index = _text(value, "operand"), _text(value, "index")
+        if (
+            value.type != "index_expression"
+            or not re.fullmatch(rf"{obj}\.\w+", source)
+            or not index.isidentifier()
+        ):
+            return None
+        sources.add((source, index))
+    return next(iter(sources)) if len(sources) == 1 else None
+
+
 def _guard(branch: Any, obj: str, params: set[str]) -> Any:
     """Keep enclosing conditions and reject earlier exits on the path to the loop."""
     window = branch
-    closures: set[str] = set()
+    scan = None
     while branch.type != "function_declaration":
         parent = branch.parent
-        if parent.type in {"if_statement", "expression_case", "default_case"}:
+        if parent.type in {"if_statement", "expression_case"}:
             window = parent
-        if parent.type == "statement_list":
+        elif parent.type == "expression_switch_statement":
+            key = _field(parent, "value")
+            if not key or key.type != "identifier" or _field(parent, "initializer"):
+                return None
+            if len(_parts(parent)) == 2:
+                window = parent
+            elif scan or not (scan := _scan_index(parent, obj)):
+                return None
+        elif parent.type == "for_statement":
+            # Only the bounds and advancement of the same input scan may be omitted.
+            if not scan:
+                return None
+            source, index = scan
+            bound = rf"{index}\s*<=?\s*len\({re.escape(source)}\)(?:\s*\+\s*\d+)?"
+            if not re.fullmatch(
+                rf"for\s+(?:{bound}|;\s*;\s*{index}\+\+)\s*", _text(parent).partition("{")[0]
+            ):
+                return None
+        elif parent.type == "statement_list":
             for step in _parts(parent):
                 if step == branch:
                     break
@@ -253,8 +291,10 @@ def _guard(branch: Any, obj: str, params: set[str]) -> Any:
                     and not (_field(step, "initializer") or _field(step, "alternative"))
                 ):
                     continue
-                if _diverts(step, params, closures):
+                if _diverts(step, params):
                     return None
+        elif parent.type not in {"block", "function_declaration"}:
+            return None
         branch = parent
     return window
 
@@ -270,43 +310,60 @@ def _branch(
     obj = params[position][0]
     if obj == "_":
         return []
+    body = list(named_descendants(_field(node, "body"), stop_at="func_literal"))
+    matches = [
+        n for n in body if n.type == "if_statement" and _collects(n, f"{obj}.{member}", fields)
+    ]
     window = None
-    closure = False
-    seen = []
-    for use in named_descendants(_field(node, "body"), stop_at="func_literal"):
-        if use.type in {"defer_statement", "go_statement"}:
+    if matches and (
+        len(matches) != 1 or not (window := _guard(matches[0], obj, {name for name, _ in params}))
+    ):
+        return None
+    closures = set()
+    outside = set()
+    for use in body:
+        if use.type in {"defer_statement", "go_statement", "fallthrough_statement"}:
             return None
         if use.type == "func_literal":
-            # A closure can populate the pair without a visible loop in this body.
-            closure = True
-        if use.type == "identifier" and _text(use) == obj:
-            parent = use.parent
-            if parent.type == "binary_expression" and "nil" in {
-                _text(parent, "left"),
-                _text(parent, "right"),
-            }:
-                continue
-            if parent.type == "argument_list":
-                # Follow recursion among the helpers covered by this same check.
-                if calls.get(_text(parent.parent, "function")) != _parts(parent).index(use):
-                    return None
-                continue
-            if parent.type != "selector_expression" or parent == _field(parent.parent, "function"):
+            name, value = _binding(use.parent.parent)
+            if not name or value != use or not window or window.type != "expression_case":
                 return None
-            if _text(parent, "field") == member:
-                selector = parent.parent
-                field = _text(selector, "field")
-                seen.append((use, "" if selector == _field(selector.parent, "function") else field))
-        if use.type == "if_statement" and _collects(use, f"{obj}.{member}", fields):
-            if window or not (window := _guard(use, obj, {name for name, _ in params})):
+            closures.add(name)
+        if use.type != "identifier":
+            continue
+        parent = use.parent
+        visible = window and window.start_byte <= use.start_byte < window.end_byte
+        # Local closures may only be called directly in other arms of the switch.
+        if _text(use) in closures and (
+            not window
+            or visible
+            or use != _field(parent, "function")
+            or not window.parent.start_byte <= use.start_byte < window.parent.end_byte
+        ):
+            return None
+        if _text(use) != obj:
+            continue
+        if parent.type == "binary_expression" and "nil" in {
+            _text(parent, "left"),
+            _text(parent, "right"),
+        }:
+            continue
+        if parent.type == "argument_list":
+            # Follow recursion among the helpers covered by this same check.
+            if calls.get(_text(parent.parent, "function")) != _parts(parent).index(use):
                 return None
-    # Account for other cases and competing writes on either side of the window.
-    outside = {
-        field
-        for use, field in seen
-        if not window or not window.start_byte <= use.start_byte < window.end_byte
-    }
-    if "" in outside or fields <= outside or (closure and not window):
+            continue
+        if parent.type != "selector_expression" or parent == _field(parent.parent, "function"):
+            return None
+        if _text(parent, "field") == member and not visible:
+            selector = parent.parent
+            # An omitted reference can alias a field or a bound method.
+            if window and selector.parent != _field(selector.parent.parent, "left"):
+                return None
+            if selector == _field(selector.parent, "function"):
+                return None
+            outside.add(_text(selector, "field"))
+    if "" in outside or fields <= outside:
         return None
     if not window:
         return []

@@ -396,15 +396,21 @@ async def test_a_second_helper_can_hide_the_observed_result(
 
 
 async def _keeps_lead(
-    rows: list[CodeUnit], monkeypatch: pytest.MonkeyPatch, *, budget: int = 2400
+    rows: list[CodeUnit],
+    monkeypatch: pytest.MonkeyPatch | None = None,
+    *,
+    budget: int = 2400,
+    query: str = _QUERY,
 ) -> None:
-    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    if monkeypatch:
+        monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
     st, baseline = _state(), _state()
     _pin(st, rows[4])
     _pin(baseline, rows[4])
+    ranked = rows if monkeypatch else await _order(_state(), rows, query, plain=False)
     # Rebinding the receiver can also invalidate the reader's private delegate.
-    expected = await place_related(baseline, rows, _QUERY, [], allow_callback=False)
-    order = await _order(st, rows, _QUERY)
+    expected = await place_related(baseline, ranked, query, [], allow_callback=False)
+    order = await _order(st, rows, query)
     await _serve_page(
         cast(Any, Mock(spec_set=[])),
         "o",
@@ -414,12 +420,12 @@ async def _keeps_lead(
         top_k=5,
         bodies="auto",
         token_budget=budget,
-        question=_QUERY,
+        question=query,
         track_path="",
         embedder=None,
     )
     assert order == expected
-    assert order[0] == rows[0] and order[4] == rows[4]
+    assert order[0] == ranked[0] and order[4] == ranked[4]
     assert [u.unit_id for u in st.result.units] == [u.unit_id for u in expected[:5]]
     assert not st.go_result_windows
     assert st.result.tokens_returned <= budget
@@ -506,7 +512,21 @@ async def test_a_second_case_can_populate_the_pair(
     await _keeps_lead(rows, monkeypatch)
 
 
+_SCAN = """    reset := func() { b.sheet = alternate(mode) }
+    i := 0
+    for i < len(b.input) {
+        key := b.input[i]
+        switch key {
+        case "x": reset(); return
+%s        }
+        i++
+    }
+"""
+
+
+@pytest.mark.parametrize("dispatch", ["    switch mode {\n%s    }\n", _SCAN])
 async def test_both_inputs_exclude_a_guard_and_the_writer_keeps_its_case(
+    dispatch: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
@@ -520,7 +540,7 @@ async def test_both_inputs_exclude_a_guard_and_the_writer_keeps_its_case(
     source = rows[4].body.replace(_SOURCE, prefix + _SOURCE)
     rows[4] = _unit("Load", source, rows[4].start_line)
     case = '    case "a", "b":\n' + _BRANCH + "        b.sheet = fallback\n"
-    writer = rows[9].body.replace(_BRANCH, "    switch mode {\n" + case + "    }\n")
+    writer = rows[9].body.replace(_BRANCH, dispatch % case)
     rows[9] = _unit("collect", writer, rows[9].start_line)
     _pin(st, rows[4])
     order = await _order(st, rows, _QUERY)
@@ -538,6 +558,77 @@ async def test_both_inputs_exclude_a_guard_and_the_writer_keeps_its_case(
         embedder=None,
     )
     assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
-    assert st.result.units[3].body == case
+    assert st.result.units[3].body == (case if dispatch == _SCAN else dispatch % case)
     assert st.result.units[4].body == _SOURCE
     assert st.result.tokens_returned <= 700
+
+
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        'switch mode { case "a", "b": return; default:\n%s}',
+        'switch mode { case "a", "b": return; case "x":\n%s}',
+        'switch { case mode == "x":\n%s}',
+        'alias := mode; switch alias { case "a", "b": return; case "x":\n%s}',
+        'for i < len(b.input) { alias := mode; switch alias { case "a", "b": return; case "x":\n%s} }',
+        'for mode == "x" {\n%s}',
+        "for i := 0; i < 0; i++ {\n%s}",
+        "for _, entry := range empty {\n%s}",
+        "select { case <-gate:\n%s}",
+    ],
+)
+async def test_the_window_cannot_hide_a_dispatch_condition(wrapper: str) -> None:
+    rows = _rows()
+    writer = rows[9]
+    body = writer.body.replace(_BRANCH, wrapper % _BRANCH + "\n")
+    rows[9] = _unit("collect", body, writer.start_line)
+    await _keeps_lead(rows, budget=700)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "effect"),
+    [
+        ("reset := func() { b.sheet = replacement() }", "reset()"),
+        ("reset := func() { b.sheet.Text = mode }", "invoke(reset)"),
+        ("reset := func() { b.sheet = replacement() }", "run := reset; run()"),
+        ("reset := func() { b.sheet = replacement() }; run := reset", "run()"),
+        ("reset := b.sheet.Reset", "reset()"),
+        ("p := &b.sheet.Starts", "*p = nil"),
+    ],
+)
+async def test_a_hidden_binding_cannot_overwrite_the_result(prefix: str, effect: str) -> None:
+    rows = _rows()
+    writer = rows[9]
+    branch = _BRANCH.replace("return", effect + "; return")
+    body = writer.body.replace(_BRANCH, "    " + prefix + "\n" + branch)
+    rows[9] = _unit("collect", body, writer.start_line)
+    await _keeps_lead(rows, budget=700)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        'v.Text = "other" and v.Starts = []int{9}',
+        'v.Text = "other"',
+        "v.Starts = nil",
+        "v.Starts[0] = 9",
+        "v.Starts[0]++",
+        "v = other",
+        "v.Text, v.Starts = other()",
+        "p := &v.Text",
+        "clear(v.Starts)",
+        "v.Reset()",
+    ],
+)
+async def test_the_question_must_only_read_the_bound_result(change: str) -> None:
+    query = _QUERY.replace("What is", f"I then set {change}. What is")
+    await _keeps_lead(_rows(), budget=700, query=query)
+
+
+@pytest.mark.parametrize("effect", ["reset()", "apply(reset)", "alias := reset; alias()"])
+async def test_a_closure_from_another_case_cannot_run_in_the_window(effect: str) -> None:
+    rows = _rows()
+    writer = rows[9]
+    case = '        case "a":\n' + _BRANCH.replace("return", effect + "; return")
+    rows[9] = _unit("collect", writer.body.replace(_BRANCH, _SCAN % case), writer.start_line)
+    await _keeps_lead(rows, budget=700)
