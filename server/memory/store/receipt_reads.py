@@ -363,13 +363,14 @@ _SERVED_KEYS = """
 # whose version it names, matched in the history by the row's identity, key and memory id,
 # and a receipt of any other row under the key counts for none. So a row the request does
 # not read, such as one that carries a removal the caller does not hold, adds none of its
-# readers to a row the request reads under the same key. A receipt with no version (a
-# passage of a row, or a key two rows answered together) names no row. A receipt is filed
-# under an ordinary name alone, so the condition is that of the namespace's own rows
-# (`label_scope.without_shadows`): a person's kept version in the derived shadow shares the
-# shared row's identity and memory id, and is not that row. The receipts are point ranges
-# of the sort key, one a key; the rows and their versions are read by the namespace's
-# names, the history's by its identity prefix.
+# readers to a row the request reads under the same key, and the condition judges each
+# version too, so a version that carried a removal the caller does not hold adds none of
+# its readers to the row's. A receipt with no version (a passage of a row, or a key two
+# rows answered together) names no row. A receipt is filed under an ordinary name alone, so
+# the condition is that of the namespace's own rows (`label_scope.without_shadows`): a
+# person's kept version in the derived shadow shares the shared row's identity and memory
+# id, and is not that row. The receipts are point ranges of the sort key, one a key; the
+# rows and their versions are read by the namespace's names.
 _ROW_READERS_SQL = """
     SELECT toString(v.memory_id) AS id, v.agent AS agent, v.user_id AS user_id,
            v.session_id AS session_id, v.memory_key AS memory_key,
@@ -379,7 +380,7 @@ _ROW_READERS_SQL = """
     FROM (
         SELECT agent, user_id, session_id, memory_key, memory_id, version
         FROM loom.memory_versions
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {org:String} AND /*label*/
           AND (agent, user_id, session_id, memory_key, memory_id) IN (
               SELECT agent, user_id, session_id, memory_key, memory_id FROM loom.memory FINAL
               WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL

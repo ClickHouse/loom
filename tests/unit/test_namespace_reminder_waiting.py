@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core.errors import OverloadedError
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_schema_checks import SchemaCheckListInput
@@ -501,7 +502,7 @@ async def test_no_finding_count_reaches_an_inbox_some_of_whose_readers_miss_a_ro
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, unheld={t: (ENTRY,) for t in targets or ()})
 
-    monkeypatch.setattr(app.namespace_labels, "unattended_loader", lambda: load)
+    monkeypatch.setattr(namespace_labels, "unattended_loader", lambda: load)
     await counted.land.add("team", SETTLED)
     counted.worker_on = True
     counted.findings["team"] = _stored(

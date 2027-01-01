@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core import label_scope, lease_writes
 from server.core.label_scope import LabelScope
 from server.core.leases import LeaseBusy
@@ -557,7 +558,7 @@ def _no_principal(
         seen.append(("waiting", await label_scope.scope(org, [namespace])))
         return dict(land.waiting)
 
-    monkeypatch.setattr(app.namespace_labels, "unattended_loader", lambda: load)
+    monkeypatch.setattr(namespace_labels, "unattended_loader", lambda: load)
     monkeypatch.setattr(app.stewardship, "attention", derive)
     monkeypatch.setattr(app, "waiting", waiting)
     return seen

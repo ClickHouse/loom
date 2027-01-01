@@ -13,7 +13,7 @@ import pytest
 
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
-from server.memory.app import curator_status
+from server.memory.app import curator_status, receipt_reads
 from server.memory.store import curator as curator_store
 from server.memory.store import receipt_reads as receipt_store
 from server.settings import settings
@@ -117,6 +117,28 @@ async def _world(
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
 
 
+async def _history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, receipts: list[tuple[str, int]]
+) -> None:
+    """A namespace whose row `SHOWN` is at version 11, whose version 10 carried the removal
+    entry, and the recall reads of `receipts` (reader, version)."""
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"), ddl("read_receipts"))
+    head = _row(SHOWN, agent="a", version=11)
+    versions = [_row(SHOWN, agent="a", version=10, removed=True), head]
+    await ch.execute(f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {head}")
+    await ch.execute(f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {', '.join(versions)}")
+    values = ", ".join(
+        f"(now(), '{ORG}', '{NS}', 'memory', 'k', {v}, 'memory.search', '{who}', '{who}')"
+        for who, v in receipts
+    )
+    await ch.execute(
+        "INSERT INTO loom.read_receipts "
+        "(ts, org, namespace, kind, item_key, version, operation, actor, user_id) "
+        f"VALUES {values}"
+    )
+    monkeypatch.setattr(receipt_store, "_default_client", lambda: ch)
+
+
 def _listed(section: Any) -> list[tuple[str, int, int | None, int | None]]:
     return [(f.memory_id, f.count, f.readers, f.sessions) for f in section.listed]
 
@@ -166,3 +188,23 @@ async def test_a_reader_of_every_row_counts_each_row_by_its_own_receipts(
     section = await _pin(tmp_path, monkeypatch, hidden=True)
     # The other row's two readers on one day are under the breadth rule: not counted.
     assert _listed(section) == [(HIDDEN, 3, None, None), (SHOWN, 0, 3, 0)]
+
+
+async def test_a_version_the_caller_may_not_read_adds_none_of_its_readers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller reads `SHOWN` at its head, and not its older version, which carried a
+    removal entry the caller does not hold. Fails when every version of a row the caller
+    reads counts: the older version's reader then joins the row's three."""
+    _reader(monkeypatch, LabelScope(targets=(NS,), unheld={NS: (ENTRY,)}))
+    await _history(tmp_path, monkeypatch, [("r1", 10), ("r2", 11), ("r3", 11), ("r4", 11)])
+    rows = await receipt_reads.row_readers(
+        ORG, NS, ["k"], window_days=7, min_readers=3, min_days=3, limit=5, statuses=["active"]
+    )
+    assert [(r["id"], r["readers"], r["days"]) for r in rows] == [(SHOWN, 3, 1)]
+    # A reader of every version counts all four.
+    _reader(monkeypatch, LabelScope(targets=(NS,)))
+    rows = await receipt_reads.row_readers(
+        ORG, NS, ["k"], window_days=7, min_readers=3, min_days=3, limit=5, statuses=["active"]
+    )
+    assert [(r["id"], r["readers"], r["days"]) for r in rows] == [(SHOWN, 4, 1)]

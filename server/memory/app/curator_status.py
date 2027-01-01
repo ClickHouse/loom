@@ -931,18 +931,28 @@ async def _broad_rows(
     nothing."""
     if not settings.read_receipts_enabled:
         return None
-    window = {
-        "window_days": codes.PIN_WINDOW_DAYS,
-        "min_readers": codes.PIN_MIN_READERS,
-        "min_days": codes.PIN_MIN_DAYS,
-        "limit": cap + 1,
-        "statuses": SERVED_STATUSES,
-    }
     try:
-        keys = await broad_readers(org, ns, **window)
+        keys = await broad_readers(
+            org,
+            ns,
+            window_days=codes.PIN_WINDOW_DAYS,
+            min_readers=codes.PIN_MIN_READERS,
+            min_days=codes.PIN_MIN_DAYS,
+            limit=cap + 1,
+            statuses=SERVED_STATUSES,
+        )
         if len(keys) > cap:
             return None
-        rows = await row_readers(org, ns, [str(k["item_key"]) for k in keys], **window)
+        rows = await row_readers(
+            org,
+            ns,
+            [str(k["item_key"]) for k in keys],
+            window_days=codes.PIN_WINDOW_DAYS,
+            min_readers=codes.PIN_MIN_READERS,
+            min_days=codes.PIN_MIN_DAYS,
+            limit=cap + 1,
+            statuses=SERVED_STATUSES,
+        )
     except Exception as e:  # noqa: BLE001 — an unread record is said, never shown as no broad fact
         degradations.partial("curator.status", codes.BREADTH_UNREAD, e)
         return None
