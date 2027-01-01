@@ -555,7 +555,7 @@ async def test_phase_two_purges_by_cause_in_the_window_and_leaves_the_unconfirme
         "pass_id": "p1",
         "vectors": "window",
         "due_by": T0 + PURGE_DUE_BY,
-        "other_name": True,
+        "kept_there": {},
     }
     assert fake.purge_actors == [CASCADE_ACTOR]
     assert batch.counts == Counter(deleted=1)
@@ -1778,7 +1778,7 @@ async def test_a_key_whose_row_a_person_keeps_in_the_shadow_is_not_taken_whole(
 ) -> None:
     """A provider's terms took d's document. Decision e, derived from d, is deleted in the
     same batch under a privacy cause while a person stands behind e's row in the shadow,
-    which its purge leaves (`other_name` False), and another writer's row at e's key is
+    which its purge leaves (`kept_there`), and another writer's row at e's key is
     derived from d too. The derived purge, run over a faked store, takes that row, and the
     tables that name no writer go whole at every other key derived from d but not at e's:
     e's procedure runs, learning candidates and suggestions, which are the key's whichever
@@ -1821,8 +1821,8 @@ async def test_a_key_whose_row_a_person_keeps_in_the_shadow_is_not_taken_whole(
     assert other[2:] in partial
     assert (("agent-z", "-", "-"), [e]) in groups
     assert all(e not in keys for identity, keys in groups if identity == e_own[1:4])
-    purged = {tuple(keys): kw["other_name"] for keys, kw in terms.fake.named("purge_decisions")}
-    assert purged[(e_own,)] is False
+    purged = {tuple(keys): kw["kept_there"] for keys, kw in terms.fake.named("purge_decisions")}
+    assert purged[(e_own,)] == {e_own[4]: "pinned"}
 
 
 ONE_HOP = ("decision:e",)
@@ -2082,7 +2082,7 @@ async def test_a_decision_stored_in_the_shadow_is_judged_by_its_row_there(
         for tomb in fake.named("tombstone"):
             assert tomb["trace"] == "decision_cascade:privacy:retention"
         ((keys, kw),) = fake.named("purge_decisions")
-        assert keys == [key] and kw["other_name"] is not bool(kept_by)
+        assert keys == [key] and list(kw["kept_there"]) == ([key[4]] if kept_by else [])
         assert subject["action"] == "deleted" and counts["deleted"] == 1
     stored = audit_label.stored_subject("acme", NS, subject)
     if kept_by and kept_here is not None:

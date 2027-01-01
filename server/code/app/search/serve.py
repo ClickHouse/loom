@@ -7,6 +7,7 @@ from typing import Any
 
 from server.code.app import history as code_history
 from server.code.app.search.history import _serve_history_anchors
+from server.code.app.search.java_documentation import fit_documentation
 from server.code.app.search.routes import _scoped_route
 from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
@@ -192,16 +193,22 @@ async def _serve_page(
             body_group=group,
         )
         if (
-            len(group) == 3
+            group
             and len(result.units) == min(len(ranked), top_k)
             and any(result.units[i].elided for i in group)
-            and (
-                alternative := await factory_page(
-                    ranked[:top_k], group, token_budget, result.budget
-                )
-            )
         ):
-            result.units, result.tokens_returned = alternative
+            alternative = None
+            if (
+                st.group_question
+                and ranked[0].path.endswith(".java")
+                and len(group) in (2, 3)
+                and (result.budget is None or result.budget.left_ms())
+            ):
+                alternative = fit_documentation(ranked[:top_k], group, token_budget)
+            elif len(group) == 3:
+                alternative = await factory_page(ranked[:top_k], group, token_budget, result.budget)
+            if alternative:
+                result.units, result.tokens_returned = alternative
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
     if track_path:
