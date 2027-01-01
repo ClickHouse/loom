@@ -167,7 +167,9 @@ def _class_body(tree: ast.Module, module: SymbolTable, owner: str, method: str) 
     return cls.body
 
 
-def _definition(row: CodeUnit, text: str, name: str, method: str = "") -> bool:
+def _definition(
+    row: CodeUnit, text: str, name: str, method: str = "", *, allow_prefix: bool = False
+) -> bool:
     # The defining module can be much larger than the package initializer. Check
     # the extent and bindings on one tree without resolving its outgoing calls.
     try:
@@ -192,7 +194,11 @@ def _definition(row: CodeUnit, text: str, name: str, method: str = "") -> bool:
         isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         and not node.decorator_list
         and node.name == (method or name)
-        and (node.lineno, node.end_lineno) == (row.start_line, row.end_line)
+        and node.lineno == row.start_line
+        and (
+            node.end_lineno == row.end_line
+            or (allow_prefix and row.end_line < (node.end_lineno or 0))
+        )
         for node in body
     )
 
@@ -229,8 +235,8 @@ class _Plan:
     shadows: set[str]
     modules: dict[str, CodeUnit]
 
-    # When ranking a related helper, check the public bindings only. The
-    # source of the public function can span several search results.
+    # A related helper can have a marker imported through the same package.
+    # The public function itself can span several search results.
     related: tuple[str, str] | None = None
 
 
@@ -332,7 +338,6 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
                 != source
             ):
                 return None
-            return plan.modules[target].symbol
         body, _ = await _verified_blob(
             directory, target, head, files[target]["blob_sha"], max_bytes=131072, batch=batch
         )
@@ -342,7 +347,7 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
     text = body.decode()
     actual = "\n".join(text.split("\n")[row.start_line - 1 : row.end_line])
     if actual != row.body.removesuffix("\n") or not await asyncio.to_thread(
-        _definition, row, text, plan.name, plan.method
+        _definition, row, text, plan.name, plan.method, allow_prefix=plan.related is not None
     ):
         return None
     return row.symbol
@@ -476,7 +481,11 @@ async def binds_helper(
     source: str,
 ) -> bool:
     """Resolve a sibling package through its complete initializers at the indexed head."""
-    plan = _plan((owner, unit.symbol.partition("::")[2]), [unit], related=(marker, source))
+    plan = _plan(
+        (owner, unit.symbol.partition("::")[2]),
+        [_without_repeated_context(unit)],
+        related=(marker, source),
+    )
     return bool(plan and await _ranked_export(repo, org, ns, st, plan) == unit.symbol)
 
 

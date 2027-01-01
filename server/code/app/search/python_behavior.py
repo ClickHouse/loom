@@ -13,6 +13,7 @@ from server.code.app.search.public_import import binds_helper
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name
 from server.code.domain.extract import py_member_reads
+from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.py_layouts import is_vendored
 from server.code.domain.idents import spelled_names
@@ -34,7 +35,7 @@ _QUALIFIED = re.compile(r"(?<![\w.:>])([a-z]\w*)\.([a-z]\w*)\s*(\([^()]*\))")
 
 def _target(query: str, ranked: list[CodeUnit]) -> tuple[str, str, str, CodeUnit] | None:
     """Connect the question's public spelling to one implementation package."""
-    if "```" in query:
+    if "```" in query or "~~~" in query:
         return None
     query = " ".join(query.split())
     if "?" not in query or _LOOKUP.search(query) or not asks_for_implementation(query):
@@ -227,7 +228,13 @@ def _sources(ranked: list[CodeUnit], name: str, method: str, package: str) -> li
 
 
 async def place_python_behavior(
-    repo: CodeRepo, org: str, ns: str, st: _SearchState, ranked: list[CodeUnit], query: str
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
 ) -> list[CodeUnit]:
     """Keep the leader, slot scores and one cursor order for every page size."""
     if (
@@ -256,6 +263,14 @@ async def place_python_behavior(
     package = public.path.rpartition("/")[0]
     selected = _sources(ranked, name, method, package)
     if not selected or 0 in selected:
+        return ranked
+    # A later definition can replace the first one even if the page shows only one.
+    first = {(u.path, u.symbol): u.end_line for u in [public, *(ranked[i] for i in selected)]}
+    if any(
+        (end := first.get((u.path, u.symbol))) is not None
+        and (u.start_line <= end or not u.body.startswith(continuation_prefixes()))
+        for u in duplicates
+    ):
         return ranked
     # A package qualifier alone does not name a function of the same spelling.
     mentioned = set(re.findall(r"\b\w+\b(?!\.\w)", query.casefold()))

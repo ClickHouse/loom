@@ -353,7 +353,7 @@ async def test_explicit_placements_and_incomplete_searches_keep_their_order() ->
         replace(base, result=CodeSearchResult(abstain=True)),
     ):
         assert (
-            await place_python_behavior(cast(Any, object()), "o", "ns", state, rows, _MARKER)
+            await place_python_behavior(cast(Any, object()), "o", "ns", state, rows, _MARKER, [])
             is rows
         )
 
@@ -399,7 +399,21 @@ async def test_two_implementations_of_the_public_function_in_one_package_keep_th
 
 
 @pytest.mark.parametrize("query", [_MARKER, _METHOD])
-@pytest.mark.parametrize("case", ["bound", "other", "shadow", "unavailable", "moved", "unrelated"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "bound",
+        "split",
+        "other",
+        "shadow",
+        "unavailable",
+        "moved",
+        "unrelated",
+        "reimport",
+        "redefined",
+        "wrong_body",
+    ],
+)
 async def test_a_sibling_package_must_bind_the_public_function(
     monkeypatch: pytest.MonkeyPatch, query: str, case: str
 ) -> None:
@@ -407,10 +421,11 @@ async def test_a_sibling_package_must_bind_the_public_function(
     query = query.replace("record.", "catalog.")
     entry = "src/catalog/__init__.py"
     module = "src/record/api.py"
+    public = next(u for u in rows if u.path == module)
     sources = {
         entry: b"from record import field, NO_VALUE\n",
         "src/record/__init__.py": b"from .api import field\nfrom .build import NO_VALUE\n",
-        module: b"def field(): pass\n",
+        module: b"\n" * (public.start_line - 1) + public.body.encode(),
         _BUILDER: b"NO_VALUE = object()\n",
     }
     if case == "other":
@@ -419,6 +434,14 @@ async def test_a_sibling_package_must_bind_the_public_function(
         sources[entry] = b"from record.api import encode\nfrom other import field, NO_VALUE\n"
     if case == "shadow":
         sources[entry] += b"field = unrelated\n"
+    if case == "reimport":
+        sources[module] += b"from other import field\n"
+    if case == "redefined":
+        sources[module] += b"def field(): pass\n"
+    if case == "wrong_body":
+        sources[module] = sources[module].replace(b"Generate", b"Skip")
+    if case == "split":
+        sources[module] += b"    return new_field()\n"
     head = "a" * 40
     files = {
         p: dict(indexed_commit=head, index_error="", blob_sha=blob_sha(data), loc=data.count(b"\n"))
@@ -453,7 +476,7 @@ async def test_a_sibling_package_must_bind_the_public_function(
     )
     state = _state()
     result = await _window(state, rows, query, repo=repo)
-    if case == "bound":
+    if case in ("bound", "split"):
         assert state.result.score_explanation_extra == (
             "sentinel" if "NO_VALUE" in query else "generated_method"
         )
@@ -477,6 +500,44 @@ async def test_async_functions_can_supply_the_same_source(part: str) -> None:
     target.body = target.body.replace(f"def {name}(", f"async def {name}(")
     after = await _window(_state(), rows, query)
     assert [u.unit_id for u in after] == [u.unit_id for u in original]
+
+
+@pytest.mark.parametrize("which", [0, 5])
+async def test_a_later_piece_of_the_same_function_keeps_its_binding(which: int) -> None:
+    rows = _pool()
+    target = rows[which]
+    rows.extend(_unit(f"more_{i}", 10 + i) for i in range(100))
+    rows.append(
+        target.model_copy(
+            update={
+                "unit_id": "continued",
+                "start_line": target.end_line + 1,
+                "end_line": target.end_line + 1,
+                "body": f"# … continued from def {target.unit_id}():\n    return None\n",
+            }
+        )
+    )
+    after = await _window(_state(), rows, _MARKER)
+    assert after[1].unit_id == "resolve"
+
+
+@pytest.mark.parametrize("which", ["api", "marker", "template", "wrapper"])
+async def test_diversity_cannot_hide_a_second_definition_in_a_long_pool(which: str) -> None:
+    rows = _pool() if which in ("api", "marker") else _method_pool()
+    target = rows[{"api": 0, "marker": 5, "template": 6, "wrapper": 7}[which]]
+    rows.extend(_unit(f"extra_{i}", 10 + i) for i in range(100))
+    rows.append(
+        target.model_copy(
+            update={
+                "unit_id": "replacement",
+                "start_line": 2000,
+                "end_line": 2001,
+                "body": f"def {target.unit_id}(value):\n    return value\n",
+            }
+        )
+    )
+    query = _MARKER if which in ("api", "marker") else _METHOD
+    assert await _window(_state(), rows, query) == await _window(_state(), rows, query, allow=False)
 
 
 @pytest.mark.parametrize("mechanism", ["generated", "marker"])
