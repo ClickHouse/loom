@@ -200,3 +200,26 @@ def test_premise_text_leaves_out_the_realized_outcome() -> None:
     assert stmt.premise_text("Realized: shipped.") == ""
     # a word that only contains the marker is no clause
     assert stmt.premise_text("Unrealized: the plan.") == "Unrealized: the plan."
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"outcome": "pin"},
+        {"scenario": "Spill to disk?", "outcome": "pin", "reasoning": "bounded memory"},
+        {"scenario": "Decided before. Proposed again", "outcome": "pin", "alternatives": "x"},
+        {"outcome": "pin", "realized_outcome": "Decided later", "success": True},
+    ],
+)
+def test_a_statement_s_stage_forms_hold_it_as_decided_and_as_proposed(
+    payload: dict[str, object],
+) -> None:
+    """A decision's row states its record as decided or as proposed; with the record gone,
+    its text alone gives both forms, a scenario that holds either verb included."""
+    decided, proposed = stmt.memory_value(payload), stmt.memory_value(payload, proposed=True)
+    assert {decided, proposed} <= stmt.stage_forms(decided)
+    assert {decided, proposed} <= stmt.stage_forms(proposed)
+
+
+def test_a_text_with_no_stage_verb_is_its_only_form() -> None:
+    assert stmt.stage_forms("Use Postgres for the ledger.") == {"Use Postgres for the ledger."}

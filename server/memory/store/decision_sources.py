@@ -1724,8 +1724,8 @@ class ShadowKey:
     reads it beside the key's edges under the namespace: its newest version's memory id
     and version, how many of the edges are not `deleted`, and the memory id, cause and
     `kept_by` of each `deleted` one, the address-less row a purge's confirm writes, whose
-    `kept_by` names why a person or a process stands behind the row the purge left under
-    the key's other name ('' for none)."""
+    `kept_by` names a restore that kept the row the purge left under the key's other name
+    ('' for none)."""
 
     memory_key: str
     memory_id: str

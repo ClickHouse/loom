@@ -201,7 +201,9 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   the copy a labelled write stored in the namespace's derived shadow; the decision
   cascade also finds and purges the copies a purge that took the namespace's name alone
   left there, except one a person stands behind, which stays and loses from its history
-  the texts the extractor wrote
+  the texts the extractor wrote, unless a provider's terms removed the document, which
+  takes a pinned copy too. It cannot find the copies a purge under an `erasure` cause
+  left there, since that purge deletes the decision's lineage outright
   ([residue in the derived shadow](../../architecture/decision-lineage.md#residue-in-the-derived-shadow)).
 - When a provider's terms end a source's text, the rows of any writer at a key declared
   `derived_from` such a decision, written since it was mined, are first taken out of

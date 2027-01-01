@@ -17,7 +17,7 @@ import logging
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
@@ -26,6 +26,7 @@ from server.core import audit_label, governance_journal
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc, to_naive_utc_second
 from server.core.errors import OverloadedError, PreconditionFailedError
+from server.core.hashing import sha256_value
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
@@ -50,6 +51,7 @@ from server.memory.domain.decision_removal import (
     marks_restore,
 )
 from server.memory.domain.decision_schema import windowed
+from server.memory.domain.decision_statement import stage_forms
 from server.memory.domain.decision_versions import VersionRead, tagged
 from server.memory.domain.delete_marks import (
     cascade_privacy_trace,
@@ -59,6 +61,7 @@ from server.memory.domain.delete_marks import (
 )
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
+    EXTRACTOR_ACTORS,
     EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
     MARKABLE_STATES,
@@ -96,7 +99,7 @@ from server.memory.store import shared as shared_repo
 from server.memory.store.decision_purge import EXTRACTOR, SHARED, Held, key_of, writer_of
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import IdentityKey
-from server.observability import metrics
+from server.observability import audit, metrics
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -219,6 +222,22 @@ class Batch:
         own = self.own(memory_key) or self.edges[memory_key]
         return next((e.address for e in own if not self.live(e.address)), own[0].address)
 
+    def document(self, memory_key: str) -> dict[str, str]:
+        """The fields of an audit subject that name the document it is about
+        (`first_gone`)."""
+        ref = self.first_gone(memory_key)
+        return {"address_sha256": address_sha256(ref[1]), "doc_namespace": ref[0]}
+
+
+@dataclass(slots=True)
+class _Unaddressed(Batch):
+    """A batch of keys whose edges all read `deleted` (`settle_in_shadow`): no edge
+    stands, no document is read, and an audit subject names none, since a `deleted` edge
+    keeps no address."""
+
+    def document(self, memory_key: str) -> dict[str, str]:
+        return {}
+
 
 def verdict_of(
     batch: Batch, memory_key: str, authors: Mapping[str, str], others: set[str], now: datetime
@@ -290,9 +309,9 @@ def _kept_beside_by(batch: Batch, memory_key: str, cause: str) -> str:
     """Why a removal under `cause` leaves the row beside the key's head (`Batch.beside`)
     as it is: the reason a person or a process stands behind it (`_beside_reason`), '' for
     none and under a provider's terms. A delete then tombstones the head alone
-    (`retire_for_privacy`) and purges the namespace's name alone, the reason written to
-    the key's `deleted` edges (`act_deletes`), as the expiry does
-    (`decision_rederive._expire_key`), once the row's history there lost the delete's
+    (`retire_for_privacy`) and purges the namespace's name alone (`act_deletes`, a restore
+    written to the key's `deleted` edges, `decision_purge.purge_decisions`), as the expiry
+    does (`decision_rederive._expire_key`), once the row's history there lost the delete's
     texts (`_redact_kept_whole`), and a version plan leaves the row, whose history loses
     the plan's (`_take_beside`)."""
     return "" if cause in TERMS_CAUSES else _beside_reason(batch, memory_key) or ""
@@ -913,9 +932,8 @@ async def _redact_kept(
     that of one of the memory versions `scrubbed` under the namespace's name, or one that
     one of the actors `written_by` wrote there, and none of `keeping`, read
     (`decision_purge.stating_under_other_name`) and redacted: `written_by` serves a caller
-    that reads no version, the lineage worker's residue pass once a purge took the
-    namespace's name (`decision_residue`). Answers whether the redaction waits
-    (`_redact_there`)."""
+    that reads no version, once a purge took the namespace's name (`settle_in_shadow`).
+    Answers whether the redaction waits (`_redact_there`)."""
     found = await decision_purge.stating_under_other_name(
         batch.org,
         batch.key(memory_key),
@@ -1595,13 +1613,11 @@ def _audit_derived(
     cause: str,
 ) -> None:
     """One audit subject per row whose head the pass's purge deleted, naming the first
-    decision, in key order, it was derived from, and that decision's first gone document,
-    none for a decision the batch read no edge of (the lineage worker's residue pass,
-    whose edges are all `deleted` and keep no address, `decision_residue`): its
-    `memory_id`, or for a promoted row that of the row it was promoted from (by key in
-    `sources`; its own id is no memory row's), left out when none was read. Each carries
-    that decision's label (`Batch.labelled`), beside the label the pass noted of the row
-    itself."""
+    decision, in key order, it was derived from, and that decision's document
+    (`Batch.document`): its `memory_id`, or for a promoted row that of the row it was
+    promoted from (by key in `sources`; its own id is no memory row's), left out when none
+    was read. Each carries that decision's label (`Batch.labelled`), beside the label the
+    pass noted of the row itself."""
     of_key: dict[str, str] = {}
     for memory_key, from_keys in sorted(into.items()):
         for from_key in from_keys:
@@ -1612,11 +1628,9 @@ def _audit_derived(
             "action": "deleted",
             "reason": f"derived_from:{cause}",
             "cause": cause,
+            **batch.document(decision),
             "pass_id": batch.pass_id,
         }
-        if batch.edges[decision]:
-            ref = batch.first_gone(decision)
-            subject |= {"address_sha256": address_sha256(ref[1]), "doc_namespace": ref[0]}
         if writer_of(ident) == SHARED:
             memory_id = sources.get(key_of(ident))
         else:
@@ -1660,9 +1674,9 @@ async def act_deletes(
     """Phase 2: purge the keys, one call per cause, the keys whose row beside the head a
     person or a process stands behind (`_kept_beside_by`) in a call of their own for each
     reason, which purges the namespace's name alone once that row's history there lost the
-    texts the delete takes (`_redact_kept_whole`), and writes the reason to the key's
-    `deleted` edges, so the lineage worker's residue pass leaves that row
-    (`decision_residue`); audit the confirmed ones. For a provider's terms
+    texts the delete takes (`_redact_kept_whole`), and writes a restore to the key's
+    `deleted` edges, which the lineage worker's residue pass cannot read from the row
+    (`decision_purge.purge_decisions`); audit the confirmed ones. For a provider's terms
     the rows derived from the keys go first (`purge_derived_of`), and a key whose derived
     rows are not all confirmed gone waits for the next pass. Answers the keys still
     holding edges that are not deleted (unconfirmed: a mutation still running, or a
@@ -1756,8 +1770,94 @@ async def _redact_kept_whole(batch: Batch, memory_key: str) -> bool:
         return False
 
 
+class Settled(NamedTuple):
+    """What `settle_in_shadow` leaves: the keys of its `taken` whose purge may run, and
+    whether a key is left for a later turn (a version left in a kept row's history, or
+    rows derived from a decision left)."""
+
+    ready: list[str]
+    left: bool
+
+
+async def settle_in_shadow(
+    *,
+    org: str,
+    namespace: str,
+    pass_id: str,
+    rows: Mapping[str, MemoryRow],
+    kept: Collection[str],
+    taken: Mapping[str, str],
+    counts: Counter[str],
+) -> Settled:
+    """What the cascade does before the lineage worker's residue pass purges keys of
+    `namespace` whose edges all read `deleted` and whose rows a purge of the namespace's
+    name alone left under the key's other name (`decision_residue`); `rows`: each key's
+    row there as the pass read it. The history of the row of each key of `kept`, which
+    stays under a privacy cause, loses the memory versions there that state a text the
+    extractor wrote (`EXTRACTOR_ACTORS`), its own text kept as decided and as proposed
+    (`_stated_forms`), as a delete's redaction keeps it (`_redact_kept_whole`). The rows
+    derived from each key of `taken` (key → its purge's cause) under a provider's terms go
+    first (`purge_derived_of`), audited naming no document (`_Unaddressed`). Answers the
+    keys of `taken` whose purge may run, those not under a provider's terms and those
+    whose derived rows are all gone, and whether a key is left."""
+    batch = _Unaddressed(
+        org=org,
+        namespace=namespace,
+        pass_id=pass_id,
+        heads=rows,
+        edges={k: [] for k in [*kept, *taken]},
+        live=lambda _ref: False,
+        causes={},
+        counts=counts,
+    )
+    left = False
+    for k in kept:
+        left |= await _redact_kept(
+            batch,
+            k,
+            goes=(),
+            keeping=_stated_forms(rows[k]),
+            scrubbed=(),
+            behind=False,
+            written_by=EXTRACTOR_ACTORS,
+        )
+    terms = [k for k, cause in taken.items() if cause in TERMS_CAUSES]
+    done: set[str] = set()
+    try:
+        for cause in sorted({taken[k] for k in terms}):
+            done |= await purge_derived_of(
+                batch,
+                [k for k in terms if taken[k] == cause],
+                cause=cause,
+                due_by=datetime.now(UTC),
+                purging=set(terms),
+            )
+    finally:
+        await audit.emit_many(
+            "decision.cascade",
+            org=org,
+            namespace=namespace,
+            actor=CASCADE_ACTOR,
+            subjects=batch.subjects,
+        )
+    ready = [k for k in taken if k not in terms or k in done]
+    return Settled(ready, left or len(done) < len(terms))
+
+
+def _stated_forms(row: MemoryRow) -> set[str]:
+    """The content hashes of the text `row` states, as decided and as proposed
+    (`decision_statement.stage_forms`), for a row whose decision's records are gone, which
+    `_own_forms` reads: a person stands behind those words in either form. Its own hash
+    alone for a value not read whole."""
+    sha = row_content_sha256(row)
+    if not isinstance(row.value, str) or row.value_truncated:
+        return {sha}
+    return {sha, *(sha256_value(text) for text in stage_forms(row.value))}
+
+
 __all__ = [
     "Batch",
+    "Settled",
     "act",
     "act_deletes",
     "act_versions",
@@ -1767,5 +1867,6 @@ __all__ = [
     "note_gone_whole",
     "purge_derived_of",
     "retire_for_privacy",
+    "settle_in_shadow",
     "verdict_of",
 ]

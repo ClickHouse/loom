@@ -26,6 +26,7 @@ import pytest
 
 from server.core import audit_label, leases, org_registry
 from server.core import ch as ch_mod
+from server.core.hashing import sha256_value
 from server.core.naming import shadow_of
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision_cascade as dc
@@ -122,6 +123,7 @@ def _row(key: str, memory_id: str, **over: Any) -> SimpleNamespace:
         verified_sha256="",
         content_sha256="sha",
         value="Decided.",
+        value_truncated=False,
         tags=["decision"],
         label_set_id=7,
         reach_removed=[],
@@ -217,14 +219,15 @@ class _Pass:
             for name in gone:
                 self.heads.pop(name, None)
             # the rows there go; the key's `deleted` edges stay
-            self.local.setup = [
-                st
-                for st in self.local.setup
-                if not (
-                    st.startswith("INSERT INTO loom.memory_versions")
-                    and any(f"'{name}'" in st for name in gone)
-                )
-            ]
+            if isinstance(self.local, LocalCH):
+                self.local.setup = [
+                    st
+                    for st in self.local.setup
+                    if not (
+                        st.startswith("INSERT INTO loom.memory_versions")
+                        and any(f"'{name}'" in st for name in gone)
+                    )
+                ]
             if self.raising & set(names):
                 raise RuntimeError("the purge's last step failed")
             return [k for k in keys if k[4] in gone]
@@ -558,6 +561,8 @@ async def test_under_a_provider_s_terms_the_rows_derived_from_the_decision_go_fi
 
 
 MINED, WRITTEN, KEPT = ("b" * 64, "c" * 64, "a" * 64)
+# the pinned row's text as the extractor stated it while the decision was proposed
+PROPOSED = sha256_value("Proposed pin.")
 
 
 async def test_a_row_kept_under_a_privacy_cause_loses_the_texts_the_extractor_wrote(
@@ -567,16 +572,17 @@ async def test_a_row_kept_under_a_privacy_cause_loses_the_texts_the_extractor_wr
     name took the whole decision under a privacy cause. The row stays, as the cascade keeps
     it, and its history loses what the extractor wrote there, as the cascade's keep
     redacts it. Fails when a version stating a text the extractor wrote stays served by
-    the shadow's history, when the row's own text or a text a person wrote is redacted, or
-    when the leg stays behind once the redaction landed."""
+    the shadow's history, when the row's own text, as decided or as proposed, or a text a
+    person wrote is redacted, or when the leg stays behind once the redaction landed."""
     world = _Pass(
         monkeypatch,
+        _version("decision:k1", M1, version=OLD - 3, actor=SYNC_WORKER_ACTOR, sha=PROPOSED),
         _version("decision:k1", M1, version=OLD - 2, actor=SYNC_WORKER_ACTOR, sha=MINED),
         _version("decision:k1", M1, version=OLD - 1, actor="user:u-1", sha=WRITTEN),
         _version("decision:k1", M1, actor=SYNC_WORKER_ACTOR, sha=KEPT),
         _edge("decision:k1", M1, cause="optout"),
     )
-    world.head("decision:k1", M1, pinned=True, content_sha256=KEPT)
+    world.head("decision:k1", M1, pinned=True, content_sha256=KEPT, value="Decided pin.")
     counts = await world.run()
     assert world.purged == [] and world.audited == []
     assert world.redacted == [((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2])]
@@ -641,17 +647,19 @@ async def test_a_stop_before_a_group_purges_nothing(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.parametrize("kept", ["restored", "pinned"], ids=["restored", "pinned then unpinned"])
-async def test_a_row_the_cascade_kept_beside_its_purge_stays_at_the_residue_turn(
+async def test_a_row_the_cascade_kept_beside_its_purge_is_judged_at_the_residue_turn(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kept: str
 ) -> None:
     """The decision is served under both names of its key (a supersede that failed), and a
     privacy removal deletes it while a person stands behind its row in the shadow: a
     restore the cascade wrote on its edge, or a pin. The cascade keeps that row and purges
     the namespace's name alone (`act_deletes`), whose confirm writes every edge of the key
-    `deleted`, on clickhouse-local. Then the lineage worker's residue turn reads the
-    shadow, where the row, pinned no longer, holds no reason of its own the pass can see.
-    Fails when that turn purges the row: the restore lived on the edge the purge wrote
-    `deleted`, and no writer asked for a delete when the person unpinned it."""
+    `deleted`, on clickhouse-local, a restore in `kept_by`. Then the lineage worker's
+    residue turn reads the shadow, where the row is pinned no longer. Fails when that turn
+    purges the restored row, whose restore lived on the edge the purge wrote `deleted` and
+    which the row itself cannot show, or leaves the row whose pin was removed: with nothing
+    freezing it and its document removed for privacy, the cascade deletes such a row
+    (R9)."""
     ch = KeptCH(tmp_path, ddl("memory_versions"), ddl("decision_sources"))
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     key = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
@@ -718,11 +726,76 @@ async def test_a_row_the_cascade_kept_beside_its_purge_stays_at_the_residue_turn
     assert await decision_cascade_acts.act_deletes(batch, ready, now) == []
     assert there == [] and batch.counts["deleted"] == 1
     [found] = await decision_sources.shadow_keys(ORG, NS, 10)
-    assert (found.standing_edges, found.purges) == (0, ((M1, "retention", kept),))
+    mark = RESTORED if kept == RESTORED else ""
+    assert (found.standing_edges, found.purges) == (0, ((M1, "retention", mark),))
 
     world = _Pass(monkeypatch)
     world.local = ch  # type: ignore[assignment]
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     world.head("decision:k1", M1)  # pinned no longer
     await world.run()
-    assert world.pages == [""] and world.purged == [] and world.audited == []
+    assert world.pages == [""]
+    if kept == RESTORED:
+        assert world.purged == [] and world.audited == []
+    else:
+        assert world.purged == [["decision:k1"]]
+        assert [s["reason"] for s in world.audited] == ["source_removed:retention"]
+
+
+async def test_a_row_the_residue_turn_kept_goes_once_its_pin_is_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person pinned the residue row, and the turn kept it; later the person removed the
+    pin. Fails when the next turn leaves the row: with nothing freezing it and its document
+    removed for privacy, the cascade deletes such a row (R9), as the turn that kept it
+    judged it from the row alone."""
+    world = _Pass(monkeypatch, *_residue("decision:k1", M1))
+    world.head("decision:k1", M1, pinned=True)
+    await world.run()
+    assert world.purged == [] and world.audited == []
+    world.head("decision:k1", M1)
+    world.clock.wall += dc.FORCED_SWEEP_EVERY.total_seconds()
+    counts = await world.run()
+    assert world.purged == [["decision:k1"]] and counts["deleted"] == 1
+    assert [s["reason"] for s in world.audited] == ["source_removed:retention"]
+
+
+async def test_a_key_left_on_the_last_page_reads_that_page_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shadow of three keys read two a page, whose last page leaves its key (a busy fence
+    leaves the head). Fails when the next turn starts the walk again from the first key,
+    which reads every page before it again, rather than that page."""
+    monkeypatch.setattr(decision_residue, "PAGE_KEYS", 2)
+    world = _Pass(
+        monkeypatch,
+        *_residue("decision:k1", M1),
+        *_residue("decision:k2", M2),
+        *_residue("decision:k3", M3),
+    )
+    world.head("decision:k3", M3)
+    world.stuck = {"decision:k3"}
+    await world.run()
+    await world.run()
+    world.stuck = set()
+    await world.run()
+    assert world.pages == ["", "decision:k2", "decision:k2"]
+    assert world.purged == [["decision:k1", "decision:k2"], ["decision:k3"], ["decision:k3"]]
+    assert [s["memory_id"] for s in world.audited] == [M3]
+
+
+async def test_a_row_kept_under_a_cause_that_is_not_a_privacy_one_is_left_as_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person pinned the residue row, whose purge recorded a cause that is not a privacy
+    one. Fails when the row is purged, or when its history loses the texts the extractor
+    wrote: only a privacy removal takes them from a row that stays."""
+    world = _Pass(
+        monkeypatch,
+        _version("decision:k1", M1, version=OLD - 1, actor=SYNC_WORKER_ACTOR, sha=MINED),
+        _version("decision:k1", M1, actor=SYNC_WORKER_ACTOR, sha=KEPT),
+        _edge("decision:k1", M1, cause="source_retired"),
+    )
+    world.head("decision:k1", M1, pinned=True, content_sha256=KEPT)
+    await world.run()
+    assert world.purged == [] and world.redacted == [] and world.audited == []

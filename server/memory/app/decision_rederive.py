@@ -925,8 +925,8 @@ async def _expire_key(org: str, key: MemoryKey, rows: Sequence[Rederivation]) ->
     gone meanwhile ends them `GONE`. A decision left with no version, or whose row cannot
     move to the version left (`_settled`), is purged whole, under both names of its key
     unless a person or a process stands behind its row under the other name
-    (`_kept_under_other_name`), whose reason the purge writes to the key's `deleted` edges
-    (`decision_purge.purge_decisions`' `kept_there`); once that purge deleted its pending
+    (`_kept_under_other_name`; `decision_purge.purge_decisions`' `kept_there`, which writes
+    a restore to the key's `deleted` edges); once that purge deleted its pending
     rows, they are written again `purged`, so the removal's counts keep them."""
     from server.memory.app import decision_versions_read
 
