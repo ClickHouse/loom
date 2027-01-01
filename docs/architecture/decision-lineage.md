@@ -831,12 +831,16 @@ recorded labels, by a build that records none, or by a purge that found no row o
 under either name but a move's tombstone under the other name). In an org that may hold a
 labelled row, its statement tells those apart from an edge whose decision has a row it is
 not served by reading the key and id's rows under both names without the label condition,
-as `labels.key_pair` does. For a caller whose scope leaves rows out, an edge whose
-decision row carries a [removal entry](labels.md#reading-labelled-rows) it does not hold
-counts as no edge, and so do those with no row to judge and a label not known. The scope
-and the org alone decide the form of a `cascade` statement: in an org that holds no
-labelled row no row is in the shadow and no label names one, so a caller whose scope
-leaves no row out reads the edges alone. `decisions` has one form for every caller: a live
+as `labels.key_pair` does. An edge with no row whose purge recorded a label, which the
+purge's fence does before its deletes, counts only as its `deleted` edge will: not where
+the label names another namespace, so a decision whose rows a purge took from the shadow
+counts for no caller while its edges wait for the confirm. For a caller whose scope leaves
+rows out, an edge whose decision row carries a
+[removal entry](labels.md#reading-labelled-rows) it does not hold counts as no edge, and so
+do those with no row to judge and a label not known. The scope and the org alone decide
+the form of a `cascade` statement: in an org that holds no labelled row no row is in the
+shadow and no label names one, so a caller whose scope leaves no row out reads the edges
+alone. `decisions` has one form for every caller: a live
 edge counts only while its decision's live, decidable row is one the caller's scope
 admits. `kept_edges`, behind the curator's citing check, lists the kept edges of decisions
 whose row the scope admits the same way. A read of the decision rows takes a row before
@@ -1237,6 +1241,23 @@ namespace, in groups of at most 500 keys:
    deletes, though step 1 did not read it. A content delivery row still there after step
    2's wait keeps the whole group unconfirmed, with no residue check: the next call
    deletes by key what that send landed, then confirms.
+
+A labelled write stores a decision in the namespace's derived shadow with its identity,
+key and id, and leaves a plain tombstone under the namespace's name
+(`labels.SUPERSEDED_TRACE`), where the decision's edges stay. So a key whose rows under the
+namespace's name read clean then takes the same steps under its other name
+(`decision_purge._purge_other_name`), where the residue check there finds a row of the
+key's identity in `loom.memory` or its history, or under Postgres a memory or record head;
+a key with nothing there takes no fence and sends no delete there. Those steps record no
+label: the fence under the namespace's name recorded the key's label before any delete,
+from the tombstone there or, where the namespace held no head, from the row under the other
+name, so the label is read while the rows it comes from stand. The key's edges are written
+`deleted` only once neither name holds a row of it, so a purge confirmed leaves no copy of
+the decision's text in the shadow. A decision move's purge and the purge of the
+proven-query records a user erasure finds take the namespace's name alone: a move copies
+the rows under that name only, and the erasure's census finds each record under the name
+that holds it. A speaker erasure's census of the decisions it purged counts their rows and
+heads under both names.
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
 transaction, every pair in one statement (`jobs.scrub_memories`). The keys' proposals go
