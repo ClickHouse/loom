@@ -2200,3 +2200,213 @@ async def test_on_the_real_tables_the_outside_count_reads_each_table_as_merged(
     monkeypatch.setattr(steps_labels, "_OUTSIDE_TABLES", ("loom.documents", "loom.skills"))
     # rewritten's version 2, older's version 1 and both acts of the skill.
     assert await steps_labels.count_outside("o", "c~derived", [7, 8], [], [7], ch=ch) == 4
+
+
+# The census of what the step leaves (`label_reach.residue`): a row stored after the step read
+# what the name reaches, by a write whose label was computed before the name's new
+# incarnation, shows in the namespace census and runs the step again.
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_the_census_counts_the_admitted_reached_rows_left() -> None:
+    """One statement over every reach table: a reached row the plan admits counts, a
+    tombstone too, as the step deletes it; a reached row the plan leaves, a row of another
+    set and a row of another namespace do not."""
+    cols = "org, namespace, agent, user_id, session_id, memory_id, memory_key, memory_type, value"
+    ch = clickhouse_local.LocalCH(
+        *(
+            clickhouse_local.ddl_less_vector_codec(t.removeprefix("loom."))
+            for t in steps_labels.REACH_TABLES
+        ),
+        f"INSERT INTO loom.memory ({cols}, version, label_set_id, reach_removed, tombstoned_at) "
+        "VALUES "
+        "('o', 'c~derived', 'a', '-', '-', generateUUIDv4(), 'late', 'semantic', 'v', 1, 7, [], "
+        "NULL), "
+        "('o', 'c~derived', 'a', '-', '-', generateUUIDv4(), 'gone', 'semantic', 'v', 1, 7, [], "
+        "now()), "
+        "('o', 'c~derived', 'a', '-', '-', generateUUIDv4(), 'left', 'semantic', 'v', 1, 8, [], "
+        "NULL), "
+        "('o', 'c~derived', 'a', '-', '-', generateUUIDv4(), 'other', 'semantic', 'v', 1, 9, [], "
+        "NULL), "
+        "('o', 'e~derived', 'a', '-', '-', generateUUIDv4(), 'elsewhere', 'semantic', 'v', 1, 7, "
+        "[], NULL)",
+        "INSERT INTO loom.skills (org, namespace, name, seq, label_set_id) "
+        "VALUES ('o', 'c~derived', 'deploy', 1, 7)",
+    )
+    counts = await steps_labels.count_reached("o", "c~derived", [7, 8], [], [7], ch=ch)
+    assert counts == {"loom.memory": 2, "loom.skills": 1}
+    every = await steps_labels.count_reached("o", "c~derived", [7, 8], [], None, ch=ch)
+    assert every == {"loom.memory": 3, "loom.skills": 1}
+    assert await steps_labels.count_reached("o", "d", [], ["r#5:everyone"], None, ch=ch) == {}
+
+
+@pytest.fixture
+def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The census's reads over fakes: what each reached namespace still stores, a held
+    document among them, and the Postgres heads."""
+    seen: dict[str, Any] = {"counted": [], "pg": [], "rows": {}, "before": None}
+
+    async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
+        seen["before"] = before
+        return {"c~derived": Reached((7, 8), ()), "d": Reached((), ("r#5:everyone",))}
+
+    async def count_reached(org: str, ns: str, sets: Any, entries: Any, admitted: Any) -> Any:
+        seen["counted"].append((ns, admitted))
+        return dict(seen["rows"].get(ns, {}))
+
+    async def documents(org: str, ns: str, *_: Any) -> list[ReachedDocument]:
+        if ns != "c~derived":
+            return []
+        return [ReachedDocument("doc-late", True, (1, 2)), ReachedDocument("doc-held", True, (4,))]
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {u: (3,) for u in uris if u == "doc-held"}
+
+    async def count_pg_reached(org: str, ns: str, reach: Any) -> dict[str, int]:
+        seen["pg"].append((ns, reach))
+        return {"pg:loom.working_memory": 1} if ns == "d" else {}
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
+    monkeypatch.setattr(steps_labels, "count_reached", count_reached)
+    monkeypatch.setattr(steps_labels, "reached_documents", documents)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    monkeypatch.setattr(label_reach.pg_steps, "count_pg_reached", count_pg_reached)
+    return seen
+
+
+async def _residue(plan: Any) -> dict[str, int]:
+    from datetime import UTC, datetime
+
+    from server.erasure.store.mutations import recorded_scope
+
+    row: dict[str, Any] = {"detail": json.dumps({"label_reach": plan})} if plan else {}
+    with recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
+        return await label_reach.residue("acme", ["r", "r~derived"], row)
+
+
+async def test_the_census_counts_what_a_late_write_left_where_the_step_erased(
+    census: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under an org plan: each table's rows, and the versions of a document no hold
+    covers, by `REACHED_RESIDUE` key, read with the bound the step read with."""
+    census["rows"] = {"c~derived": {"loom.memory": 2}, "d": {"loom.conversations": 1}}
+    prefix = label_reach.REACHED_RESIDUE
+    assert await _residue("org") == {
+        f"{prefix}loom.memory": 2,
+        f"{prefix}loom.documents": 2,
+        f"{prefix}loom.conversations": 1,
+    }
+    assert census["counted"] == [("c~derived", None), ("d", None)]
+    assert census["before"] == label_reach.incarnation_at(1767225600)
+    # Under the Postgres authority, the heads the step erases or blanks too.
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert (await _residue("org"))[f"{prefix}pg:loom.working_memory"] == 1
+    assert [(ns, reach.admitted) for ns, reach in census["pg"]] == [
+        ("c~derived", None),
+        ("d", None),
+    ]
+
+
+async def test_the_census_counts_by_the_plan_and_nothing_without_one(
+    census: dict[str, Any],
+) -> None:
+    """A scoped plan's census counts the sets it admits and skips a namespace it admits
+    nothing of; a request row with no plan, as an older build registered, counts
+    nothing and reads nothing."""
+    census["rows"] = {"c~derived": {"loom.memory": 1}}
+    counts = await _residue({"c~derived": [7], "d": []})
+    assert counts == {
+        f"{label_reach.REACHED_RESIDUE}loom.memory": 1,
+        f"{label_reach.REACHED_RESIDUE}loom.documents": 2,
+    }
+    assert census["counted"] == [("c~derived", [7])]
+    census["counted"].clear()
+    assert await _residue(None) == {} and census["counted"] == []
+
+
+def test_a_reached_residue_runs_the_step_again() -> None:
+    from server.erasure.store import census as erasure_census
+
+    key = f"{erasure_census.REACHED_RESIDUE}pg:loom.memory_current"
+    assert erasure_census.steps_to_reopen({key: 1}, "namespace") == {label_reach.STEP}
+    assert erasure_census.steps_to_reopen({key: 0}, "namespace") == set()
+
+
+async def test_the_namespace_verify_fails_on_a_reached_row_left(
+    census: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from server.erasure.store import census as erasure_census
+    from server.erasure.store.mutations import recorded_scope
+
+    async def residue_census(*_: Any, **__: Any) -> dict[str, int]:
+        return {"loom.memory": 0}
+
+    async def bucket_census(*_: Any) -> tuple[dict[str, int], dict[str, Any]]:
+        return {}, {}
+
+    monkeypatch.setattr(erasure_census, "residue_census", residue_census)
+    monkeypatch.setattr(erasure_census, "bucket_census", bucket_census)
+    census["rows"] = {"d": {"loom.memory": 1}}
+    row: dict[str, Any] = {"detail": json.dumps({"label_reach": {"d": [0]}})}
+    holder: dict[str, Any] = {}
+    with recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
+        with pytest.raises(saga_steps.ErasureResidueError):
+            await saga_steps._step_verify_residue("acme", "namespace", ["r"], holder, row)
+    assert holder["per_table"][f"{label_reach.REACHED_RESIDUE}loom.memory"] == 1
+
+
+async def test_a_namespace_census_without_its_request_row_counts_nothing_and_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace census run without its request row passes: it could not
+    count the rows of other namespaces the erased names reach, so it would pass over
+    them."""
+    from server.erasure.store import census as erasure_census
+
+    counted: list[str] = []
+
+    async def residue_census(*_: Any, **__: Any) -> dict[str, int]:
+        counted.append("census")
+        return {}
+
+    monkeypatch.setattr(erasure_census, "residue_census", residue_census)
+    with pytest.raises(ValueError, match="request row"):
+        await saga_steps._step_verify_residue("acme", "namespace", ["r"], {})
+    assert counted == []
+
+
+@pytest.mark.parametrize("resume", [False, True])
+async def test_a_re_verify_of_a_completed_namespace_saga_counts_and_erases_what_it_left(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], resume: bool
+) -> None:
+    """A saga a build whose census did not count the reached rows completed: `loom
+    erasure-re-verify --completed-since` counts what its plan admits, and with `--resume`
+    runs the saga's own step under its plan and the saga's id, then counts again."""
+    from server.cli import hygiene
+    from server.erasure.store.mutations import current_saga
+
+    left = [3]
+    ran: list[tuple[str, Any, Any, tuple[str, str]]] = []
+
+    async def residue(org: str, scope: Any, row: Any) -> dict[str, int]:
+        return {f"{label_reach.REACHED_RESIDUE}loom.memory": left[0]}
+
+    async def erase(org: str, scope: Any) -> int:
+        ran.append((org, scope, label_reach._ROW.get(), current_saga()))
+        left[0] = 0
+        return 3
+
+    monkeypatch.setattr(label_reach, "residue", residue)
+    monkeypatch.setattr(label_reach, "erase_label_reached", erase)
+    row = {"id": "e1", "org": "acme", "detail": json.dumps({"label_reach": "org"})}
+    found = await hygiene._label_reached_left(row, "namespace", ["r"], resume=resume)
+    assert found == (0 if resume else 3)
+    if resume:
+        assert ran == [("acme", ["r"], row, ("e1", label_reach.STEP))]
+        assert "erased 3; left 0" in capsys.readouterr().out
+    else:
+        assert ran == []
+    assert await hygiene._label_reached_left(row, "user_id", "ann", resume=resume) == 0

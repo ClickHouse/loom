@@ -1806,8 +1806,10 @@ async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, t
 
 async def live_sets_by_id(org: str, shadow: str, ids: Collection[int]) -> tuple[ShadowSet, ...]:
     """The live label sets of `ids` that `shadow` holds, in id order, each with its item set
-    (`_by_id`): the cited sets a citation's shadow's loaded copy lacks (`citing`). A removed
-    set, as one no set holds, is absent. Raises what a read raises."""
+    (`_by_id`): the cited sets a citation's shadow's loaded copy lacks (`citing`), or the
+    set of a chunk stored apart that the shadow's loaded copy lacks, checked right before
+    the chunk's insert (`labels.set_erased_since`). A removed set, as one no set holds, is
+    absent. Raises what a read raises."""
     rows = await _by_id(
         org, shadow, ids, _LIVE_SETS_BY_ID_SQL, _LIVE_SETS_BY_ID_PG, "labels.live_sets_by_id"
     )

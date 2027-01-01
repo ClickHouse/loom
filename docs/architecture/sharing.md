@@ -441,8 +441,11 @@ is served (`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
 `memory.record.history`, whose records are keyed without a user: for an audience they
 serve the records, and versions, written for no one user that both the caller and the
 audience read, and refuse a query with a time field, whose past-time block counts nothing
-the audience cut. What the audience reads is read once per request from
-the cached grant maps, never per namespace. Each search leg an audience
+the audience cut. A source's check, a rotation of its credential and an add answer what a
+credential reads at the source's store, which no reader's access has judged, so under an
+audience that narrows the read each is refused 403 `audience_unsupported` before its
+handler runs (`read_scope.AUDIENCE_REFUSED_OPS`). What the audience reads is read once per
+request from the cached grant maps, never per namespace. Each search leg an audience
 cut that does not count what it cut answers `partial` with reason `audience`, so the
 answer never reads as complete. The documents leg, and the memory leg of an `all_mine`
 search, count instead: their ranked reads also rank the namespaces the audience cut,

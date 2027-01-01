@@ -1888,8 +1888,11 @@ during an upgrade, and any erasure whose census a read receipt or citation credi
 landed after. With `--resume` it deletes only their orphan row links, the read receipts
 and citation credits that landed after their census and the rows of the history of
 shared copies stamped before it ([maintenance](../../operations/maintenance.md#erasure)),
-and re-centres the clustered document copies a previous build's erasure left
-([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)). See
+re-centres the clustered document copies a previous build's erasure left
+([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)),
+and for a namespace erasure runs `label_reached.erase` again over the rows of other
+namespaces its names reach that its plan admits
+([labels](../../architecture/labels.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 At each pass the `erasure_recovery` worker reads the erasures of the last 89 days that are
