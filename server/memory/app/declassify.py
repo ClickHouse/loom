@@ -702,8 +702,10 @@ async def _rewrite(
         )
     actor = writer_actor() or ""
     for _, label in planned:
-        # A set this process stored already is not written again (`record_write`).
-        await labels.record_write(org, target, label, actor=actor)
+        # A set this process stored already is not written again (`record_write`). The
+        # rows keep every entry but the dropped ones as stored, an earlier incarnation's
+        # too, which no reader holds.
+        await labels.record_write(org, target, label, actor=actor, as_stored=True)
     for row, label in planned:
         moved = not label.entries and naming.is_shadow(row.namespace)
         await declassify_places.place(
