@@ -38044,11 +38044,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       judges each name apart (`past_time_search._by_name`), still ranks a key it leaves
       out for a hidden version, a deciding, `high` or anonymized one or a consolidation at
       or before the record time, where the versions the caller may read pass the set's
-      tests alone and a readable head today is a live head above every version the caller
-      may read, or one the retention window removes: the head check counts it `pending` or
-      `retention_window`, where N-1 leaves the key out and counts no gap for it. The
-      coverage gaps, the hits' `rank_score`, `candidates_total` and the statements a
-      request counts can then differ between builds. A search has no cursor, so each
+      tests alone and a readable head today is a live head above every version of its name
+      the caller may read, or one the retention window removes: the head check counts it
+      `pending` or `retention_window`, where N-1 leaves the key out and counts no gap for
+      it. The coverage gaps, the hits' `rank_score`, `candidates_total` and the statements
+      a request counts can then differ between builds. A search has no cursor, so each
       request answers whole on the build that serves it. For such a caller N's as-of set
       also reads the scope's heads today from `loom.memory FINAL`, with more rows, bytes,
       memory and time (measured in the change), and binds `now_s`, `w_ns` and `w_fallback`

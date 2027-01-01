@@ -543,6 +543,38 @@ def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
     assert "loom.memory FINAL" not in plain.sql and "now_s" not in plain.params
 
 
+@pytest.mark.parametrize("window_fallback", [None, 0, 30])
+def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
+    window_fallback: int | None,
+) -> None:
+    """For a request that reads a shadow the statement that judges each name apart keeps
+    a key its tests leave out for a hidden version where the same tests over the versions
+    the request may read pass and a readable head today under a name is above that name's
+    readable versions, or the window removes one, with the head those tests pick. The
+    heads are judged by label in their aggregates alone, and the window is tested only
+    where one may apply. Fails when that statement leaves such a key out whatever its
+    readable heads today are, or compares one name's head with the other's versions."""
+    shadowed = _as_of(_SHADOWED, window_fallback=window_fallback)
+    sql, params = shadowed.sql, shadowed.params
+    heads = sql.split("LEFT ANY JOIN (", 1)[1]
+    assert "FROM loom.memory FINAL" in heads
+    assert "AS live_ns" in heads and "AS live_shadow" in heads
+    assert "OR (readable AND (live_ns > held_ns OR live_shadow > held_shadow" in sql
+    assert "HAVING named OR readable" in sql
+    assert "if(named, named_version, read_version) AS head_version" in sql
+    for read in ("n_newest_read", "n_high_read", "n_consolidated_read", "n_anonymized_read"):
+        assert f"AS {read}" in sql, read
+    # About the record alone a name's newest readable version at the bound decides there in a
+    # namespace without the others; about a world time the condition is asked.
+    assert "AS n_admitted_read" not in sql
+    assert "AS n_admitted_read" in _as_of(_SHADOWED, served=None).sql
+    filters = heads.split("FROM loom.memory FINAL\n", 1)[1].split("GROUP BY", 1)[0]
+    assert "reach_removed" not in filters, filters
+    assert ("AS due" in heads) == (window_fallback is not None)
+    assert params.get("w_fallback") == window_fallback
+    assert params.get("now_s") == (None if window_fallback is None else 0)
+
+
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize(
     ("namespace_days", "org_days", "fallback"),
@@ -678,15 +710,19 @@ def _own_and_theirs(table: str) -> list[str]:
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_words_leg_at_another_time_reads_the_readers_own_version() -> None:
-    """On clickhouse-local: the as-of set and the words leg read the shadow's versions of
-    a set the reader reads on its own rows alone, and the leg returns the version the
-    reader wrote and not the other writer's. Fails when either renders its condition for
-    no table, where such a set reads as none."""
+    """On clickhouse-local: the as-of set, with the heads today it reads, and the words leg
+    read the shadow's rows of a set the reader reads on its own rows alone, and the leg
+    returns the version the reader wrote and not the other writer's. Fails when either
+    renders its condition for no table, where such a set reads as none."""
     sql, params = store.words_leg(_as_of(label=_OWN), "1", 10, label=_OWN)
     setup = [
         clickhouse_local.ddl("memory_versions"),
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl("namespaces"),
+        clickhouse_local.ddl("org_retention"),
         clickhouse_local.ddl("erasure_requests"),
         *_own_and_theirs("loom.memory_versions"),
+        *_own_and_theirs("loom.memory"),
     ]
     rows = clickhouse_local.run(setup, sql, params)
     assert [(r["memory_key"], r["agent"]) for r in rows] == [("mine", "a")]
