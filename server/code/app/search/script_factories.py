@@ -22,7 +22,7 @@ from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.lang_typescript_nodes import _grammar_for, _unwrap
 from server.code.domain.extract.treesitter import ParsedFile
-from server.code.domain.extract.ts_call_sites import ScriptCalls
+from server.code.domain.extract.ts_call_sites import _FUNCTIONS, ScriptCalls
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.symbol_body import retained_source_lines
@@ -52,6 +52,17 @@ class _Function(NamedTuple):
         if self.steps and self.steps[-1].type == "return_statement":
             return _unwrap(_only(self.steps[-1]))
         return None
+
+    def other_returns(self, allowed: list[Any]) -> bool:
+        # Walk only this function. A nested callback can return any value.
+        pending = self.steps[:-1]
+        while pending:
+            node = pending.pop()
+            if node.type == "return_statement" and node not in allowed:
+                return True
+            if node.type not in _FUNCTIONS:
+                pending.extend(_children(node))
+        return False
 
     def returned_object(self, uses: list[Any]) -> Any:
         result = self.result()
@@ -114,12 +125,15 @@ def _function(unit: CodeUnit, duplicates: list[CodeUnit]) -> _Function | None:
 def _populates(factory: _Function, name: str) -> bool:
     """A same-file helper supplies a value, even inside a loop or conditional."""
     writes = []
+    direct = []
     for site in factory.calls._occurrences(name.encode()) or []:
         call = site.parent
         if call.type != "call_expression" or call.child_by_field_name("function") != site:
             return False
         assignment = call.parent
         if assignment.type == "return_statement":
+            # A single callback can be returned directly by the same helper.
+            direct.append(assignment)
             continue
         if (
             assignment.type != "assignment_expression"
@@ -147,13 +161,13 @@ def _populates(factory: _Function, name: str) -> bool:
             return False
         writes.append(target.child_by_field_name("object"))
     obj = factory.returned_object(writes) if len(writes) == 1 else None
-    return bool(obj and not _children(obj))
+    return bool(obj and not _children(obj) and not factory.other_returns(direct))
 
 
 def _method(factory: _Function, unit: CodeUnit, owner: str, method: str) -> bool:
     """The ranked part must include the whole function used by the shorthand property."""
     result = factory.result()
-    if not result or result.text != owner.encode():
+    if not result or result.text != owner.encode() or factory.other_returns([]):
         return False
     obj = factory.returned_object([])
     sites = factory.calls._occurrences(method.encode())

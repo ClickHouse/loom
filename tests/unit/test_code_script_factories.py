@@ -103,6 +103,40 @@ async def test_an_object_of_callbacks_keeps_the_factory_and_its_closure(path: st
     assert rows == original
 
 
+@pytest.mark.parametrize(
+    ("branch", "second"),
+    [
+        ("if (tasks.repaint) return builtins();", "builtins"),
+        ("switch (tasks.kind) { case 0: return; }", "builtins"),
+        ("function inner() { return builtins(); }", "makeTool"),
+        ("if (typeof tasks === 'function') return makeTool(tasks, report);", "makeTool"),
+    ],
+)
+async def test_an_early_return_can_change_which_implementation_runs(
+    branch: str, second: str
+) -> None:
+    rows = _tools(_FACTORY.replace("const tools", f"{branch}\n  const tools"))
+    rows[1] = _unit("builtins", "function builtins() { return { repaint }; }", start=9)
+    rows[1].score = 0.5
+    state = _state(named=True)
+    ranked = await _order_window(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        state,
+        rows,
+        query=_TOOL_QUERY,
+        top_k=2,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    assert [u.unit_id for u in ranked[:2]] == ["createTools", second]
+    assert bool(state.body_group) is (second == "makeTool")
+
+
 async def test_the_slot_of_an_explicit_name_is_pinned() -> None:
     rows = _tools()
     namesake = _unit("createTools", "function createTools() {}", path="tests/menu.test.ts")
@@ -361,6 +395,7 @@ async def test_a_tight_page_prefers_the_implementation_inside_the_factory(typed:
         "owner",
         "lookup",
         "other",
+        "early_return",
         "ambiguous",
         "outline",
         "hidden",
@@ -391,6 +426,10 @@ async def test_a_method_needs_one_complete_factory_returning_that_binding(case: 
         query = "Where is canvas.refreshView(frame) defined? What does it return?"
     elif case == "other":
         query += " How does it compare to panel.redraw()?"
+    elif case == "early_return":
+        rows, duplicates = _canvas(
+            _METHOD.replace("const canvas", "if (visible) return other; const canvas")
+        )
     elif case == "outline":
         rows[0].body = "interface Canvas {\n/* refreshView(frame) */ }"
     elif case == "hidden":
