@@ -31,7 +31,13 @@ def _method(unit: CodeUnit, *, writes: bool = False) -> tuple[str, str] | None:
     # Assigning to a value receiver only changes a copy.
     if writes and not decl[1].startswith(f"func ({decl[0]} *"):
         return None
-    return receiver_body(decl)
+    if not (method := receiver_body(decl)):
+        return None
+    # A multiple assignment can rebind the receiver alongside an indexed
+    # target. Accept only selectors and a direct return of the receiver.
+    receiver, body = method
+    uses = re.sub(rf"\breturn {receiver}(?= ?[;}}])", "return", body)
+    return None if re.search(rf"(?<![\w.]){receiver}\b(?!\.)", uses) else method
 
 
 def _update(caller: CodeUnit, reader: CodeUnit) -> _Update | None:

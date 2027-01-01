@@ -281,3 +281,20 @@ async def test_a_selector_can_continue_after_a_dot(joiner: str) -> None:
     repo.defs[2]["end_line"] = 17 + len(code.splitlines()) - 1
     order = await _order(repo, st, rows, _QUERY, 5)
     assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+
+
+@pytest.mark.parametrize(
+    "rebind",
+    [
+        "q, slots[0] = &Queue{}, q",
+        "q, holder.queue = holder.queue, q",
+        "(q) = new(Queue)",
+        "replace(&q)",
+    ],
+)
+async def test_a_rebound_receiver_can_store_a_value_on_a_different_queue(rebind: str) -> None:
+    repo, st, rows = _case()
+    repo.defs[2]["content"] = _STORE.replace("q.items =", f"{rebind}; q.items =")
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    assert not st.supporting_ids and "called_helpers" not in st.work
