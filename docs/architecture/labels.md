@@ -897,7 +897,10 @@ condition's own places (below).
 A history, and the version chain `memory.backlinks` lists, reads each version under the
 condition, so a hidden version is absent from it; a decision record's history does too,
 and the decision extractors, which continue a record, read every version
-(`held_decision_record_history`). A read at another time (`as_of` or `known_as_of`, as
+(`held_decision_record_history`). Unlike the reads above, a decision record's history
+selects its newest record's label columns under every scope, one with nothing to leave out
+included: the run's record takes them of a record a reader is served
+(`decision_targets.reader_view`). A read at another time (`as_of` or `known_as_of`, as
 `memory.get`, `memory.get_by_id` and `memory.list` take them) reads the version history
 (`server.memory.store.past_time`) under the condition too, as the list below describes.
 
@@ -1449,9 +1452,11 @@ and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_reco
 `decision_record_versions`, and `records._run_records`, which `run_decision_keys` and
 `decision.decisions_for_runs` read, so a block not yet sent reads the same with and without
 hidden decisions), a render of working-memory blocks (`working_memory._render_rows`), the
-reads `curator.status` makes at keys, ids and stored revisions (`curator.rows_by_key`,
-`rows_by_identity`, `unpinned_ids`, `shown_chars`, `cited_evidence`, and the lookups of
-`failed_keys`, `served_days` and `receipt_reads.broad_readers`), the rows a
+reads `curator.status` and `curator.opinions_request` make at keys, ids and stored revisions
+(`curator.rows_by_key`, `rows_by_identity`, `unpinned_ids`, `shown_chars`,
+`cited_evidence`, the lookups of `failed_keys`, `served_days` and
+`receipt_reads.broad_readers`, and the chosen proposals and their texts, `chosen_rows` and
+`opinion_texts`), the rows a
 `memory.outcome_run` credits (`ops._recalled_rows`, the namespace's own rows at the
 recalled keys), the decision heads and the other documents a removal or a restore of
 documents counts by (`decision_lineage._admitted_heads`,
@@ -1466,13 +1471,16 @@ passages (`evidence_support._evidence_support_count`, `payload._source_passages`
 them the plain filter of the names it decides on has the figures held back where labels may
 be, as a read does. The curator's reads decide before they look at what they were asked
 for, an empty list included: the keys and ids a section asks for can come from rows the
-caller is not served, the keys a failed run or the read record names and the ids the
-served-read log holds, so a `pin` section whose log names only a hidden fact carries the
-same figures as one whose log names none. Their reads of the served-read log and of the
-pins' `used` labels by name and id (`curator.served_days_of`, `used_since`) name no label
+caller is not served, the keys a failed run or the read record names, the ids the
+served-read log holds and the ids a request for opinions names, so a `pin` section whose
+log names only a hidden fact carries the same figures as one whose log names none. Their
+reads of the served-read log and of the pins' `used` labels by name and id
+(`curator.served_days_of`, `used_since`) name no label
 and hold the figures back where the org may hold a labelled row, and their scans of the
-namespace (`curator.rows_tagged`, `pinned_rows` and `citing_rows`; the worklist's
-changed-evidence kind also reads `citing_rows`) hold them back by the request's scope. The
+namespace and its history hold them back by the request's scope: `curator.rows_tagged`,
+`pinned_rows` and `citing_rows` (the worklist's changed-evidence kind also reads
+`citing_rows`), the proposal counts `proposal_queue` and `proposals_filed` and the
+proposals a model may be asked about (`opinion_rows`). The
 reads of a namespace's event refs decide the same way
 (`event_refs.cued_in_namespace`, `code_namespaces_of`, `has_cued_refs`, through
 `event_refs._shown`): a ref holds no label column, so where the scope leaves out rows of the
@@ -1622,11 +1630,13 @@ type, digests and profile, and the rule scans of `namespace.audit` and `namespac
 decide under the scope they load (`request_work.scope_and_withhold`), and their answers
 count only the rows the condition admits. The audit's scan-ceiling check counts every vector
 row of the namespace, as the write's flag does, so under a scope that leaves rows of the
-namespace out it does not run and is named in `skipped` as `label_scoped`. Two sections
-of `curator.status` read labelled rows by the names and hold nothing on their own, the
-queue's counts and the rows `opinions` lists, as does the setup checks' read of the
-namespace's documents. The scope and the org decide the store figures once, before the
-first read, whichever sections a call asks for (`curator_status.handle_curator_status`).
+namespace out it does not run and is named in `skipped` as `label_scoped`. In
+`curator.status`, the setup checks' read of the namespace's documents and the `stale`
+section's read of code links (`code_links.stale_of_served`) read labelled rows by the names
+and hold nothing on their own; the queue's counts and the rows `opinions` lists hold by the
+scope, as the curator store's reads do. The scope and the org decide the store figures
+once, before the first read, whichever sections a call asks for
+(`curator_status.handle_curator_status`).
 `curator.opinions_request` reads the chosen proposals under the scope with `FINAL` across
 the namespace and decides the same way before its first read
 (`curator_requests.handle_curator_opinions_request`).
@@ -2340,7 +2350,19 @@ The other labelled tables follow the same placement:
   record history serve nothing of one whose writer's newest `loom.memory` row there,
   deleted or not, carries an entry the request does not hold
   ([columns](#every-rewrite-carries-them)). A record history reads that row for the record
-  asked (`record_query.hidden_records`). A record query judges in its statement, before
+  asked (`record_query.hidden_records`), then, unless that row hides the record, its
+  versions by the namespace's name and the record's id. Before its first statement it
+  holds the request's store figures back by the scope and the org, as the reads at keys
+  hold them (`request_work.scope_and_withhold`,
+  `request_work.withhold_store_parts_under`). Under a condition that reads a label column
+  it always holds them back: its read takes the versions of other label sets at the id
+  before the condition judges them, and under a removal it reads the record and its
+  writer's row for a record it then serves nothing of, and for an id no record holds finds
+  neither and reads the versions instead. Under the plain filter it holds them back in an
+  org that may hold a labelled row, since a merged granule at the edge of the namespace's
+  versions can hold versions of its derived shadow sorted beside them. In an org that
+  holds none, the plain filter keeps them. For an audience the gate holds them back. A
+  record query judges in its statement, before
   its `LIMIT`. While the condition leaves out a removal of the namespace, at present it
   leaves out each active record whose writer's row carries such an entry
   (`record_query._HIDDEN_BY_WRITER`). While the condition reads a label column
@@ -4055,28 +4077,44 @@ person. Who reads such a decision is the current list of the item it governs fro
 - **Cascade counts.** The cascade's counts of a namespace's edges by state
   (`knowledge.inspect`'s `cascade`, `knowledge.source.inspect`'s and
   `knowledge.source.list`'s `cascade`, through `decision_sources.cascade_counts` and
-  `cascade_by_sources`) count an edge only while the caller's scope of the namespace,
-  with no requested version, admits its decision's row by key and id:
-  `loom.decision_sources` is served only with that row, so a count of its edges serves
-  them. A scope that leaves no row of the namespace out (`LabelScope.leaves_out`) counts
-  every edge from the edges alone, those of a decision with no row included. A scope that
-  leaves rows out keeps an edge only while its decision's row is one it admits, in a
-  statement that also reads the namespace's decision rows under the condition, applied
-  after the merge: an edge whose decision has no row (a purged decision's `deleted` edge,
-  an earlier incarnation's, one whose row the memory retention window removed) cannot be
-  judged, so no such caller counts it, and `deleted` reads 0. The scope alone decides the
-  form, so the statements, and what each asks, are the same with and without a hidden
-  decision. A source's live decisions (`knowledge.source.inspect`'s and a
-  consolidation's `decisions`, `decision_sources.source_decisions`) have one form for
-  every caller: a live edge counts only while its decision's live, decidable row is one
-  the scope admits, so no edge without such a row counts. A read of the decision rows
-  takes a row before it is judged, so the scope and the org decide before each of these
-  counts whether the request holds its store figures back
-  (`decision_lineage._counted_scope`, `request_work.withhold_store_parts_under`). Under
-  the Postgres memory authority the rows judged are ClickHouse's, which carry the label
-  each version was published with: the namespace report reads them inside its projection
-  wait, and a source's counts read what ClickHouse holds, where a revision or a delete
-  not yet published reads as before it for a hidden row and a missing one alike.
+  `cascade_by_sources`) count an edge only while the caller's scope of the namespace, with
+  no requested version, admits its decision's row by key and id: `loom.decision_sources`
+  is served only with that row, so a count of its edges serves them. The tombstone a move
+  into the shadow leaves under the namespace's name is plain whatever label the moved row
+  carries, so it never stands for the decision. A purged decision has no row: its
+  `deleted` edge counts while the caller's condition on the namespace's own rows admits
+  the label its purge recorded (`purged_label`), and a label that names another namespace
+  (the key's other name, which a move's tombstone records, as does a row the purge read
+  under that name) counts for no caller. Nor does a `deleted` edge a decision move's own
+  clean-up writes (cause `moved`): the decision lives on in another namespace, or held no
+  row here already. A scope that leaves no row of the namespace out
+  (`LabelScope.leaves_out`) counts every other edge, those of a decision with no row under
+  either name and a label not known included. In an org that may hold a labelled row its
+  statement also reads the decision rows of the namespace and of the shadow sets the scope
+  reads, under the condition, after the merge, and the key and id's rows under both names
+  without it, as `labels.key_pair` does. It leaves out a decision with a row it is not
+  served of, a move's tombstone aside: one a move stored in a set of the shadow the scope
+  does not read, whether that tombstone stays or the memory retention window removed it,
+  since the window takes each row by the window of its own name. In any other org it
+  counts from the edges alone. A scope that leaves rows out keeps an edge only while its
+  decision's row, a move's tombstone aside, is one it admits, in a statement that reads
+  the decision rows the same way: an edge whose decision has no row (an earlier
+  incarnation's, one whose row the memory retention window removed) and a label not known
+  (a purge before labels were recorded, by a build that records none, or one that found no
+  row of the key under either name) cannot be judged, so no such caller counts them. The
+  scope and the org alone decide the form, so the statements, and what each asks, are the
+  same with and without a hidden decision. A source's live decisions
+  (`knowledge.source.inspect`'s and a consolidation's `decisions`,
+  `decision_sources.source_decisions`) have one form for every caller: a live edge counts
+  only while its decision's live, decidable row is one the scope admits, so no edge
+  without such a row counts. A read of the decision rows takes a row before it is judged,
+  so the scope and the org decide before each of these counts whether the request holds
+  its store figures back (`decision_lineage._counted_scope`,
+  `request_work.withhold_store_parts_under`). Under the Postgres memory authority the rows
+  judged are ClickHouse's, which carry the label each version was published with: the
+  namespace report reads them inside its projection wait, and a source's counts read what
+  ClickHouse holds, where a revision or a delete not yet published reads as before it for
+  a hidden row and a missing one alike.
 
 ## Derived rows
 
@@ -4131,12 +4169,16 @@ carry its head's label:
   tables, `decision_sources`, the code and document link tables, `address_aliases`,
   `link_audit_labels`) holds no label column: a read serves its rows only to a reader of
   the source rows they came from. A session summary is served only while each source head
-  is admitted under the reader's scope. A worker that derives from summaries (the
-  reflection distiller, the period digest) takes only a summary whose every source is a
-  plain row with no removals. The entity graph of a namespace comes from rows of the
-  namespace itself, never of its shadow, so a reader whose scope leaves out none of those
-  rows reads every source of the graph, and the graph is withheld from any other reader,
-  as below.
+  is admitted under the reader's scope. The decision cascade's counts take an edge by its
+  decision's row (**Cascade counts** under [mined decisions](#mined-decisions)). A purged
+  decision has no row, so the purge records its label on the edge:
+  `decision_sources.purged_label`, a tuple of the head's name and removal entries, the one
+  label field a `resolves_source` table holds, which the counts read as a row's columns
+  under that name. A worker that derives from summaries (the reflection distiller, the
+  period digest) takes only a summary whose every source is a plain row with no removals.
+  The entity graph of a namespace comes from rows of the namespace itself, never of its
+  shadow, so a reader whose scope leaves out none of those rows reads every source of the
+  graph, and the graph is withheld from any other reader, as below.
 - The code link worker is an exception to the first rule above: it reads a labelled memory's
   text and sends it to the judge, and what it writes holds to the `resolves_source` rule
   above, but for a person's kept version (below). It rules a labelled memory by its target's
@@ -6060,14 +6102,18 @@ source holds no entities records that source row, since its reason says the row 
 row a shared read serves beside the reply's own rows, as the citation check's document
 rows (`request_work.note_served_aside`), adds its label and its namespace as a noted row
 does but is not a row the handler noted, so a reply that noted none still takes the
-fallback above. A stored answer keeps the namespaces its handler noted as its own alone:
-its replay records such a row's namespace through the check that admitted the handler
-there, which the citation check's gate keeps for it (`authz.note_admitted`), with what any
-row of it could carry. An evidence export notes each chunk it serves with the label
-columns of its row, and a digest or a typed link as a row of its namespace, a link with
-the rows read at its ends (`link_ends.judged_ends`), whose writer may have drawn its
-explanation from them. A links answer notes each document it serves with the label columns
-of its head, a link with the rows of the node that lists it, of its other end and of each
+fallback above. A decision a reader is served (`decision_targets.reader_view`) notes so
+the rows that make it readable and the record whose text it serves, a decision of another
+namespace or of a derived shadow included
+([decision lineage](decision-lineage.md#a-decisions-version-and-digests)). A stored answer
+keeps the namespaces its handler noted as its own alone: its replay records such a row's
+namespace through the check that admitted the handler there, which the citation check's
+gate keeps for it (`authz.note_admitted`), with what any row of it could carry. An
+evidence export notes each chunk it serves with the label columns of its row, and a digest
+or a typed link as a row of its namespace, a link with the rows read at its ends
+(`link_ends.judged_ends`), whose writer may have drawn its explanation from them. A links
+answer notes each document it serves with the label columns of its head, a link with the
+rows of the node that lists it, of its other end and of each
 item that asserts it, and a node it lists with the rows of each link its degree, cut and
 state count, as a page that replays the walk does for each node it reads and does not list
 ([links](links.md#resolution-and-visibility)); when a derived rule runs it notes the rows
@@ -7628,10 +7674,11 @@ tombstoned one included.
     without it would leave the row served to every reader until then. So the refusal
     stays, as `row_key_held` does for a write
     ([kept versions](#kept-versions-and-sharing)), and says nothing of the head's label:
-    a guarded delete's `conflict` names the row the delete read whoever is served the
-    head. Served a document under the derived shadow, it refuses when its read of that
-    document under the claim finds no live row it is served, since a head read so carries
-    no label set ([storage authority](storage-authority.md#knowledge-documents)).
+    a guarded delete's `conflict` names the row the delete read, with the `note` that
+    reading again changes nothing, whoever is served the head. Served a document under
+    the derived shadow, it refuses when its read of that document under the claim finds
+    no live row it is served, since a head read so carries no label set
+    ([storage authority](storage-authority.md#knowledge-documents)).
   - **A copy rule's key.** A person's preview and the owner's run take a copy of the
     source that their caller is not served for none, and a proposal over it takes a new
     id ([copy rules](copy-rules.md#outcome)). Still, a live row at the key that is not the
@@ -7643,10 +7690,10 @@ tombstoned one included.
     accepted copy it is not served leaves two live copies of the source across the two
     names, and a call that reads both is answered by the accepted one. The bound of 25
     undecided proposals counts those the caller is not served, so a new match beside them
-    can answer `deferred`. Under the ClickHouse
-    authority a run on another replica within its watermark poll of a new label set
-    (`acl_watermark_poll_seconds`) may not read the proposal just written under that set,
-    and writes the source's proposal again over it, one more version and audit row.
+    can answer `deferred`. Under the ClickHouse authority a run on another replica within
+    its watermark poll of a new label set (`acl_watermark_poll_seconds`) may not read the
+    proposal just written under that set, and writes the source's proposal again over it,
+    one more version and audit row.
   - **A move's `old_edges_kept`.** `memory.move` answers `old_edges_kept: false` when only
     a row its caller cannot read keeps the old key's edges, so a live link out of the old
     key beside that answer tells the caller that such a row rests there
