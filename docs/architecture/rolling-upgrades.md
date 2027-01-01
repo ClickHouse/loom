@@ -37973,7 +37973,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_past_time_search_hidden_versions.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1405. **`copies_withheld` counts only the copies the caller's labels let it read** (no
+1421. **`copies_withheld` counts only the copies the caller's labels let it read** (no
       migration, no setting, no stored form, no wire field). N answers `sync.copies_withheld`
       of a withheld assigned source in `knowledge.source.list` and
       `knowledge.source.inspect` under the caller's scope of the namespace
