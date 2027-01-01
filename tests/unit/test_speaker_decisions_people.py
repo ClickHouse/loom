@@ -8,8 +8,10 @@ its requester could, or not the mirror its request includes, a writer's decision
 judged, scrubbed or redacted by another writer's versions at its key, a census that
 passes while a conflict row still holds the person's keys, a read that passes over a
 record whose text ClickHouse's JSON functions do not read, a rewrite that leaves a ref
-the census counts by the first of two `keys` members, and a people read that serves a
-key of a ref whose first `keys` member holds none.
+the census counts by the first of two `keys` members, a people read that serves a key of
+a ref whose first `keys` member holds none, and a people clear, census or lease read
+that binds the namespace's name alone while a labelled write stored a row in the derived
+shadow.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import pytest
 from server.auth import context as auth_context
 from server.auth import reach
 from server.core import pg
-from server.core.naming import not_reserved_sql
+from server.core.naming import not_reserved_sql, shadow_of
 from server.erasure.app import speaker_saga
 from server.erasure.store import speaker_items
 from server.memory.app import decision_versions_read as dvr
@@ -34,6 +36,7 @@ from server.memory.app import records as record_app
 from server.memory.app import speaker_decisions as sd
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
 from server.memory.domain.redaction_lineage import Version
 from server.memory.store import decision_purge as purge_store
@@ -401,6 +404,68 @@ async def test_a_conflict_row_holding_the_persons_keys_is_counted_and_selects_it
     assert [r.record_id for r in found] == [held_rid]
 
 
+def _memory_row(ns: str, agent: str, key: str, tags: list[str], **more: str) -> str:
+    """A memory row of `agent` at `key` under `ns`, carrying `tags`; `more` sets other
+    columns as SQL expressions."""
+    cols = ", ".join(
+        ("org, namespace, agent, user_id, session_id, memory_key, memory_id, version, tags", *more)
+    )
+    values = ", ".join(
+        (
+            f"'acme', '{ns}', '{agent}', '-', '-', '{key}'",
+            f"'00000000-0000-0000-0000-0000000000{len(agent):02d}', 2, {tags!r}",
+            *more.values(),
+        )
+    )
+    return f"INSERT INTO loom.memory ({cols}) VALUES ({values})"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_persons_tags_on_a_row_stored_in_the_shadow_are_found_and_counted() -> None:
+    """A labelled write stored a writer's row at the decision's key in the namespace's
+    derived shadow, with its identity and id and its people tags, leaving a move's
+    tombstone under the namespace's name, where the key's records stay; another writer's
+    row under the namespace's name holds the tag too. The people clear's read
+    (`tagged_heads`) finds both live rows, each under the name that holds it, the census
+    (`people_left`) counts both, and the writers the clear's leases are taken for
+    (`identities_at`) include the row under the shadow's name, the namespace's half of
+    the moved row read as a move's tombstone and the served rows as not. Fails when any of
+    them binds the namespace's name alone: the clear leaves the person's keys on the
+    shadow's row and the census passes with them still stored; or when the identity read
+    reads no move's tombstone, or reads one where a row is served."""
+    shadow = shadow_of(NS)
+    tag = f"decision:owner:{PKEYS[0]}"
+    ch = LocalCH(
+        *(ddl(t) for t in ("memory", "memory_versions", "shared", "shared_versions")),
+        *(ddl(t) for t in ("memory_records", "memory_record_versions")),
+        *(ddl(t) for t in ("memory_record_fields", "memory_record_conflicts")),
+        _memory_row(NS, "planner", "k1", [tag]),
+        _memory_row(shadow, "extractor", "k1", [tag, "decision"]),
+        _memory_row(
+            NS,
+            "extractor",
+            "k1",
+            [tag, "decision"],
+            tombstoned_at="'2026-01-02 00:00:00'",
+            source_trace=f"'{SUPERSEDED_TRACE}'",
+        ),
+        _memory_row(shadow, "other", "k2", [tag]),
+    )
+    heads = await purge_store.tagged_heads("acme", NS, ["k1"], PKEYS, ch=ch)
+    assert heads == [
+        ("acme", NS, "planner", "-", "-", "k1"),
+        ("acme", shadow, "extractor", "-", "-", "k1"),
+    ]
+    left = await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch)
+    assert left == {"loom.memory": 2}
+    found = await purge_store.identities_at("acme", NS, ["k1"], ch=ch)
+    assert {i: h.moved for i, h in found.items()} == {
+        ("acme", NS, "extractor", "-", "-", "k1"): True,
+        ("acme", NS, "planner", "-", "-", "k1"): False,
+        ("acme", shadow, "extractor", "-", "-", "k1"): False,
+    }
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_rewrite_clearing_the_persons_keys_deletes_only_the_conflicts_holding_them(
     tmp_path: Path,
@@ -499,7 +564,9 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
         asked["edges"] = list(keys)
         return {}
 
-    async def writer_versions(org: str, ns: str, writers: Any) -> dict[Any, list[Version]]:
+    async def writer_versions(
+        org: str, ns: str, writers: Any, **_kw: Any
+    ) -> dict[Any, list[Version]]:
         return {
             (*_EXTRACTOR, "k1"): [Version(10, "a"), Version(20, "b")],
             (*_PLANNER, "k1"): [Version(15, "c")],
@@ -570,7 +637,7 @@ async def test_each_writer_at_a_key_is_judged_scrubbed_and_redacted_on_its_own_v
     stamped: list[tuple[MemoryKey, list[str], str | None]] = []
     redacted: list[tuple[str, int]] = []
 
-    async def versions(org: str, ns: str, keys: Any, *, with_proposals: bool) -> Any:
+    async def versions(org: str, ns: str, keys: Any, *, with_proposals: bool, **_kw: Any) -> Any:
         return read
 
     async def holding_of(org: str, ns: str, person_keys: Any, keys: Any) -> set[MemoryKey]:
@@ -619,3 +686,31 @@ async def test_each_writer_at_a_key_is_judged_scrubbed_and_redacted_on_its_own_v
         assert await sd.scrub_versions("acme", k, judged[k].scrub, redacted_by="erasure") == 0
     assert stamped == [(E_KEY, ["e0"], "e1"), (P_KEY, ["p0"], "p1")]
     assert redacted == [(f"m-{EXTRACTOR_AGENT}", 10), ("m-planner", 12)]
+
+
+@pytest.mark.parametrize("apart", [True, False], ids=["erasure", "preview"])
+async def test_an_erasures_judgement_reads_the_versions_under_both_names(
+    monkeypatch: pytest.MonkeyPatch, apart: bool
+) -> None:
+    """An erasure's judgement (`apart`) reads each page's versions under both names of the
+    namespace, where a labelled write stores a version in the derived shadow, so its scrub
+    redacts that version too and its census counts it; a preview's reads what its caller
+    is served. Fails when the page read drops `every_name`: the shadow's versions keep the
+    person's text while the census passes."""
+    asked: list[Any] = []
+
+    async def versions(org: str, ns: str, keys: Any, *, with_proposals: bool, **kw: Any) -> Any:
+        asked.append(kw.get("every_name"))
+        return {E_KEY: [sw.version("e0", "ship", current=True, memory_versions=(10,))]}
+
+    async def holding_of(org: str, ns: str, person_keys: Any, keys: Any) -> set[MemoryKey]:
+        return set()
+
+    monkeypatch.setattr(sd.decision_versions_read, "versions", versions)
+    monkeypatch.setattr(sd.purge_store, "holding_of", holding_of)
+    quoted = sd.quoted_in({E_KEY: {"e0"}})
+    judged = await sd.judge_keys(
+        "acme", [E_KEY], quoted, person_keys=PKEYS, needles=frozenset(), apart=apart
+    )
+    assert judged[E_KEY].judgement == "quoting"
+    assert asked == [apart]
