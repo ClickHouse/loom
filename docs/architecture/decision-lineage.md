@@ -1402,33 +1402,36 @@ namespace, in groups of at most 500 keys:
    plus one, so a later call over the same heads writes nothing. The edges are read back,
    and one a rewrite took between the read and the write is written again at its new
    version, in at most three writes in all; an edge still to write after them stops the
-   group before any delete, for its caller's next call. An erasure's purge of both names
-   records none, since its confirm deletes every edge of its keys, nor does a decision
-   move's, whose `deleted` edges no count takes. The fence holds every write of the
-   namespace back until the deletes; then the Postgres authority's heads, revisions,
-   deliveries, unconfirmed markers, followers, usage counters and content keys of every
-   id, in one transaction with the commit's lock order (heads, generations, deliveries)
-   that marks the org owed a content key retirement last ([content
-   keys](storage-authority.md#content-keys)), each id kept as evidence, and the wait for
-   the removed deliveries' leases (a delivery's send holds no stripe); then, in a second
-   transaction under each key's record lock, the extractor's decision heads of the keys
-   (their `record_fields` with them) and every record id's rows in the record jobs, and
-   the wait for those jobs' sends; then, under Postgres, the namespace's content delivery
-   rows are read and waited for, within half the fence's time left (a content send holds
-   no stripe either, and one admitted under a key's head lock before the purge's opened
-   its row before that commit); then the embeddings and the memory index's purge request,
-   records, conflicts, chunks, statistics, the entity rows, the graph rows no other key
-   links, the key links, entity vectors, by-id references, cached answers and precedents,
-   the history and the heads last. 3. Outside the fence: the consolidated summaries that
-   cited a key are downgraded, a `memory.tombstoned` webhook for each live head, then the
-   residue check, bound a part of the group at a time as the deletes are, so its keys and
-   ids fit one form field. Under Postgres it also reads the keys' memory and record heads
-   in the authority: a delivery's send holds no stripe, so a key committed again during
-   the deletes, or under an id step 1 missed, can land between them, and its head keeps
-   the key unconfirmed. A record head the second transaction deleted names its record id
-   to the ClickHouse deletes, though step 1 did not read it. A content delivery row still
-   there after step 2's wait keeps the whole group unconfirmed, with no residue check: the
-   next call deletes by key what that send landed, then confirms.
+   group before any delete, for its caller's next call. An erasure's purge records none
+   unless it keeps a key's row under the other name, since its confirm deletes every edge
+   of its other keys, nor does a decision move's, whose `deleted` edges no count takes.
+   The fence holds every write of the namespace back until the deletes; then the Postgres
+   authority's heads, revisions, deliveries, unconfirmed markers, followers, usage
+   counters and content keys of every id, in one transaction with the commit's lock order
+   (heads, generations, deliveries) that marks the org owed a content key retirement last
+   ([content keys](storage-authority.md#content-keys)), each id kept as evidence, and the
+   wait for the removed deliveries' leases (a delivery's send holds no stripe); then, in a
+   second transaction under each key's record lock, the extractor's decision heads of the
+   keys (their `record_fields` with them) and every record id's rows in the record jobs,
+   and the wait for those jobs' sends; then, under Postgres, the namespace's content
+   delivery rows are read and waited for, within half the fence's time left (a content
+   send holds no stripe either, and one admitted under a key's head lock before the
+   purge's opened its row before that commit); then the embeddings and the memory index's
+   purge request, the records, the conflict rows of the keys that name one of them as the
+   prior or the incoming one, by the record ids read in step 1, then the record history,
+   the conflicts naming one of the memory ids, chunks, statistics, the entity rows, the
+   graph rows no other key links, the key links, entity vectors, by-id references, cached
+   answers and precedents, the history and the heads last. 3. Outside the fence: the
+   consolidated summaries that cited a key are downgraded, a `memory.tombstoned` webhook
+   for each live head, then the residue check, bound a part of the group at a time as the
+   deletes are, so its keys and ids fit one form field. Under Postgres it also reads the
+   keys' memory and record heads in the authority: a delivery's send holds no stripe, so a
+   key committed again during the deletes, or under an id step 1 missed, can land between
+   them, and its head keeps the key unconfirmed. A record head the second transaction
+   deleted names its record id to the ClickHouse deletes, though step 1 did not read it. A
+   content delivery row still there after step 2's wait keeps the whole group unconfirmed,
+   with no residue check: the next call deletes by key what that send landed, then
+   confirms.
 
 A decision a labelled write stored in the namespace's derived shadow keeps its identity,
 key and id there, and the write left a plain tombstone under the namespace's name
@@ -1509,7 +1512,15 @@ erasure's census of the decisions it purged counts their rows and heads under bo
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
 transaction, every pair in one statement (`jobs.scrub_memories`). The keys' proposals go
-with the by-id references, every version.
+with the by-id references, every version. A conflict row holds both records' values of its
+field, so one that pairs a purged record with another writer's record goes with the purged
+one, and one between two other writers' records at the key stays. The records go before
+their conflict rows: once `loom.memory_records` holds no row of a purged record, a later
+record write at the key finds no prior of it to pair with, so such a write does not undo
+the conflict delete that follows. The record history goes after both: the purge reads its
+record ids from it, so a call repeated after a failed statement reads the same ids. For
+the same reason the purge does not reach a conflict row whose record an older build's
+purge already deleted; such a row goes with its namespace's erasure.
 
 A decision's entities put its names in the alias map (`entity_canonical_map`), its
 blocking keys (`entity_name_keys`) and `entity_degree`. Before its fence, a group reads
