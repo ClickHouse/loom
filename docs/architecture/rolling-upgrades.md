@@ -39278,7 +39278,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_run_reliance.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1455. **An assistant answer over a cut read claims a lower bound only for a count the
+1456. **An assistant answer over a cut read claims a lower bound only for a count the
       cut can only lower** (no migration, no setting, no stored form; two wire fields
       added, `insights.query`'s `counts` on each entry of `columns` and `tested` on each
       entry of `doc_sets`, and two values added to `charts_dropped`'s `reason`,
