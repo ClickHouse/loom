@@ -847,12 +847,16 @@ _UNMERGED_PURGES = frozenset(
         " AND empty(entities) AND empty(concepts))) SETTINGS lightweight_deletes_sync = 2",
     )
 )
-# An erasure step reads system.mutations until ClickHouse has finished the mutation it
-# started, so how many times depends on how long the mutation takes.
+# An erasure step reads every replica's system.mutations until each has finished the
+# mutation it started, so how many times depends on how long the mutation takes.
 _POLL = statement_shape(
-    "SELECT mutation_id, is_done, parts_to_do, latest_fail_reason, create_time"
-    " FROM system.mutations WHERE (database = 'loom') AND (`table` = 'memory')"
-    " AND (command LIKE '%erasure:1:2%') ORDER BY create_time DESC LIMIT 1 FORMAT Native"
+    "SELECT mutation_id, done AS is_done, parts_left AS parts_to_do,"
+    " failure AS latest_fail_reason, created AS create_time FROM (SELECT mutation_id,"
+    " toUInt8((min(is_done) = 1) AND (count() = 1)) AS done, sum(parts_to_do) AS parts_left,"
+    " anyIf(latest_fail_reason, latest_fail_reason != '') AS failure,"
+    " min(create_time) AS created FROM system.mutations WHERE (database = 'loom')"
+    " AND (`table` = 'memory') AND (command LIKE '%erasure:1:2%') GROUP BY mutation_id)"
+    " ORDER BY created DESC LIMIT 1 FORMAT Native"
 )
 # Tags a request replaces its own with (`set_query_tag` in server/memory/store/refusals.py,
 # and the alias step's `query_tag` in server/erasure/store/steps_principals.py): its
