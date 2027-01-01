@@ -2856,8 +2856,8 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     with no row at the source and no copy at the target, the keys whose copy landed,
     the copies a stopped move left, by their rows and their edges, the key's memory
     versions, every keyed copy's count, the count of the change requests a move carries
-    once its purge found the target lacks them, and the records a copy reads at both
-    ends."""
+    once its purge found the target lacks them, the read of the source's redactions before
+    a removal carries one back, and the records a copy reads at both ends."""
     m = decision_moves
     stores = {"from_store": "team-items", "to_store": "team"}
     record_id = "00000000-0000-4000-8000-00000000000b"
@@ -2895,7 +2895,15 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         await m._copy_keyed("acme", "k", [mid], **stores, to_key="k", scope="", stamp=1)
         stamps = m._Stamps.held("team-items", {mid: m._Stamp(1)}, {"k": mid})
         carried = await m._carry_asks("acme", {"k": [mid]}, **stores, renamed={}, stamps=stamps)
-    assert carried == {"k"}
+        back = await m._carry_asks(
+            "acme",
+            {"k": [mid]},
+            from_store="team",
+            to_store="team-items",
+            renamed={},
+            stamps=stamps,
+        )
+    assert carried == back == {"k"}
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any

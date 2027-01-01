@@ -193,8 +193,10 @@ class _World:
     carries_fail: int = 0
     carries_fail_out_of: set[str] = field(default_factory=set)
     redacted_after_carry: set[str] = field(default_factory=set)
-    # The requests each redaction deleted, by store.
+    # The requests each redaction deleted, by store, and whether the read of a store's
+    # redactions fails (`store.redacted_since`).
     redacted: dict[str, set[str]] = field(default_factory=dict)
+    redactions_unread: bool = False
     # The versions the fence draws, in order (`decision_purge.request_stamp`), then each 100
     # above the last from `RAISED` on: the move's stamp first, then each carry's.
     drawn: list[int] = field(default_factory=lambda: [STAMP])
@@ -204,14 +206,18 @@ class _World:
 
 
 class _Control:
-    """The control state (`control_state.ControlStore`) in memory: its keys, and whether a
-    write fails."""
+    """The control state (`control_state.ControlStore`) in memory: its keys, whether a
+    write fails, and how many reads fail before one answers."""
 
     def __init__(self) -> None:
         self.keys: dict[str, control_state.Versioned] = {}
         self.fails = False
+        self.reads_fail = 0
 
     async def read(self, key: str) -> control_state.Versioned | None:
+        if self.reads_fail:
+            self.reads_fail -= 1
+            raise OverloadedError("the control state is busy")
         return self.keys.get(key)
 
     async def read_prefix(
@@ -404,6 +410,12 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
             w.redacted_after_carry = set()
         return True
 
+    async def redacted_since(org: str, namespace: str, stamps: Any, **_: Any) -> set[str]:
+        """Every key asked for, in a namespace a redaction ran in during the test."""
+        if w.redactions_unread:
+            raise OverloadedError("the store is busy")
+        return set(stamps) if namespace in w.redacted else set()
+
     async def labelled_asks(org: str, namespace: str, ids: Any) -> list[AskLabel]:
         return [w.labelled[a] for a in sorted(w.asks[namespace]) if a in w.labelled]
 
@@ -553,6 +565,7 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
     monkeypatch.setattr(m.store, "copy_rows", copy_rows)
     monkeypatch.setattr(m.store, "copy_edges", copy_edges)
     monkeypatch.setattr(m.store, "copy_change_requests", copy_asks)
+    monkeypatch.setattr(m.store, "redacted_since", redacted_since)
     monkeypatch.setattr(m.decision_purge, "next_version", next_version)
     monkeypatch.setattr(m.decision_purge.lease_writes, "fenced_many", fenced_many)
     monkeypatch.setattr(m.decision_purge.content_deliveries, "in_scope", in_scope)
@@ -1310,16 +1323,21 @@ def test_a_request_a_redaction_deleted_in_the_source_before_the_move_stopped_sta
 ) -> None:
     """A redaction in the mirror, where the decision stays, deleted its change requests
     after the copy brought them to the collection, an agent filed an ask on the copy, and
-    the move then stopped. Fails when the copy's removal carries back to the mirror the
-    request the redaction deleted, or deletes the ask filed on the copy."""
+    the move then stopped. Fails when the copy's removal carries a request back to the
+    mirror, or deletes the ask filed on the copy: the mirror's versions show the redaction
+    to the second alone, too coarse to tell a request it deleted there from an ask filed on
+    the copy after it, so the removal carries nothing back and leaves the copy, the ask and
+    the move's stamp in place."""
     world.asks[MIRROR] = {"asked before": BEFORE}
     world.redacted_after_copy = {MIRROR}
     world.filed_after_copy = {COLLECTION: {"asked on the copy"}}
     world.copy_fails = RuntimeError("the store refused")
     _labels_carried(monkeypatch, world, held_in=COLLECTION)
     assert _move() == decision_moves.Moved(KEY, "failed")
-    assert _asks(world) == {MIRROR: {"asked on the copy"}, COLLECTION: set()}
-    assert world.target_versions == []
+    assert _asks(world) == {MIRROR: set(), COLLECTION: {"asked before", "asked on the copy"}}
+    assert "asks" not in _names(world)
+    assert world.target_versions != []
+    assert [v.body for v in world.control.keys.values()] == [{"from": MIRROR, "since": STAMP}]
 
 
 def test_an_ask_not_carried_keeps_the_source_and_the_copy(
@@ -1412,6 +1430,100 @@ def test_a_repeat_over_a_landed_copy_that_stops_carries_an_ask_filed_on_it_back(
     assert _move() == decision_moves.Moved(KEY, "failed")
     assert _asks(world) == {MIRROR: {"asked before", "asked on the copy"}, COLLECTION: set()}
     assert world.control.keys == {}
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_repeat_over_a_landed_copy_that_stops_before_writing_keeps_the_stamp(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A key left `purging` with the source's head standing, and the next assignment's move
+    over that landed copy stopped before writing anything (its records' check was busy), so
+    the copy still serves in the collection. A redaction of the copy then deleted the
+    change request it brought. Fails when the stopped move drops the stamp it kept: the move
+    after it would store a stamp of its own and copy the request back from the source."""
+    _left_purging(world, monkeypatch, authority)
+    world.check_fails = OverloadedError("the store is busy")
+    assert _move() == decision_moves.Moved(KEY, "busy")
+    assert [v.body for v in world.control.keys.values()] == [{"from": MIRROR, "since": STAMP}]
+    world.check_fails = None
+    world.redacted[COLLECTION], world.asks[COLLECTION] = set(world.asks[COLLECTION]), {}
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert _asks(world) == {MIRROR: set(), COLLECTION: set()}
+    assert world.control.keys == {}
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_repeat_whose_stored_stamp_is_not_read_stores_none_over_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A key left `purging` with the source's head standing, a redaction of the copy in the
+    collection then deleted the change request it brought, and the next assignment's read
+    of the stored stamp failed. Fails when the move takes the unread stamp for none stored
+    and stores its own over it, copying the request back from the source: the key is left
+    `busy` with nothing copied, and the move after it keeps the stamp."""
+    _left_purging(world, monkeypatch, authority)
+    world.redacted[COLLECTION], world.asks[COLLECTION] = set(world.asks[COLLECTION]), {}
+    world.control.reads_fail = 1
+    assert _move() == decision_moves.Moved(KEY, "busy")
+    assert [v.body for v in world.control.keys.values()] == [{"from": MIRROR, "since": STAMP}]
+    assert _asks(world) == {MIRROR: {"asked before"}, COLLECTION: set()}
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert _asks(world) == {MIRROR: set(), COLLECTION: set()}
+    assert world.control.keys == {}
+
+
+def test_a_removal_carries_nothing_back_where_the_source_shows_a_redaction_since_the_stamp(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ClickHouse alone an ask filed at the mirror after the copy was carried to the
+    collection, a redaction in the mirror then deleted it there, and a pin at the mirror
+    stopped the move, whose copy is removed. Fails when the removal's check, which counts
+    the collection's requests from the move's own stamp, carries the ask back to the
+    mirror, undoing the redaction: the mirror's versions show a redaction since the stamp,
+    so the removal carries nothing back and leaves the copy, with its requests and the
+    stamp, as for a key with no stamp stored; a later widening's removal does the same."""
+    world.asks[MIRROR] = {"asked before": BEFORE}
+    world.filed_after_copy = {MIRROR: {"asked after"}}
+    world.drawn = [STAMP, RAISED]
+    world.redacted_after_carry = {MIRROR}
+    world.moved_later = True
+    _labels_carried(monkeypatch, world, held_in=MIRROR)
+    assert _move() == decision_moves.Moved(KEY, "busy")
+    assert [e[0] for e in world.log].count("asks") == 1
+    assert _asks(world) == {MIRROR: set(), COLLECTION: {"asked before", "asked after"}}
+    assert world.target_versions != []
+    assert [v.body for v in world.control.keys.values()] == [
+        {"from": MIRROR, "since": STAMP, "raised": {MIRROR: RAISED}}
+    ]
+    left = asyncio.run(
+        decision_moves._remove_strays(
+            ORG, [KEY], from_store=MIRROR, to_store=COLLECTION, until=FOREVER
+        )
+    )
+    assert left != decision_moves._Strays()
+    assert _asks(world) == {MIRROR: set(), COLLECTION: {"asked before", "asked after"}}
+    assert [e[0] for e in world.log].count("asks") == 1
+
+
+def test_a_removal_whose_read_of_the_sources_redactions_fails_carries_nothing_back(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent filed an ask on the copy of a move that then stopped, and the removal's
+    read of the mirror's redactions failed. Fails when the removal carries the ask back
+    without knowing whether a redaction at the mirror deleted it there: it carries
+    nothing back and leaves the copy, with the ask and the stamp."""
+    world.asks[MIRROR] = {"asked before": BEFORE}
+    world.filed_after_copy = {COLLECTION: {"asked on the copy"}}
+    world.copy_fails = RuntimeError("the store refused")
+    world.redactions_unread = True
+    _labels_carried(monkeypatch, world, held_in=COLLECTION)
+    assert _move() == decision_moves.Moved(KEY, "failed")
+    assert "asks" not in _names(world)
+    assert _asks(world) == {
+        MIRROR: {"asked before"},
+        COLLECTION: {"asked before", "asked on the copy"},
+    }
+    assert [v.body for v in world.control.keys.values()] == [{"from": MIRROR, "since": STAMP}]
 
 
 @pytest.mark.parametrize(("authority", "left"), [("clickhouse", "busy"), ("postgres", "purging")])

@@ -2722,13 +2722,19 @@ what an earlier one left.
   landed (the namespace holds its edges, its head under the mirror's memory id, and its
   records) and keeps the earlier move's stored stamp: it copies the mirror's requests
   above that stamp alone, as a carry does, and then raises it, so a request a redaction of
-  the copy deleted in the namespace is not brought back. Under the Postgres authority the
-  mirror's head went before the check, and the next assignment finishes the purge with the
-  stored stamp: it copies the requests written since, purges and deletes the stamp. A
-  purge finished with no stamp stored (the move ran on an older build, the deployment
-  moved to the Postgres authority since, whose copy takes no control state, the org moved
-  to another cell since, whose move copies no stamp, or a move of the decision the other
-  way stored its own stamp over it) cannot tell a request filed after the copy from one a
+  the copy deleted in the namespace is not brought back. It keeps the stamp stored until
+  its purge is confirmed, a move that stops before writing included, since the copy still
+  serves, and a move that cannot read the stored stamp copies nothing (`busy`) rather than
+  store its own over it. A request a stopped move's removal carried back to the mirror,
+  which a redaction of the copy then deleted in the namespace while the removal's fence
+  stayed busy, lies above the kept stamp and comes back with that move: nothing in the
+  rows tells it from an ask filed at the mirror. Under the Postgres authority the mirror's
+  head went before the check, and the next assignment finishes the purge with the stored
+  stamp: it copies the requests written since, purges and deletes the stamp. A purge
+  finished with no stamp stored (the move ran on an older build, the deployment moved to
+  the Postgres authority since, whose copy takes no control state, the org moved to
+  another cell since, whose move copies no stamp, or a move of the decision the other way
+  stored its own stamp over it) cannot tell a request filed after the copy from one a
   redaction deleted in the namespace, so it checks every request and copies none. A key
   whose request the namespace lacks then stays `purging`, the mirror's rows kept, that
   request among them, and the copy serving in the namespace. Each widening names it
@@ -2766,12 +2772,16 @@ what an earlier one left.
   move's own stamp, drawn before the copy, whatever a carry out of the mirror raised the
   mirror's to, so an ask filed on the copy below that raise is carried too. Under
   ClickHouse alone a write at the mirror after a carry out of it landed leaves the key
-  `busy` and stops the move: a request that carry brought here, which a redaction in the
-  mirror deleted before the removal, is carried back with them, since nothing in the rows
-  tells it from an ask filed on the copy. The move's stamp stays stored while its copy is
-  left, and the removal a later widening makes carries with
-  the stamp; with none stored that removal carries none, and a copy holding a request the
-  mirror lacks is left there, as is that request.
+  `busy` and stops the move, and a request that carry brought here, which a redaction in
+  the mirror deleted before the removal, is counted by this check too: nothing in the rows
+  tells it from an ask filed on the copy. So the removal carries nothing back where the
+  mirror's key holds a version a redaction stamped in or after the second of the stamp the
+  check counts from (`redacted_at` holds whole seconds, too coarse to tell the two apart),
+  or where that read fails: the copy is left, with its requests, as for a key with no
+  stamp stored, until a removal finds no request there that the mirror lacks. The move's
+  stamp stays stored while its copy is left, and the removal a later widening makes
+  carries with the stamp; with none stored that removal carries none, and a copy holding a
+  request the mirror lacks is left there, as is that request.
   A key that holds other decisions' history, records or edges with no row of
   theirs is purged whole instead (`decision_moves.purge_left`), with what the decision's
   own earlier move left there, and only while it holds no head but the copy that move

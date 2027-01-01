@@ -4143,8 +4143,8 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
     (`server.memory.store.decision_moves`): the read of the decisions a source's documents
     hold edges to, the read of the keys whose copy landed, the read of the keys that hold a
     decision's ids, the reads of what the move copies through a writer's own path, every
-    keyed copy, the change requests' copies up to a stamp, whole and since another, and the
-    edges' copy with the count each is checked against (each count answers a row, so each
+    keyed copy, the change requests' copies up to a stamp, whole and since another, the
+    read of the keys a redaction stamped since a stamp, and the edges' copy with the count each is checked against (each count answers a row, so each
     insert is rendered), a narrowing's reads of the key's versions, with their hashes and
     with what each row cites, and its copy of the review records onto another decision, with
     its count, and the read of the record ids the extractor holds at the key
@@ -4177,6 +4177,7 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
             until=2,
             ch=ch,
         )
+    await store.redacted_since(ORG, NS, {"k1": 2}, ch=ch)
     await store.copy_edges(
         ORG, "k1", from_namespace=NS, to_namespace="ns2", to_key="k2", scope="", ch=ch
     )

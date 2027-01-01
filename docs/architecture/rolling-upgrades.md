@@ -38784,11 +38784,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its own for the checks of the store it copies out of alone; the removal of a copy
       counts the other store's requests from the move's own stamp. A move of a key left
       `purging` while its source's head stands, over the copy an earlier move landed, keeps
-      that move's stamp, copies the requests above it alone and then raises it. A request at
+      that move's stamp until its purge is confirmed, copies the requests above it alone and
+      then raises it, and copies nothing where it cannot read the stored stamp. A request at
       or below the stamp a check counts from stays deleted where a write in the other store
-      deleted it, a redaction included; under ClickHouse alone, one a carry out of the
-      source brought to the copy, which a redaction at the source deleted before a stopped
-      move's removal, is carried back. N keeps the stamp in `loom.control_state` (key
+      deleted it, a redaction included. A removal carries nothing back, and leaves the copy,
+      where the source's key holds a version a redaction stamped in or after the second of
+      the stamp its check counts from, or where that read fails: under ClickHouse alone a
+      carry out of the source may have brought a request to the copy that such a redaction
+      deleted at the source. A request a removal carried back to the source, which a
+      redaction of the copy then deleted while the removal's fence stayed busy, comes back
+      with the next move of the key. N keeps the stamp in `loom.control_state` (key
       `decision_move_stamp:<org>/<memory id>`, holding the source's name, the stamp and each
       store's raise) from before its copy until the purge is confirmed, the copy removed or
       the key found gone, raises and deletes only the stamp it stored, and deletes an org's
