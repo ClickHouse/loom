@@ -638,7 +638,7 @@ async def test_the_sweep_command_retires_a_live_embedding_row_under_a_live_high_
 
     await _settles(lambda: _high_heads() == 1)
     assert _live_vectors(ch_client, key) == 0
-    # The rows a write that stopped before its follow-ups leaves.
+    # The rows this case plants under the `high` head.
     vector = [0.1, 0.2, 0.3] + [0.0] * (settings.embedding_dim - 3)
     written_at = datetime.now(UTC).replace(tzinfo=None)
     excerpt = f"a leftover search document of {key}"

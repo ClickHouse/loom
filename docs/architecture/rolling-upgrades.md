@@ -38841,15 +38841,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       entity vectors and embedding rows, in that order, then write the fence a `high`
       write leaves. A fence that fails is recorded in `loom.memory_drops` as a write's is
       (stage `sensitivity_sweep`, reason `fence_failed`), which `loom drops` and the
-      `loom.memory.drops` counter report, and is an error of the run; no later run writes
-      it, since the key is no longer listed, and the key's next `high` write leaves its
-      own. N's pass lists the keys only where the integrity census's stored walk gives a
-      reading of `high_with_embedding` above 0, from the row of `loom.worker_status` that
-      the census of either build writes. Only N's command and pass act on such a key, so
-      while both builds run it is retired by a pass or a command of N. What N writes for
-      it (a `loom.memory_embeddings` tombstone that holds no text, the fence row, entity
-      vector tombstones and chunk tombstones) are the rows a `high` relabel of N-1 writes,
-      and both builds read them alike. N's pass reports four more counts in its outcome
+      `loom.memory.drops` counter report, and is an error of the run. N's pass lists the
+      keys only where the integrity census's stored walk gives a reading of
+      `high_with_embedding` above 0, from the row of `loom.worker_status` that the census
+      of either build writes. Only N's command and pass act on such a key, so while both
+      builds run it is retired by a pass or a command of N. What N writes for it (a
+      `loom.memory_embeddings` tombstone that holds no text, the fence row, entity vector
+      tombstones and chunk tombstones) are the rows a `high` relabel of N-1 writes, and
+      both builds read them alike. N's pass reports four more counts in its outcome
       (`under_high_retired`, `under_high_embeddings_tombstoned`, `under_high_left`,
       `under_high_errors`) and two flags (`under_high_census`, whether the census gave a
       reading, and `under_high_truncated`, whether the key cap or the time cap ended the

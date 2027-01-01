@@ -164,6 +164,10 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await status_store.last_passes("embedding_worker", "deploy:workers:", this_host=True, ch=ch)
     # What one worker's passes of 28 days counted: its own range of the sort key.
     await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
+    # The integrity census's newest row and its age, from which a pass reads a count.
+    from server.observability import integrity_census
+
+    await integrity_census.stored_reading("high_with_embedding", ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
     # failing document sources.
     from server.insights.store import ops as ops_store

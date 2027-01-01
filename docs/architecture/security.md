@@ -5673,15 +5673,14 @@ which pages through its whole scope until `--limit` candidates are found, in pag
 least `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS` keys. The sweep reads unlabelled rows
 only: a row already labelled `medium` that also holds a `high` shape stays `medium` until
 it is set again with `sensitivity: "high"`. For a live `high` memory whose key still has a
-live embedding row, which a write that stopped before its follow-ups leaves, the command
-with `--apply` also retires each live chunk, entity vector and embedding row the key has,
-in that order, and then writes the fence row a `high` write leaves in
-`loom.memory_embeddings`. The embedding rows are what `loom.integrity.high_with_embedding`
-counts, so a key whose retire fails before them stays counted and the next run takes it
-again. A fence row that fails is recorded in `loom.memory_drops` (stage
-`sensitivity_sweep`, reason `fence_failed`), as a write's is, so `loom drops` shows it,
-and the run reports the key as an error. A worker pass does the same where the integrity
-census gives a reading of that count above 0.
+live embedding row, which `loom.integrity.high_with_embedding` counts, the command with
+`--apply` also retires each live chunk, entity vector and embedding row the key has, in
+that order, and then writes the fence row a `high` write leaves in
+`loom.memory_embeddings`. A key whose retire fails before its embedding rows stays
+counted, and the next run takes it again. A fence row that fails is recorded in
+`loom.memory_drops` (stage `sensitivity_sweep`, reason `fence_failed`), as a write's is,
+so `loom drops` shows it, and the run reports the key as an error. A worker pass does the
+same where the integrity census gives a reading of that count above 0.
 
 A worker pass is bounded:
 

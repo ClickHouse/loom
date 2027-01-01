@@ -495,17 +495,14 @@ async def test_erasure_census_and_orphan_statements_pass_the_analyzer(ch_client)
 
 def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeypatch) -> None:
     """Every statement of the integrity census's walk (its state, next org, slice end,
-    slice, edges, keys passed), the read of its stored walk and the census levels, with
-    the parameters the shared probe client binds."""
+    slice, edges, keys passed) and the census levels, with the parameters the shared
+    probe client binds."""
     from server.observability import integrity_census, otel_probes
     from server.observability.otel_probe_client import database_parameters
     from server.observability.state_inputs import state_inputs
     from server.settings import settings
 
-    captured: list[tuple[str, dict[str, Any]]] = [
-        (otel_probes._LEVELS_SQL, {}),
-        (integrity_census.READING_SQL, {}),
-    ]
+    captured: list[tuple[str, dict[str, Any]]] = [(otel_probes._LEVELS_SQL, {})]
 
     class _Rows:
         def __init__(self, rows: list[Any]) -> None:
@@ -520,7 +517,7 @@ def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeyp
         def query(self, sql: str, parameters: dict[str, Any]) -> _Rows:
             captured.append((sql, dict(parameters)))
             if sql is integrity_census.STATE_SQL:
-                return _Rows([(self.state,)])
+                return _Rows([(self.state, 0)])  # the walk's text and the row's age
             if sql is integrity_census.NEXT_ORG_SQL:
                 return _Rows([("o",)] if parameters["after"] == "" else [])
             if "LIMIT 1 OFFSET {skip:UInt64}" in sql:

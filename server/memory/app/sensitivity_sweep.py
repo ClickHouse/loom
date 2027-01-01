@@ -22,9 +22,9 @@ The sweep is the detector, run late:
      place the tier rides on the table search reads. Each relabelled row
      is announced to the namespace's webhooks as `memory.revised`.
 
-`retire_under_high` holds the same invariant for a row that is already `high`: a write
-that stopped before its follow-ups can leave a live embedding row or chunks under a live
-`high` head, which no scan reads, since it reads unlabelled rows only.
+`retire_under_high` holds the same invariant for a row that is already `high`: it retires
+the live embedding rows and chunks under a live `high` head, which no scan reads, since
+it reads unlabelled rows only.
 
 Read-only by construction until `apply` and `retire_under_high`; `scan` is what
 `--dry-run` prints.
@@ -831,8 +831,8 @@ async def _retire_under_high_head(key: IdentityKey, version: int, *, ch: _CHClie
     while a publish is pending): when it is no longer at `version` a later write owns the
     key's vectors, none is retired and the answer is None. The embedding tombstones hold
     none of the row's text and take a version drawn now, so a row written above the head's
-    fence is retired too, and the entity vectors are cut at that version's second, as
-    `retire_vectors_for_keys` cuts them. Returns the embedding rows retired."""
+    fence is retired too, and `retire_vectors_for_keys` cuts the entity vectors at that
+    version's second. Returns the embedding rows retired."""
     import server.memory.store as memory_repo
 
     await tombstone_chunks_of([key], ch=ch)
@@ -840,13 +840,11 @@ async def _retire_under_high_head(key: IdentityKey, version: int, *, ch: _CHClie
     head = heads.get(key)
     if head is None or head.version != version:
         return None
-    retire = memory_repo.next_version()
     # The embedding tombstones take the key off the invariant's list, so they go last: a
     # failure before them leaves the key listed, and the next run takes it again.
-    await memory_repo.tombstone_entity_vectors_for_keys(
-        [key], ts=naive_utc_now(), ch=ch, created_by={key: memory_repo.version_second(retire)}
+    return await memory_repo.retire_vectors_for_keys(
+        [(key, memory_repo.next_version())], ch=ch, bare=True, entity_vectors_first=True
     )
-    return await memory_repo.retire_vectors_for_keys([(key, retire)], ch=ch, bare=True)
 
 
 @dataclass
@@ -886,13 +884,12 @@ async def retire_under_high(
     """Retire what a live `high` memory still has: for each key the sensitivity invariant
     lists in `org` and `namespace` (a live `high` head with a live embedding row), the
     key's live set chunks, entity vectors and embedding rows, as a `high` relabel retires
-    them, then the fence a `high` write leaves. A write that stopped before its follow-ups
-    leaves such rows. The embedding rows go last of the retire: they take the key off the
-    list, so a key whose retire fails before them stays listed for the next run. A fence
-    that fails is recorded in the drop ledger as a write's is (`fence_failed` under
+    them, then the fence a `high` write leaves. The embedding rows are the ones the
+    invariant counts, and they go last of the retire: they take the key off the list, so a
+    key whose retire fails before them stays listed for the next run. A fence that fails
+    is recorded in the drop ledger as a write's is (`fence_failed` under
     `sensitivity_sweep`, which `loom drops` and the `loom.memory.drops` counter report) and
-    in `errors`; no later run writes it, since the key is no longer listed, and the key's
-    next `high` write leaves its own.
+    in `errors`.
 
     Reads pages of `page_size` keys in sort-key order, each after the last key of the one
     before, so a key that fails or is left is read once a run, until no key is left,
@@ -979,10 +976,10 @@ async def _retire_listed(row: dict[str, Any], result: HighRetireResult, *, ch: _
             return
         result.retired += 1
         result.embeddings_tombstoned += tombstoned
-        # The fence a `high` write leaves after its row, which a write that stopped before
-        # its follow-ups did not: the tombstones above cover the models and scopes that
-        # held a row, the fence the served model's whether or not one did. It runs last, as
-        # on a ClickHouse relabel, so its re-check finds no live row to retire with text.
+        # The fence a `high` write leaves after its row: the tombstones above cover the
+        # models and scopes that held a row, the fence the served model's whether or not
+        # one did. It runs last, as on a ClickHouse relabel, so its re-check finds no live
+        # row to retire with text.
         if not await fence_committed([(key, head.version)], op="sensitivity_sweep", ch=ch):
             result.errors.append(f"{key[1]}/{key[5]}: fence not written (fence_failed drop)")
     except Exception as e:  # noqa: BLE001 — one key's failure never stops the retire

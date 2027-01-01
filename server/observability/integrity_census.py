@@ -219,10 +219,12 @@ def _gap(after: SliceKey | None, upto: SliceKey | None) -> str:
     return " AND ".join(bounds) or "1"
 
 
-# The walk's state: the newest row of WORKER whichever process wrote it. Only the version
-# column is read across the worker's rows, and the detail of the one row that has it.
+# The walk's state: the newest row of WORKER whichever process wrote it, and the row's age,
+# both times on the server's clock. Only the version column is read across the worker's
+# rows, and the detail and the finish time of the one row that has it.
 STATE_SQL = f"""
-SELECT detail FROM loom.worker_status
+SELECT detail, dateDiff('second', pass_finished, now64(3)) AS age_s
+FROM loom.worker_status
 WHERE worker = '{WORKER}'
   AND version = (SELECT max(version) FROM loom.worker_status WHERE worker = '{WORKER}')
 LIMIT 1
@@ -482,16 +484,6 @@ def readings(walk: Walk | None) -> dict[str, int]:
     return out
 
 
-# The newest row of WORKER and its age, both times on the server's clock.
-READING_SQL = f"""
-SELECT detail, dateDiff('second', pass_finished, now64(3)) AS age_s
-FROM loom.worker_status
-WHERE worker = '{WORKER}'
-  AND version = (SELECT max(version) FROM loom.worker_status WHERE worker = '{WORKER}')
-LIMIT 1
-"""
-
-
 def _stopped(age_s: float) -> bool:
     """Whether a census whose newest row is `age_s` seconds old has stopped: the row is
     older than three of the longest wait a running census takes between two rows. Inside a
@@ -499,7 +491,12 @@ def _stopped(age_s: float) -> bool:
     metric export apart (`otel_metrics_export_interval_s`: the state probe that takes the
     step refreshes at an export). The row that ends a walk is followed by the next walk's
     first within `otel_invariants_probe_s` of the walk's start. Three waits leave room for
-    a slow step, a restart or a lease move, so a running census is not read as stopped."""
+    a slow step, a restart or a lease move, so a running census is not read as stopped.
+
+    The state probe's refresh itself, fixed at 30 seconds where the gauges register the
+    probe, is outside the wait. With all three settings under a third of it, a running
+    census's newest row grows older than three waits before the next is stored: the census
+    then reads as stopped, and the sensitivity sweep's pass looks under no `high` row."""
     wait = max(
         settings.otel_invariants_probe_s,
         settings.otel_invariants_step_s,
@@ -513,12 +510,12 @@ async def stored_reading(name: str, *, ch: Any) -> int | None:
     server's client, for a pass that acts only on a count above 0: 0 when the census counted
     none. None when there is no reading: no walk is stored (no census has run in this
     deployment), the stored text is not a walk, the first walk has not ended and has
-    counted none, or the census has stopped (`_stopped`), whose last count says nothing of
-    the rows written since."""
-    row = await ch.query_one(READING_SQL)
-    if not row:
+    counted none, the row has no age, or the census has stopped (`_stopped`), whose last
+    count says nothing of the rows written since."""
+    row = await ch.query_one(STATE_SQL)
+    if not row or row.get("age_s") is None:
         return None
     walk = _parse(str(row.get("detail") or ""))
-    if walk is None or _stopped(float(row.get("age_s") or 0)):
+    if walk is None or _stopped(float(row["age_s"])):
         return None
     return readings(walk).get(name)
