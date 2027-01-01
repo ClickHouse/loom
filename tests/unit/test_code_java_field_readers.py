@@ -1,0 +1,303 @@
+"""A configured Java option can be applied by a different method in the class."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from server.code.app.search import connectivity as graph
+from server.code.app.search import script_bindings
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import _SearchState
+from server.code.domain.extract.lang_java import parse_java
+from server.code.domain.git_blob import blob_sha
+from server.code.domain.units import CodeUnit, unit_from_chunk
+from server.code.store.index import CodeRepo
+from tests.unit.code_search_world import chunk_row
+from tests.unit.test_code_ranked_calls import _order
+from tests.unit.test_code_related_methods import _state
+
+_HEAD = "e" * 40
+_PATH = "lib/FrameRule.java"
+_QUERY = (
+    "I use decoder.rule(\"color\").whenEmpty().replaceWith('x'). "
+    'What does decoder.read("  ") return?'
+)
+_CODE = """package lib;
+public class FrameRule {
+    private String replacement;
+    /**
+     * <pre>stream.rule("key").whenEmpty().<strong>replaceWith('z')</strong>;</pre>
+     */
+    public final FrameRule replaceWith(char ch) {
+        replacement = String.valueOf(ch);
+        return this;
+    }
+    String apply(String value) {
+        if (value.isEmpty()) return clean(replacement);
+        return value.trim();
+    }
+    public String current() { return replacement; }
+}
+"""
+
+
+def _case(
+    monkeypatch: pytest.MonkeyPatch, code: str = _CODE
+) -> tuple[Mock, _SearchState, list[CodeUnit]]:
+    data = code.encode()
+    lines = code.splitlines(keepends=True)
+    rows = {}
+    for sym in parse_java(_PATH, data).symbols:
+        if sym.kind == "function":
+            rows[sym.name] = {
+                **chunk_row(sym.name, _PATH, sym.qualified_name, sym.start_line),
+                "symbol_ids": [sym.id],
+                "kind": "function",
+                "content": "".join(lines[sym.start_line - 1 : sym.end_line]),
+                "end_line": sym.end_line,
+            }
+    repo = Mock(spec_set=CodeRepo)
+    repo.state_with_clock.return_value = (
+        {"code-packets": {"git_head": {"value": _HEAD, "version": 1}}},
+        1,
+    )
+    repo.file_rows_for_paths.return_value = {
+        _PATH: dict(indexed_commit=_HEAD, blob_sha=blob_sha(data), index_error="", loc=len(lines))
+    }
+    repo.symbol_spans_by_ids.side_effect = lambda org, ns, ids, **kw: [
+        dict(r, symbol_id=r["symbol_ids"][0], qualified_name=r["scope"], extent_commit=_HEAD)
+        for r in rows.values()
+        if r["symbol_ids"][0] in ids
+    ]
+    repo.definition_chunks.side_effect = lambda org, ns, model, keys: [
+        r for r in rows.values() if (r["path"], r["scope"]) in keys
+    ]
+    repo.function_chunk_starts.side_effect = lambda org, ns, model, keys, **kw: {
+        key: key[2] for key in keys
+    }
+    repo.symbol_stats.return_value = {}
+    monkeypatch.setattr(script_bindings, "verified_sources", AsyncMock(return_value={_PATH: data}))
+    monkeypatch.setattr(graph, "_HELPER_SECONDS", 30)
+    setter = unit_from_chunk(rows["replaceWith"], score=0.05)
+    setter.via, setter.lexical_rank = "lexical", 40
+    ranked = [
+        CodeUnit(
+            unit_id=str(i),
+            path=f"lib/Doc{i}.java",
+            kind="other",
+            body="/** A decoder reads the configured format. */\n",
+            start_line=1,
+            end_line=1,
+            score=1 / i,
+            via="both",
+            lexical_rank=i,
+            vector_rank=i,
+        )
+        for i in range(1, 7)
+    ]
+    ranked[0].path = "lib/RecordDecoder.java"
+    doc = ranked[1]
+    doc.path, doc.start_line, doc.end_line = _PATH, 4, 6
+    doc.body = "".join(lines[3:6])
+    state = _state()
+    state.ranked_symbols = {setter.unit_id: rows["replaceWith"]["symbol_ids"]}
+    return repo, state, [*ranked, setter]
+
+
+async def test_setting_and_consumer_fit_beside_the_leading_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, st, ranked = _case(monkeypatch)
+    baseline = await _order(repo, _state(), ranked, _QUERY, 5)
+    order = await _order(repo, st, ranked, _QUERY, 5)
+    assert [u.unit_id for u in order[:3]] == ["1", "replaceWith", "apply"]
+    assert order[1].lexical_rank == 40
+    assert order[2].via == "connectivity"
+    assert st.result.pool == order
+    assert len({u.unit_id for u in order}) == len(ranked) + 1
+    assert [u.score for u in order] == [u.score for u in baseline] + [baseline[-1].score]
+    await _serve_page(
+        repo,
+        "acme",
+        "code-packets",
+        st,
+        order,
+        top_k=5,
+        token_budget=950,
+        bodies="auto",
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    assert "String.valueOf(ch)" in st.result.units[1].body
+    assert "clean(replacement)" in st.result.units[2].body
+    assert st.result.tokens_returned <= 950
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "unknown",
+        "action",
+        "literal",
+        "shape",
+        "type",
+        "name",
+        "elision",
+        "evidence",
+        "named",
+        "scope",
+        "other",
+        "origin",
+        "tier",
+        "history",
+        "partial",
+        "duplicate",
+    ],
+)
+async def test_unrelated_or_ambiguous_calls_keep_the_candidate_pool(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    repo, st, ranked = _case(monkeypatch)
+    query = _QUERY
+    match change:
+        case "unknown":
+            query = query.replace("whenEmpty", "onError")
+        case "action":
+            query = query.replace("What does", "Where is")
+        case "literal":
+            query = query.replace("'x'", '"x"')
+        case "shape":
+            query = query.replace("'x'", "defaultChar")
+        case "type":
+            ranked[-1].body = ranked[-1].body.replace("char ch", "int ch")
+        case "name":
+            ranked[-1].symbol += "Copy"
+        case "elision":
+            ranked[-1].elided = True
+        case "evidence":
+            ranked[1].body = "/** No example. */\n"
+        case "named":
+            st.definition_rows = [{"chunk_id": "1", "symbol_ids": ["a"]}]
+        case "scope":
+            st.constrained = True
+        case "other":
+            ranked[0].path = "lib/Doc1.py"
+        case "origin":
+            ranked[1].namespace = "elsewhere"
+        case "tier":
+            st.ranked_symbols = {}
+        case "history":
+            st.history_units = [ranked[0]]
+        case "partial":
+            st.result.legs_timed_out = ["vector"]
+        case "duplicate":
+            ranked.append(ranked[-1].model_copy(update={"unit_id": "competing"}))
+    order = await _order(repo, st, ranked, query, 5)
+    assert not st.body_group and all(u.unit_id != "apply" for u in order)
+    repo.file_rows_for_paths.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("private String replacement;", "public String replacement;"),
+        ("private String replacement;", "private static String replacement;"),
+        ("String apply(", "static String apply("),
+        ("String apply(String value)", "String apply(String value, String replacement)"),
+        ("if (value.isEmpty())", 'String replacement = "local"; if (value.isEmpty())'),
+        ("if (value.isEmpty())", 'replacement = "new"; if (value.isEmpty())'),
+        ("if (value.isEmpty())", 'this.replacement = "new"; if (value.isEmpty())'),
+        ("clean(replacement)", "clean(other.replacement)"),
+        ("clean(replacement)", 'clean("replacement")'),
+        ("clean(replacement)", "clean(value /* replacement */)"),
+        ("clean(replacement)", "compute(() -> clean(replacement))"),
+        ("public String current()", "public String apply()"),
+        ("replacement = String", "String replacement; replacement = String"),
+        ("return value.trim();", r"return \u0076alue.trim();"),
+        ("return value.trim();", "return ;{"),
+    ],
+)
+async def test_only_a_use_of_the_same_private_field_can_join(
+    monkeypatch: pytest.MonkeyPatch, before: str, after: str
+) -> None:
+    repo, st, rows = _case(monkeypatch, _CODE.replace(before, after))
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert not st.body_group and all(u.unit_id != "apply" for u in order)
+
+
+@pytest.mark.parametrize(
+    ("escape", "ok"),
+    [(r"\u0000", True), (r"\u00e9", True), (r"\u000a", False), (r"\u0027", False)],
+)
+async def test_structural_unicode_escapes_can_change_the_parse(
+    monkeypatch: pytest.MonkeyPatch, escape: str, ok: bool
+) -> None:
+    code = _CODE.replace(
+        "public String current()",
+        f"private static final char EMPTY = '{escape}';\n    public String current()",
+    )
+    repo, st, rows = _case(monkeypatch, code)
+    await _order(repo, st, rows, _QUERY, 5)
+    assert bool(st.body_group) is ok
+
+
+@pytest.mark.parametrize(
+    "issue", ["moved", "seed", "ambiguous", "reader", "path", "budget", "repair", "denied"]
+)
+async def test_unverified_source_does_not_displace_evidence(
+    monkeypatch: pytest.MonkeyPatch, issue: str
+) -> None:
+    repo, st, rows = _case(monkeypatch)
+    if issue == "moved":
+        repo.state_with_clock.side_effect = [
+            repo.state_with_clock.return_value,
+            ({"code-packets": {"git_head": {"value": "c" * 40, "version": 2}}}, 2),
+        ]
+    elif issue == "seed":
+        rows[-1].body = rows[-1].body.replace("String.valueOf", "NewValue.of")
+    elif issue == "ambiguous":
+        spans = repo.symbol_spans_by_ids.side_effect
+        repo.symbol_spans_by_ids.side_effect = lambda *a, **kw: spans(*a, **kw) * 2
+    elif issue == "reader":
+        select = repo.definition_chunks.side_effect
+        repo.definition_chunks.side_effect = lambda *a, **kw: [
+            dict(row, content=row["content"].replace("value.trim()", "value"))
+            for row in select(*a, **kw)
+        ]
+    elif issue == "path":
+        rows[-1].path = rows[1].path = "test/FrameRule.java"
+    elif issue == "budget":
+        monkeypatch.setattr(graph, "_HELPER_SECONDS", 0)
+    elif issue == "repair":
+        repo.file_rows_for_paths.return_value[_PATH]["index_error"] = "error"
+    elif issue == "denied":
+        repo.file_rows_for_paths.side_effect = PermissionError
+        with pytest.raises(PermissionError):
+            await _order(repo, st, rows, _QUERY, 5)
+        return
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert not st.body_group and all(u.unit_id != "apply" for u in order)
+    assert st.result.pool == order
+
+
+async def test_multiline_examples_and_two_consumers_share_the_same_cursor_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    code = (
+        _CODE.replace("().<strong>", "() \n     * .<strong>")
+        .replace("clean(replacement)", "clean(this.replacement)")
+        .replace("return replacement;", "if (ready()) return check(replacement); return null;")
+    )
+    expected = []
+    for depth in (2, 5, 8):
+        repo, st, rows = _case(monkeypatch, code)
+        rows[1].end_line += 1
+        rows[1].body = "".join(code.splitlines(keepends=True)[3:7])
+        order = await _order(repo, st, rows, _QUERY, depth)
+        assert [u.unit_id for u in order[:4]] == ["1", "replaceWith", "apply", "current"]
+        if expected:
+            assert expected == st.result.pool
+        expected = list(order)
