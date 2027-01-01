@@ -37279,7 +37279,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_peer_judged_writes.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1391. **`reflection_distill` passes over a failed session for its own reflection, for a
+1398. **`reflection_distill` passes over a failed session for its own reflection, for a
       reflection or an accepted fact with no removal entry at its key, and for a fact the
       write's guard reads there** (no migration, no setting, no stored form, no wire field;
       the pick in `session_outcomes._NEGATIVE_SQL` and the point check
