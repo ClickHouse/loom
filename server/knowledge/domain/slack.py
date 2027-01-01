@@ -247,6 +247,10 @@ EXCLUDE_AUTHOR_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 # (`source_controls.BotThreads`).
 # not a setting: the wire's bound, as EXCLUDE_AUTHORS_MAX
 BOT_THREAD_KEEPS_MAX = 100
+# A channel name prefix whose channels' bot-only threads a source keeps, as stored: at most
+# a channel name's 80 characters, with no whitespace or `#`, and casefolded
+# (`bot_thread_prefix`). not a setting: the wire's bound, as BOT_THREAD_KEEPS_MAX
+BOT_THREAD_PREFIX_RE = re.compile(r"^[^\s#]{1,80}$")
 # The `excluded_author` removal's entry for a thread the bot thread rule left out: no
 # member or bot id, whose sha256 a removal records, nor `answer_app`, is this word.
 BOT_THREAD_MARK = "bot_thread"
@@ -484,6 +488,12 @@ def mining_since(entry: Mapping[str, Any], on_at: str) -> str:
     """Since when a read channel waits for a notice that names mining: since the source's
     mining was turned on (`on_at`), or since the channel's reading started when later."""
     return max(str(entry.get("read_from") or ""), on_at)
+
+
+def bot_thread_prefix(prefix: str) -> bool:
+    """Whether `prefix` is a channel name prefix in the form a bot thread rule stores it
+    (`BOT_THREAD_PREFIX_RE`, casefolded): the wire's check and the stored check alike."""
+    return BOT_THREAD_PREFIX_RE.fullmatch(prefix) is not None and prefix == prefix.casefold()
 
 
 def channel_of(uri: str) -> str:
@@ -1771,6 +1781,7 @@ __all__ = [
     "ANSWER_APP_EVENT",
     "BOT_THREAD_KEEPS_MAX",
     "BOT_THREAD_MARK",
+    "BOT_THREAD_PREFIX_RE",
     "CHANNEL_STATUSES",
     "ENTRY_DEFAULTS",
     "EXCLUDE_AUTHORS_MAX",
@@ -1793,6 +1804,7 @@ __all__ = [
     "Rendered",
     "SlackAddress",
     "SlackLink",
+    "bot_thread_prefix",
     "bot_written",
     "channel_entry",
     "channel_floor",

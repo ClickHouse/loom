@@ -388,13 +388,23 @@ def place_java_context(
             st.group_question = query
             return order
     if not (selected := select_java_context(ranked, query, duplicates)):
-        documented, request = select_documentation(ranked, query, duplicates, reserved)
+        documented, request = select_documentation(
+            ranked, query, duplicates, reserved, st.java_methods
+        )
         if not documented:
             return ranked
-        if len(documented) == 1:
-            # A single outline needs no change to file decay or cursor order.
-            if st.result.budget is None or st.result.budget.left_ms():
-                st.body_group = (ranked[documented[0]].unit_id,)
+        if len(documented) == 1 or all(ranked[i].kind == "other" for i in documented):
+            # Keep file decay and cursor order. Serving checks that every part
+            # of a split comment still appears on the requested page.
+            group = tuple(ranked[i].unit_id for i in sorted(documented))
+            if (
+                (st.result.budget is None or st.result.budget.left_ms())
+                and all(group)
+                and len({u.unit_id for u in ranked}) == len(ranked)
+            ):
+                st.body_group = group
+                if len(group) > 1:
+                    st.group_question = request
             return ranked
         # Evidence already on the page needs a body, not a new position.
         keep = reserved + tuple(i for i in documented if i < _FIRST_PAGE)
