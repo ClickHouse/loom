@@ -370,6 +370,64 @@ async def test_a_direct_dispatch_can_read_the_field_written_at_registration(
 
 
 @pytest.mark.parametrize(
+    "write",
+    [
+        "r.standby = s; r.active = &other{}",
+        "r.active = &other{}",
+        "r.active = s; r.active = &other{}",
+        "r.standby, r.active = s, &other{}",
+        "s = &other{}; r.active = s",
+        "r.ignore(s)",
+    ],
+)
+async def test_only_the_registered_implementation_can_explain_the_dispatch(
+    monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    router = (
+        _SOURCES["router.go"]
+        .replace(b"entries map[string]slot", b"active Sink; standby Sink")
+        .replace(b"r.entries[key] = slot{s}", write.encode())
+        .replace(b"target := r.entries[key]\n    target.out.Send(data)", b"r.active.Send(data)")
+    ) + b"func (r *Router) ignore(s Sink) { r.active = &other{} }\n"
+    repo, st, rows = _case(monkeypatch, {**_SOURCES, "router.go": router})
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    assert not st.body_group
+    repo.definition_chunks.assert_not_awaited()
+
+
+@pytest.mark.parametrize("member", ["out", "backup"])
+async def test_a_forwarded_registration_can_pack_the_value_into_a_named_member(
+    monkeypatch: pytest.MonkeyPatch, member: str
+) -> None:
+    router = (
+        (
+            _SOURCES["router.go"]
+            .replace(b"out Sink", b"out Sink; backup Sink; name string")
+            .replace(b"map[string]slot", b"map[string]*slot")
+            .replace(b"r.entries[key] = slot{s}", b"r.prepare(s, key)")
+        )
+        + f"""func (r *Router) prepare(s Sink, key string) *slot {{
+    item := &slot{{name:key, {member}:s}}
+    r.keep(item)
+    return item
+}}
+func (r *Router) keep(item *slot) {{
+    if r.entries == nil {{ r.entries = make(map[string]*slot) }}
+    r.entries[item.name] = item
+}}
+""".encode()
+    )
+    repo, st, rows = _case(monkeypatch, {**_SOURCES, "router.go": router})
+    order = await _order(repo, st, rows, _QUERY, 5)
+    if member == "out":
+        assert [u.unit_id for u in order[2:5]] == ["folder::Send", "literal::Send", "transform"]
+    else:
+        assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+        repo.definition_chunks.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
     ("fold", "plain"),
     [("fold_linux.go", "plain_windows.go"), ("fold.go", "plain_arm64.go")],
 )

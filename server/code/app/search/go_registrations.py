@@ -177,15 +177,89 @@ def _stored_field(pf: ParsedFile, node: Any, steps: list[Any], index: int, opera
     return ""
 
 
-def _registration_fields(pf: ParsedFile, node: Any) -> set[str]:
+def _member(value: Any, argument: str, suffix: str) -> str | None:
+    """Locate the registered argument inside the value written to a field."""
+    if _text(value) == argument:
+        return suffix
+    if _text(value, "operator") == "&":
+        value = _field(value, "operand")
+    if not value or value.type != "composite_literal" or suffix:
+        return None
+    entries = _parts(value, "body")
+    if len(entries) == 1 and _text(entries[0]) == argument:
+        # A positional literal must supply every field.
+        return ".*"
+    fields = [_text(e, "key") for e in entries if _text(e, "value") == argument]
+    return "." + fields[0] if len(fields) == 1 and fields[0].isidentifier() else None
+
+
+def _stores(pf: ParsedFile, node: Any, field: str, argument: str, suffix: str) -> bool:
     receiver = _text(_one(node, "receiver"), "name")
-    return {
-        field
-        for step in named_descendants(node, stop_at="func_literal")
-        if step.type == "assignment_statement"
-        for target in _parts(step, "left")
-        if (field := _receiver_field(receiver, go_receiver_chain(target, pf.source)))
-    }
+    found = False
+    for step in named_descendants(node, stop_at="func_literal"):
+        if step.type not in {"assignment_statement", "short_var_declaration"}:
+            continue
+        for target in _parts(step, "left"):
+            path = go_receiver_chain(target, pf.source)
+            if path in (argument, receiver, argument + suffix):
+                return False
+            dest = _receiver_field(receiver, path)
+            if not dest or not (field == dest or field.startswith((dest + ".", dest + "[]"))):
+                continue
+            if found or _one(step, "left") is None or step.type != "assignment_statement":
+                return False
+            value = _one(step, "right")
+            # Allocating the map before inserting the registered entry is
+            # not a competing write to that entry.
+            if field.startswith(dest + "[]") and _text(value, "function") == "make":
+                continue
+            member = _member(value, argument, suffix)
+            if member == ".*":
+                found = bool(re.fullmatch(r"\.\w+", field[len(dest) :]))
+            else:
+                found = member is not None and dest + member == field
+            if not found:
+                return False
+    return found
+
+
+def _registration_path(
+    parsed: dict[str, ParsedFile], unique: dict[str, Symbol], registration: Symbol, field: str
+) -> bool:
+    # At most two wrappers, one of which may pack the input into an entry.
+    owner = registration.qualified_name.rpartition("::")[0]
+    suffix = ""
+    for _ in range(3):
+        pf = parsed[registration.path]
+        node = _method_node(pf, registration.start_line)
+        params = _parts(node, "parameters")
+        if not params or not (argument := _text(params[0], "name")) or argument == "_":
+            return False
+        steps = _body(node)
+        if steps and steps[0].type == "short_var_declaration" and len(steps) in (2, 3):
+            local = _one(steps[0], "left")
+            member = _member(_one(steps[0], "right"), argument, suffix)
+            if (
+                local
+                and local.type == "identifier"
+                and member
+                and (len(steps) == 2 or _text(_returned(steps[2])) == _text(local))
+            ):
+                argument, suffix, steps = _text(local), member, steps[1:2]
+        if len(steps) != 1 or steps[0].type != "expression_statement":
+            return _stores(pf, node, field, argument, suffix)
+        call = _one(steps[0])
+        target = _field(call, "function")
+        args = _parts(call, "arguments")
+        if (
+            not args
+            or _text(args[0]) != argument
+            or _text(target, "operand") != _text(_one(node, "receiver"), "name")
+            or not (delegate := unique.get(f"{owner}::{_text(target, 'field')}"))
+        ):
+            return False
+        registration = delegate
+    return False
 
 
 def _direct_call(step: Any) -> Any:
@@ -196,7 +270,9 @@ def _direct_call(step: Any) -> Any:
     return _returned(step)
 
 
-def _dispatch(parsed: dict[str, ParsedFile], action: CodeUnit, registration: Symbol) -> str:
+def _dispatch(
+    parsed: dict[str, ParsedFile], action: CodeUnit, registration: Symbol, unique: dict[str, Symbol]
+) -> str:
     # Resolve the receiver at the call site. Two interfaces can both
     # declare this method, even in the same package.
     param = re.match(r"\(\w+ (\w+)[,)]", registration.signature)
@@ -217,15 +293,9 @@ def _dispatch(parsed: dict[str, ParsedFile], action: CodeUnit, registration: Sym
         return ""
     index, call = calls[0]
     operand = go_receiver_chain(_field(_field(call, "function"), "operand"), pf.source)
-    register = parsed[registration.path]
-    writer = _method_node(register, registration.start_line)
-    if not writer or not operand or not (field := _stored_field(pf, node, steps, index, operand)):
+    if not operand or not (field := _stored_field(pf, node, steps, index, operand)):
         return ""
-    # Assigning an entry supplies its members, but not a sibling selector.
-    written = _registration_fields(register, writer)
-    if written and not any(
-        field == name or field.startswith((name + ".", name + "[]")) for name in written
-    ):
+    if not _registration_path(parsed, unique, registration, field):
         return ""
     resolved = GoReceiverTyper(pf).type_of(call.start_point[0] + 1, operand)
     return resolved if resolved == param[1] else ""
@@ -270,7 +340,7 @@ def _steps(sources: dict[str, bytes], pair: _Comparison) -> list[Symbol]:
     owner, _, action = pair.action.symbol.rpartition("::")
     package = owner.partition("::")[0]
     register = unique.get(f"{owner}::{pair.choices[0].method}")
-    if not register or not (interface := _dispatch(parsed, pair.action, register)):
+    if not register or not (interface := _dispatch(parsed, pair.action, register, unique)):
         return []
     required = unique.get(f"{package}::{interface}::{action}")
     if not required or required.kind != "method" or not (arg := _input_type(required.signature)):
