@@ -87,6 +87,26 @@ def test_a_different_arity_can_share_the_name_but_not_receive_the_calls() -> Non
     assert st.body_group == ("1", "7")
 
 
+@pytest.mark.parametrize("args", ["<String>", "<String, Value>"])
+async def test_a_parameterized_declaration_identifies_the_same_receiver(args: str) -> None:
+    rows, st = _page(), _state(3)
+    query = _QUESTION.replace("CacheTree rows", f"CacheTree{args} rows")
+    order = await _order(st, rows, query)
+    assert order[1].unit_id == "7"
+    assert st.body_group == ("1", "7")
+
+
+async def test_an_exact_parameter_does_not_lose_the_method_to_a_disjoint_type() -> None:
+    from tests.unit.test_code_java_documentation import _MODE, _mode
+
+    rows, st = _mode(), _state(1, 2)
+    rows[0].body = "class TreeWalker {\n    void walk(Traversal mode) {\n}\n"
+    query = _MODE.replace("Which nodes", "I call walk(true). Which nodes")
+    order = await _order(st, rows, query)
+    assert [u.unit_id for u in order[:5]] == list("12675")
+    assert st.body_group == ("6", "7", "5")
+
+
 @pytest.mark.parametrize("location", ["outline", "duplicate"])
 def test_a_reference_overload_can_receive_the_string_literal(location: str) -> None:
     rows, st = _page(), _state()

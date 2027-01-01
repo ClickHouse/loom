@@ -31,7 +31,7 @@ from server.code.domain.units import CodeUnit, budget_units
 _LINK = re.compile(r"\{@link(?:plain)?\s+([A-Z]\w*)?#(\w+)(?=[(}\s])")
 _METHOD_LINK = re.compile(r"\{@link(?:plain)?\s+#(\w+)\((\w+)\)(?=[}\s])")
 _TYPE = re.compile(r"\b[A-Z]\w*\b")
-_PRIMITIVES = frozenset({"boolean", "byte", "char", "short", "int", "long", "float", "double"})
+_TYPE_ARGS = r"(?: *<[A-Z]\w*(?: *, *[A-Z]\w*)*>)?"
 
 
 def _physical(u: CodeUnit, prefix: str = "") -> str:
@@ -173,13 +173,8 @@ def _competing_overload(
                 continue
             if len(types) != len(kinds):
                 continue
-            # A literal can bind through an interface such as Serializable
-            # or through boxing. Only rule out incompatible primitives.
-            if any(
-                all(
-                    kind not in _PRIMITIVES or _argument(kind, arg.strip())
-                    for kind, arg in zip(types, args, strict=True)
-                )
+            if any("<" in kind for kind in types) or any(
+                all(_argument(kind, arg.strip()) for kind, arg in zip(types, args, strict=True))
                 for args in calls
             ):
                 return True
@@ -187,7 +182,13 @@ def _competing_overload(
 
 
 def _accepts_calls(
-    method: _Method, text: str, pool: list[CodeUnit], flag: str = "", value: str = ""
+    method: _Method,
+    text: str,
+    pool: list[CodeUnit],
+    flag: str = "",
+    value: str = "",
+    *,
+    exact_literals: bool = False,
 ) -> bool:
     # A setup sentence can contradict the requested overload. Check every
     # explicit invocation, including calls with a receiver, before grouping.
@@ -217,9 +218,14 @@ def _accepts_calls(
                 return False
             # _compatible checks literals and arity. A bare variable can
             # select a different overload even when its spelling is valid.
-            if arg in {"", '""', "true", "false"} or re.fullmatch(r"[+-]?\d+", arg):
-                continue
             kind = declaration.partition(" ")[0].removeprefix("java.lang.")
+            if arg in {"", '""', "true", "false"} or re.fullmatch(r"[+-]?\d+", arg):
+                # Widening can reach a more specific overload through a
+                # reference type whose hierarchy is absent from this page.
+                literal = {'""': "String", "true": "boolean", "false": "boolean"}.get(arg, "int")
+                if exact_literals and kind != literal:
+                    return False
+                continue
             implied = kind if policy or _receiver(arg, kind) else ""
             if _variable_type(text, arg, implied=implied) != kind:
                 return False
@@ -499,7 +505,7 @@ def _receiver_pair(
     # A word resembling the class name is insufficient. Require one
     # explicit declaration, with no later assignment to this variable.
     if (
-        not re.search(rf"(?<![\w$.]){root.owner} +{receiver} *=(?!=)", text)
+        not re.search(rf"(?<![\w$.]){root.owner}{_TYPE_ARGS} +{receiver} *=(?!=)", text)
         or len(re.findall(rf"\b{receiver} *=(?!=)", text)) != 1
         or _variable_type(text, receiver) != root.owner
     ):
@@ -521,7 +527,7 @@ def _receiver_pair(
             not method
             or (i and method.name == root.name)
             or not re.search(r"\bpublic\b", method.declaration)
-            or not _accepts_calls(method, text, pool)
+            or not _accepts_calls(method, text, pool, exact_literals=True)
         ):
             return ()
     return tuple(selected)
@@ -552,7 +558,7 @@ def select_documentation(
         # A factory in an introductory declaration supplies the input.
         # Keep the original text for receiver and overload checks.
         request = re.sub(
-            r"^(?i:given|with) (?:final )?[A-Z]\w* [a-z]\w* *= *\w+\.\w+\([^()]*\), +"
+            rf"^(?i:given|with) (?:final )?[A-Z]\w*{_TYPE_ARGS} [a-z]\w* *= *\w+\.\w+\([^()]*\), +"
             r"(?=(?i:what|which|how|does|will)\b)",
             "",
             request,
