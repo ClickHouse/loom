@@ -178,7 +178,7 @@ vi.mock("../../api/definitions", () => ({
 // The Curator tab's read, which no other tab makes, beside how many findings it asks for:
 // the module's own constant, and nothing else of it.
 vi.mock("../../api/curator", async (importOriginal) => ({
-  CURATOR_FINDINGS_MAX: (await importOriginal<typeof import("../../api/curator")>()).CURATOR_FINDINGS_MAX,
+  ...(await importOriginal<typeof import("../../api/curator")>()),
   curatorStatus: vi.fn(async () => ({})),
 }));
 const confirmAction = vi.hoisted(() => vi.fn(async (_options: { signal?: AbortSignal }) => true));
