@@ -168,6 +168,11 @@ async def test_the_other_receiver_can_have_a_weaker_match(outline: str) -> None:
         "I call weight() on TreeBranch and TreeLeaf. Does Root call one of them?",
         "I call weight() on TreeBranch and TreeLeaf. Does Root call the same method?",
         "I call weight() on TreeBranch and TreeLeaf. Can Root invoke one?",
+        "I call weight() on TreeBranch and TreeLeaf. Does Root delegate to either of them?",
+        "I call weight() on TreeBranch and TreeLeaf. What does weight() on Root return?",
+        "I call TreeBranch.weight() and TreeLeaf.weight(). What does Root do afterward?",
+        "I call weight() on TreeBranch and TreeLeaf. Is collect still needed?",
+        "I call weight() on Root, TreeBranch and TreeLeaf. Is the result the same?",
         "Is weight() on TreeBranch and TreeLeaf ever invoked inside Root?",
     ],
 )

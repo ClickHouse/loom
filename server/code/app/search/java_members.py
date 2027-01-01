@@ -75,6 +75,22 @@ def _owners(ranked: list[CodeUnit], query: str) -> dict[str, CodeUnit]:
     }
 
 
+def _request(text: str) -> str:
+    # Separate the question from examples that introduce the calls.
+    questions = [s for s in re.split(r"(?<=[.?!])\s+", text) if s.endswith("?")]
+    request = " ".join(questions) if questions else text
+    # A caller can be the subject even if its object is only a pronoun.
+    verbs = re.sub(
+        r"\b(?:(?:I|we) (?:call|use|invoke)|(?:first|second|last|next|the) call)\b",
+        " ",
+        request,
+        flags=re.I,
+    )
+    if _CALLER.search(verbs) or re.search(r"\bconstructors?\b", request, re.I):
+        return ""
+    return request
+
+
 def select_java_members(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> tuple[int, ...]:
@@ -92,12 +108,14 @@ def select_java_members(
         return ()
     owners = _owners(ranked, text)
     calls = called_names(text)
-    if not calls or not any(u is ranked[0] for u in owners.values()):
+    request = _request(text)
+    if not calls or not request or not any(u is ranked[0] for u in owners.values()):
         return ()
 
     hits: dict[tuple[str, str], int] = {}
     seen: Counter[tuple[str, str]] = Counter()
     other_types = set(re.findall(r"\b[A-Z]\w*\b", text)).difference(owners)
+    subjects = set(re.findall(r"\b\w+\b", request))
     competing = False
     for i, u in enumerate(chain(ranked, duplicates)):
         if not u.path.endswith(".java"):
@@ -106,8 +124,13 @@ def select_java_members(
         if scope in owners and owners[scope].path != u.path:
             return ()
         owner, _, name = scope.partition(".")
-        if owner in other_types and (not name or name in calls):
-            competing = True
+        if owner in other_types:
+            # A third receiver can be named in the question even when
+            # both calls in the setup were fully qualified.
+            if owner in subjects or name in calls:
+                return ()
+            if not name:
+                competing = True
         if owner not in owners or name not in calls or name == owner:
             continue
         key = (owner, name)
@@ -127,18 +150,7 @@ def select_java_members(
         return ()
     # A setup can mention both methods and ask about a third, even when
     # the third method did not enter the pool.
-    requests = [s for s in re.split(r"(?<=[.?!])\s+", text) if s.endswith("?")]
-    request = " ".join(requests) if requests else text
-    # A caller can be the subject even if its object is only a pronoun.
-    verbs = re.sub(
-        r"\b(?:(?:I|we) (?:call|use|invoke)|(?:first|second|last|next|the) call)\b",
-        " ",
-        request,
-        flags=re.I,
-    )
-    if _CALLER.search(verbs):
-        return ()
-    if re.search(r"\bconstructors?\b", request, re.I) or called_names(request) - {a, b}:
+    if called_names(request) - {a, b}:
         return ()
     # Keep the full qualifier. A package can contain another type with the
     # same simple name. A different member can be named without parentheses.
@@ -154,7 +166,8 @@ def select_java_members(
         return ()
     # A weaker hit on the second receiver can leave just two strong hits
     # on the first. Unqualified calls do not settle that comparison.
-    if not qualified and (set(owners) != {left, right} or (left == right and competing)):
+    extra = set(owners).difference((left, right))
+    if extra & subjects or (not qualified and (extra or (left == right and competing))):
         return ()
     selected = tuple(hits.values())
     ids = tuple(ranked[i].unit_id for i in selected)
