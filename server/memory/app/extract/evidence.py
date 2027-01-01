@@ -13,13 +13,12 @@ from typing import Any, NamedTuple
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import parse_iso_dt
 from server.core.naming import shadow_of
-from server.core.pg_lease import PublicationPending
 from server.memory.app.chunk_projection import message_index_to_evidence_id
 from server.memory.app.projection_errors import (
     messages_source_resource_id,
     record_input_projection_failure,
 )
-from server.memory.app.projection_failures import BELIEF_SOURCES_APART
+from server.memory.app.projection_failures import BELIEF_SOURCES_APART, behind_clickhouse
 from server.memory.domain.labels import LabelIds
 from server.memory.domain.provenance import repo_from_tags, source_class_for
 from server.memory.store import apart_turns
@@ -173,7 +172,6 @@ async def _link_written_memories_to_evidence(
     evidence_scope_by_memory_key: dict[str, str] | None = None,
     known_links: Sequence[tuple[str, str]] = (),
     apart_links: Sequence[ApartLink] = (),
-    unpublished: PublicationPending | None = None,
 ) -> int:
     """Best-effort source links from written memories to evidence rows.
 
@@ -186,8 +184,7 @@ async def _link_written_memories_to_evidence(
     ``known_links`` are ``(memory_key, memory_id)`` pairs linked as they are: the
     memories this request adopted, which belong to another session, so the
     identity-scoped read below cannot find them. ``apart_links`` are the rows stored apart
-    for their label (`ApartLink`, `_link_apart`), linked by the repair when the write
-    answered that its rows are committed and not yet published (``unpublished``).
+    for their label (`ApartLink`, `_link_apart`).
     """
 
     if not (memory_keys or known_links or apart_links) or not evidence_ids:
@@ -199,7 +196,7 @@ async def _link_written_memories_to_evidence(
         "evidence_scope_by_memory_key": evidence_scope_by_memory_key,
     }
     # First: a failed link of a row stored apart is recorded here, and the call goes on.
-    linked = await _link_apart(ch, input, apart_links, evidence_ids, scoped, unpublished)
+    linked = await _link_apart(ch, input, apart_links, evidence_ids, scoped)
     links = await _written_links(ch, input, memory_keys) if memory_keys else []
     if pairs := [*links, *known_links]:
         linked += await _link_pairs(ch, input.org, input.namespace, pairs, evidence_ids, **scoped)
@@ -212,7 +209,6 @@ async def _link_apart(
     apart_links: Sequence[ApartLink],
     evidence_ids: list[str],
     scoped: dict[str, Any],
-    unpublished: PublicationPending | None = None,
 ) -> int:
     """The links of the rows stored apart for their label (`ApartLink`), keyed under the
     target's derived shadow (`labels.store_namespace`), as a user erasure, its census and
@@ -226,12 +222,15 @@ async def _link_apart(
     (`BELIEF_SOURCES_APART`) under that shadow and under each user the rows are stored
     under, naming their ids and what the write stored of each, the version and its label
     columns: a retry links those rows alone, not another user's row of the same key, and
-    only while each stands for that version; that user's erasure finds the record. A write
-    whose rows are committed and not yet published (`unpublished`) has none linked and that
-    repair recorded instead: ClickHouse may still hold an older version of a row, under the
-    same id and another label, and the readers judge its links by ClickHouse's copy, so the
-    repair links each row once ClickHouse holds its head. The retirement, the log line and
-    the records run as private work (`labels.privately`)."""
+    only while each stands for that version, to the turns and spans the call would have
+    linked it to; that user's erasure finds the record. Under the Postgres authority a row
+    is linked only once ClickHouse's head of its key is at the version stored
+    (`projection_failures.behind_clickhouse`), and a row it is behind is recorded for that
+    repair instead: ClickHouse may still hold an older version, under the same id and
+    another label, and the readers judge the row's links by ClickHouse's copy. That read,
+    the links, the recheck, the retirement, the log line and the records run as private
+    work (`labels.privately`): which rows ClickHouse holds can turn on versions the call is
+    not served."""
     from server.memory.app.evidence import unlink_moved
     from server.memory.app.labels import privately
 
@@ -243,24 +242,45 @@ async def _link_apart(
     for link in apart_links:
         if link.memory_id not in stored or link.version > stored[link.memory_id][1]:
             stored[link.memory_id] = (link.memory_key, link.version, link.label)
-    if unpublished is not None:
-        with privately(True):
-            await _record_apart(input, apart_links, stored, evidence_ids, unpublished)
-        return 0
-    try:
-        pairs = [(link.memory_key, link.memory_id) for link in apart_links]
-        linked = await _link_pairs(ch, input.org, shadow, pairs, evidence_ids, **scoped)
-        await unlink_moved(input.org, shadow, stored, evidence_ids, ch=ch)
-        return linked
-    except Exception as e:  # noqa: BLE001 — a projection; the write stands
-        # Whether the recheck failed can turn on heads the capture may not be served (a
-        # retirement or an items read it ran only for them), so what follows is private
-        # work too: its statements and the failures it records count on no request.
-        with privately(True):
+    # Each row's identity in the shadow, as the write stores it, at the version stored.
+    versions = {
+        mid: (
+            (input.org, shadow, input.agent, _user_of(apart_links, mid), input.session_id, key),
+            version,
+        )
+        for mid, (key, version, _) in stored.items()
+    }
+    with privately(True):
+        try:
+            waiting = await behind_clickhouse(versions, ch=ch)
+            ready = {mid: row for mid, row in stored.items() if mid not in waiting}
+            linked = 0
+            if ready:
+                pairs = [
+                    (link.memory_key, link.memory_id)
+                    for link in apart_links
+                    if link.memory_id in ready
+                ]
+                linked = await _link_pairs(ch, input.org, shadow, pairs, evidence_ids, **scoped)
+                await unlink_moved(input.org, shadow, ready, evidence_ids, ch=ch)
+            if waiting:
+                behind = [link for link in apart_links if link.memory_id in waiting]
+                await _record_apart(input, behind, stored, evidence_ids, scoped, _BEHIND)
+            return linked
+        except Exception as e:  # noqa: BLE001 — a projection; the write stands
             log.warning("memory_belief_sources link of rows stored apart failed (non-fatal): %s", e)
             await _retire_own(ch, input.org, shadow, stored, evidence_ids)
-            await _record_apart(input, apart_links, stored, evidence_ids, e)
-        return 0
+            await _record_apart(input, apart_links, stored, evidence_ids, scoped, e)
+            return 0
+
+
+# The error a row recorded for the repair since ClickHouse does not hold its version yet.
+_BEHIND = "a row stored apart is not in ClickHouse at the version stored yet"
+
+
+def _user_of(apart_links: Sequence[ApartLink], memory_id: str) -> str:
+    """The user the row `memory_id` is stored under."""
+    return next(link.user_id for link in apart_links if link.memory_id == memory_id)
 
 
 async def _record_apart(
@@ -268,11 +288,13 @@ async def _record_apart(
     apart_links: Sequence[ApartLink],
     stored: Mapping[str, tuple[str, int, LabelIds | None]],
     evidence_ids: list[str],
-    error: BaseException,
+    scoped: dict[str, Any],
+    error: BaseException | str,
 ) -> None:
     """The `BELIEF_SOURCES_APART` failures of the rows `apart_links` names, one for each
-    user they are stored under, in the target's derived shadow: their keys, ids and the
-    version stored of each (`stored`), which the repair links."""
+    user they are stored under, in the target's derived shadow: their keys, ids, the
+    version stored of each (`stored`) and the turns and spans the call links each to
+    (`_row_links` under `scoped`), by which the repair links them."""
     by_user: dict[str, list[tuple[str, str]]] = {}
     for link in apart_links:
         row = (link.memory_key, link.memory_id)
@@ -288,6 +310,7 @@ async def _record_apart(
                 "evidence_ids": evidence_ids,
                 "memory_ids": [mid for _, mid in rows],
                 "versions": {mid: _stored_entry(*stored[mid][1:]) for _, mid in rows},
+                "links": {mid: _links_entry(key, evidence_ids, scoped) for key, mid in rows},
             },
             namespace=shadow_of(input.namespace),
             user_id=user_id,
@@ -321,6 +344,35 @@ def _stored_entry(version: int, label: LabelIds | None) -> dict[str, Any]:
     return {"version": version, "label_set_id": label[0], "reach_removed": list(label[1])}
 
 
+def _links_entry(key: str, evidence_ids: list[str], scoped: dict[str, Any]) -> dict[str, Any]:
+    """What a `BELIEF_SOURCES_APART` failure records of the links of a row of `key`: the
+    support type and the `[evidence_id, char_start, char_end]` refs the call links it to."""
+    support, refs = _row_links(key, evidence_ids, **scoped)
+    return {"support_type": support, "refs": [list(ref) for ref in refs]}
+
+
+def _row_links(
+    memory_key: str,
+    evidence_ids: list[str],
+    *,
+    evidence_ids_by_memory_key: dict[str, list[str]] | None,
+    evidence_refs_by_memory_key: dict[str, list[tuple[str, int, int]]] | None,
+    evidence_scope_by_memory_key: dict[str, str] | None,
+) -> tuple[str, list[tuple[str, int, int]]]:
+    """The support type and `(evidence_id, char_start, char_end)` refs `_link_pairs` links a
+    row of `memory_key` to: with scoped refs, its own cited or lexical refs, else every turn
+    under `window`; without them, its own turns, else every turn, under `extracted_from`
+    with no span."""
+    if evidence_refs_by_memory_key:
+        refs = evidence_refs_by_memory_key.get(memory_key)
+        if not refs:
+            return SUPPORT_WINDOW, [(eid, 0, 0) for eid in evidence_ids]
+        lexical = (evidence_scope_by_memory_key or {}).get(memory_key) == SCOPE_LEXICAL
+        return (SUPPORT_LEXICAL if lexical else SUPPORT_CITED), list(refs)
+    own = (evidence_ids_by_memory_key or {}).get(memory_key) or evidence_ids
+    return "extracted_from", [(eid, 0, 0) for eid in own]
+
+
 async def _link_pairs(
     ch: Any,
     org: str,
@@ -336,22 +388,20 @@ async def _link_pairs(
     `links`, keyed under `namespace`; the number of links written."""
     from server.memory.app.evidence import link_belief_sources
 
+    scoped: dict[str, Any] = {
+        "evidence_ids_by_memory_key": evidence_ids_by_memory_key,
+        "evidence_refs_by_memory_key": evidence_refs_by_memory_key,
+        "evidence_scope_by_memory_key": evidence_scope_by_memory_key,
+    }
     if evidence_refs_by_memory_key:
         # Scoped refs (cited by the extractor, or the lexical fallback) link one memory to the
         # one to three messages that support it. Only a memory with no refs at all links the
         # whole window, under its own support_type, so the share of window-scoped links is
         # readable from the table. The LLM often omits source indices, so without the lexical
         # fallback most links would be whole-window links with a (0,0) span.
-        scope = evidence_scope_by_memory_key or {}
         by_support: dict[str, list[tuple[str, str]]] = {}
         for memory_key, memory_id in links:
-            refs = evidence_refs_by_memory_key.get(memory_key)
-            if refs:
-                support = (
-                    SUPPORT_LEXICAL if scope.get(memory_key) == SCOPE_LEXICAL else SUPPORT_CITED
-                )
-            else:
-                support = SUPPORT_WINDOW
+            support, _ = _row_links(memory_key, evidence_ids, **scoped)
             by_support.setdefault(support, []).append((memory_key, memory_id))
         linked = 0
         for support, scoped_links in by_support.items():
@@ -375,7 +425,8 @@ async def _link_pairs(
     linked = 0
     grouped_links: dict[tuple[str, ...], list[tuple[str, str]]] = {}
     for memory_key, memory_id in links:
-        scoped_evidence_ids = (evidence_ids_by_memory_key or {}).get(memory_key) or evidence_ids
+        _, refs = _row_links(memory_key, evidence_ids, **scoped)
+        scoped_evidence_ids = [eid for eid, _, _ in refs]
         if not scoped_evidence_ids:
             continue
         grouped_links.setdefault(tuple(scoped_evidence_ids), []).append((memory_key, memory_id))

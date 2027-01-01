@@ -1223,13 +1223,15 @@ async def _retry_apart_links(
     links nothing; with no row left standing the failure is given up (`version_changed`).
     A row read behind its version raises, and so do ids not aligned with the failure's
     keys: the failure stays open. Under the Postgres authority a standing row is linked
-    only once ClickHouse holds its head (`_behind_clickhouse`), and the retry raises while
+    only once ClickHouse holds its head (`behind_clickhouse`), and the retry raises while
     one is not, once it linked the rest, as the belief-source retry waits for a row
     ClickHouse does not show yet (`_unpublished`): a row whose delivery is parked keeps the
     failure open until an operator retries the delivery, a later write of its key is
-    published or the row is deleted."""
+    published or the row is deleted. A row is linked to the turns and spans its capture
+    recorded for it (`_stored_links`), else, for a failure that records none, to every turn
+    of the failure under `extracted_from` with no span."""
     import server.memory.store as memory_repo
-    from server.memory.app.evidence import link_belief_sources, unlink_moved
+    from server.memory.app.evidence import unlink_moved
     from server.memory.store import apart_turns
 
     if not failure.payload.get("memory_ids"):
@@ -1258,43 +1260,95 @@ async def _retry_apart_links(
             )
     if not at:
         return "version_changed"
-    waiting = await _behind_clickhouse(failure, {mid: heads[mid] for mid in at}, ch=ch)
+    waiting = await behind_clickhouse(
+        {
+            mid: (
+                (failure.org, failure.namespace, h.agent, h.user_id, h.session_id, h.memory_key),
+                int(h.version),
+            )
+            for mid, h in heads.items()
+            if mid in at
+        },
+        ch=ch,
+    )
     ready = {mid: row for mid, row in at.items() if mid not in waiting}
     if ready:
-        await link_belief_sources(
-            org=failure.org,
-            namespace=failure.namespace,
-            memory_links=[(key, mid) for mid, (key, *_) in sorted(ready.items())],
-            evidence_ids=evidence_ids,
-            support_type="extracted_from",
-            ch=ch,
-        )
+        await _link_stored(failure, ready, evidence_ids, ch=ch)
         await unlink_moved(failure.org, failure.namespace, ready, evidence_ids, ch=ch)
     if waiting:
         raise ValueError("a row stored apart is not in ClickHouse at its head's version yet")
     return ""
 
 
-async def _behind_clickhouse(
-    failure: ProjectionFailureRow, heads: Mapping[str, MemoryRow], *, ch: Any
+async def behind_clickhouse(
+    versions: Mapping[str, tuple[IdentityKey, int]], *, ch: Any
 ) -> set[str]:
-    """The ids among `heads`, the authority's heads of rows stored apart in the failure's
-    shadow, whose key's head in ClickHouse is behind the head's version or absent
-    (`clickhouse_head_versions`, with the decision settings). `memory.evidence`, the deep
-    pass and source passages judge a link by ClickHouse's copy (`named_memories`), and its
-    older version, under the same id, may admit readers the stored one does not. An empty
-    set under the ClickHouse authority, where the heads are ClickHouse's own."""
-    if not pg.enabled() or not heads:
+    """The ids among `versions`, rows stored apart each by its identity key and a version
+    the authority holds, whose key's head in ClickHouse is behind that version or absent
+    (`clickhouse_head_versions`, with the decision settings), read before a capture or its
+    repair links them. `memory.evidence`, the deep pass and source passages judge a link by
+    ClickHouse's copy (`named_memories`), and its older version, under the same id, may
+    admit readers the stored one does not. An empty set under the ClickHouse authority,
+    where the rows are ClickHouse's own."""
+    if not pg.enabled() or not versions:
         return set()
     import server.memory.store as memory_repo
 
-    keys: dict[str, IdentityKey] = {
-        mid: (failure.org, failure.namespace, h.agent, h.user_id, h.session_id, h.memory_key)
-        for mid, h in heads.items()
-    }
+    keys = sorted({key for key, _ in versions.values()})
     with decision_reads():
-        published = await memory_repo.clickhouse_head_versions(sorted({*keys.values()}), ch=ch)
-    return {mid for mid, h in heads.items() if published.get(keys[mid], -1) < int(h.version)}
+        published = await memory_repo.clickhouse_head_versions(keys, ch=ch)
+    return {mid for mid, (key, v) in versions.items() if published.get(key, -1) < v}
+
+
+async def _link_stored(
+    failure: ProjectionFailureRow,
+    rows: Mapping[str, tuple[str, int, LabelIds | None]],
+    evidence_ids: list[str],
+    *,
+    ch: Any,
+) -> None:
+    """The links of `rows` (id to key and the version stored), each to the turns and
+    spans under the support type its capture recorded (`_stored_links`), one insert for
+    each, else to every turn of `evidence_ids` under `extracted_from` with no span."""
+    from server.memory.app.evidence import link_belief_sources
+
+    recorded = _stored_links(failure.payload)
+    window = tuple((eid, 0, 0) for eid in evidence_ids)
+    groups: dict[tuple[str, tuple[tuple[str, int, int], ...]], list[tuple[str, str]]] = {}
+    for mid, (key, *_) in sorted(rows.items()):
+        support, refs = recorded.get(mid) or ("extracted_from", window)
+        groups.setdefault((support, refs), []).append((key, mid))
+    for (support, refs), links in groups.items():
+        await link_belief_sources(
+            org=failure.org,
+            namespace=failure.namespace,
+            memory_links=links,
+            evidence_ids=[eid for eid, _, _ in refs],
+            evidence_spans_by_memory_key={key: list(refs) for key, _ in links},
+            support_type=support,
+            ch=ch,
+        )
+
+
+def _stored_links(
+    payload: Mapping[str, Any],
+) -> dict[str, tuple[str, tuple[tuple[str, int, int], ...]]]:
+    """Each row's id to the support type and the `(evidence_id, char_start, char_end)` refs
+    its capture would have linked it to, as `BELIEF_SOURCES_APART` records them (`links`);
+    empty for a payload that records none, as an older build records it, or that records
+    them unreadably."""
+    raw = payload.get("links")
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, tuple[str, tuple[tuple[str, int, int], ...]]] = {}
+    try:
+        for mid, entry in raw.items():
+            refs = tuple((str(e), int(a), int(b)) for e, a, b in entry["refs"])
+            if refs:
+                out[str(mid)] = (str(entry["support_type"]), refs)
+    except (KeyError, TypeError, ValueError):
+        return {}
+    return out
 
 
 async def _retry_links_retire(failure: ProjectionFailureRow, *, ch: Any) -> str | None:

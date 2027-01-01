@@ -271,27 +271,66 @@ async def test_a_failed_link_of_a_fact_stored_apart_is_recorded_for_repair_by_it
     ]
 
 
-async def test_a_capture_whose_rows_are_not_yet_published_links_no_fact_stored_apart(
+def _clickhouse_at(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Under the Postgres authority, a capture's labelled write answers that its rows are
-    committed and not yet published. Fails when the capture links the fact it stored apart
-    then: ClickHouse may still hold the fact's earlier version, under the same id and a
-    label admitting more readers, and the readers judge the link by ClickHouse's copy.
-    The capture records the repair with the version stored, which links the fact once
-    ClickHouse holds it, and still links the row it stored in the target by its id."""
-    from server.core.pg_lease import PublicationPending
+    published: int,
+    asked: list[Any],
+    stored: tuple[str, int, int] = ("labelled", 3, 7),
+) -> list[tuple[str, list[Any]]]:
+    """Under the Postgres authority, ClickHouse's head of each key the capture asks about
+    (recorded in `asked`, with whether it asked as private work) at version `published`;
+    the row stored apart, read again once linked, still at the version stored, `stored`
+    (its key, version and label set). Returns each link written, as (namespace, [support
+    type, key, id, refs], whether it was written as private work)."""
+    import server.memory.store as memory_repo
+    from server.core import diagnostics
     from server.memory.app import evidence
-    from server.memory.app import projection_failures as pf
+
+    linked: list[tuple[str, list[Any], bool]] = []
+
+    async def link(**kw: Any) -> None:
+        spans = kw.get("evidence_spans_by_memory_key") or {}
+        for key, mid in kw["memory_links"]:
+            refs = spans.get(key) or [(e, 0, 0) for e in kw["evidence_ids"]]
+            row = [kw["support_type"], key, mid, list(refs)]
+            linked.append((kw["namespace"], row, diagnostics.codes_only()))
+
+    async def heads(keys: list[Any], **kw: Any) -> dict[Any, int]:
+        asked.extend((key, diagnostics.codes_only()) for key in keys)
+        return {k: published for k in keys}
+
+    async def standing(org: str, ns: str, ids: list[str], **kw: Any) -> dict[str, Any]:
+        key, version, label = stored
+        head = vars(_head(key, "", version)) | {"label_set_id": label, "reach_removed": ()}
+        return {i: [SimpleNamespace(**head | {"memory_id": i})] for i in ids}
+
+    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+    monkeypatch.setattr(memory_repo, "clickhouse_head_versions", heads)
+    monkeypatch.setattr(evidence, "link_belief_sources", link)
+    monkeypatch.setattr(evidence, "heads_of_ids_for_write", standing)
+    monkeypatch.setattr(evidence, "memory_rows_by_identity_keys", _none_in_the_target)
+    return linked
+
+
+@pytest.mark.parametrize("published", [2, 3], ids=["clickhouse_behind", "clickhouse_holds_it"])
+async def test_a_capture_links_a_fact_stored_apart_once_clickhouse_holds_its_version(
+    monkeypatch: pytest.MonkeyPatch, published: int
+) -> None:
+    """Under the Postgres authority a capture that read `legal` revises a fact stored apart
+    at version 3, its write alone answering at its commit, with no `PublicationPending`.
+    Fails when the capture links the fact while ClickHouse still holds version 2, whose
+    label may admit readers the revision leaves out, and by which the readers judge the
+    link; when it records the repair without the turn and span it cites, which the repair
+    would widen to every turn of the window; or when it reads ClickHouse or links outside
+    private work, so the request's statements tell which version ClickHouse holds. Once
+    ClickHouse holds version 3 the capture links the fact to that turn and span itself."""
     from server.memory.app.extract import evidence as ev
     from server.memory.app.extract import handler
 
     _stub_projections(monkeypatch)
-    linked: list[tuple[str, list[Any]]] = []
+    asked: list[Any] = []
+    linked = _clickhouse_at(monkeypatch, published, asked)
     failures: list[dict[str, Any]] = []
-
-    async def link(**kw: Any) -> None:
-        linked.append((kw["namespace"], list(kw["memory_links"])))
 
     async def record(_input: Any, **kw: Any) -> None:
         failures.append(kw)
@@ -299,32 +338,47 @@ async def test_a_capture_whose_rows_are_not_yet_published_links_no_fact_stored_a
     monkeypatch.setattr(
         handler, "_link_written_memories_to_evidence", ev._link_written_memories_to_evidence
     )
-    monkeypatch.setattr(evidence, "link_belief_sources", link)
     monkeypatch.setattr(ev, "record_input_projection_failure", record)
-    msgs = [{"role": "user", "content": TEXT}]
+    msgs = [{"role": "user", "content": "hello"}, {"role": "user", "content": TEXT}]
     request = MemorySetFromMessagesInput(
         org="o", namespace="n", agent="a", user_id="u1", session_id="s1", messages=msgs
     )
     state = WorkflowState(
-        written=[
-            {"memory_key": "served", "memory_id": "m1", "version": 1},
-            {"memory_key": "labelled", "memory_id": "m3", "version": 3, "withheld": None},
-        ],
+        written=[{"memory_key": "labelled", "memory_id": "m3", "version": 3, "withheld": None}],
         apart=frozenset({"labelled"}),
         stored_labels={"m3": (7, ())},
     )
-    state.unpublished = PublicationPending()
-    await project(request, msgs, state, ["e1"], handler._Turns(request))
-    assert linked == [("n", [("served", "m1")])]
-    assert [(f["projection"], f["namespace"], f["user_id"]) for f in failures] == [
-        (pf.BELIEF_SOURCES_APART, shadow_of("n"), "u1")
-    ]
-    assert failures[0]["memory_keys"] == ["labelled"]
-    assert failures[0]["payload"] == {
-        "evidence_ids": ["e1"],
-        "memory_ids": ["m3"],
-        "versions": {"m3": {"version": 3, "label_set_id": 7, "reach_removed": []}},
+    state.extracted_facts = [{"key": "labelled", "value": TEXT, "source_message_indices": [1]}]
+    await project(request, msgs, state, ["e1", "e2"], handler._Turns(request))
+    if published == 3:
+        assert failures == []
+        [(ns, (support, key, mid, refs), private)] = linked
+        assert (ns, support, key, mid) == (shadow_of("n"), ev.SUPPORT_CITED, "labelled", "m3")
+        assert [r[0] for r in refs] == ["e2"] and private
+    else:
+        assert linked == []
+        _recorded_with_its_turn(failures)
+    assert asked == [(("o", shadow_of("n"), "a", "u1", "s1", "labelled"), True)]
+
+
+def _recorded_with_its_turn(failures: list[dict[str, Any]]) -> None:
+    """The one repair the capture recorded of the fact stored apart: under the shadow and
+    its user, with the version and label set stored and the turn it cites."""
+    from server.memory.app import projection_failures as pf
+    from server.memory.app.extract import evidence as ev
+
+    [failure] = failures
+    assert (failure["projection"], failure["namespace"], failure["user_id"]) == (
+        pf.BELIEF_SOURCES_APART,
+        shadow_of("n"),
+        "u1",
+    )
+    assert failure["payload"]["versions"] == {
+        "m3": {"version": 3, "label_set_id": 7, "reach_removed": []}
     }
+    cited = failure["payload"]["links"]["m3"]
+    assert cited["support_type"] == ev.SUPPORT_CITED
+    assert [ref[0] for ref in cited["refs"]] == ["e2"]
 
 
 async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
@@ -396,22 +450,17 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
     assert asked == [["m2"], ["m2"]]
 
 
-@pytest.mark.parametrize("apart", [False, True])
-async def test_a_record_stored_apart_gets_no_typed_record(
-    monkeypatch: pytest.MonkeyPatch, apart: bool
-) -> None:
-    """`memory_records` is keyed by namespace alone, so it would serve a typed record kept
-    in its person's own scope to every reader; the call says it skipped the projection.
-    Fails too when the turns of an attributed call are stored beside no row stored apart,
-    whose links alone reach them, or are dropped without saying so."""
+def _record_call(
+    monkeypatch: pytest.MonkeyPatch, *, apart: bool, evidence_ids: list[str]
+) -> tuple[MemorySetFromMessagesInput, list[Any], list[dict[str, Any]], list[tuple[str, str]]]:
+    """A schema-mode capture of `rec1`, attributed and kept under its person, whose write
+    stores it at version 2 under label set 5, `apart` or in the target, and whose turns are
+    `evidence_ids`. Returns the call and, as it runs, the bulk inputs it sends, the typed
+    records it projects and where it stores its turns."""
     import server.memory.app.extract.handler as mx
     from server.llm.client import LLMResult
     from server.memory.app.extract import ExtractedRecord
-    from server.observability import degradations
 
-    degradations.begin()
-    _stub_projections(monkeypatch)
-    linked = Linked()
     projected: list[dict[str, Any]] = []
     sent: list[Any] = []
     turns: list[tuple[str, str]] = []
@@ -421,7 +470,7 @@ async def test_a_record_stored_apart_gets_no_typed_record(
 
     async def evidence(input: Any, _msgs: Any, **_k: Any) -> list[str]:
         turns.append((input.namespace, input.user_id))
-        return []
+        return evidence_ids
 
     async def typed(*_a: Any, **_k: Any) -> tuple[ExtractedRecord, LLMResult]:
         return (
@@ -447,19 +496,36 @@ async def test_a_record_stored_apart_gets_no_typed_record(
     monkeypatch.setattr(mx, "_write_source_evidence", evidence)
     monkeypatch.setattr(mx, "write_extracted", extracted)
     monkeypatch.setattr(mx, "_write_inline_record_projection", inline)
-    monkeypatch.setattr(mx, "_link_written_memories_to_evidence", linked)
     monkeypatch.setattr("server.memory.app.extract.extract_typed_record_iterative", typed)
-    out = await mx.handle_memory_set_from_messages(
-        MemorySetFromMessagesInput(
-            org="o",
-            namespace="n",
-            agent="a",
-            messages=[{"role": "user", "content": TEXT}],
-            memory_key="rec1",
-            record_schema={"amount": "number"},
-            per_item_outcome="kept",
-        )
+    call = MemorySetFromMessagesInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        messages=[{"role": "user", "content": TEXT}],
+        memory_key="rec1",
+        record_schema={"amount": "number"},
+        per_item_outcome="kept",
     )
+    return call, sent, projected, turns
+
+
+@pytest.mark.parametrize("apart", [False, True])
+async def test_a_record_stored_apart_gets_no_typed_record(
+    monkeypatch: pytest.MonkeyPatch, apart: bool
+) -> None:
+    """`memory_records` is keyed by namespace alone, so it would serve a typed record kept
+    in its person's own scope to every reader; the call says it skipped the projection.
+    Fails too when the turns of an attributed call are stored beside no row stored apart,
+    whose links alone reach them, or are dropped without saying so."""
+    import server.memory.app.extract.handler as mx
+    from server.observability import degradations
+
+    degradations.begin()
+    _stub_projections(monkeypatch)
+    linked = Linked()
+    call, sent, projected, turns = _record_call(monkeypatch, apart=apart, evidence_ids=[])
+    monkeypatch.setattr(mx, "_link_written_memories_to_evidence", linked)
+    out = await mx.handle_memory_set_from_messages(call)
     assert [b.per_item_outcome for b in sent] == ["kept"]
     assert [r.memory_key for r in out.written] == ["rec1"]
     # The turns are stored with the record stored apart, and with no other row, which would
@@ -473,6 +539,52 @@ async def test_a_record_stored_apart_gets_no_typed_record(
         assert projected == [{"amount": 4.5}] and linked.keys == [["rec1"]]
         assert linked.apart == [[]]
         assert out.degraded == ["memory_evidence: projection_skipped (no fact stored apart)"]
+
+
+@pytest.mark.parametrize("published", [1, 2], ids=["clickhouse_behind", "clickhouse_holds_it"])
+async def test_a_record_stored_apart_is_linked_once_clickhouse_holds_its_version(
+    monkeypatch: pytest.MonkeyPatch, published: int
+) -> None:
+    """The schema-mode path of a capture under the Postgres authority: the record kept
+    under its person is stored apart at version 2, its write alone answering at its commit.
+    Fails when the capture links it while ClickHouse still holds version 1, by which the
+    readers judge the link, records no repair for it, or reads ClickHouse or links outside
+    private work; once ClickHouse holds version 2 the capture links it itself."""
+    import server.memory.app.extract.handler as mx
+    from server.memory.app import projection_failures as pf
+    from server.memory.app.extract import evidence as ev
+    from server.observability import degradations
+
+    degradations.begin()
+    _stub_projections(monkeypatch)
+    asked: list[Any] = []
+    linked = _clickhouse_at(monkeypatch, published, asked, ("rec1", 2, 5))
+    failures: list[dict[str, Any]] = []
+
+    async def record(_input: Any, **kw: Any) -> None:
+        failures.append(kw)
+
+    call, _, _, _ = _record_call(monkeypatch, apart=True, evidence_ids=["e1"])
+    monkeypatch.setattr(
+        mx, "_link_written_memories_to_evidence", ev._link_written_memories_to_evidence
+    )
+    monkeypatch.setattr(ev, "record_input_projection_failure", record)
+    await mx.handle_memory_set_from_messages(call)
+    if published == 2:
+        assert failures == []
+        assert linked == [(shadow_of("n"), ["extracted_from", "rec1", "m1", [("e1", 0, 0)]], True)]
+    else:
+        assert linked == []
+        [failure] = failures
+        assert (failure["projection"], failure["user_id"], failure["payload"]["memory_ids"]) == (
+            pf.BELIEF_SOURCES_APART,
+            "p1",
+            ["m1"],
+        )
+        assert failure["payload"]["links"] == {
+            "m1": {"support_type": "extracted_from", "refs": [["e1", 0, 0]]}
+        }
+    assert asked == [(("o", shadow_of("n"), "a", "p1", call.session_id, "rec1"), True)]
 
 
 async def test_an_attributed_call_that_extracts_nothing_says_it_stored_no_turn(

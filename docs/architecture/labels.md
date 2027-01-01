@@ -6844,9 +6844,12 @@ erasure (`user_key_pairs`), its census and search's evidence count key its links
 is no source of the session digest and, for a typed record, no `memory_records` row. A
 failed link is recorded for the projection repair under that shadow and under the user the
 fact is stored under, naming its memory id, the version the call stored and that version's
-`label_set_id` and `reach_removed`, so the retry links that row alone and the user's
-erasure finds the record (`extract.evidence._link_apart`). The retry reads the row's head
-from the authority (`heads_by_ids_for_write`: Postgres's under its authority, else
+`label_set_id` and `reach_removed`, and the turns the call links the row to, each with its
+support type and span, so the retry links that row alone, to those turns, and the user's
+erasure finds the record (`extract.evidence._link_apart`). A failure that names no turns
+for a row has the retry link it to every turn the failure names, under `extracted_from`
+with no span. The retry reads the row's head from the authority
+(`heads_by_ids_for_write`: Postgres's under its authority, else
 ClickHouse with sequential consistency and the decision settings) and links the row only
 while the head stands for that version (`labels.stands_for`,
 `projection_failures._retry_apart_links`): the version itself, or another under the same
@@ -6866,9 +6869,12 @@ ClickHouse does not show yet: `memory.evidence`, the deep pass and source passag
 the links by ClickHouse's copy, and its older version, under the same id, may admit readers
 the stored version does not. A row whose delivery is parked keeps the failure open until an
 operator retries the delivery, a later write of its key is published or the row is deleted.
-The call itself links none of the rows it stored apart when its write answers that they are
-committed and not yet published (`PublicationPending`): it records that failure, with the
-version it stored of each, for the retry.
+The call itself holds back the same way. Under the Postgres authority its write can answer at
+its commit, before ClickHouse holds the rows it stored apart, so before it links them it
+reads ClickHouse's head of each row's key (`projection_failures.behind_clickhouse`), links
+only the rows whose version ClickHouse holds, and records the rest for the retry as a failed
+link is. That read and those links run as private work, since which rows ClickHouse holds
+can turn on versions the capture may not be served.
 
 Once its links are in, the call and the retry each read the row again the same way and
 retire their own links of a row whose head no longer stands for the version the call

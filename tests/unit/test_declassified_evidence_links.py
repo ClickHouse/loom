@@ -2440,6 +2440,36 @@ async def test_a_failed_link_is_retried_onto_the_version_its_capture_stored(
 
 
 @needs_ch
+async def test_a_failed_link_is_retried_onto_the_turns_and_spans_its_capture_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The capture recorded the turn it links the fact to, among the two of its window, with
+    its span and support type. Fails when the retry links the fact to every turn of the
+    window under `extracted_from` with no span, which `memory.evidence` then serves as
+    cited turns the fact never drew on."""
+    ch = _world(tmp_path, monkeypatch)
+    lexical = {"support_type": "lexical_support", "refs": [[TURN_LATE, 4, 9]]}
+    failure = _failed_link(
+        evidence_ids=[TURN_LATE, TURN_NEXT], versions={FACT: _at(1)}, links={FACT: lexical}
+    )
+    result = await _retried(monkeypatch, ch, failure)
+    assert (result.resolved, result.reason) == (True, "")
+    rows = await ch.query_all(
+        "SELECT toString(evidence_id) AS evidence_id, support_type, char_start, char_end"
+        f" FROM loom.memory_belief_sources WHERE evidence_id IN ('{TURN_LATE}', '{TURN_NEXT}')",
+        {},
+    )
+    assert rows == [
+        {
+            "evidence_id": TURN_LATE,
+            "support_type": "lexical_support",
+            "char_start": 4,
+            "char_end": 9,
+        }
+    ]
+
+
+@needs_ch
 async def test_a_failed_link_retried_after_a_declassification_links_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
