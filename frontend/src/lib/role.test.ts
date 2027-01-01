@@ -20,6 +20,7 @@ import {
   holdsAdminGrant,
   holdsOrgAdmin,
   orgWideAdmin,
+  readsOrgWhole,
   restrictedMisses,
 } from "./namespaceUpdate";
 import { publicGrantAllowed } from "./publicGrantGate";
@@ -77,7 +78,7 @@ describe("hasAdminClaim (a flat ADMIN reaching registry ops on every namespace)"
   });
 });
 
-describe("hasOrgAdminClaim (admin.users, ops.health, claim_release, org-wide audit / cost)", () => {
+describe("hasOrgAdminClaim (admin.users, ops.health, claim_release)", () => {
   it("is the JWT roles claim reaching ORG_ADMIN, case-insensitively", () => {
     expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["ORG_ADMIN"] })).toBe(true);
     expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["org_admin"] })).toBe(true);
@@ -589,6 +590,38 @@ describe("orgWideAdmin (the org-wide view of an org, with sign-in on or off)", (
 
   it("answers no before whoami is read", () => {
     expect(orgWideAdmin(null, "dev")).toBe(false);
+  });
+});
+
+describe("readsOrgWhole (an org-wide audit.list or cost.summary: context.reads_every_namespace)", () => {
+  // Fails when a token the server narrows to its own namespaces is offered the org's read:
+  // the server reads the org whole only for an org_admin claim on a token of the org that
+  // it admits past its claim, an org admin's own reach or a flat `*` claim.
+  it.each([
+    ["an org admin's own token", orgAdmin, "dev", true],
+    [
+      "an org admin's `*` claim without its own reach",
+      { ...orgAdmin, namespaces: ["*"], org_reach: false },
+      "dev",
+      true,
+    ],
+    [
+      "an org admin's third-party, delegated or scoped token",
+      { ...orgAdmin, reads_org: false, org_reach: false },
+      "dev",
+      false,
+    ],
+    ["an org admin of another org", orgAdmin, "acme", false],
+    ["a platform admin in an org it opened", { ...orgAdmin, roles: ["PLATFORM_ADMIN", "ORG_ADMIN"] }, "acme", false],
+    ["an admin `*` claim", starAdmin, "dev", false],
+    ["a platform admin", platform, "dev", false],
+    ["sign-in off", authOff, "dev", true],
+  ])("answers as the server reads the org for %s", (_, whoami: WhoAmI, org, whole) => {
+    expect(readsOrgWhole(whoami, org)).toBe(whole);
+  });
+
+  it("answers no before whoami is read", () => {
+    expect(readsOrgWhole(null, "dev")).toBe(false);
   });
 });
 

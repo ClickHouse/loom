@@ -30,7 +30,7 @@ import { oneOf } from "../../lib/oneOf";
 import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { sharedHealth } from "../../lib/sharedReads";
-import { canSeeReads } from "../../lib/namespaceUpdate";
+import { canSeeReads, readsOrgWhole } from "../../lib/namespaceUpdate";
 import { hasOrgAdminClaim } from "../../lib/role";
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason, roleReason } from "../../lib/callReason";
@@ -587,10 +587,11 @@ export function Audit() {
   }, []);
   const noticeShows = useProblemsNoticeShows(AUDIT_WRITES_DROPPED);
 
-  // Org-wide for an org admin, who wants the full audit trail without per-tab navigation;
-  // per-namespace for everyone else, a platform admin included, since platform_admin reads
-  // no org whole. namespace=undefined → the handler self-scopes via resolve_org_scope.
-  const orgWide = hasOrgAdminClaim(whoami);
+  // Org-wide for a reader the server reads the org whole for (`reads_every_namespace`), who
+  // wants the full audit trail without per-tab navigation; per-namespace for everyone else,
+  // a platform admin included. namespace=undefined → the handler self-scopes via
+  // resolve_org_scope.
+  const orgWide = readsOrgWhole(whoami, identity.org);
   // Exposure is this namespace's, so it shows for every role: a role that cannot read it sees
   // what it needs in the tab, and nothing is read for it.
   const roleRead = useNamespaceRoleRead(identity.namespace);

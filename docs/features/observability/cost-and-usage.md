@@ -371,6 +371,10 @@ async with Agent(org="acme", namespace="support", agent="ops-report") as a:
 The dashboard's **Usage** page reads `cost.summary` and `cost.budget_status`. Its
 breakdown offers bot, source and identity-provider group, and its storage, index memory
 and compute section reads the last seven days by namespace when you choose **Measure**.
+**By namespace (org-wide)**, which the page also reads with no namespace picked, is offered
+only to a caller the server reads the org whole for, as it scopes an org-wide `audit.list`
+([reading the trail](audit.md#reading-the-trail)): anyone else's org-wide read covers only
+the namespaces it reads.
 
 ## Spend by turn, run and session
 

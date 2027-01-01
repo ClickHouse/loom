@@ -1297,7 +1297,7 @@ describe("Audit: a row's namespace and request", () => {
         { ...row("bob", '{"namespace":"ops","created":true}'), namespace: "" },
       ],
     };
-    signIn({ roles: ["org_admin"] });
+    signIn({ roles: ["org_admin"], reads_org: true, org_reach: true });
     vi.mocked(api.listAuditLog).mockResolvedValue(answer);
     render(<Audit />);
     await screen.findByText("Created namespace team (private)");
@@ -1321,6 +1321,30 @@ describe("Audit: a row's namespace and request", () => {
     expect(screen.queryByText("team-alerts")).toBeNull();
     expect(sent()[0].fields).toEqual(FIELDS);
     expect(vi.mocked(api.listAuditLog).mock.calls[0][0]).toEqual({ org: "dev", namespace: "ns1" });
+  });
+
+  // Fails when a token the server narrows to its own namespaces (`resolve_org_scope`) reads
+  // the org's events under the org's badge: an org admin's token without its own reach, or
+  // a platform admin in an org it opened.
+  it.each([
+    ["an org admin's token without its own reach", { roles: ["ORG_ADMIN"], reads_org: false, org_reach: false }],
+    [
+      "a platform admin who opened another org",
+      { org: "ops", roles: ["WRITER", "PLATFORM_ADMIN", "ORG_ADMIN"], reads_org: true, org_reach: true },
+    ],
+  ])("reads the picked namespace's events under its badge for %s", async (_, token) => {
+    signIn(token);
+    vi.mocked(api.listAuditLog).mockResolvedValue({ rows: [row("alice", '{"namespace":"team","created":true}')] });
+    const { container } = render(<Audit />);
+    await screen.findByText("Created namespace team (private)");
+    expect(vi.mocked(api.listAuditLog).mock.calls[0][0]).toEqual({ org: "dev", namespace: "ns1" });
+    const headers = within(screen.getByRole("table", { name: "Audit events" }))
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent);
+    expect(headers).toEqual(["Event", "By", "When"]);
+    const header = container.querySelector("[data-page-header]") as HTMLElement;
+    expect(within(header).getByText(/^namespace/)).toHaveTextContent("namespace ns1");
+    expect(within(header).queryByText(/organization/)).toBeNull();
   });
 
   it("Details shows the request id with a copy button, and no line without one", async () => {
@@ -1364,7 +1388,7 @@ describe("Audit: a row's namespace and request", () => {
   // Fails when a request of another namespace gets a link: the Runs page would read it in
   // the page's namespace and say it served nothing.
   it("a row of another namespace, and a row with none, show the request id and no link", async () => {
-    signIn({ roles: ["org_admin"] });
+    signIn({ roles: ["org_admin"], reads_org: true, org_reach: true });
     vi.mocked(api.listAuditLog).mockResolvedValueOnce({
       rows: [
         {
@@ -1585,7 +1609,14 @@ describe("Audit previews and passes", () => {
     // A namespace no other case reads: the page keeps one source list per namespace.
     useStore.setState({
       identity: { org: "dev", namespace: "kinds-ns", agent: "loom-ui" },
-      whoami: { authenticated: true, subject: "ana@acme.com", org: "dev", roles: ["ORG_ADMIN"] },
+      whoami: {
+        authenticated: true,
+        subject: "ana@acme.com",
+        org: "dev",
+        roles: ["ORG_ADMIN"],
+        reads_org: true,
+        org_reach: true,
+      },
     });
     // Only the name and the kind are read.
     vi.mocked(listKnowledgeSources).mockResolvedValueOnce({
@@ -1795,7 +1826,7 @@ describe("Audit: a term's history", () => {
     render(<Audit />);
     await screen.findByText("Retired customer (entity type)");
     cleanup();
-    signIn({ roles: ["org_admin"] });
+    signIn({ roles: ["org_admin"], reads_org: true, org_reach: true });
     render(<Audit />);
     expect(await screen.findByText("No audit events for customer.")).toBeInTheDocument();
     expect(listOntologyNames).not.toHaveBeenCalled();

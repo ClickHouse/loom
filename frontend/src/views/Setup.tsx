@@ -56,9 +56,10 @@ export function Setup() {
   const setView = useStore((s) => s.setView);
   const whoami = useStore((s) => s.whoami);
   const canManageModels = isAuthDisabled() || hasPlatformAdminClaim(whoami);
-  // The org's identity source is an org admin's (org.identity_source is ORG_ADMIN), and the
-  // org ops refuse every caller with auth off.
-  const canManageIdentity = !!whoami?.authenticated && administersOrg(whoami);
+  // The org's identity source is an org admin's on a token of that org (org.identity_source
+  // is ORG_ADMIN: `authz.org_admin_of`), never an org admin of another org, a platform admin
+  // in an org it opened included. The org ops refuse every caller with auth off.
+  const canManageIdentity = !!whoami?.authenticated && administersOrg(whoami) && whoami.org === identity.org;
   // The org's embedding endpoint is set and read on an org admin's own token of that org
   // (`authz.org_reach`), never a scoped or delegated one.
   const canRouteEmbedding = orgWideAdmin(whoami, identity.org);
