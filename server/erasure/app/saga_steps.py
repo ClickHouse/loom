@@ -926,9 +926,13 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     in all. An own mutation that keeps failing fails the run with `MutationFailed`
     (`wait_for_mutation`), one still running when the wait runs out with
     `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
-    with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
-    writer's that keeps failing, or other writers' that never leave the tables idle, end
-    the saga abandoned for a person to see. With none of them left, the step purges
+    with `MutationsAhead`. Each counts the attempt. Where the wait ends at its own limit,
+    as outside a worker pass, a mutation of the step's own or another writer's that keeps
+    failing, or other writers' that never leave the tables idle, end the saga abandoned
+    for a person to see. In the recovery worker the pass's cut ends the wait first at the
+    default limit (`WaitCut`, which gives the attempt back): an own mutation that keeps
+    failing still counts, and otherwise the saga stays `failed` under
+    `LoomErasureBehind` and runs again at each pass. With none of them left, the step purges
     `_PURGE_ROUNDS` times more, counted again from each purge that confirmed a key, then
     fails counting the records left, as a Loom error, whose text the ledger keeps, and the
     saga runs it again, which finds the key by its history."""
@@ -2783,9 +2787,9 @@ async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     graph table of the index: the write put its rows in the one the namespace's state
     named. The rows are erased content, so the drop is an erasure's, on every replica
     (`steps_index_vectors.EVERY_REPLICA`). A knowledge write an erasure refused runs it
-    before it answers (`chunk_writes.reset_after_erasure`): with a replica inactive, each
-    drop it sends holds that answer until ClickHouse's wait for inactive replicas (120 s
-    by default) ends it with an error, which the write logs."""
+    before it answers (`chunk_writes.reset_after_erasure`): the drop waits for the active
+    replicas alone, so a replica that is inactive does not hold that answer; the drop
+    answers UNFINISHED at once (`ReplicaUnreachable`), which the write logs."""
     return await index_vector_steps.drop_graph_partitions(org, namespace)
 
 

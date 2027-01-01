@@ -3836,10 +3836,14 @@ each mutation or lightweight delete with no wait and polls `system.mutations` on
 server of the cluster (`replicas.read`, through `replica_cluster`) until each lists the
 command done; a failure any of them reports counts. A statement sent with
 `mutations_sync = 2` or `lightweight_deletes_sync = 2` is waited on by ClickHouse on every
-replica. An erasure's partition drop carries `alter_sync = 2`, and the listing that picks
-its partitions reads every replica (`clusterAllReplicas` with
-`skip_unavailable_shards = 0`), so a run again after a drop whose wait did not end drops
-what a replica still holds.
+replica. An erasure's partition drop carries `alter_sync = 2` and
+`replication_wait_for_inactive_replica_timeout = 0`: it answers once every active replica
+has dropped the partition, and at once with UNFINISHED when a replica is inactive, where
+ClickHouse would wait 120 s for each inactive replica in turn, or for ever under a
+profile's -1. The drop is in the replication log either way, and an inactive replica
+applies it once it is back. The listing that picks the partitions reads every replica
+(`clusterAllReplicas` with `skip_unavailable_shards = 0`), so a run again after a drop
+that did not end drops what a replica still holds.
 
 A step run again counts its scope on one replica, which can have applied a delete another
 has not, and then sends nothing. So every mutation of rows sent inside a saga carries the
@@ -3861,10 +3865,8 @@ pass's deadline, and a released hold's page at its leg's `stop_at` in the govern
 A wait cut there raises `WaitCut`. `recovery.run_pass` starts no saga once the pass has
 `saga_steps.PASS_MARGIN_S` left, so the pass's tail (`_keep_pg_ledger`,
 `_publish_saga_states`, which feeds `LoomErasureBehind`, and `_settle_owner_notices`)
-runs. An erasure's partition drop waits for every replica (`alter_sync = 2`), and
-ClickHouse waits for an inactive replica up to
-`replication_wait_for_inactive_replica_timeout` (120 s by default), shortened to the cut
-inside one; no drop starts past the cut. An erasure's read of every replica that a replica
+runs. An erasure's partition drop waits for no inactive replica, and no drop starts past
+the cut. An erasure's read of every replica that a replica
 does not answer (no connection, or one that broke or timed out, `ch_errors.no_answer`),
 and a drop's UNFINISHED, raise `ReplicaUnreachable`. `saga._gives_back_attempt` gives
 `WaitCut` and `ReplicaUnreachable` back: an outage never abandons a deletion, and the

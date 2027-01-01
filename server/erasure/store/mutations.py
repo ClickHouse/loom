@@ -133,8 +133,11 @@ class MutationsAhead(BackendUnavailableError):
     """A step's rows still wait for mutations on their table once the step's wait for them
     ran out: its own, or another writer's, behind which it sends none of its own. The
     attempt counts, as for a mutation of the saga's own that outlasts its wait
-    (`MutationStillRunning`): one that keeps failing, or traffic that never leaves the
-    table idle, ends the saga abandoned for a person to see."""
+    (`MutationStillRunning`): where the wait ends at its own limit, as outside a worker
+    pass, one that keeps failing, or traffic that never leaves the table idle, ends the
+    saga abandoned for a person to see. In the recovery worker the pass's cut (`cut_at`)
+    ends the wait first at the default limit, with `WaitCut`, which gives the attempt
+    back: the saga stays `failed` under `LoomErasureBehind` and runs again at each pass."""
 
 
 # When each wait for a mutation inside `cut_at` ends at the latest (monotonic).

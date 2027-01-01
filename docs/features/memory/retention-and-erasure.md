@@ -954,7 +954,8 @@ flowchart TD
   person erasure's replay included.
 - **A replica outage never abandons an erasure.** A replica that does not answer fails
   the attempt without counting it, and the recovery worker runs the saga again once the
-  replica answers. So does a partition drop that an inactive replica leaves unfinished.
+  replica answers. So does a partition drop while a replica is inactive: it waits for
+  the active replicas alone, and the inactive one applies it once it is back.
   Inside the recovery pass, each wait Loom polls for a delete, a step's own and the
   census's, ends a minute before the pass's deadline, a wait cut there counts no attempt
   either, and the pass starts no saga in that last minute, which it keeps for its

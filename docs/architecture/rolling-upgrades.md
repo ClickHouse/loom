@@ -37498,7 +37498,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the pass's deadline, or at a released hold's leg's share of the pass. A step run again
       that counts no row on the replica it reads still holds the census while another
       replica runs the first run's delete. An erasure's partition drop lists the table's
-      partitions on every replica and waits for every replica; an org deletion's check for
+      partitions on every replica and waits for every active replica, and for no inactive
+      one; an org deletion's check for
       a delete still running asks every replica and counts one a replica does not list yet
       as running, and its count of `loom.namespaces` reads every replica; the retention and
       patch-fold workers count a mutation they find by `latest_mutation` done the same way,

@@ -261,34 +261,28 @@ _PARTITIONS_ON_REPLICAS = (
     "GROUP BY _partition_id)) GROUP BY partition_id ORDER BY partition_id "
     "SETTINGS skip_unavailable_shards = 0"
 )
-# An erasure's drop answers once every replica has dropped the partition, not the one it
-# reached alone (`alter_sync` 1, ClickHouse's default), so no replica serves the rows once
-# the step is recorded and the census counts. The index build's drops go without it: they
-# remove copies the build no longer needs, and an inactive replica would fail each one.
-EVERY_REPLICA: Final = ", alter_sync = 2"
-# How long ClickHouse waits for an inactive replica before such a drop answers UNFINISHED
-# (`replication_wait_for_inactive_replica_timeout`, its default).
-_INACTIVE_WAIT_S: Final = 120  # not a setting: ClickHouse's default
+# An erasure's drop answers once every active replica has dropped the partition, not the
+# one it reached alone (`alter_sync` 1, ClickHouse's default), so no replica serves the rows
+# once the step is recorded and the census counts. It waits for no inactive replica
+# (`replication_wait_for_inactive_replica_timeout = 0`), where ClickHouse waits 120 s for
+# each in turn by default, and for ever under a profile's -1: that wait could hold a worker
+# pass past its deadline or a knowledge write's answer, and its end changes nothing, since
+# the drop is in the replication log either way. The index build's drops go without it:
+# they remove copies the build no longer needs, and an inactive replica would fail each one.
+EVERY_REPLICA: Final = ", alter_sync = 2, replication_wait_for_inactive_replica_timeout = 0"
 
 
 async def _drop_on_every_replica(ch: _CHClient, drop: str, partition_id: str) -> None:
-    """Send an erasure's `drop` of `partition_id`, which answers once every replica has
-    dropped it (`EVERY_REPLICA`). Inside `mutations.cut_at` ClickHouse's wait for an
-    inactive replica ends at the cut, and past the cut no drop starts (`WaitCut`).
-    UNFINISHED, a replica that did not drop it within that wait (an inactive one, as after
-    it lost its Keeper session), raises `ReplicaUnreachable`, which gives the attempt
-    back: the active replicas dropped it, and a run again drops it again while the
-    listing of every replica finds it."""
-    left = mutations.cut_left()
-    if left < 1:
+    """Send an erasure's `drop` of `partition_id`, which answers once every active replica
+    has dropped it (`EVERY_REPLICA`); past `mutations.cut_at` no drop starts (`WaitCut`).
+    UNFINISHED, a replica that is inactive (as after it lost its Keeper session), raises
+    `ReplicaUnreachable`, which gives the attempt back: the active replicas dropped the
+    partition, the inactive one applies the drop from the replication log once it is
+    back, and a run again drops it again while the listing of every replica finds it."""
+    if mutations.cut_left() <= 0:
         raise mutations.WaitCut("a partition drop reached the end of its worker pass")
-    params = {"partition_id": partition_id}
     try:
-        if left >= _INACTIVE_WAIT_S:
-            await ch.execute(drop, params=params)
-        else:
-            wait = {"replication_wait_for_inactive_replica_timeout": int(left)}
-            await ch.execute(drop, params=params, settings=wait)
+        await ch.execute(drop, params={"partition_id": partition_id})
     except Exception as e:
         if error_code(e) != UNFINISHED_CODE:
             raise
