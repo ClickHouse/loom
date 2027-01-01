@@ -9295,9 +9295,9 @@ def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any
     and the change that records it, which holds the requester in full and the copies
     found. The counts are those of the answer before they were cut for its caller
     (`served_counts.whole`), null for a mirror's removal for good, which counts none, with
-    the label state they were decided under (`served_counts.labels`): each reader of the
-    namespace's audit is served them where its labels hide no copy they count
-    (`served_counts.audit_subject`)."""
+    the lapsed removal entries they were decided under (`served_counts.labels`): each
+    reader of the namespace's audit is served them where its labels hide no copy they
+    count (`served_counts.audit_subject`)."""
     subject: dict[str, Any] = {
         "org": input.org,
         "namespace": input.namespace,

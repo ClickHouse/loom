@@ -1,37 +1,44 @@
-"""Whether an op that counts every document of a namespace may answer its counts, and what
-its audit row records (docs/architecture/labels.md#counts-over-every-document): a source
-removal's and the previews of a retention change and of an exclusion rule. Each counts
-every document it reaches, those its caller is not served included, since that is what it
-deletes. So the counts go to a caller whose label scope keeps every row of the namespace
-(`counts_whole`) and to no other caller in part, decided by the label state alone before
-any count is read. The audit row records the counts whole, whoever sent the op (`answered`,
-`whole`), beside the keyed hash of each label set of the namespace's shadow and each lapsed
-removal entry of the namespace they were decided under (`labels`), and each reader is
-served them where its labels hide no row they count (`served_counts.audit_subject`,
-`legal_holds.audit_counts_shown`)."""
+"""Whether an op that counts every document of a namespace may answer its counts, what its
+audit row records, and which counts of a label-counted op's audit row a reader is served
+(docs/architecture/labels.md#counts-over-every-document): a source removal's and the
+previews of a retention change and of an exclusion rule. Each counts every document it
+reaches, those its caller is not served included, since that is what it deletes. So the
+counts go to a caller whose label scope keeps every row of the namespace (`counts_whole`)
+and to no other caller in part, decided by the label state alone before any count is read.
+The audit row records the counts whole, whoever sent the op (`answered`, `whole`). Each op
+counts the source's copies in their home alone, never in a derived shadow, so a counted
+copy carries no label set and is hidden from a reader only by a removal entry whose rule
+lapsed: the row records the keyed hash of each lapsed removal entry of the namespace the
+counts were decided under (`labels`), and each reader is served them where its labels hide
+no row they count (`audit_counts_shown`, `served_counts.audit_subject`)."""
 
 from __future__ import annotations
 
-import json
-from collections.abc import Iterable, Mapping
+import logging
+from collections.abc import Collection, Iterable, Mapping
 from contextvars import ContextVar
 from typing import Any, Final
 
 from pydantic import BaseModel
 
 from server.auth import context as auth_context
-from server.core import label_scope, naming, request_work
+from server.auth.fail_closed import note_answered_unverified
+from server.core import label_scope, request_work
+from server.core.errors import LoomServerError
 from server.core.label_scope import LabelScope
-from server.observability import audit
+from server.knowledge.app.removal_audit import scoped_hmac
+from server.knowledge.domain.served_counts import AuditCounts
 
-# The label of the keyed hash an audit row names a label set or a removal entry by
-# (`label_hmac`): a protocol constant, since another label gives every stored row another
-# value and no reader then reads what a row names.
+log = logging.getLogger(__name__)
+
+# The label of the keyed hash an audit row names a removal entry by (`label_hmac`): a
+# protocol constant, since another label gives every stored row another value and no
+# reader then holds what a row names.
 LABEL_AUDIT_LABEL: Final = b"counted-label-audit"
-# not a setting: the label sets and removal entries one audit row names, which bounds the
-# row; past it the row names none and serves its counts to no reader with a caller
+# not a setting: the removal entries one audit row names, which bounds the row; past it
+# the row names none (null)
 LABELS_RECORDED_MAX: Final = 1_000
-# The hex characters of a keyed hash a row keeps: as wide as a label set's id.
+# The hex characters of a keyed hash a row keeps.
 _HMAC_CHARS: Final = 16
 
 # What this request's audit row names the label state its counts are decided under by
@@ -54,54 +61,90 @@ async def counts_whole(org: str, namespace: str) -> bool:
 
 
 def _recorded(org: str, namespace: str, scope: LabelScope) -> list[str] | None:
-    """The keyed hash of each label set of `namespace`'s shadow the loader found for
-    `scope` and of each removal entry of `namespace` whose rule lapsed, whoever may read
-    or hold it, sorted (`label_hmac`). None for a request with no caller, whose scope loads
-    no set, a label state that could not be read, a shadow whose sets were not read whole,
-    and more than `LABELS_RECORDED_MAX` of them."""
-    shadow = naming.shadow_of(namespace)
-    if auth_context.current_auth() is None or scope.summary_unread or scope.shadows_unread:
+    """The keyed hash of each removal entry of `namespace` whose rule lapsed, whoever holds
+    it, sorted (`label_hmac`). None for a request with no caller, whose scope reads no
+    removal, removals that could not be read, and more than `LABELS_RECORDED_MAX`
+    entries."""
+    if auth_context.current_auth() is None or scope.summary_unread:
         return None
-    if shadow in scope.capped:
-        return None
-    sets = scope.loaded.get(shadow, frozenset())
     lapsed = {*scope.unheld.get(namespace, ()), *scope.lapsed_held.get(namespace, ())}
-    if len(sets) + len(lapsed) > LABELS_RECORDED_MAX:
+    if len(lapsed) > LABELS_RECORDED_MAX:
         return None
-    return sorted(_hmacs(org, namespace, sets, lapsed))
+    return sorted({label_hmac(org, namespace, entry) for entry in lapsed})
 
 
 def read_labels(org: str, namespace: str, scope: LabelScope) -> frozenset[str]:
-    """The keyed hash of each label set of `namespace`'s shadow `scope` reads and of each
-    lapsed removal entry of `namespace` it holds (`label_hmac`); none where it reads or
-    holds more than `LABELS_RECORDED_MAX`, more than any row names."""
-    sets = scope.shadows.get(naming.shadow_of(namespace), ())
+    """The keyed hash of each lapsed removal entry of `namespace` `scope` holds
+    (`label_hmac`). None of them where it holds more than `LABELS_RECORDED_MAX`, which
+    bounds the hashes one read computes: such a reader is served no row that names an
+    entry."""
     held = scope.lapsed_held.get(namespace, ())
-    if len(sets) + len(held) > LABELS_RECORDED_MAX:
+    if len(held) > LABELS_RECORDED_MAX:
         return frozenset()
-    return frozenset(_hmacs(org, namespace, sets, held))
+    return frozenset(label_hmac(org, namespace, entry) for entry in held)
 
 
-def _hmacs(org: str, namespace: str, sets: Iterable[int], entries: Iterable[str]) -> set[str]:
-    return {label_hmac(org, namespace, f"set:{i}") for i in sets} | {
-        label_hmac(org, namespace, f"removal:{e}") for e in entries
+def label_hmac(org: str, namespace: str, entry: str) -> str:
+    """The keyed hash an audit row filed under `namespace` names the removal entry `entry`
+    of it by: the first `_HMAC_CHARS` hex characters of `removal_audit.scoped_hmac` under
+    `LABEL_AUDIT_LABEL`. An entry names a namespace, which a reader could confirm a guess
+    against; this they cannot, and a hash copied under another namespace or org matches no
+    entry there."""
+    return scoped_hmac(LABEL_AUDIT_LABEL, org, namespace, entry)[:_HMAC_CHARS]
+
+
+async def audit_counts_shown(
+    org: str, namespaces: Iterable[str], *, op: str, labels_for: Collection[str] = ()
+) -> dict[str, AuditCounts]:
+    """Which counts of a label-counted op's audit row filed under each of `namespaces` the
+    caller is served (`failure_reason.caller_audit_subject`): a legal hold op's and a
+    source op's. A namespace left out is served none. A row records its counts whole, so
+    they go where the op's own answer would go whole: the counts over the namespace's
+    documents to a caller whose label scope keeps every row of the namespace and of its
+    shadow (`label_scope.keeps_every_row`), and a hold change's erasures count, which also
+    counts the shadow's waiting documents, to such a caller only in an org that may hold
+    no labelled row (`label_scope.may_hold_labelled_rows`): a label state cannot vouch for
+    a shadow document under a set it has not loaded or no longer stores, and the row names
+    no document to judge again. A source op's row names the lapsed removal entries its
+    counts were decided under, so such a caller is also given the entries it holds in each
+    namespace of `labels_for`, those that file a source op's row (`read_labels`), and is
+    served that row's counts where it holds every one the row names
+    (`served_counts.audit_subject`). A request with no caller (auth off, a host command)
+    has no reader to hide a row from and is served every count. Decided from the label
+    state alone, never from a row; a label state that cannot be read serves no count and
+    marks the request."""
+    names = sorted(set(namespaces))
+    if not names:
+        return {}
+    if auth_context.current_auth() is None:
+        return dict.fromkeys(names, AuditCounts(documents=True, erasures=True, labels=None))
+    try:
+        scope = await label_scope.scope(org, names)
+        labelled = await label_scope.may_hold_labelled_rows(org)
+    except LoomServerError as e:
+        note_answered_unverified()
+        log.warning(
+            "%s: the label scope of label-counted audit rows could not be read (%s); their"
+            " counts are withheld",
+            op,
+            type(e).__name__,
+        )
+        return {}
+    return {
+        n: AuditCounts(
+            documents=True,
+            erasures=not labelled,
+            labels=read_labels(org, n, scope) if n in labels_for else frozenset(),
+        )
+        for n in names
+        if label_scope.keeps_every_row(scope, n)
     }
 
 
-def label_hmac(org: str, namespace: str, label: str) -> str:
-    """The keyed hash an audit row filed under `namespace` names `label` by, a label set of
-    its shadow (`set:<id>`) or a removal entry of it (`removal:<entry>`): the first
-    `_HMAC_CHARS` hex characters of the HMAC-SHA-256 of the compact JSON
-    `[org, namespace, label]` under the key `audit.keyed` derives from the root secret and
-    `LABEL_AUDIT_LABEL`. A set's id is a hash of its entries, and an entry names a
-    namespace, either of which a reader could confirm a guess against; this they cannot."""
-    scoped = json.dumps([org, namespace, label], separators=(",", ":"), ensure_ascii=False)
-    return audit.keyed(LABEL_AUDIT_LABEL, scoped)[:_HMAC_CHARS]
-
-
 def labels() -> list[str] | None:
-    """What this request's audit row names the label state its counts were decided under
-    by (`counts_whole`); None where it names none."""
+    """The keyed hashes this request's audit row names the lapsed removal entries its
+    counts were decided under by (`counts_whole`); None where the label state could not
+    vouch for them."""
     return _labels.get()
 
 

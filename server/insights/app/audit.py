@@ -28,9 +28,10 @@ from server.insights.api.models_audit import (
 )
 from server.insights.app import audit_pages
 from server.insights.store import audit as audit_repo
-from server.knowledge.app import legal_holds, mirrors, sources
+from server.knowledge.app import mirrors, served_counts, sources
 from server.knowledge.app.removal_audit import PURGED, address_sha256, sha256_hmac
-from server.knowledge.domain.legal_holds import NO_COUNTS
+from server.knowledge.domain.served_counts import AUDIT_EVENTS as SOURCE_COUNT_EVENTS
+from server.knowledge.domain.served_counts import NO_COUNTS
 from server.knowledge.domain.source_links import (
     document_addresses,
     is_slack_message_link,
@@ -345,7 +346,7 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     source name only to a caller who reads that source, a copy rule run's source name
     and counts only to one who also holds every removal entry of it, a legal hold op's,
     a source removal's, a retention change's and an exclusion rule's counts only where the
-    caller's labels hide no row they count (`legal_holds.audit_counts_shown`), the
+    caller's labels hide no row they count (`served_counts.audit_counts_shown`), the
     namespaces of a changed default label, the namespace at the other end of a document
     move, the namespaces a declassification dropped, the namespace a restored snapshot
     was taken from and the namespace of a forked procedure's original only to one who
@@ -399,8 +400,11 @@ async def _answered(
     reads_counts = reads_every_copy()
     # A hold op's and a source op's counts, by the caller's label scope of the namespace
     # the row is filed under.
-    holds = await legal_holds.audit_counts_shown(
-        org, (r.namespace for r in page if r.event_type in LABEL_COUNTED_EVENTS), op="audit.list"
+    holds = await served_counts.audit_counts_shown(
+        org,
+        (r.namespace for r in page if r.event_type in LABEL_COUNTED_EVENTS),
+        op="audit.list",
+        labels_for={r.namespace for r in page if r.event_type in SOURCE_COUNT_EVENTS},
     )
     rows = [
         AuditListRow(

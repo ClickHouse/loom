@@ -1924,8 +1924,7 @@ every count in an org that may hold labelled rows). It answers the counts null w
 `documents_withheld: true` to a caller whose labels may hide a copy of the namespace.
 Its audit row records them whole, whoever the caller, and each reader of the audit is
 served them only where its labels hide no copy they count
-([labels](labels.md#counts-over-every-document)). The
-sync worker's retirement of the removed source and the retirement queue's entry read the
+([labels](labels.md#counts-over-every-document)). The sync worker's retirement of the removed source and the retirement queue's entry read the
 change first: with it, they remove the rest the same way, page by page, skip what is
 already deferred under the change, and clear the request once only held copies are left;
 a held copy waits under cause `source_removed`, and the `("*", "source_removed")`

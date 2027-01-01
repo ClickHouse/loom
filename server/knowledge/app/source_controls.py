@@ -2005,9 +2005,9 @@ def set_retention_audit_subject(
         "before": response.get("previous") or in_force,
         "after": after,
         "change_id": input.cancel_pending or (change.get("id", "") if action == "pending" else ""),
-        # Recorded whole, with the label state they were decided under: each reader of the
-        # namespace's audit is served them where its labels hide no document they count
-        # (`served_counts.audit_subject`).
+        # Recorded whole, with the lapsed removal entries they were decided under: each
+        # reader of the namespace's audit is served them where its labels hide no document
+        # they count (`served_counts.audit_subject`).
         "documents": change.get("documents", 0)
         if action == "pending"
         else would.get("documents", 0),

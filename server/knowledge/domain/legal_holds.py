@@ -29,6 +29,7 @@ from server.core.errors import ValidationError
 from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name, shadow_targets
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
+from server.knowledge.domain.served_counts import AuditCounts
 from server.knowledge.domain.sources import normalize_name, source_tag
 
 # The number of the migration that creates loom.legal_holds;
@@ -230,26 +231,6 @@ PLACE_EVENT = "knowledge.legal_hold.place"
 AUDIT_EVENTS = frozenset(
     {PLACE_EVENT, "knowledge.legal_hold.update", "knowledge.legal_hold.release"}
 )
-
-
-@dataclass(frozen=True, slots=True)
-class AuditCounts:
-    """Which counts of a hold op's audit row a reader is served: `documents`, the counts
-    over the namespace's own documents (a placement's `documents`, `would_run.documents`),
-    and `erasures`, `would_run.erasures`, which also counts the derived shadow's waiting
-    documents. A source op's row is served by the same reader, judged with `labels` too:
-    the keyed hashes of the label sets of the namespace's shadow the reader reads and of
-    the lapsed removal entries of the namespace it holds, None for a request with no
-    caller, which reads every one (`served_counts.audit_subject`). Each default
-    withholds."""
-
-    documents: bool = False
-    erasures: bool = False
-    labels: frozenset[str] | None = frozenset()
-
-
-# A reader served no count of a hold op's audit row.
-NO_COUNTS = AuditCounts()
 
 
 def audit_subject(

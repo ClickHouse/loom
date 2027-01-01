@@ -345,7 +345,11 @@ back.
   the `kid` in their header until `loom signing-key retire <kid>`. No env change or
   restart is needed ([tokens and grants](../guides/tokens-and-grants.md#revoke-and-rotate)).
   Replacing `LOOM_JWT_SECRET` itself re-keys the tokens it signed (kid `default`), which
-  stop verifying: mint new ones. No stored value is under it, so nothing else changes.
+  stop verifying: mint new ones. It also re-keys the hashes by which the audit row of a
+  source removal, a retention change or an exclusion rule names the removal entries its
+  counts were decided under: such a row written before the replacement that names one
+  answers its counts null with `counts_withheld: true` to every caller with a token. No
+  sealed value is under it, so nothing else changes.
   The order: put the new root in `LOOM_JWT_SECRET` in `.env`; in a container with that env
   run `loom signing-key record-root && loom deployment publish --yes`; and recreate the
   containers.
