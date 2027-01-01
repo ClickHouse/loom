@@ -245,7 +245,21 @@ async def test_the_default_handler_stays_on_page_one_without_a_key_binding(chang
     assert not st.body_group
 
 
-@pytest.mark.parametrize("change", ["none", "unrelated", "reset", "value", "rebound", "hidden"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "unrelated",
+        "reset",
+        "value",
+        "rebound",
+        "hidden",
+        "config.clear()",
+        "del config['format']",
+        "config.pop('format')",
+        "alias = config\n        alias.clear()",
+    ],
+)
 async def test_a_merged_input_needs_a_visible_lookup_using_the_same_key(change: str) -> None:
     rows, st = _rows(_OPTION)
     source = (
@@ -273,15 +287,19 @@ async def test_a_merged_input_needs_a_visible_lookup_using_the_same_key(change: 
         lookup = lookup.replace("data[key]", "data['other']")
     elif change == "rebound":
         dispatcher = dispatcher.replace("if name", "name = value\n    if name")
+    elif change not in {"none", "hidden"}:
+        source = source.replace("return", f"{change}\n        return")
     rows[1] = _unit("Packet::encode", source, 10)
     rows[2] = _unit("_render", dispatcher, 30)
     rows[3] = _unit("_lookup", lookup, 40)
+    rows[4] = _unit("_raw", "def _raw(parts): return parts\n", 48)
     hidden = [rows[3].model_copy(update={"unit_id": "dup"})] if change == "hidden" else []
     result = await place_related(st, rows, _OPTION, hidden)
     if change == "none":
         assert result[3].unit_id == "_format"
     else:
         assert result is rows
+        assert result[4].unit_id == "_raw"
         assert not st.body_group
 
 

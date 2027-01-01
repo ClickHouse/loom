@@ -59,15 +59,25 @@ def _merged(fn: ast.FunctionDef, source: str, target: str, key: str) -> bool:
                 reads.append(node.lineno)
             case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == target:
                 writes.append(node.lineno)
-    return bool(merged and max(reads, default=0) > merged and max(writes, default=0) == merged)
+    return bool(
+        merged
+        and max(reads, default=0) > merged
+        and max(writes, default=0) == merged
+        and not _modified(fn, target, allow_set=True)
+    )
 
 
-def _modified(fn: ast.FunctionDef, param: str) -> bool:
+def _modified(fn: ast.FunctionDef, param: str, *, allow_set: bool = False) -> bool:
     for node in ast.walk(fn):
         match node:
-            case ast.Subscript(value=ast.Name(id=name), ctx=ast.Store() | ast.Del()) if (
+            case ast.Subscript(value=ast.Name(id=name), ctx=ctx) if name == param and (
+                isinstance(ctx, ast.Del) or (isinstance(ctx, ast.Store) and not allow_set)
+            ):
+                return True
+            case ast.Assign(value=ast.Name(id=name)) | ast.AnnAssign(value=ast.Name(id=name)) if (
                 name == param
             ):
+                # A later write through the alias could remove the key.
                 return True
             case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr=method)) if (
                 name == param and method not in {"items", "get", "keys", "values"}
