@@ -3777,6 +3777,66 @@ def test_an_earlier_apply_s_tombstone_under_the_other_name_is_finished(
     assert copy.names() == ["memory.delete"], out  # the namespace's head, tombstoned
 
 
+@pytest.mark.parametrize("own", ["no row", "an older head", "a later head"])
+def test_each_key_an_apply_tombstones_gets_its_audit_row_whatever_the_other_name_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, own: str
+) -> None:
+    """The copy serves the key's version under the other name, which the store's delete
+    removed with its own: the apply tombstones it and writes its `memory.delete` row, under
+    the name it is stored under, also where the key's own name holds no row or a later
+    write's. Fails when only the entry's own key gets a row."""
+    from server.memory.app import handlers
+
+    copy = _Copy(monkeypatch, _copy())
+    written: list[Any] = []
+
+    async def carry_tombstone(head: Any, **_: Any) -> None:
+        assert len(copy.audits) == len(written)  # each row once its carry is done
+        written.append(head)
+
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
+    heads = {"an older head": _head(1), "a later head": _head(50)}
+    copy.heads, copy.shadowed = {"k1": heads[own]} if own in heads else {}, {"k1": _head(5)}
+    path = _record(tmp_path, _delete(AFTER, "k1", 10), _unserved(AFTER))
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    both = ["n~derived", "n"] if own == "an older head" else ["n~derived"]
+    assert [(op, row["subject"]["namespace"]) for op, row in copy.audits] == [
+        ("memory.delete", ns) for ns in both
+    ]
+    assert all(row["subject"]["restore_carry"] for _, row in copy.audits)
+
+
+def test_a_carry_under_the_other_name_that_stopped_before_its_audit_row_is_finished_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An earlier apply tombstoned the key's version under the other name and stopped
+    before its audit row, and the copy holds no row under the key's own name, so no row of
+    the entry ever says it is done: the next apply retires the rows and writes that row,
+    and one after it does neither."""
+    from server.memory.app import handlers
+
+    carried: list[dict[str, str]] = []
+    copy = _Copy(monkeypatch, _carry_log(carried))
+    finished: list[Any] = []
+
+    async def retire_tombstoned(head: Any, **_: Any) -> None:
+        finished.append(head)
+
+    monkeypatch.setattr(handlers, "retire_tombstoned", retire_tombstoned)
+    trace = f"restore-carry:{_iso(NOW)}@10/5/semantic:10:{DELETED_AT}/:{DELETED_AT}"
+    shadow = _head(11, tombstoned=True, source_trace=trace)
+    copy.shadowed = {"k1": shadow}
+    path = _record(tmp_path, _delete(AFTER, "k1", 10), _unserved(AFTER))
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert finished == [shadow]
+    ((op, row),) = copy.audits
+    assert (op, row["subject"]["namespace"]) == ("memory.delete", "n~derived")
+    who = {"namespace": "n~derived", "agent": "a", "user_id": "u1", "session_id": "-"}
+    carried.append({"event_type": "memory.delete", "memory_key": "k1", **who})
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert finished == [shadow] and len(copy.audits) == 1
+
+
 @pytest.mark.parametrize("gone", [None, 5])
 def test_a_version_the_store_s_delete_kept_under_the_other_name_stays(
     monkeypatch: pytest.MonkeyPatch,

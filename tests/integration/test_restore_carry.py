@@ -4699,6 +4699,16 @@ async def test_a_delete_of_a_key_held_under_both_names_leaves_neither_live(
         return statuses
 
     first = await applied(tmp_path / "carry.jsonl")
+    # One audit row for each key it tombstoned, of two applies.
+    audited = ch_client.query(
+        "SELECT JSONExtractString(subject, 'namespace') FROM loom.audit_log "
+        "WHERE org = {o:String} AND event_type = 'memory.delete' "
+        "AND JSONExtractBool(subject, 'restore_carry') "
+        "AND JSONExtractString(subject, 'memory_key') = {k:String} ORDER BY 1",
+        settings=_SEQUENTIAL,
+        parameters={"o": o.org, "k": key},
+    ).result_rows
+    assert [str(r[0]) for r in audited] == copied
     named = naming.shadow_of(o.ns) if shadow else o.ns
     (entry,) = deletes(tmp_path / "carry.jsonl")
     assert (entry["namespace"], entry.get("unproven")) == (named, None), entry

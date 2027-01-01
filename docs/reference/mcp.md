@@ -1537,11 +1537,13 @@ Lean grep definitions keep source, matching lines and qualified names. When
 the full body is present, Loom can omit a short name already in the qualified
 name and a signature already in the source declaration.
 
-A `loom_code_search` reply lists places (path, span, definition, `reason` and
+A `loom_code_search` lookup lists places (path, span, definition, `reason` and
 matching lines) within 600 estimated tokens, without `next_cursor`. A question
 about one named function can spend the same budget on its body or an excerpt
-around a matching statement while keeping the other locations. Pass
-`bodies: "auto"` for source and paging
+around a matching statement while keeping the other locations. On a `coding`
+connection, a behavior question that omits both `bodies` and `token_budget`
+can receive a first page of source within 2,400 estimated tokens. Pass
+`bodies: "auto"` to request source on any page
 ([search replies over MCP](../features/code-index/operations.md#search-replies-over-mcp)).
 
 ### Code reads that find nothing
