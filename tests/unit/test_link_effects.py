@@ -1880,9 +1880,9 @@ def _publication_pending(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @contextmanager
 def _one_request() -> Iterator[None]:
-    """An HTTP request of its own (`request_work.http_owner`), the only place a write meets
-    a document its caller is not served: there its work over that document runs as private
-    work apart from the request (`labels.unserved_apart`), which outside a request runs as
+    """An HTTP request of its own (`request_work.http_owner`), as the transport runs every
+    op: inside one, a write's work over a document its caller is not served runs as private
+    work apart from the request (`labels.unserved_apart`); outside one it runs as
     written."""
     with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
         yield
@@ -2135,9 +2135,10 @@ async def test_a_batch_ends_what_every_hidden_document_left_in_one_wave(
 
     monkeypatch.setattr(store, "_landed", recorded)
     entries = [{"source_uri": uri, "title": "Mine", "content": "# Mine\n"} for _, uri in pages]
-    out = await writes.handle_knowledge_bulk_add(
-        KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
-    )
+    with _one_request():
+        out = await writes.handle_knowledge_bulk_add(
+            KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
+        )
     assert [(o.outcome, o.revision) for o in out.outcomes or []] == [("published", 3)] * 2
     assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == []
     assert {(e["edge_id"], e["user_id"]) for e in store.edges} == {("h1", "hid"), ("h2", "hid")}
@@ -2174,7 +2175,7 @@ async def test_a_write_that_cannot_end_what_a_hidden_document_left_stores_nothin
     body = KnowledgeUpsertInput(
         org=ORG, namespace=HIDDEN[0], source_uri=HIDDEN[1], title="Mine", content="# Mine\n"
     )
-    with pytest.raises(RuntimeError, match="cut off"):
+    with _one_request(), pytest.raises(RuntimeError, match="cut off"):
         await writes.handle_knowledge_upsert(body, scope=_UNSERVED)
     assert (docs.documents[HIDDEN[1]], docs.chunks) == (hidden, [])
     assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == ["h1"]
@@ -2476,7 +2477,7 @@ async def test_a_batch_gives_back_the_sources_of_each_hidden_document_but_one_wh
         },
         {"source_uri": other[1], "title": "Mine", "content": "# Mine\n"},
     ]
-    with pytest.raises(HeadMoved if how == "head-moved" else RuntimeError):
+    with _one_request(), pytest.raises(HeadMoved if how == "head-moved" else RuntimeError):
         await writes.handle_knowledge_bulk_add(
             KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
         )
@@ -2511,7 +2512,7 @@ async def test_a_write_refused_after_it_removes_a_hidden_document_ends_none_of_i
 
     monkeypatch.setattr(writes, "_remove_unserved", deferred)
     monkeypatch.setattr(writes.screening if refusing == "held_write" else writes, refusing, refused)
-    with pytest.raises(RuntimeError, match="cut off"):
+    with _one_request(), pytest.raises(RuntimeError, match="cut off"):
         await writes.handle_knowledge_upsert(_mine(), scope=_UNSERVED)
     assert docs.documents[HIDDEN[1]].superseded_at is not None and docs.chunks == []
     assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == ["h1"]
@@ -2573,7 +2574,7 @@ async def test_a_write_cancelled_again_and_again_holds_its_claim_until_the_sourc
     scopes: list[anyio.CancelScope] = []
 
     async def write() -> None:
-        with anyio.CancelScope() as scope:
+        with _one_request(), anyio.CancelScope() as scope:
             scopes.append(scope)
             await writes.handle_knowledge_upsert(_mine(), scope=_UNSERVED)
 
@@ -2639,7 +2640,8 @@ async def test_a_same_text_write_over_a_hidden_document_parses_its_own_record(
         docs.documents[doc.source_uri] = doc.model_copy(update=gone)
 
     monkeypatch.setattr(writes, "_remove_unserved", deferred)
-    await writes.handle_knowledge_upsert(body("own-agent"), scope=_UNSERVED)
+    with _one_request():
+        await writes.handle_knowledge_upsert(body("own-agent"), scope=_UNSERVED)
     mine, rec = docs.documents[HIDDEN[1]], parses[HIDDEN[1]]
     assert mine.content_sha256 == hidden.content_sha256 and mine.version > hidden.version + 1
     assert (rec["agent"], rec["doc_version"], rec["tombstoned_at"]) == (
