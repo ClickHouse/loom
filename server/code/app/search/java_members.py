@@ -19,6 +19,11 @@ from server.code.domain.units import CodeUnit
 _LITERAL = re.compile(r'"(?:\\.|[^"\\])*"' + "|" + r"'(?:\\.|[^'\\])*'")
 _INERT = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/|" + _LITERAL.pattern)
 _POLAR = re.compile(r"(?:^|[.?!,]\s+)(?:is|are|will|does|do|can|would)\s+[^?]+\?", re.I)
+_CALLER = re.compile(
+    r"\b(?:called|used|invoked|referenced|calls|invokes|uses|references)\b|"
+    r"\b(?:call|use|invoke|reference)\s+(?:them|it|both|that|these|those|either)\b",
+    re.I,
+)
 
 
 def _body(unit: CodeUnit, name: str) -> bool:
@@ -82,6 +87,7 @@ def select_java_members(
     if (
         ranked[0].kind != "class_skeleton"
         or "(" not in text
+        or _CALLER.search(text)
         or not (asks_about_behavior(text) or _POLAR.search(text))
         or not asks_for_implementation(text)
     ):
@@ -134,6 +140,10 @@ def select_java_members(
         if method in (a, b)
     }
     if qualified and qualified != hits.keys():
+        return ()
+    # A weaker hit on the second receiver can leave just two strong hits
+    # on the first. Unqualified calls do not settle that comparison.
+    if not qualified and set(owners) != {left, right}:
         return ()
     selected = tuple(hits.values())
     ids = tuple(ranked[i].unit_id for i in selected)

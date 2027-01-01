@@ -146,6 +146,31 @@ async def test_one_receiver_can_supply_two_calls() -> None:
     assert {u.unit_id for u in result} == {u.unit_id for u in rows}
 
 
+async def test_the_other_receiver_can_have_a_weaker_match() -> None:
+    rows = _rows()
+    rows[6] = _unit(7, "TreeLeaf", "measure").model_copy(update={"via": "vector"})
+    question = "What does weight() on TreeBranch return compared with measure() on TreeLeaf?"
+    st = _state(1, 2)
+    assert await place_related(st, rows, question, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Is weight() on TreeBranch and TreeLeaf called by Root?",
+        "I call weight() on TreeBranch and TreeLeaf. Does Root call them?",
+        "Is weight() on TreeBranch and TreeLeaf ever invoked inside Root?",
+    ],
+)
+async def test_a_question_about_the_caller_keeps_the_original_hits(question: str) -> None:
+    rows = _rows()
+    rows[3] = _unit(4, "Root", "collect")
+    st = _state(1, 2)
+    assert await place_related(st, rows, question, []) is rows
+    assert not st.body_group
+
+
 async def test_both_qualified_calls_keep_their_owners() -> None:
     st = _state(1, 2)
     rows = _rows()
