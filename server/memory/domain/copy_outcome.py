@@ -2,15 +2,16 @@
 
 A selected memory is first checked against the rows a rule never copies
 (`source_exclusion`). One that passes is judged against the destination's rows at its
-key (`outcome_with`), beside the copy that answers for it (`deciding_copy`). The copy of
-a source memory is the destination's namespace-wide row under the source's key whose
-lineage names that memory, whoever made it: a rule's run and a copy made by hand are
-told apart nowhere.
+key (`outcome_with`), beside the copy that answers for it (`deciding_copy`); a caller's
+call judges them less the copies it is not served (`without_hidden_copies`). The copy of a
+source memory is the destination's namespace-wide row under the source's key whose lineage
+names that memory, whoever made it: a rule's run and a copy made by hand are told apart
+nowhere.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -18,6 +19,7 @@ from server.memory.domain import team_contribution
 from server.memory.domain.copy_rules import UNCOPIED_TYPES
 from server.memory.domain.definition_check import liveness_lapse
 from server.memory.domain.proposal_review import pending_review
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.trust import hash_is_set
 
@@ -87,15 +89,30 @@ def _is_copy_of(source: Any, held: Mapping[str, Any]) -> bool:
     )
 
 
+def without_hidden_copies[R: Mapping[str, Any]](
+    source: Any, rows_at_key: Sequence[R], served: Callable[[R], bool]
+) -> list[R]:
+    """`rows_at_key` as a caller judges them: less each copy of `source` the caller is not
+    served (`served`), which is no copy for its call, so the copy decides no outcome and
+    holds the key against none. Every other row stays, served or not."""
+    return [r for r in rows_at_key if served(r) or not _is_copy_of(source, r)]
+
+
 def deciding_copy(
     source: Any, rows_at_key: Sequence[Mapping[str, Any]]
 ) -> Mapping[str, Any] | None:
-    """The row of `rows_at_key` that is `source`'s copy and answers for it, or None: a
-    live one before the tombstone a label change left under the other name, which carries
-    the same id, and of two tombstones the later, whatever order the rows come in."""
+    """The row of `rows_at_key` that is `source`'s copy and answers for it, or None,
+    whatever order the rows come in: a live one before a tombstone, such as the one a label
+    change left under the other name, which carries the same id, and of two tombstones the
+    later. Both names can hold a live copy: the owner's run proposes the source beside an
+    accepted copy under the other name that its caller is not served, since a proposal
+    retires no fact. Of two live copies the one that holds a fact answers, then the one
+    under the name that sorts first."""
     copies = [r for r in rows_at_key if _is_copy_of(source, r)]
-    live = next((r for r in copies if r["tombstoned_at"] is None), None)
-    return live or max(copies, key=lambda r: r["tombstoned_at"], default=None)
+    live = [r for r in copies if r["tombstoned_at"] is None]
+    if live:
+        return min(live, key=lambda r: (not holds_fact(r), str(r["namespace"])))
+    return max(copies, key=lambda r: r["tombstoned_at"], default=None)
 
 
 def outcome_with(

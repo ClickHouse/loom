@@ -1,27 +1,33 @@
 """A read that scans a namespace, with no key or id to locate (`memory.list`'s page and its
 counts, a search's candidate legs, a count of a namespace's rows, the worklist's citing
-read, ranking and served sum, the review queue's key pages, the summaries' served sums),
-prunes by the namespace names alone and applies the label condition after it reads, so the
-rows and bytes it reads grow with a row the caller is not served: another label set's row in
-the derived shadow, or a row of the namespace carrying a removal the caller does not hold.
-Those figures reach the caller in the `ch` and `pg` parts of `Server-Timing` and the
-request's ledger row. So a request whose label scope can leave such a row out holds its
-store figures back (`request_work.withhold_store_parts_under`), decided by the scope and the
-org before the read. The plain filter holds them back too where the org may hold a labelled
-row: a namespace's merged granule holds its shadow's first rows beside its own last. In an
-org that holds none, a scan under the plain filter keeps them.
+read, ranking and served sum, the review queue's key pages, the summaries' served sums, a
+startup pack's count of the caller's ended session and branch rows, the profile sections, a
+pack's runs manifest), prunes by the namespace names alone and applies the label condition
+after it reads, so the rows and bytes it reads grow with a row the caller is not served:
+another label set's row in the derived shadow, or a row of the namespace carrying a removal
+the caller does not hold. Those figures reach the caller in the `ch` and `pg` parts of
+`Server-Timing` and the request's ledger row. So a request whose label scope can leave such
+a row out holds its store figures back (`request_work.withhold_store_parts_under`), decided
+by the scope and the org before the read. The plain filter holds them back too where the org
+may hold a labelled row: once their parts merge, a namespace's last granule can hold its
+shadow's first rows, and a scan of the namespace then reads more rows with a hidden one
+there, though not while each part holds one namespace. In an org that holds none, a scan
+under the plain filter keeps them.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
-with a hidden row and one without; an audience's read of user rows whose figures differ
-so under a scope whose audience withholds a set of the shadow; a scan under the plain
-filter that holds its figures back in an org with no labelled row, or keeps them in one
-that may hold one; and the overlay's gap read under the Postgres authority or the read of
-an entity type's sets, each of which takes the search's namespaces by name with no label
-condition, that keeps its figures in an org that may hold a labelled row. A scan that holds
-its figures back only after its statement, and a worklist call that holds them only at its
-ranking, fail on a request that ends after a read: its ledger row is written all the same.
-One that holds them only after its citing read fails on a call cancelled during it.
+with a hidden row and one without; an audience's read of user rows whose figures differ so
+under a scope whose audience withholds a set of the shadow; a scan under the plain filter
+that holds its figures back in an org with no labelled row, or keeps them in one that may
+hold one; and the overlay's gap read under the Postgres authority or the read of an entity
+type's sets, each of which takes the search's namespaces by name with no label condition,
+that keeps its figures in an org that may hold a labelled row; the ended count, under
+either memory authority, that keeps its figures where such a scan holds them; and the
+profile render's read of the shadow's label sets, before its scope loads, that keeps its
+figures in an org that may hold a labelled row. A scan that holds its figures back only
+after its statement, and a worklist call that holds them only at its ranking, fail on a
+request that ends after a read: its ledger row is written all the same. One that holds
+them only after its citing read fails on a call cancelled during it.
 """
 
 from __future__ import annotations
@@ -33,7 +39,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -41,16 +47,29 @@ from typing import Any
 import pytest
 
 import server.core.ch as ch_mod
-from server.core import label_scope, pg, request_work, unconfirmed
+from server.core import label_scope, per_item_scope, pg, request_work, unconfirmed
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.core.past_time import Instants
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.core.ttl_cache import clear_all
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
+from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemoryListInput
+from server.memory.api.models_lifecycle import MemoryStackInput
+from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app import query, recent_seeds, retrieval, type_filter, worklist
+from server.memory.app import (
+    context_pack,
+    profile,
+    query,
+    recent_seeds,
+    retrieval,
+    scope_ended,
+    type_filter,
+    worklist,
+)
 from server.memory.app.past_time import SharedCopy, SharedSet
 from server.memory.app.retrieval import derived, summaries
 from server.memory.app.review_queue import default_view
@@ -66,10 +85,13 @@ from server.memory.app.search import (
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.digest_descent import _run_digest_descent
 from server.memory.app.search.key_match import _key_match_rows
+from server.memory.app.stack import handle_memory_stack
+from server.memory.domain.provenance import pipeline_session_owner_var
 from server.memory.domain.search_types import Looked, SearchQuery
 from server.memory.domain.worklist import EVIDENCE_CHANGED, Caller
 from server.memory.store import pg_memory, reads, served
 from server.memory.store import review_queue as review_queue_store
+from server.memory.store import scope_ended as scoped_rows
 from server.memory.store import worklist as worklist_store
 from server.memory.store.entities import held_entity_spellings
 from server.observability.event_args import request_work_columns
@@ -126,19 +148,22 @@ class WorldCH:
     each statement reads every row whose namespace it binds, whatever the label condition
     then keeps, and answers no row (a count of 0), but `version` to a read of the newest
     version (0: none). Each statement's summary is folded into the request as the client
-    folds it, once the statement returns. With `fails`, each statement returns and folds its
-    summary, and the step after it fails. With `stall_at`, that statement (counted from 1)
-    never returns and folds nothing: `stalled` is set once it is sent."""
+    folds it, once the statement returns, and whether the request held its figures back
+    when the statement was sent is kept in `held`. With `fails`, each statement returns and
+    folds its summary, and the step after it fails. With `stall_at`, that statement (counted
+    from 1) never returns and folds nothing: `stalled` is set once it is sent."""
 
     def __init__(self, rows: list[Row], *, fails: bool = False, stall_at: int = 0) -> None:
         self.rows = rows
         self.version = 0
+        self.held: list[bool] = []
         self.fails = fails
         self.stall_at = stall_at
         self.sent = 0
         self.stalled = asyncio.Event()
 
     async def _send(self) -> None:
+        self.held.append(request_work.store_parts_withheld())
         self.sent += 1
         if self.sent == self.stall_at:
             self.stalled.set()
@@ -230,6 +255,25 @@ async def _past_shared_legs(ch: WorldCH) -> Any:
     copy = SharedCopy(memory_key="k", version=1, since="current", superseded_at=None)
     shared = SharedSet(copies={"k": copy})
     return await past_time._shared_legs(input, search, shared, VECTOR, "m", 10)
+
+
+async def _ended_count(ch: Any) -> Any:
+    """A startup pack's count of the caller's session and branch rows that ended since a
+    time (`scope_ended.scoped_ended`), whose rows are read by their writer
+    (`own_scoped_rows`). It notes a failed read and answers None, which fails here."""
+    owner = pipeline_session_owner_var.set("human:ana")
+    try:
+        out = await scope_ended.scoped_ended(ORG, NS, datetime(2025, 1, 1))
+    finally:
+        pipeline_session_owner_var.reset(owner)
+    assert out is not None
+    return out
+
+
+async def _pack(**fields: Any) -> Any:
+    """A `context.pack` of the sections `fields` asks for, none of which searches."""
+    input = ContextPackInput(org=ORG, namespace=NS, agent="a", **fields)
+    return await context_pack.handle_context_pack(input)
 
 
 # Each scan of NS under the request's label scope, run with the client it reads through.
@@ -345,6 +389,14 @@ READERS: dict[str, Read] = {
     "audience user rows, a namespace the legs never reached": lambda ch: _audience_user_rows(
         _ctx(), [NS]
     ),
+    # context.pack's count of the caller's ended session and branch rows
+    "ended count": _ended_count,
+    # the profile sections, read alone and as a pack's only section, and a pack's runs
+    "profile.render": lambda ch: profile.handle_profile_render(
+        ProfileRenderInput(org=ORG, namespace=NS, agent="a")
+    ),
+    "context.pack, profile without memories": lambda ch: _pack(only_sections=["profile"]),
+    "context.pack, runs": lambda ch: _pack(only_sections=["runs"], include_runs=True),
     # decision.review_queue's key pages; the worklist's decision kind reads the waiting one
     "review queue waiting page": lambda ch: review_queue_store.queue_keys(
         ORG, NS, default_view(since=None), aliases=(), after=None, limit=10, ch=ch
@@ -563,7 +615,7 @@ async def test_a_scan_under_the_plain_filter_keeps_its_figures_in_an_org_with_no
 async def test_a_scan_under_the_plain_filter_holds_its_figures_where_labels_may_be(
     name: str, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Once a namespace's parts merge, the granule that holds its last rows holds its
+    """Once a namespace's parts merge, the granule that holds its last rows can hold its
     derived shadow's first rows, which the plain filter's scan reads too: in an org that may
     hold a labelled row, the request holds its figures back."""
     scope_of(PLAIN)
@@ -571,6 +623,112 @@ async def test_a_scan_under_the_plain_filter_holds_its_figures_where_labels_may_
     header, columns = await _figures(READERS[name], [*SERVED, HIDDEN["plain"]], monkeypatch)
     assert "ch;dur=" not in header, header
     assert "out_ch_statements" not in columns, columns
+
+
+@pytest.mark.parametrize(
+    ("scope", "possible", "held"),
+    [
+        # The org check answers no: the scope's label column alone holds them back.
+        ("reads a set", False, True),
+        ("leaves removed rows out", False, True),
+        ("plain", True, True),
+        ("plain", False, False),
+    ],
+)
+async def test_the_ended_count_holds_its_figures_under_the_postgres_authority_too(
+    scope: str,
+    possible: bool,
+    held: bool,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres memory authority the ended count still scans `loom.memory` in
+    ClickHouse, so it decides as under the ClickHouse authority: held back by a scope that
+    reads a label column whatever the org check answers, and under the plain filter in an
+    org that may hold a labelled row; kept in an org that holds none."""
+    scope_of(SCOPES[scope])
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    _labels(monkeypatch, possible)
+    header, columns = await _figures(_ended_count, [*SERVED, HIDDEN[scope]], monkeypatch)
+    assert ("ch;dur=" not in header) is held, header
+    assert ("out_ch_statements" not in columns) is held, columns
+
+
+async def test_the_profile_sets_read_holds_its_figures_before_the_scope_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A render that serves no per-item document and counts what it leaves out, of a
+    namespace whose shadow holds a set that carries items, reads the label sets of the
+    shadow's profile rows, every set whatever the caller reads, before its scope loads
+    (`profile._section_sets`). Where the org may hold a labelled row it holds the figures
+    back before that read, so a load that then fails reports none of them."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    _labels(monkeypatch, True)
+
+    async def carries(org: str, namespace: str) -> bool:
+        return True
+
+    async def unreadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        raise RuntimeError("label state unreadable")
+
+    monkeypatch.setattr(profile, "_shadow_carries_items", carries)
+    monkeypatch.setattr(label_scope, "_loader", unreadable)
+    world = WorldCH([*SERVED, HIDDEN["plain"]])
+    monkeypatch.setattr(ch_mod, "_ch", world)
+    counted = PerItemScope(Items.NONE, Rows.OWN, counts=True)
+    render = ProfileRenderInput(org=ORG, namespace=NS, agent="a")
+    with _request() as work, per_item_scope.bound(counted):
+        with pytest.raises(RuntimeError):
+            await profile.handle_profile_render(render)
+    # The sets' read, the render's one statement, was sent once the figures were held.
+    assert world.held == [True]
+    assert work.store_parts_withheld
+
+
+@pytest.mark.parametrize(
+    ("scope", "possible", "held"),
+    [
+        ("reads a set", False, True),
+        ("leaves removed rows out", False, True),
+        ("plain", True, True),
+        ("plain", False, False),
+    ],
+)
+async def test_memory_stack_holds_its_figures_when_its_profile_render_fails(
+    scope: str,
+    possible: bool,
+    held: bool,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`memory.stack` renders the profile first, whose hold covers the request once the
+    render loads its scope. A render whose scope load fails reads nothing and holds nothing,
+    and the stack goes on: its pinned and recent scans decide for themselves, by the scope
+    whatever the org check answers, and under the plain filter by the org. Each statement
+    is sent once that is decided, and the figures read alike with and without a hidden
+    row."""
+    scope_of(SCOPES[scope])
+    _labels(monkeypatch, possible)
+    failed: list[str] = []
+
+    async def unreadable(*_: Any) -> LabelScope:
+        failed.append("profile")
+        raise RuntimeError("label state unreadable")
+
+    monkeypatch.setattr(profile, "_checked_scope", unreadable)
+    stack = MemoryStackInput(org=ORG, namespace=NS, agent="a")
+    worlds: list[WorldCH] = []
+
+    async def read(ch: WorldCH) -> Any:
+        worlds.append(ch)
+        return await handle_memory_stack(stack)
+
+    alone = await _figures(read, SERVED, monkeypatch)
+    beside = await _figures(read, [*SERVED, HIDDEN[scope]], monkeypatch)
+    assert failed == ["profile", "profile"]
+    assert alone == beside
+    assert ("ch;dur=" not in beside[0]) is held, beside
+    assert all(world.held == [held] * len(world.held) != [] for world in worlds), worlds
 
 
 async def test_a_kept_count_holds_its_figures_back(
@@ -684,19 +842,21 @@ async def test_an_audience_search_that_leaves_a_namespace_unreached_keeps_no_fig
 
 def _insert(*rows: tuple[str, int, str, int]) -> str:
     """Rows of `(namespace, label set, key, version)` in one part, so in one granule,
-    written at a fixed time."""
+    written at a fixed time: each a session row that `human:ana` wrote, which the ended
+    count reads too."""
     values = []
     for namespace, label_set, key, version in rows:
         entries = "['team']" if label_set else "[]"
         values.append(
             f"('{ORG}', '{namespace}', 'a', '-', '-', '{key}', "
             f"toUUID('00000000-0000-0000-0000-00000000000{version}'), 'v', {version}, "
-            f"{label_set}, {entries}, 'active', '2025-01-01 00:00:00', '2025-01-01 00:00:00')"
+            f"{label_set}, {entries}, 'active', ['scope:session'], 'human:ana', "
+            "'2025-01-01 00:00:00', '2025-01-01 00:00:00')"
         )
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_id, value, version, label_set_id, input_namespaces, status, created_at, "
-        f"updated_at) VALUES {', '.join(values)}"
+        "memory_id, value, version, label_set_id, input_namespaces, status, tags, actor, "
+        f"created_at, updated_at) VALUES {', '.join(values)}"
     )
 
 
@@ -741,3 +901,49 @@ async def test_a_hidden_row_grows_the_rows_a_scan_reads(
     (alone, n_alone), (beside, n_beside) = read["alone"], read["beside a hidden row"]
     assert alone == beside != []
     assert n_beside > n_alone, read
+
+
+# The scans under the plain filter of NS, as their statements are sent.
+PLAIN_SCANS: dict[str, Read] = {
+    "list_by_namespace": READERS["list_by_namespace"],
+    "count_by_namespace": READERS["count_by_namespace"],
+    "own_scoped_rows": lambda ch: scoped_rows.own_scoped_rows(
+        ORG, NS, ["human:ana"], "", WHOLE_NAMESPACE, ch=ch
+    ),
+}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("name", sorted(PLAIN_SCANS))
+@pytest.mark.parametrize("merged", [False, True], ids=["parts apart", "parts merged"])
+async def test_a_merged_granule_grows_the_rows_a_plain_scan_reads(
+    name: str, merged: bool, scope_of: Callable[[LabelScope], None]
+) -> None:
+    """Why the plain filter holds the figures back where labels may be: its statement names
+    the target alone and answers alike with and without a shadow row of another label set.
+    While each part holds one namespace it reads the same rows in both worlds; once the
+    parts merge, the granule that holds the target's last rows holds the shadow's first,
+    and the scan reads more rows with the hidden row there."""
+    scope_of(PLAIN)
+    recorded = _Statements()
+    await PLAIN_SCANS[name](recorded)
+    (sql, params), *_ = recorded.calls
+    served = [
+        _insert((NS, 0, "a", 1)),
+        _insert((NS, 0, "b", 2)),
+        _insert((SHADOW, 1, "readable", 3)),
+    ]
+    hidden = _insert((SHADOW, 2, "hidden", 4))
+    # One merge puts every row in one part, or merges stop before the first part.
+    merge = "OPTIMIZE TABLE loom.memory FINAL"
+    read = {}
+    for case, rows in {"alone": served, "beside a hidden row": [*served, hidden]}.items():
+        with tempfile.TemporaryDirectory() as path:
+            if merged:
+                setup = [ddl("memory"), *rows, merge]
+            else:
+                setup = [ddl("memory"), "SYSTEM STOP MERGES loom.memory", *rows]
+            read[case] = rows_read(sql, params, path=Path(path), setup=setup)
+    (alone, n_alone), (beside, n_beside) = read["alone"], read["beside a hidden row"]
+    assert alone == beside != []
+    assert n_beside > n_alone if merged else n_beside == n_alone, read
