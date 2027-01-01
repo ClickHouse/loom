@@ -2297,10 +2297,10 @@ verdict exits 1.
 Postgres authority, at 10^6 documents on a stack of its own (rung `L`), fits each figure's
 growth and judges every gate of a rung against its pass and fail line. The hosted rungs
 `H1`, `H2` and `H3` (10^8, 10^9 and 10^10 documents) refuse to start without their
-services' endpoints and `--approve-spend`, and create nothing. The harness holds the legs
-of rungs `H1` ([below](#rung-h1)) and `H2` ([below](#rung-h2)), and judges rung `H3`
-([below](#rung-h3)), whose legs come with the build that moves namespaces and deletes orgs
-on content shards.
+services' endpoints and `--approve-spend`, and create nothing. The harness runs rungs `H1`
+([below](#rung-h1)) and `H2` ([below](#rung-h2)), and judges rung `H3` ([below](#rung-h3)),
+whose legs are not in the harness yet and which waits for searches served from content
+shards. A gate whose section no leg or suite writes fails as not measured.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
@@ -2345,10 +2345,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   the vector-growth section that `judge` reads at rung `L`.
 - `run` draws its corpus from the generator the `--rig` output calibrated, whether its check
   passed, failed or never ran: the generator is load, not evidence. It refuses a file that
-  names no generator spec. The results' `generator` section holds the spec, the rig's check
-  and filtered check, and `load: true`. It loads the corpus through the content writers onto
-  the ClickHouse and Postgres in its environment, which must be the ladder's own and
-  migrated: it refuses a content directory that holds another org.
+  names no generator spec. The results' `load_generator` section holds the spec, the rig's
+  check and filtered check, and `load: true`; the `generator` section is the growth file's
+  ([below](#rung-h1)). It loads the corpus through the content writers onto the ClickHouse
+  and Postgres in its environment, which must be the ladder's own and migrated: it refuses a
+  content directory that holds another org.
 - The stack's ClickHouse keeps its parts on an object store behind a cache disk, its default
   storage policy: S3 behind a cache disk, as ClickHouse Cloud does, or the local object
   store of `dev/clickhouse-shard/`. `run` refuses a shard table on any other disk, where no
@@ -2389,37 +2390,45 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   spends nothing.
 - Beside its batches, which it does not time, the writer adds one document every two seconds
   and then writes it again as a new version: writes of one document, as a `knowledge.add`
-  and an upsert are. It times each one's batch from once the batch holds its writer bucket's
-  lock, so a write's wait behind the batches is not counted, and the writer's steps (1) to
-  (6) within it, as `server/knowledge/app/content_writer.py` numbers them. It draws its
-  documents and builds their writes and vectors in threads, off the loop that times the
-  writes. The `write_chain` section holds each step's p50 and p99 in the order the steps
-  ran, the chain's p50, p99 and count, and the p99 and count of adds and of upserts. The
-  gate judges the chain's p99 and each kind's, and fails a kind with no write timed. Without
-  `--ingest-rate` the run writes no `write_chain` section, and `judge` fails that gate as
-  not measured.
+  and an upsert are. A refused write is not timed, and no upsert follows a refused add. It
+  times each one's batch from once the batch holds its writer bucket's lock, so a write's
+  wait behind the batches is not counted, and the writer's steps (1) to (6) within it, as
+  `server/knowledge/app/content_writer.py` numbers them. It draws its documents and builds
+  their writes and vectors in threads, off the loop that times the writes. The `write_chain`
+  section holds each step's p50 and p99 in the order the steps ran, the chain's p50, p99 and
+  count, and the p99 and count of adds and of upserts. The gate judges the chain's p99 and
+  each kind's, and fails a kind with no write timed. Without `--ingest-rate` the run writes
+  no `write_chain` section, and `judge` fails that gate as not measured.
 - After the searches, the one-namespace class's readers of f = 1 and f = 0.01 each get up to
   1,000 documents they read by address, warm. The `get` gate judges each reader's p99 against
   `knowledge.get`'s budget for a content namespace in the settings catalog.
 - `rig` also writes its points to `rig.npz`, beside its output, for the `growth` command.
+  With `--check-only` it writes none and removes any an earlier run left there.
 - `judge` merges the results files, reads from the model file the lines measured or priced
   before the harness, the cost model's other lines, the reference ingest rate and the
   hosted rungs' lines (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A
-  gate whose section no file holds fails as not measured. `--section NAME=FILE` reads a
-  section whole from a report another harness wrote, such as rung `H1`'s embedder section
-  from `bench/embedder_cost.py`'s report. A hosted rung's spend, summed over the runs whose
-  results it reads, is recorded beside its line.
+  gate whose section no file holds fails as not measured. A list section's rows are joined
+  across the files. Two files that hold another section with different values are refused,
+  with exit 2 and the section named, so no verdict rests on the order of the files. A run's
+  own record, such as its `rung` and `loaded` sections, is read by no gate and left out
+  (`RUN_RECORD` in `bench/content_scale.py`). `--section NAME=FILE` reads a section whole
+  from a report another harness wrote, such as rung `H1`'s embedder section from
+  `bench/embedder_cost.py`'s report, in place of the files' own, which are not merged. A
+  hosted rung's spend, summed over the runs whose results it reads, is recorded beside its
+  line.
 - At rung `L` the gates that read a recall, the rows scanned for one, scan work or term
   statistics are load: `end_to_end`, `latency`, `cold`, `exhaustive`, `cost` and `lexical`.
   `judge` runs their lines and records those figures' checks, each detail starting with
   `load: the generator is not evidence`, so they never fail the rung, and `plan` names the
   gates. Their checks that read no neighbourhood are judged as written: the writer ingesting
   throughout at the reference rate, the one-namespace class probing its lists, and no
-  whole-org cold answer short with no coverage note. A figure their sections do not hold
-  still fails as not measured. The other gates judge as written. `transitions` judges a
-  recall against the target, so its section comes from real vectors, not from rung `L`'s
-  corpus. `vector_growth` judges the fit, which pools the generator's points only if its
-  check passed. The latency gates are judged at rungs `H1` and `H2`, on real vectors.
+  whole-org cold answer short with no coverage note. A figure their sections do not hold is
+  recorded as not measured, but a missing figure still fails a check they judge. The hosted
+  rungs judge those figures, and there a missing section fails: `exhaustive` and `latency`
+  at `H1`, `latency`, `lexical` and `cost` at `H2`, on real vectors. The other gates judge
+  as written. `transitions` judges a recall against the target, so its section comes from
+  real vectors, not from rung `L`'s corpus. `vector_growth` judges the fit, which pools the
+  generator's points only if its check passed.
 
 #### Rung L's answers
 
@@ -2478,13 +2487,20 @@ search path (`bench/content_scale_hosted.py`). It spends: it refuses to start un
 names the services it stops and deletes through the ClickHouse Cloud API (`--cloud-org`,
 `--service` for each, and the key in `LOOM_LADDER_CLOUD_KEY_ID` and
 `LOOM_LADDER_CLOUD_KEY_SECRET`), the hourly price its spend is logged at (`--hourly-usd`)
-and, for the filtered leg, the model file (`--model`).
+and, for the filtered leg, the model file (`--model`). It also refuses until rung `L`
+passes: `--rung-l` names each of rung `L`'s results files and `--rung-l-section NAME=FILE`
+each section read whole, which are judged with `--model` as `judge --rung L` judges its
+`--results` and `--section`. It refuses without `--model`, and names each gate that fails
+with its failing checks and their details. A fault rung `L` can find costs nothing there
+and hosted days here.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
     --writer <insert-host:port> --search <search-host:port> --approve-spend \
     --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
     --texts corpus.jsonl --model model.json --keep-services \
+    --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
+    --rung-l bench/out/content_scale/answers.json \
     --out bench/out/content_scale/h1.json
 # The leakage suite and the rung's other suites run on the kept services here.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
@@ -2495,7 +2511,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus g
     --rig bench/out/content_scale/rig.json --leg growth \
     --writer <generator-insert-host:port> --search <generator-search-host:port> \
     --approve-spend --cloud-org <org-id> --service <generator-insert-id> \
-    --service <generator-search-id> --hourly-usd <usd> \
+    --service <generator-search-id> --hourly-usd <usd> --model model.json \
+    --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
+    --rung-l bench/out/content_scale/answers.json \
     --out bench/out/content_scale/h1-generator.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale growth \
     --points bench/out/content_scale/h1.npz \
@@ -2658,8 +2676,6 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
   process of its own, over a share of the held-out queries no other neighbour searches, so
   the victim's searches alone run on the loop that times them.
-- The restore and backup gates have their lines; their legs come with the content shards'
-  backup and restore, and until then the judge holds them.
 
 #### Rung H3
 
@@ -2692,9 +2708,10 @@ the `generator` section of its output, `h1-growth.json` in rung `H1`'s example; 
 generator points of another spec than the rig's, so the bytes and the slope are of that spec
 too. `run --rung H3` refuses unless it names `--corpus generator`, the rig file whose spec
 the generator runs at (`--rig`), and that growth file (`--growth`), whose `generator` gate
-passes at the same spec. Its legs drive namespace moves and org deletion on content shards,
-so they come with the build that has them; until then the run refuses, and `plan --rung H3`
-names what the build lacks.
+passes at the same spec. Its legs, which drive namespace moves and org deletion on content
+shards, are not in this harness yet, so the run refuses; the rung also waits for the content
+tier serving searches, which no op routes to the content shards yet, and `plan --rung H3`
+names it.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H3 \
@@ -2723,9 +2740,6 @@ The judge holds rung `H3` to these lines:
   beside the model's estimates (`control_cell_ms`).
 - The leakage suite and the fault gate, from their own suites, and the spend beside its
   line.
-- The `moves` and `org_deletion` gates have their lines; the judge holds them until the
-  build has dedicated shards and namespace moves, and for `org_deletion` erasure at
-  petabyte scale too.
 
 ### Documents class run
 

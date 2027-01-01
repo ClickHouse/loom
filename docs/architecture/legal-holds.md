@@ -616,7 +616,7 @@ it beside its answer. An applied change takes its counts under the lease either 
 its row records what ran.
 
 Every reader of the namespace's audit lists the row, so each count is cut for its reader
-when the row is read (`legal_holds.audit_counts_shown`,
+when the row is read (`served_counts.audit_counts_shown`,
 `failure_reason.caller_audit_subject`). `audit.list`, `erasure.export` and the evidence
 pack, which reads through `audit.list`, serve the counts over the namespace's documents to
 a reader whose label scope keeps every row of the namespace and of its shadow

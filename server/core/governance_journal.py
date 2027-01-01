@@ -230,6 +230,7 @@ _SHARD_CONTENT = frozenset(
         "vector_centres",
         "chunk_terms",
         "postings",
+        "pair_postings",
         "term_df",
         "term_changes",
         "document_blobs",

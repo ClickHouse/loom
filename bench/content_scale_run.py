@@ -2,8 +2,9 @@
 calibrated, loaded onto a stack of the ladder's own, the exact hybrid truth computed from
 the same stream, then every class and readable share searched warm, cold-data and fully
 cold. The generator is load, not evidence: the run takes it whether the rig's check passed
-or not, and its results' generator section holds the spec with the rig's checks, marked as
-load (`rig_generator`).
+or not, and its results' load_generator section holds the spec with the rig's checks,
+marked as load (`rig_generator`). The growth file's generator section is another, which
+rung H3's gate reads.
 
 The stack keeps the shards' parts on an object store behind a filesystem cache, as
 ClickHouse Cloud does, and the run refuses one that does not and records which object store
@@ -348,6 +349,8 @@ def _timed_run(
             refused = await run(bucket, entries)
         finally:
             _CHAIN.reset(token)
+        if all(r is not None for r in refused):
+            return refused  # refused whole: nothing written, so nothing to time
         ms = (time.monotonic() - chain.started) * 1000
         kind = "upsert" if any(e.over is not None for e in entries) else "add"
         steps = tuple(
@@ -365,7 +368,7 @@ def timed_chain(tell: Callable[[Told], None]) -> Iterator[None]:
     """Each timed write's batch in this process (`timed_pair`) told as it returns, timed
     from once it holds its bucket's lock (`content_writer.run`) and by step (`STEP_CALLS`).
     The batches' writes are not timed, nor a write's wait for the lock, and a write that
-    raises is not told."""
+    raises, or whose every entry is refused, is not told."""
     with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.object(cw, "run", _timed_run(cw.run, tell)))
         for step, name in STEP_CALLS.items():
@@ -435,12 +438,14 @@ async def ingest(
 async def timed_pair(entry: content_directory.Entry, job: Ingest, j: int) -> None:
     """The timed writes of pair `j` (`timed_chain`), in the group `ingest` writes: document
     `job.start + TIMED_PAST + 2j` added alone, then written alone again as a new version,
-    with the content of the document after it."""
+    with the content of the document after it. A refused add is not written again."""
     hidden = job.layout.groups
     added, again = await draw(job.spec, job.start + TIMED_PAST + 2 * j, 2)
     token = _TIMED.set(True)
     try:
-        await load.write_batch(entry, [added], job.layout, group_index=hidden)
+        landed = await load.write_batch(entry, [added], job.layout, group_index=hidden)
+        if landed.refused:
+            return  # the upsert reads the add's head: none landed
         again = replace(again, index=added.index)
         await load.write_batch(entry, [again], job.layout, group_index=hidden, upserts=True)
     finally:
@@ -706,7 +711,7 @@ async def _on_stack(
         )
     results: Results = {
         "rung": "L",
-        "generator": dict(generator),
+        "load_generator": dict(generator),
         "drawn": drawn(args),
         "object_stores": list(storage.stores),
         "searches": list(kept),

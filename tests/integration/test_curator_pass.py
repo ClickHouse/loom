@@ -893,10 +893,13 @@ def _sent(model: _Model, namespace: str) -> list[str]:
 
 async def _file(org: _Org, namespace: str, ids: list[str], filed_s: int | None = None) -> str:
     """Store a request for opinions on the proposals `ids`, as its filer writes it: each
-    id with the keyed prefix of the content hash the proposal holds now. Returns the
-    request's id."""
-    rows = await curator_store.opinion_rows(org.org, namespace, limit=len(ids), ids=ids)
-    prefix = {r["id"]: curator_opinions.hash_prefix(r["content_sha256"]) for r in rows}
+    id with the keyed prefix of the content hash the proposal holds now. The read answers
+    every copy of an id, newest first, so each id takes its newest copy's prefix, and it
+    reads at least as many rows as ids. Returns the request's id."""
+    limit = max(len(ids), int(settings.memory_proposals_scan_cap))
+    prefix: dict[str, str] = {}
+    for r in await curator_store.opinion_rows(org.org, namespace, limit=limit, ids=ids):
+        prefix.setdefault(r["id"], curator_opinions.hash_prefix(r["content_sha256"]))
     metadata = codes.request_open_metadata([(i, prefix[i]) for i in ids])
     row = await run.open_request(org.org, namespace, filed_s or int(time.time()), metadata)
     return str(row["run_id"])

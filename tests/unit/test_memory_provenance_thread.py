@@ -591,7 +591,7 @@ class _OnMemory(_Linked):
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
         if "FROM loom.memory FINAL" in sql:
-            return list(await self.memory.query_all(sql, params))
+            return list(await self.memory.query_all(sql, params, **kw))
         return await super().query_all(sql, params, **kw)
 
 
