@@ -37805,7 +37805,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       drafts by their address again. `tests/unit/test_draft_reads_own_label.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1405. **An erasure step is recorded once every replica has applied its deletes, and a
+1415. **An erasure step is recorded once every replica has applied its deletes, and a
       saga's census waits for every replica** (no migration, no setting, no stored form, no
       wire field; `mutations.wait_for_mutation`, `find_pending_mutation`, `latest_mutation`
       and `wait_for_saga_done` through `mutations.replica_cluster`, `ch.marked_mutations`,
