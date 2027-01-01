@@ -7880,7 +7880,10 @@ tombstoned one included.
     reading again changes nothing, whoever is served the head. Served a document under
     the derived shadow, it refuses when its read of that document under the claim finds
     no live row it is served, since a head read so carries no label set
-    ([storage authority](storage-authority.md#knowledge-documents)).
+    ([storage authority](storage-authority.md#knowledge-documents)). A
+    `knowledge.update_metadata` of a live row its caller is served is refused at the
+    commit of its row in the same way, 409 `head_unpublished`, or a `conflict` with that
+    `note` when guarded, from the same reads, whoever is served the head.
   - **A copy rule's key.** A person's preview and the owner's run take a row at the key
     that their caller is not served for none: a copy of the source decides nothing and a
     proposal over it takes a new id, and a row of another identity, or another memory

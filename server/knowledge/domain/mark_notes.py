@@ -633,9 +633,9 @@ REFUSALS: dict[str, str] = {
         "it. Read it again (knowledge.get), redo your edit on it and send it without "
         "expected_revision."
     ),
-    # A guarded text write or delete stopped by a head ClickHouse does not hold
-    # (`write_outcome.Settled.unpublished`), worded for either call as
-    # `pg_documents.HeadUnpublished` is.
+    # A guarded write, metadata edit or delete, or a bulk add's guarded entry, stopped by a
+    # head ClickHouse does not hold (`write_outcome.Settled.unpublished`), worded for any
+    # of those calls as `pg_documents.HeadUnpublished` is.
     "conflict_unpublished": (
         "Not done: {uri} has a newer version that a read of the document does not serve "
         "until an operator's reconcile publishes or deletes it. Reading it again and "

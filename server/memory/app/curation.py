@@ -1854,8 +1854,15 @@ async def _live_link_inputs(org: str, head: MemoryRow | None) -> str:
     from server.memory.app.code_link_reads import inputs_now
     from server.memory.store import code_links
 
-    # in the head shape the link worker hashes, so the two can only agree
-    rows = await code_links.memory_heads(org, [head.memory_id]) if head is not None else []
+    if head is None:
+        return ""
+    # in the head shape the link worker hashes, so the two can only agree; where it is stored
+    at = (head.namespace, str(head.memory_id))
+    rows = [
+        h
+        for h in await code_links.memory_heads(org, [head.memory_id])
+        if code_links.stored_at(h) == at
+    ]
     return inputs_now(org, rows[0]) if rows else ""
 
 

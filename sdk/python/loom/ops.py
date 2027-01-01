@@ -24729,6 +24729,7 @@ class KnowledgeBulkEntryOutcome(TypedDict, total=False):
     written: Required[bool]
     conflict: NotRequired[bool]
     current: NotRequired[Optional["DocumentCurrent"]]
+    note: NotRequired[str]
     refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
     draft_id: NotRequired[str]
     content_sha256: NotRequired[str]
