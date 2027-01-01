@@ -37312,16 +37312,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`).
       From N, these reads also hold back the statement count, rows and bytes read of their
       request, under either memory authority: a scan by namespace name of the documents,
-      chunks, document copies (an assigned source's copy counts by its key range among
-      them), parses, marks or links other than rule 1394's list, folder, stale-page and
-      repository reads, a conversation import's turns, the evidence turns, the records or
-      the record fields, and the namespace tuning reads, the taxonomy's counts, the run
-      derivations and the precedents' evidence read over `loom.memory`, each under a scope
-      whose condition reads a label column, or under any scope in an org that may hold a
-      labelled row (the merged granule that holds a target's last rows can hold a shadow's
-      first rows): `knowledge.search`, `knowledge.inspect`, `knowledge.grep`,
-      `knowledge.dedup_list`, `knowledge.source.inspect`, `knowledge.source.list`, the
-      duplicate checks of `knowledge.add`, `conversation.undo_import`, `memory.recall`,
+      chunks, document copies, parses, marks or links other than rule 1394's list, folder,
+      stale-page and repository reads, a conversation import's turns, the evidence turns,
+      the records or the record fields, and the namespace tuning reads, the taxonomy's
+      counts, the run derivations and the precedents' evidence read over `loom.memory`,
+      each under a scope whose condition reads a label column, or under any scope in an
+      org that may hold a labelled row (the merged granule that holds a target's last rows
+      can hold a shadow's first rows): `knowledge.search`, `knowledge.inspect`,
+      `knowledge.grep`, `knowledge.dedup_list`, `knowledge.source.inspect`, the duplicate
+      checks of `knowledge.add`, `conversation.undo_import`, `memory.recall`,
       `memory.ask`, `namespace.taxonomy`, `namespace.tune`, `run.complete` and `run.get`
       among them. Such a request's `Server-Timing` carries no `ch` or `pg` part and its
       ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
@@ -37331,8 +37330,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       is not served, and the same request served by N reports none. `namespace.summary`
       also decides before its type counts, its first reads, on N; on both builds its
       served sum decides before its own statement (`served.read_sum`), so a summary that
-      completes reports the same figures on either. Both builds answer the same body, but
-      for `copies_withheld` (rule 1405), and write the same rows. A rollback needs no step.
+      completes reports the same figures on either. Both builds answer the same body and
+      write the same rows. A rollback needs no step.
       `tests/unit/test_shadow_granule_scans.py` checks N's side; the mixed-version gate
       does not check this rule.
 
@@ -37492,9 +37491,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       hold. N-1 counts every live copy of the source. While both builds serve, the same
       source can answer a higher number from N-1 to a caller who does not hold a removal a
       copy carries; the dashboard and the CLI show whichever build answered. A count with
-      no scope, which decides what happens to the copies, counts the same on both. A
-      rollback needs no step. `tests/unit/test_source_copy_counts_labels.py` checks N's
-      side; the mixed-version gate does not check this rule.
+      no scope, which decides what happens to the copies, counts the same on both. From N,
+      an assigned source's copy counts, read by its key range, are among the scans by
+      namespace name of rule 1399, so `knowledge.source.list` and
+      `knowledge.source.inspect` hold back their statement count, rows and bytes read as
+      that rule says; N-1's `knowledge.source.list` reports them. A rollback needs no step.
+      `tests/unit/test_source_copy_counts_labels.py` and
+      `tests/unit/test_shadow_granule_scans.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 
