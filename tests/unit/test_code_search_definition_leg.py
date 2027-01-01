@@ -2305,22 +2305,29 @@ def test_a_name_behind_an_unrecorded_owner_adds_no_definition() -> None:
 
 
 @pytest.mark.parametrize(
-    ("query", "suffix", "split", "expected"),
+    ("query", "suffix", "case", "expected"),
     [
         (
             "What does the generated status_hook do on a second yield?",
             "py",
-            False,
+            "single",
             {"factory", "direct"},
         ),
-        ("How does Builder.install.status_hook handle a second yield?", "pyw", False, {"factory"}),
-        ("How does Client.status_hook handle a second yield?", "py", False, {"direct"}),
-        ("How does Other.status_hook handle a second yield?", "py", False, set()),
-        ("What does status_hook do on a second yield?", "py", True, {"direct"}),
+        (
+            "How does Builder.install.status_hook handle a second yield?",
+            "pyw",
+            "single",
+            {"factory"},
+        ),
+        ("How does Client.status_hook handle a second yield?", "py", "single", {"direct"}),
+        ("How does Other.status_hook handle a second yield?", "py", "single", set()),
+        ("What does status_hook do on a second yield?", "py", "split", {"direct"}),
+        ("What does status_hook do on a second yield?", "py", "capped", {"direct"}),
+        ("What does status_hook do on a second yield?", "py", "scoped", {"direct"}),
     ],
 )
 def test_the_enclosing_function_holds_a_nested_definition(
-    query: str, suffix: str, split: bool, expected: set[str]
+    query: str, suffix: str, case: str, expected: set[str]
 ) -> None:
     path, factory = f"pkg/hooks.{suffix}", "pkg.hooks::Builder::install"
     direct = "pkg.hooks::Client::status_hook"
@@ -2329,7 +2336,7 @@ def test_the_enclosing_function_holds_a_nested_definition(
         "        def status_hook(obj, value):\n"
         "            return self.run(obj, value)\n"
     )
-    first = body if split else body + "        return status_hook\n"
+    first = body if case == "split" else body + "        return status_hook\n"
     outer = dict(
         _UNIT,
         chunk_id="factory",
@@ -2362,12 +2369,19 @@ def test_the_enclosing_function_holds_a_nested_definition(
         ) -> list[dict[str, Any]]:
             if path not in paths or "install" not in names:
                 return []
-            if not split:
+            if case == "capped":
+                others = [
+                    dict(outer, scope=f"pkg.hooks::A{i}::install", chunk_id=f"other{i}")
+                    for i in range(kw["limit"] - 1)
+                ]
+                return [*others, outer]
+            if case != "split":
                 return [outer]
             tail = "        def status_hook(obj, value): return value\n        return status_hook\n"
             return [outer, dict(outer, chunk_id="tail", content=tail, start_line=4, end_line=5)]
 
-    result = _search(Hooks(), query)
+    scope = build_scope(path_globs=[path]) if case == "scoped" else None
+    result = _search(Hooks(), query, scope=scope)
     spans = {"factory": (factory, 1, 4), "direct": (direct, 12, 12)}
     assert {
         u.unit_id: (u.symbol, u.start_line, u.end_line)
@@ -2382,6 +2396,9 @@ def test_the_enclosing_function_holds_a_nested_definition(
         ("async def fetch_value():\n        return 1", True),
         ('"def fetch_value(): pass"', False),
         ("def fetch_value(): pass\n    def fetch_value(): pass", False),
+        ("def fetch_value(): pass\n    if flag:\n        def fetch_value(): return 2", False),
+        ("if flag:\n        def fetch_value(): return 2", False),
+        ("def fetch_value(): pass\n    def other():\n        def fetch_value(): return 2", True),
         ("def other():\n        def fetch_value(): pass", False),
         ("def fetch_value():", False),
     ],

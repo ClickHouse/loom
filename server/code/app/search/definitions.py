@@ -30,6 +30,7 @@ from server.code.app.symbol.trace import (
     python_frames,
     text_outside_python_traces,
 )
+from server.code.domain.extract import py_member_reads
 from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS, root_python_path
 from server.code.domain.idents import marked_literals, spelled_names
 from server.code.domain.python_names import import_forms
@@ -384,12 +385,16 @@ def _defines_inner(row: dict[str, Any], qualified: str) -> bool:
     outer = python_function("".join(lines))
     if outer is None or outer.name != scope.rpartition("::")[2]:
         return False
+    # A conditional declaration can replace a direct one in the same scope.
+    statements = py_member_reads._binding_nodes(ast.Module(body=outer.body, type_ignores=[]))
+    matches = [
+        node
+        for node in statements
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and node.name == name
+    ]
     return (
-        sum(
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
-            for node in outer.body
-        )
-        == 1
+        len(matches) == 1 and not isinstance(matches[0], ast.ClassDef) and matches[0] in outer.body
     )
 
 
