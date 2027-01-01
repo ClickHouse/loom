@@ -5847,9 +5847,11 @@ caller counts every row.
 - Every answer to such a caller withholds the counts of the pending changes it carries
   (`documents` and `by_type` null), in the `set_retention` and `set_rules` answers and in
   the `change_pending` refusal; the tallies of each rule a `set_rules` answer lists
-  (`removed`, `excluded` and `unchecked` null); and the store check's counts in a
-  `set_retention` answer (`checked`, `total` and `missing_at_store` null), the one that
-  starts a check included. A rule removal's `returns_now` is null too, with
+  (`removed`, `excluded` and `unchecked` null); and the store check's counts, times and
+  error in a `set_retention` answer and in the `store_check_required` refusal (`checked`,
+  `total`, `missing_at_store`, `started_at`, `finished_at` and `usable_until` null,
+  `error` `''`), the answer that starts a check included, as list and inspect answer
+  them below. A rule removal's `returns_now` is null too, with
   `returns_now_exact` true: the gate keeps an item out of the store's listing even where
   Loom stores a copy of it under a label, so the count of what returns gives back the
   rule's tally.
