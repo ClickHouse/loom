@@ -105,9 +105,9 @@ def behavior_search_budget(search: CodeSearchInput, toolset: str | None) -> int 
         != Settings.model_fields["code_search_places_source_max_lines"].default
     ):
         return None
-    from server.code.app.search.function_question import asks_for_behavior_source
+    from server.code.app.search.function_question import asks_for_coding_source
 
-    if not asks_for_behavior_source(search.query):
+    if not asks_for_coding_source(search.query):
         return None
     return min(settings.code_search_token_budget or _BEHAVIOR_TOKENS, _BEHAVIOR_TOKENS)
 

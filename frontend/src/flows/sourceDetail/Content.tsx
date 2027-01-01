@@ -28,8 +28,8 @@ import type { RowActionControl } from "./view";
 /** What the Content section says while a required regression suite holds none of the
  *  source's files. */
 export const CONTENT_EMPTY = "No file of this source waits for a regression suite.";
-/** What it says where the server withheld an assigned source's held files from the caller
- *  (`syncCountsWithheld`): the empty list it answers is no count. */
+/** What it says where the server withheld a source's held files from the caller with its
+ *  turn counts (`syncCountsWithheld`): the empty list it answers is no count. */
 export const CONTENT_HELD_WITHHELD =
   "Your labels may hide a document of this namespace, or could not be read, so the files a required regression suite holds are not shown.";
 /** What it says for a mirrored source, a mirrored assignment included, whose held files the
@@ -244,9 +244,9 @@ function Extractors({
 /**
  * What the source's copies hold back: the files a required regression suite holds, as the
  * server listed them to the place's administrator, each with the cases of its text. An
- * older server answers none. An assigned source whose counts are withheld, and a mirrored
- * source, answer none too, which says nothing of what is held, so the section says the
- * files are not shown.
+ * older server answers none. A source whose turn counts are withheld, shared or assigned,
+ * and a mirrored source answer none too, which says nothing of what is held, so the
+ * section says the files are not shown.
  */
 function HeldFiles({ org, namespace, detail }: { org: string; namespace: string; detail: KnowledgeSourceDetail }) {
   const held = detail.sync.checks_held ?? [];

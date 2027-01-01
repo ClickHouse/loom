@@ -22,6 +22,7 @@ import re
 from collections.abc import Awaitable
 from typing import Any
 
+from server.code.app.search.called_helpers import _SCRIPT
 from server.code.app.search.priors import _noise_path, asks_for_tests
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.trace import (
@@ -444,6 +445,7 @@ async def _name_leg(
     path_prefix: str,
     scope: SearchScope | None,
     java_methods: dict[str, tuple[str, str] | None] | None = None,
+    script_definitions: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The chunks that define the names of `names`: every name spelled with its owner
     (`Query.clone`), which says which definition is meant, then the first other name
@@ -486,6 +488,24 @@ async def _name_leg(
     keys = [d for name in owned + bare for d in name]
     found = await repo.definition_chunks(org, ns, model, keys, scope=scope)
     chunk = {(str(r["path"]), str(r["scope"])): r for r in found}
+    if script_definitions is not None and scope is None and not path_prefix:
+        # A call example can import other functions alongside the main entry.
+        # Retain their existing rows without relaxing the one bare name rule.
+        for group in bare[1:]:
+            if len(group) != 1 or not (extra := chunk.get(group[0])):
+                continue
+            path, qualified = group[0]
+            if (
+                path.endswith(_SCRIPT)
+                and qualified.count("::") == 1
+                and extra["kind"] == "function"
+                and len(extra.get("symbol_ids") or ()) == 1
+                and sum(s["path"] == path and s["qualified_name"] == qualified for s in symbols)
+                == 1
+            ):
+                script_definitions[qualified.split("::")[1]] = extra
+                if len(script_definitions) == _MAX_PLACES - 1:
+                    break
     if scope is None and (
         parents := _enclosing_functions([k for k in keys if k not in chunk], symbols)
     ):
@@ -636,6 +656,7 @@ async def _definition_leg(
     scope: SearchScope | None,
     leg_ms: int | None = None,
     java_methods: dict[str, tuple[str, str] | None] | None = None,
+    script_definitions: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The definition leg: the chunks of the definitions a text names, at most
     `_MAX_PLACES`. The text is `report` when the request sends one, else `query`. The
@@ -686,6 +707,7 @@ async def _definition_leg(
                     pasted_calls,
                     work=work,
                     java_methods=java_methods if "=" in prose else None,
+                    script_definitions=script_definitions if "import" in prose else None,
                     asks_tests=asks_tests,
                     long_report=long_report,
                     path_prefix=path_prefix,

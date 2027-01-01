@@ -2485,8 +2485,9 @@ def _namespaces_search(
     tally its ranked statements count the chunks of the namespaces of `audience_cut` that
     rank ahead of the last row served, those of a search of several passes against the
     page its passes serve together (`coverage_tally.passes`), and cut namespaces it does
-    not read mark the tally (`AudienceCut.uncounted`); its vector leg counts the shadow
-    chunks the audience withheld for their label too (`HybridSearchQuery.counts_labels`).
+    not read mark the tally (`AudienceCut.uncounted`); its vector leg, or where none runs
+    its leg ranked by words or by date, counts the shadow chunks the audience withheld for
+    their label too (`HybridSearchQuery.counts_labels`).
     Its vector leg and its legs ranked by words or by date count apart, into the answer
     alone, the chunks of an assistant answer's cut and the shadow chunks labelled with it
     (`HybridSearchQuery.answer_cut`), against the page served, in its first fetch alone,

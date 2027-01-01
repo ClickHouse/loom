@@ -373,7 +373,7 @@ async def test_a_list_lists_the_key_as_if_the_kept_version_were_absent(
             after=None,
             limit=10,
             stated_dates_only=False,
-            rule=ReadRule(SERVED, SERVED, expiry_applies=False),
+            served=SERVED,
             lists=lambda answer: answer.found,
         )
         return read, ch.sent
@@ -1084,7 +1084,7 @@ async def test_a_list_counts_a_key_it_reads_for_a_hidden_version_as_if_the_kept_
             after=None,
             limit=10,
             stated_dates_only=False,
-            rule=ReadRule(SERVED, SERVED, expiry_applies=False),
+            served=SERVED,
             lists=lambda answer: answer.found,
         )
         return read, ch.sent
