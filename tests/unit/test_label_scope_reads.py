@@ -1538,10 +1538,11 @@ PLAIN_SCOPE: dict[str, str] = {
         "matching sentences are cut, so a row it left out would reach the team; it serves none"
     ),
     "server.memory.app.copy_rules:_evaluate": (
-        "a copy rule decides each candidate on every row at its key, under the destination "
-        "and its derived shadow, so a run never writes over a copy blind; each row says "
-        "whether the request's scope admits it, and the answer tells the caller nothing of "
-        "a row it does not read"
+        "a copy rule reads every row at each candidate's key, under the destination and its "
+        "derived shadow, so a run never writes over a copy blind; each row says whether the "
+        "request's scope admits it, a person's call judges the key less the copies the "
+        "caller is not served, and the answer tells the caller nothing of a row it does not "
+        "read"
     ),
     "server.memory.store.copy_rules:copies": (
         "the bound of a rule's undecided proposals counts every one of them, under the "

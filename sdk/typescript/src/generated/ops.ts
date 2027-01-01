@@ -21098,6 +21098,7 @@ export interface MemoryBacklinksInput {
   run_id?: string;
   memory_key: string;
   limit?: number;
+  dependents_only?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 

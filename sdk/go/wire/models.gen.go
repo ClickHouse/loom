@@ -19212,6 +19212,7 @@ type MemoryBacklinksInput struct {
 	RunID           *string          `json:"run_id,omitempty"`
 	MemoryKey       string           `json:"memory_key"`
 	Limit           *int64           `json:"limit,omitempty"`
+	DependentsOnly  *bool            `json:"dependents_only,omitempty"`
 	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 

@@ -106901,6 +106901,12 @@ pub struct MemoryBacklinksInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependents_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -106921,6 +106927,7 @@ impl MemoryBacklinksInput {
             run_id: None,
             memory_key: memory_key.into(),
             limit: None,
+            dependents_only: None,
             include_per_item: None,
         }
     }
@@ -106990,6 +106997,10 @@ impl MemoryBacklinksInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn dependents_only(mut self, dependents_only: bool) -> Self {
+        self.dependents_only = Some(dependents_only);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
