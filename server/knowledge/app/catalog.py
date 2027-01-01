@@ -13,7 +13,7 @@ judged by `ReadPlan.admits`. A source assigned to a worker subject with namespac
 stores each copy under its upload's label, which can carry a removal entry a reader does not
 hold; its rows count every copy, so a reader not answered counts over every document of
 the namespace (`source_passes.counts_decided`) is answered none of its counts or dates,
-and an admin none of its spend, said withheld (`documents_withheld`). Every other part is
+and an admin none of its spend, said withheld (`counts_withheld`). Every other part is
 computed at read from the registry: nothing read here is written but a namespace's
 document sets, counted in the background when none are fresh (`catalog_sets`).
 
@@ -892,7 +892,7 @@ def _card(
     follow-mode source's followed channels are counted there too. Of a source whose
     copies carry their uploads' labels, a reader whose labels may hide a document of the
     namespace, or could not be read, is answered no count or date of them
-    (`documents_withheld`): its rows count every copy."""
+    (`counts_withheld`): its rows count every copy."""
     # Copies read per reader: a mirrored or an observed source's, and one of an `access`
     # this build does not know, the closed side.
     mirrored = src.access != NAMESPACE_ACCESS
@@ -921,7 +921,7 @@ def _card(
         description=summary.description,
         tags=list(summary.tags),
         documents=sum(int(r["documents"]) for r in visible) if counted else None,
-        documents_withheld=withheld,
+        counts_withheld=withheld,
         facet_prefixes=_facet_prefixes(src),
         items=sorted(rows.items, key=_item_order),
         pending_notice=sorted(rows.pending, key=_pending_order),
@@ -1105,7 +1105,7 @@ async def _namespace_cards(
         )
         built.card.rate = (rates or {}).get(src.source_id)
         # A labelled source's spend, like its counts, covers every copy.
-        withheld = built.card.documents_withheld
+        withheld = built.card.counts_withheld
         built.card.cost_30d = None if withheld else (costs or {}).get(src.source_id)
         out.cards.append(built.card)
         if built.line is not None:

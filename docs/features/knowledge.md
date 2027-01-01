@@ -3176,7 +3176,7 @@ it to choose where to search.
   worker subject with namespace access stores each copy under its upload's label, and its
   counts and spend are of every copy: a reader whose labels may hide a document of the
   namespace, or could not be read, a namespace admin included, is answered `documents`,
-  its items' counts and dates and `cost_30d` as null with `documents_withheld: true` (left
+  its items' counts and dates and `cost_30d` as null with `counts_withheld: true` (left
   out when false), which the Catalogue, `loom sources catalog` and a `catalog://` card read
   through `knowledge.get` show as withheld. A namespace admin's card
   also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate) as the

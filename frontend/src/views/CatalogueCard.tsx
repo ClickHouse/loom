@@ -155,7 +155,7 @@ export function CatalogueCard({
       )}
       <MetaList>
         <MetaRow label="Documents">
-          {card.documents_withheld ? DOCUMENTS_WITHHELD : card.documents === null ? "—" : fmtInt(card.documents)}
+          {card.counts_withheld ? DOCUMENTS_WITHHELD : card.documents === null ? "—" : fmtInt(card.documents)}
         </MetaRow>
         {card.facet_prefixes.length > 0 && (
           <MetaRow label="Filter with" mono>

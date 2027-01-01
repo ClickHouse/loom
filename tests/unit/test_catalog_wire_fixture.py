@@ -568,7 +568,7 @@ def test_each_dashboard_type_names_its_server_models_fields() -> None:
             found: set[str] = set()
             _keys(page, model, found)
             # Flags a card leaves out when false, which the page's world never sets.
-            assert found >= set(model.model_fields) - {"continued", "documents_withheld"}, name
+            assert found >= set(model.model_fields) - {"continued", "counts_withheld"}, name
     # The answer's own fields, less the envelope's and the audience echo's, which the
     # dashboard does not read.
     output = set(KnowledgeCatalogOutput.model_fields)

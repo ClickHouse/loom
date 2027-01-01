@@ -190,7 +190,7 @@ def card_lines(card: Mapping[str, Any], *, lint: bool) -> list[str]:
     computed = (card.get("mode") or {}).get("computed")
     documents = card.get("documents")
     # A count withheld because some of the copies may be hidden from the caller says so.
-    if card.get("documents_withheld") is True:
+    if card.get("counts_withheld") is True:
         counted = "documents withheld"
     else:
         counted = f"{'-' if documents is None else documents} documents"

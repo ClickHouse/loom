@@ -1998,7 +1998,7 @@ none of them (`sources._mining_withheld`). Those of a source that may be mined w
 copies are in a mirror go to no caller, as its turn counts do. The catalogue's stats rows
 count every copy too (`catalog_stats.refresh`), and so do the ledger rows booked to the
 source, so the card answers a caller not `counted` `documents`, each item's count and dates
-and `cost_30d` as null with `documents_withheld`; the catalogue makes the decision once for
+and `cost_30d` as null with `counts_withheld`; the catalogue makes the decision once for
 each namespace, beside its first reads, only where a part counts copies or an admin asked
 for the spend and the namespace holds such a source, and its progress takes the same one.
 

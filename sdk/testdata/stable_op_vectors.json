@@ -2189,7 +2189,7 @@
             ],
             "date_kind": "x",
             "documents": 1,
-            "documents_withheld": true,
+            "counts_withheld": true,
             "facet_prefixes": [
               "x"
             ],
@@ -2593,7 +2593,7 @@
             ],
             "date_kind": "x",
             "documents": 1,
-            "documents_withheld": true,
+            "counts_withheld": true,
             "facet_prefixes": [
               "x"
             ],

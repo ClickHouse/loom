@@ -284,7 +284,7 @@ def render_card(card: CatalogCard) -> str:
         facts += _mode_lines(card.mode)
     if card.quality_tier is not None:
         facts.append(f"- Quality tier: {card.quality_tier}")
-    if card.documents_withheld:  # some of the copies may be hidden from the caller
+    if card.counts_withheld:  # some of the copies may be hidden from the caller
         facts.append("- Documents: withheld")
     elif card.documents is not None:
         facts.append(f"- Documents: {card.documents}")

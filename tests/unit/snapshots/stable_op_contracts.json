@@ -9816,6 +9816,12 @@
       "integer"
      ]
     },
+    "repository_sets[].counts_withheld": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "repository_sets[].data_sets": {
      "required": false,
      "type": [
@@ -10007,12 +10013,6 @@
      "type": [
       "integer",
       "null"
-     ]
-    },
-    "repository_sets[].documents_withheld": {
-     "required": false,
-     "type": [
-      "boolean"
      ]
     },
     "repository_sets[].engine": {
@@ -12056,6 +12056,12 @@
       "integer"
      ]
     },
+    "sources[].counts_withheld": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "sources[].data_sets": {
      "required": false,
      "type": [
@@ -12247,12 +12253,6 @@
      "type": [
       "integer",
       "null"
-     ]
-    },
-    "sources[].documents_withheld": {
-     "required": false,
-     "type": [
-      "boolean"
      ]
     },
     "sources[].engine": {

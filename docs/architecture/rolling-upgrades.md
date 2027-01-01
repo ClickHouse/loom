@@ -38907,7 +38907,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1447. **A source's mining counts and an assignment's catalogue card counts and spend go
       only to a caller shown its turn's counts** (no migration, no setting, no stored
       form; two answer fields, each left out when false: `mining.counts_withheld` and the
-      catalogue card's `documents_withheld`; `sources._mining_withheld`,
+      catalogue card's `counts_withheld`; `sources._mining_withheld`,
       `source_passes.counts_decided`, `source_passes.counts_shown_to`). N answers a caller
       not shown a source's turn counts (every caller of a source that may be mined whose
       copies are in a mirror, and of a namespace assignment a caller whose labels may hide
@@ -38916,21 +38916,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       counts and none of the `mining` view's `pending`, `queued`, `spent_today_usd` and
       `discovering`, with `counts_withheld: true`. Its `knowledge.catalog` card answers
       such a caller of a namespace assignment `documents` and its items' counts and dates
-      as null, and a namespace admin's `cost_30d` as null, with
-      `documents_withheld: true`, and the card a `catalog://` read renders says
-      `Documents: withheld`. N-1 shows every mining count, spend, discovery state, card
-      count and card spend to every caller shown the sync block or the card, and sends
-      neither field. While both builds serve, the same source can show a caller its mining
-      counts, its card's count and its card's spend from N-1 and withhold them from N. The
-      dashboard and the CLI of N show the counts when the field is absent, as from N-1,
-      and say they are withheld when it is true. Those of N-1 read N's withheld answer as
-      the zeros and nulls it carries: the mining view shows mining on with no progress or
-      queued line and `Spent today (UTC): $0`, which reads as nothing waiting and nothing
-      spent, and the catalogue card shows `—` (the CLI `-`) for its documents, as for
-      copies not counted yet, with no spend line, as to a caller shown none; a
-      `catalog://` card N-1 renders has no `Documents` line. Both builds store the same
-      rows. A rollback needs no step. `tests/unit/test_assigned_source_counts_served.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      as null, and a namespace admin's `cost_30d` as null, with `counts_withheld: true`,
+      and the card a `catalog://` read renders says `Documents: withheld`. N-1 shows every
+      mining count, spend, discovery state, card count and card spend to every caller
+      shown the sync block or the card, and sends neither field. While both builds serve,
+      the same source can show a caller its mining counts, its card's count and its card's
+      spend from N-1 and withhold them from N. The dashboard and the CLI of N show the
+      counts when the field is absent, as from N-1, and say they are withheld when it is
+      true. Those of N-1 read N's withheld answer as the zeros and nulls it carries: the
+      mining view shows mining on with no progress or queued line and
+      `Spent today (UTC): $0`, which reads as nothing waiting and nothing spent, and the
+      catalogue card shows `—` (the CLI `-`) for its documents, as for copies not counted
+      yet, with no spend line, as to a caller shown none; a `catalog://` card N-1 renders
+      has no `Documents` line. Both builds store the same rows. A rollback needs no step.
+      `tests/unit/test_assigned_source_counts_served.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

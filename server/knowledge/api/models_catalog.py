@@ -684,14 +684,15 @@ class CatalogCard(BaseModel):
     tags: list[str] = Field(default_factory=list)
     # What a hit's date means: updated.
     date_kind: str = "updated"
-    # The source's copies the caller may read; null where none may be counted or they were
-    # not counted.
+    # The source's copies the caller may read; null where none may be counted, where they
+    # were not counted, and where they are withheld (`counts_withheld`).
     documents: int | None = None
-    # Whether `documents`, its items' counts and dates, and `cost_30d` are withheld (null):
-    # of a source assigned to a worker subject with namespace access, to a caller whose
-    # labels may hide a document of the namespace or could not be read, since its counts and
-    # spend are of every copy; left out when false.
-    documents_withheld: bool = False
+    # True where your labels may hide a document of the namespace, or could not be read,
+    # for a source assigned to a worker subject with namespace access, whose copies and
+    # spend are counted whole, a hidden one's included: `documents`, each item's
+    # `documents`, `oldest_at` and `newest_at`, and `cost_30d` are null. Left out when
+    # false.
+    counts_withheld: bool = False
     # The tag prefixes the source's copies carry, the facets a search filters on, such as
     # created: and author:; [] for a worker source.
     facet_prefixes: list[str] = Field(default_factory=list)
@@ -744,7 +745,7 @@ class CatalogCard(BaseModel):
     rate: KnowledgeSourceRate | None = None
     # The source's spend over the last 30 days, to a namespace admin; null for anyone
     # else, when `fields` leaves `cost_30d` out, when the ledger did not answer, or with
-    # `documents_withheld`.
+    # `counts_withheld`.
     cost_30d: CostView | None = None
     # A live source's operations and schema cards; null for every other card.
     live: LiveCardView | None = None
@@ -766,10 +767,10 @@ class CatalogCard(BaseModel):
     @model_serializer(mode="wrap")
     def _flags_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         out: dict[str, Any] = handler(self)
-        if not self.documents_withheld:
-            out.pop("documents_withheld", None)
         if not self.continued:
             out.pop("continued", None)
+        if not self.counts_withheld:
+            out.pop("counts_withheld", None)
         return out
 
 

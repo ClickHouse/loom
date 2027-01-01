@@ -192,7 +192,7 @@ describe("CatalogueCard", () => {
   // Fails when a card whose count is withheld from the caller shows a dash, as for copies
   // not counted yet, rather than saying it is withheld, or a counted card says so.
   it("says a withheld document count is withheld", () => {
-    expect(show({ ...RUNBOOKS, documents: null, documents_withheld: true })).toHaveTextContent(DOCUMENTS_WITHHELD);
+    expect(show({ ...RUNBOOKS, documents: null, counts_withheld: true })).toHaveTextContent(DOCUMENTS_WITHHELD);
     cleanup();
     expect(show(RUNBOOKS)).not.toHaveTextContent(DOCUMENTS_WITHHELD);
   });

@@ -77,7 +77,7 @@ def test_each_card_prints_on_its_lines_and_the_filters_are_sent_as_lists(
     cards = [
         _card("runbooks"),
         _card("tickets", mode=None, documents=None, description=None, state="behind"),
-        _card("pages", documents=None, documents_withheld=True, description=None),
+        _card("pages", documents=None, counts_withheld=True, description=None),
     ]
     repo_set = _card("acme/api", type="repository_set", kind="git", description="")
     pushed = {
@@ -321,7 +321,7 @@ def test_field_names_match_the_generated_ops() -> None:
         spec.output
     )
     card = {"namespace", "name", "kind", "type", "state", "documents", "description", "mode"}
-    card |= {"documents_withheld"}
+    card |= {"counts_withheld"}
     assert card | {"card_lint", "continued", "cost_30d", "rate", "probe", "items"} <= _keys(
         "CatalogCard"
     )

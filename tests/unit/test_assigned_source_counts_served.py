@@ -368,18 +368,18 @@ def test_a_catalogue_card_counts_no_copy_where_one_may_be_hidden(
     out = cards._ask()
     card = cards._card(out, "docs")
     assert (card.documents, [i.documents for i in card.items]) == (None, [None])
-    assert card.documents_withheld is True
+    assert card.counts_withheld is True
     assert "- Documents: withheld" in catalog_fetch.render_card(card).splitlines()
     chat = cards._card(out, "chat")
-    assert (chat.documents, chat.documents_withheld) == (12, False)
+    assert (chat.documents, chat.counts_withheld) == (12, False)
     assert "- Documents: 12" in catalog_fetch.render_card(chat).splitlines()
     # The marker is on the wire only where it is set.
-    assert "documents_withheld" in card.model_dump(mode="json")
-    assert "documents_withheld" not in chat.model_dump(mode="json")
+    assert "counts_withheld" in card.model_dump(mode="json")
+    assert "counts_withheld" not in chat.model_dump(mode="json")
     _scoped(monkeypatch, HIDES_NONE)
     card = cards._card(cards._ask(), "docs")
-    assert (card.documents, card.documents_withheld) == (stored, False)
-    assert "documents_withheld" not in card.model_dump(mode="json")
+    assert (card.documents, card.counts_withheld) == (stored, False)
+    assert "counts_withheld" not in card.model_dump(mode="json")
     assert f"- Documents: {stored}" in catalog_fetch.render_card(card).splitlines()
 
 
@@ -391,7 +391,7 @@ def test_a_catalogue_card_shows_no_spend_where_a_copy_may_be_hidden(
     """Fails when a namespace admin's catalogue card of an assigned source, whose ledger
     rows cover every copy, answers an admin whose labels may hide one of its copies the
     30-day spend, 0.3 in one world and 0.4 in the other, rather than null with
-    `documents_withheld`, asked alone or with the items. An admin whose scope hides none
+    `counts_withheld`, asked alone or with the items. An admin whose scope hides none
     is answered the spend, and a source whose copies carry no label is for either."""
     world = _catalogue(monkeypatch, 1)
     world.admin = {cards.NS}
@@ -403,7 +403,7 @@ def test_a_catalogue_card_shows_no_spend_where_a_copy_may_be_hidden(
     _scoped(monkeypatch, HIDES)
     out = cards._ask(fields=fields)
     card = cards._card(out, "docs")
-    assert (card.cost_30d, card.documents_withheld) == (None, True)
+    assert (card.cost_30d, card.counts_withheld) == (None, True)
     assert cards._card(out, "chat").cost_30d == CostView(
         embedding_usd=0.2, extraction_usd=0.0, includes_mirrors=True
     )
@@ -412,7 +412,7 @@ def test_a_catalogue_card_shows_no_spend_where_a_copy_may_be_hidden(
     assert card.cost_30d == CostView(
         embedding_usd=0.3 + 0.1 * (copy == "hidden"), extraction_usd=0.05, includes_mirrors=True
     )
-    assert card.documents_withheld is False
+    assert card.counts_withheld is False
 
 
 def test_an_unread_label_scope_withholds_the_catalogue_cards_counts_and_is_noted(
@@ -435,7 +435,7 @@ def test_an_unread_label_scope_withholds_the_catalogue_cards_counts_and_is_noted
 
     out, notes = asyncio.run(noted())
     card = cards._card(out, "docs")
-    assert (card.documents, card.cost_30d, card.documents_withheld) == (None, None, True)
+    assert (card.documents, card.cost_30d, card.counts_withheld) == (None, None, True)
     assert cards._card(out, "chat").documents == 12
     assert _unread_notes(notes) == ["knowledge.catalog"]
 
@@ -448,9 +448,9 @@ def test_a_catalogue_that_counts_no_copy_reads_no_scope(monkeypatch: pytest.Monk
     _catalogue(monkeypatch, 1)
     loads = _scoped(monkeypatch, HIDES)
     card = cards._card(cards._ask(fields=["mode"]), "docs")
-    assert (card.documents, card.documents_withheld, loads) == (None, False, [])
+    assert (card.documents, card.counts_withheld, loads) == (None, False, [])
     card = cards._card(cards._ask(fields=["cost_30d"]), "docs")
-    assert (card.cost_30d, card.documents_withheld, loads) == (None, False, [])
+    assert (card.cost_30d, card.counts_withheld, loads) == (None, False, [])
 
 
 def test_a_catalogue_without_an_assigned_source_reads_no_scope(
@@ -459,7 +459,7 @@ def test_a_catalogue_without_an_assigned_source_reads_no_scope(
     cards._World({cards.NS: [cards.SHARED]}, cards._stats()).install(monkeypatch)
     loads = _scoped(monkeypatch, HIDES)
     card = cards._card(cards._ask(), "chat")
-    assert (card.documents, card.documents_withheld, loads) == (12, False, [])
+    assert (card.documents, card.counts_withheld, loads) == (12, False, [])
 
 
 def test_overlaps_never_name_an_assigned_source() -> None:

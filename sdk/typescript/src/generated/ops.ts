@@ -10321,7 +10321,7 @@ export interface CatalogCard {
   tags?: string[];
   date_kind?: string;
   documents?: number | null;
-  documents_withheld?: boolean;
+  counts_withheld?: boolean;
   facet_prefixes?: string[];
   mode?: ModeView | null;
   quality_tier?: "indexed_mirrored" | "indexed_namespace" | "rolling" | "cached" | "live" | "fetch_only" | null;
