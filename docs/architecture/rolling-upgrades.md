@@ -35913,6 +35913,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       read skips the granules holding none of the ids; the mixed-version gate does not check
       this rule.
 
+1357. **A rewrite or a copy of a decision record writes a field the record stores `absent`
+      again with its evidence id while its value is empty** (no migration, setting or wire
+      field; the field rows of a rewritten or copied record differ by build). A record
+      whose writer sent a field with the state `absent` and an evidence id holds a field
+      row in that state with the id. When a rewrite in place (such as an erasure's scrub,
+      a review's restamp of the people fields or a backfill) or a copy of a decision
+      between the two stores of its collection writes that record again with no value for
+      the field, N writes the row `absent` with its evidence id; N-1 writes it `absent`
+      with no evidence id. That holds for a field that stays empty, for one the change
+      empties (a scrub of its text, a change that sets it null) and for one whose stored
+      value its field refuses, which both builds write null in the JSON. Beside a value
+      the written record's JSON holds, both builds write the field as a `value` row that
+      holds the value, with no evidence id. A row N-1 rewrote holds no evidence id and
+      stays so on N, which finds none to keep. A rewrite by N-1 after one by N drops the
+      id again: the row it writes holds none, the erasure form deletes the lower field
+      rows, and in the other form its row serves in their place under `FINAL`. The
+      Postgres head and the publish job of a rewrite take the same rows on each build.
+      `tests/unit/test_record_rewrite_stored_values.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
