@@ -35220,7 +35220,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1326. **A change request's ask carries the label of what its agent read**
+1336. **A change request's ask carries the label of what its agent read**
       (`552_change_request_labels.sql`: `input_namespaces`, `label_set_id`, `reach_removed`
       and `label_recorded` on `loom.memory_change_requests`; who is shown a change, the
       label an accept stores and the refusals of `memory.suggest_change` and
