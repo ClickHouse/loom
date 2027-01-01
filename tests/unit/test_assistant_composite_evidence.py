@@ -257,17 +257,19 @@ def test_each_row_part_is_a_chart_receipt_named_by_its_digest() -> None:
         ("text", "number"),
         (("main", 14), ("release-candidate", 2)),
     )
-    assert (branches.lower_bound, branches.rows_cut) == (False, False)
+    assert (branches.read_cut, branches.rows_cut) == (False, False)
     assert (status.columns, status.rows) == (("branch", "failed"), (("release-candidate", 13),))
     # A chart names a part by the digest its marker starts with.
     held = {receipts.bare(r.digest): r for r in found}
     assert receipts.find_receipt(held, BRANCHES[6:-1]) is branches
-    # A part that answered in part is a lower bound.
+    # A part that answered in part read a cut result. A live part's columns name no
+    # measure, so none of them is a count it bounds.
     call = composite_call()
     for part in call["parts"]:
         part["status"] = "partial" if part.get("result") else part["status"]
     found = receipts.query_receipts("live.query", {}, composite_receipt(call).result)
-    assert [r.lower_bound for r in found] == [True, True]
+    assert [r.read_cut for r in found] == [True, True]
+    assert [r.counts for r in found if r.columns == ("branch", "failed")] == [(False, False)]
 
 
 def test_an_answer_built_from_parts_is_a_read_the_support_counts() -> None:

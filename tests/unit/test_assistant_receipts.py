@@ -79,7 +79,7 @@ def test_an_insights_query_result_is_one_receipt_named_by_its_sql_digest() -> No
     assert receipt.rows == ((12, "2026-01-01", "eu"), (7, "2026-01-02", None))
     assert receipt.kinds == ("number", "temporal", "text")
     assert receipt.digest == SQL_DIGEST
-    assert (receipt.rows_cut, receipt.lower_bound) == (False, False)
+    assert (receipt.rows_cut, receipt.read_cut) == (False, False)
 
 
 @pytest.mark.parametrize(
@@ -107,7 +107,7 @@ def test_an_insights_query_result_without_a_digest_is_no_receipt() -> None:
 
 
 @pytest.mark.parametrize(
-    ("changes", "rows_cut", "lower_bound"),
+    ("changes", "rows_cut", "read_cut"),
     [
         ({"truncated": True}, True, False),
         ({"cut": {"reason": "budget", "dropped": 3}}, True, False),
@@ -116,10 +116,10 @@ def test_an_insights_query_result_without_a_digest_is_no_receipt() -> None:
     ],
 )
 def test_a_cut_insights_result_says_so(
-    changes: dict[str, Any], rows_cut: bool, lower_bound: bool
+    changes: dict[str, Any], rows_cut: bool, read_cut: bool
 ) -> None:
     (receipt,) = query_receipts("insights.query", {}, _insights(**changes))
-    assert (receipt.rows_cut, receipt.lower_bound) == (rows_cut, lower_bound)
+    assert (receipt.rows_cut, receipt.read_cut) == (rows_cut, read_cut)
 
 
 @pytest.mark.parametrize(
@@ -141,7 +141,7 @@ def test_a_cut_set_a_categorisation_tests_makes_no_count_a_lower_bound(
         for name in ("all", "blue", "red")
     ]
     (receipt,) = query_receipts("insights.query", {}, _insights(doc_sets=sets))
-    assert receipt.lower_bound is lower_bound
+    assert (receipt.read_cut and not receipt.misassigned) is lower_bound
     assert receipt.misassigned is misassigned
 
 
@@ -217,8 +217,8 @@ def test_a_knowledge_query_result_is_one_receipt_with_the_host_digest() -> None:
     assert query_receipts("knowledge.query", arguments, changed)[0].digest != receipt.digest
     incomplete = query_receipts("knowledge.query", arguments, _knowledge(complete=False))
     truncated = query_receipts("knowledge.query", arguments, _knowledge(truncated=True))
-    assert (incomplete[0].lower_bound, incomplete[0].rows_cut) == (True, False)
-    assert (truncated[0].lower_bound, truncated[0].rows_cut) == (False, True)
+    assert (incomplete[0].read_cut, incomplete[0].rows_cut) == (True, False)
+    assert (truncated[0].read_cut, truncated[0].rows_cut) == (False, True)
 
 
 @pytest.mark.parametrize(
@@ -277,7 +277,7 @@ HANDLE = {"id": "h1", "expires_at": "2026-03-02T10:00:00Z", "bytes": 10}
 
 
 @pytest.mark.parametrize(
-    ("changes", "rows_cut", "lower_bound"),
+    ("changes", "rows_cut", "read_cut"),
     [
         # A reduction names the handle of the input it grouped: every group is here.
         ({"handle": HANDLE}, False, False),
@@ -288,11 +288,21 @@ HANDLE = {"id": "h1", "expires_at": "2026-03-02T10:00:00Z", "bytes": 10}
     ],
 )
 def test_a_cut_or_partial_live_call_says_so(
-    changes: dict[str, Any], rows_cut: bool, lower_bound: bool
+    changes: dict[str, Any], rows_cut: bool, read_cut: bool
 ) -> None:
     call = _call("c1", [["T-1", "open", 3]], **changes)
     (receipt,) = query_receipts("live.query", {}, {"calls": [call]})
-    assert (receipt.rows_cut, receipt.lower_bound) == (rows_cut, lower_bound)
+    assert (receipt.rows_cut, receipt.read_cut) == (rows_cut, read_cut)
+
+
+def test_a_partial_live_call_bounds_no_column() -> None:
+    # A live call's columns say nothing of what they measure, so one that answered in part
+    # bounds none of them: a column not known to be a count is never a lower bound.
+    call = _call("c1", [["T-1", "open", 3], ["T-2", "open", 9]], status="partial")
+    found = query_receipts("live.query", {}, {"calls": [call]})
+    assert _refused(_chart(found, "ticket", "age_days")) == "partial_values"
+    (receipt,) = found
+    assert receipt.counts == (False, False, False)
 
 
 def test_an_objects_row_missing_a_column_reads_it_as_null() -> None:

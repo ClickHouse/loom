@@ -897,7 +897,9 @@ Each call of a request counts as one tool call against `assistant_max_tool_calls
 answer's budget, and the [wrap-up](#wrap-up) share counts each of them too: a request
 whose calls would take the tool calls past it is refused with the rest of its turn, and
 the wrap-up follows. The share is below the budget, so this refuses a request before its
-calls could pass the budget. A cut live result's `next` names a read of the next page of
+calls could pass the budget. The description also tells the model that a call that
+answered `partial` read only part of its rows, so the answer says its live source answered
+in part, naming it, and gives none of its figures as a bound. A cut live result's `next` names a read of the next page of
 the call's stored result (`handle`, `offset`, `limit` and `format`, which `live.query`
 accepts as sent and never offers); that read holds no calls and counts as one. The model
 sends a `next` back as it came, so `live.query` offers it `calls` alone, each call an
@@ -1109,7 +1111,7 @@ The host checks a declaration in this order, and the first check that fails refu
 | `rows_cut`           | names a result whose rows were cut: truncated, cut to a page, a later page of a cut reply, or a live call that ended `cut_off` |
 | `counts_misassigned` | names an `insights.query` result whose categorisation tests a set that was cut, so a count can be too high                     |
 | `missing_column`     | names an `x`, `y` or `color` that is not a column of the result, or one outside its schema                                     |
-| `partial_values`     | plots a `y` column that is no count, such as an average or a sum, over a result whose document set or dataset read was cut     |
+| `partial_values`     | plots a `y` that is no count, such as a sum or any live column, over a cut document set or dataset or a `partial` live call    |
 | `non_numeric`        | plots a `y` column that holds a value that is no finite number or numeric text, only nulls, or for an arc a value below 0      |
 | `too_many_points`    | plots more rows than `assistant_chart_max_points`                                                                              |
 | `too_many_series`    | splits the rows on `color`, or an arc on `x`, into more series than `assistant_chart_max_series`                               |
@@ -1131,15 +1133,17 @@ as such an op call does. The answer's text never changes. The same declaration a
 one chart.
 
 An accepted chart carries its `title`, with " (lower bound)" added when a document set or
-a dataset read was cut and `y` is a count, or a live call answered `partial`, so a count
-is at least the one shown (`lower_bound`). A count is an `insights.query` column the
-answer marks `counts: true` (`count`, `countDistinct` or `uniqExact` outermost, or a
-comparison's count) or a `knowledge.query` `count` or `count_distinct` aggregate. A sum is
-no count: it grows with the rows only while no value it adds is negative, which the answer
-does not check. A live call's columns name no measure, so its partial answer keeps the
-lower bound for any `y`. The chart then carries its `mark`, `x`, `y` and `color`, the
-`receipt` digest as the op returned it, `points`, the rows it plots, and `spec`, a
-Vega-Lite v5 spec. The spec's `data.values` hold one object per row of the result, in its
+a dataset read was cut and `y` is a count, so a count is at least the one shown
+(`lower_bound`). A count is an `insights.query` column the answer marks `counts: true`
+(`count`, `countDistinct` or `uniqExact` outermost, or a comparison's count) or a
+`knowledge.query` `count` or `count_distinct` aggregate. A sum is no count: it grows with
+the rows only while no value it adds is negative, which the answer does not check. A live
+call's reply names no measure of its columns, a reduction's included, whose reply does not
+carry its plan, so no column of a call or composite part that answered `partial` is a
+count, and a chart of it is refused (`partial_values`). The chart then carries its `mark`,
+`x`, `y` and `color`, the `receipt` digest as the op returned it, `points`, the rows it
+plots, and `spec`, a Vega-Lite v5 spec. The spec's `data.values` hold one object per
+row of the result, in its
 order, under the fixed keys `x`, `y` and `color`, so a column name with a dot or a bracket
 is never read as a field path, and each value as the row holds it; a `y`, or an `x` on a
 number scale, written as text, as a decimal or a large integer is, is parsed by the spec

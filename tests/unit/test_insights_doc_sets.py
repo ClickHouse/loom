@@ -18,7 +18,8 @@ from typing import Any, cast
 import pydantic
 import pytest
 
-from server.assistant.domain.receipts import query_receipts
+from server.assistant.app.charts import Charting, ChartLimits, declare
+from server.assistant.domain.receipts import bare, query_receipts
 from server.core import scan_slots
 from server.core.errors import (
     AnalysisUnavailableError,
@@ -1180,12 +1181,21 @@ _SORTED = (
 )
 
 
+_EXACT = {"chart": {"title": "T", "points": 2, "lower_bound": False}}
+_FLOOR = {"chart": {"title": "T (lower bound)", "points": 2, "lower_bound": True}}
+
+
 @pytest.mark.parametrize(
-    ("cut", "lower_bound"),
-    [((), False), (("all",), True), (("red",), False), (("all", "red"), False)],
+    ("cut", "answered"),
+    [
+        ((), _EXACT),
+        (("all",), _FLOOR),
+        (("red",), "counts_misassigned"),
+        (("all", "red"), "counts_misassigned"),
+    ],
 )
 def test_a_cut_set_a_categorisation_tests_leaves_no_count_a_lower_bound(
-    ready: dict[str, Any], monkeypatch: pytest.MonkeyPatch, cut: tuple[str, ...], lower_bound: bool
+    ready: dict[str, Any], monkeypatch: pytest.MonkeyPatch, cut: tuple[str, ...], answered: Any
 ) -> None:
     """A document docs_red lost is counted under 'other', which can then hold more than
     docs_all does outside docs_red: only a cut set after FROM makes each count a floor."""
@@ -1199,8 +1209,11 @@ def test_a_cut_set_a_categorisation_tests_leaves_no_count_a_lower_bound(
     monkeypatch.setattr(app.store, "run_statement", run)
     sets = {"all": {"tags": ["incident"]}, "red": {"tags": ["incident"], "contains": "red"}}
     out = asyncio.run(app.handle_insights_query(_query(_SORTED, sets)))
-    (receipt,) = query_receipts("insights.query", {}, out.model_dump(mode="json"))
-    assert receipt.lower_bound is lower_bound
+    charting = Charting(ChartLimits(per_answer=1, max_points=10, max_series=5))
+    charting.add(query_receipts("insights.query", {}, out.model_dump(mode="json")))
+    raw = {"receipt": bare(out.sql_digest), "mark": "bar", "x": "colour", "y": "n", "title": "T"}
+    said = declare(raw, charting)
+    assert (said["error"]["reason"] if "error" in said else said) == answered
     assert [(c.name, c.counts) for c in out.columns] == [("colour", False), ("n", True)]
     assert [(r.name, r.truncated, r.tested) for r in out.doc_sets] == [
         ("all", "all" in cut, False),

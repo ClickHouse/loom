@@ -47,8 +47,9 @@ def _receipt(
         "columns": columns,
         "kinds": kinds,
         "rows": rows,
-        "lower_bound": False,
+        "read_cut": False,
         "rows_cut": False,
+        "counts": (False, True, False),
         "misassigned": False,
     }
     return QueryReceipt(**(fields | changes))
@@ -196,7 +197,7 @@ def test_too_many_series_by_color_and_by_an_arc_s_slices() -> None:
 
 
 def test_a_lower_bound_marks_the_title() -> None:
-    chart = _accepted(_decl(), _receipt(lower_bound=True))
+    chart = _accepted(_decl(), _receipt(read_cut=True))
     assert chart.lower_bound and chart.title == "Load (lower bound)"
     assert chart.spec["title"] == chart.title
 
@@ -206,14 +207,13 @@ def test_cut_rows_are_refused() -> None:
 
 
 def test_over_a_cut_read_only_a_count_is_charted_as_a_lower_bound() -> None:
-    counted = _accepted(_decl(), _receipt(lower_bound=True, counts=(False, True, False)))
+    counted = _accepted(_decl(), _receipt(read_cut=True, counts=(False, True, False)))
     assert counted.lower_bound and counted.title == "Load (lower bound)"
-    # An average or a sum over the rows a cut read kept is no bound either way.
-    assert _reason(_decl(), _receipt(lower_bound=True, counts=(False,) * 3)) == "partial_values"
+    # An average, a sum, or a column whose measure is not known, over the rows a cut read
+    # kept, is no bound either way.
+    assert _reason(_decl(), _receipt(read_cut=True, counts=(False,) * 3)) == "partial_values"
     # A whole read bounds nothing, whatever the column measures.
     assert not _accepted(_decl(), _receipt(counts=(False,) * 3)).lower_bound
-    # A live call's columns name no measure: its partial answer stays a lower bound.
-    assert _accepted(_decl(), _receipt(lower_bound=True, counts=None)).lower_bound
 
 
 def test_counts_a_cut_tested_set_may_have_misassigned_are_refused() -> None:

@@ -60,22 +60,22 @@ class QueryReceipt:
     """One query result a chart may plot: the digest it is named by, as the op returned
     it (a `knowledge.query` result's is the host's, shown as `loom_receipt`), its columns,
     how each reads (`kinds`, one per column) and its rows, each the width of the columns.
-    `lower_bound`: a document set or a dataset read was cut, or a live call answered
-    partial, so a count is at least the one shown. `counts`: for each column, whether it
-    counts rows or values, the only value a cut read can only lower, so over a cut read
-    any other column covers only the rows read and is no bound; None for a live call,
-    whose columns name no measure. `rows_cut`: not every row of the result is in `rows`.
-    `misassigned`: a set a categorisation tests was cut, so a document it lost is counted
-    under a later label and a count can be too high; such a result is no lower bound."""
+    `read_cut`: a read the result rests on left rows out (a document set or dataset was
+    cut, or a live call or composite part answered partial). `counts`: for each column,
+    whether it counts rows or values, as the op declares it; over a cut read only such a
+    column is a lower bound, and any other covers only the rows read. A live call's
+    columns name no measure, so none of them counts. `rows_cut`: not every row of the
+    result is in `rows`. `misassigned`: a set a categorisation tests was cut, so a document
+    it lost is counted under a later label and a count can be too high."""
 
     digest: str
     columns: tuple[str, ...]
     kinds: tuple[Kind, ...]
     rows: tuple[tuple[Any, ...], ...]
-    lower_bound: bool
+    read_cut: bool
     rows_cut: bool
+    counts: tuple[bool, ...]
     misassigned: bool = False
-    counts: tuple[bool, ...] | None = None
 
 
 def bare(digest: str) -> str:
@@ -130,7 +130,7 @@ def _insights(_arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
             columns=tuple(name for name, _ in columns),
             kinds=tuple(_clickhouse_kind(kind) for _, kind in columns),
             rows=rows,
-            lower_bound=bool(cut) and not misassigned,
+            read_cut=bool(cut),
             rows_cut=_cut(result),
             misassigned=misassigned,
             counts=tuple(c.get("counts") is True for c in result["columns"]),
@@ -155,7 +155,7 @@ def _knowledge(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
             columns=names,
             kinds=tuple(_KNOWLEDGE_KINDS.get(kind, "other") for _, kind in columns),
             rows=rows,
-            lower_bound=result.get("complete") is False,
+            read_cut=result.get("complete") is False,
             # A page that continues a cut reply holds only the rows earlier pages left
             # out, though the last of them names no cut.
             rows_cut=_cut(result) or continues(arguments),
@@ -187,7 +187,7 @@ def _live(_arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple[Que
 
 def _composite_part(part: Mapping[str, Any]) -> QueryReceipt | None:
     """A usable query or live part's receipt: its result read as the op it ran reads one
-    (`_knowledge`, `_live_call`), named by the part's own digest, a lower bound for a
+    (`_knowledge`, `_live_call`), named by the part's own digest, a cut read for a
     `partial` part too; None for a part of another kind, without a digest, or of a shape
     those rules do not cover."""
     digest, kind, result = composite_parts.part_digest(part), part["kind"], part["result"]
@@ -201,7 +201,7 @@ def _composite_part(part: Mapping[str, Any]) -> QueryReceipt | None:
         return None
     if read is None:
         return None
-    return replace(read, digest=digest, lower_bound=read.lower_bound or part["status"] == "partial")
+    return replace(read, digest=digest, read_cut=read.read_cut or part["status"] == "partial")
 
 
 def _live_call(call: Mapping[str, Any]) -> QueryReceipt | None:
@@ -219,10 +219,13 @@ def _live_call(call: Mapping[str, Any]) -> QueryReceipt | None:
         columns=columns,
         kinds=tuple(_inferred_kind(row[at] for row in rows) for at in range(len(columns))),
         rows=rows,
-        lower_bound=call.get("status") == "partial",
+        read_cut=call.get("status") == "partial",
         # A handle alone leaves no row out: a reduction's names the input it grouped, and a
         # reply cut short says so with `cut`.
         rows_cut=_cut(call) or call.get("status") == "cut_off",
+        # The call's columns say nothing of what they measure, and what is not known to be a
+        # count is never a lower bound.
+        counts=(False,) * len(columns),
     )
 
 

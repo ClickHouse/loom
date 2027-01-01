@@ -868,7 +868,8 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   too_many_charts: "the answer already had its most charts",
   rows_cut: "the query's rows were cut, so it would have missed some",
   counts_misassigned: "a set the query tested for a label was cut, so some counts would have been wrong",
-  partial_values: "the query read only part of its data and its values are not counts, so they cover only that part",
+  partial_values:
+    "the query read only part of its data and its values are not known to be counts, so they cover only that part",
   screened: "it showed something your organization keeps out of shared conversations",
 };
 

@@ -398,7 +398,7 @@ export interface AssistantChart {
   receipt: string;
   /** The rows plotted, nulls included. */
   points: number;
-  /** True when a document set or dataset the result read was cut and y counts rows or values, or its live call answered partial: its counts are at least those shown. */
+  /** True when a document set or dataset the result read was cut, or a composite's query part answered partial, and y counts rows or values: its counts are at least… */
   lower_bound: boolean;
   /** A Vega-Lite v5 spec whose inline values are the result's rows, in order and unchanged; it names no URL, dataset or transform. */
   spec: Record<string, unknown>;

@@ -214,8 +214,9 @@ def check(
     if not set(named) <= set(receipt.columns):
         return drop("missing_column")
     y_at = receipt.columns.index(decl.y)
-    if receipt.lower_bound and receipt.counts is not None and not receipt.counts[y_at]:
-        # Over a cut read only a count is a lower bound; an average or a sum is neither.
+    if receipt.read_cut and not receipt.counts[y_at]:
+        # Over a cut read only a count is a lower bound; an average, a sum or a column whose
+        # measure is not known is neither.
         return drop("partial_values")
     if not _plottable([row[y_at] for row in receipt.rows], arc=decl.mark == "arc"):
         return drop("non_numeric")
@@ -226,7 +227,8 @@ def check(
         at = receipt.columns.index(split)
         if len({canonical_json(row[at]) for row in receipt.rows}) > limits.max_series:
             return drop("too_many_series")
-    title = decl.title + (LOWER_BOUND_NOTE if receipt.lower_bound else "")
+    # Past the checks above, a cut read's y is a count, which the cut can only lower.
+    title = decl.title + (LOWER_BOUND_NOTE if receipt.read_cut else "")
     return AssistantChart(
         title=title,
         mark=decl.mark,
@@ -235,7 +237,7 @@ def check(
         color=decl.color,
         receipt=receipt.digest,
         points=len(receipt.rows),
-        lower_bound=receipt.lower_bound,
+        lower_bound=receipt.read_cut,
         spec=vega_lite(receipt, decl, title),
     )
 
@@ -419,9 +421,10 @@ REFUSALS: Final[Mapping[DropReason | None, str]] = {
         "set after FROM so that it is not cut, or chart a result that tests no cut set."
     ),
     "partial_values": (
-        "A document set or dataset the query read was cut and the y column is no count, so "
-        "its values cover only the rows read and are no bound. Chart a count, or narrow the "
-        "read so that it is not cut."
+        "The result rests on a read that was cut (a document set or dataset, or a live call "
+        "that answered partial) and the y column is not known to be a count, so its values "
+        "cover only the rows read and are no bound. Chart a count, or narrow the read so "
+        "that it is not cut."
     ),
     None: "The declaration does not match the loom_chart schema.",
 }
