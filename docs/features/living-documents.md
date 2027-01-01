@@ -228,12 +228,14 @@ its state and reason alone.
   document carries its `anchors` and `marks`.
 - `namespace.worklist` lists the `stale_section` kind to every viewer: each section with
   an open mark that alarms (one whose open parts are all back to the text is left out),
-  the oldest first, with the document's address, the mark's id and worst
-  state and the section, never a commit, author or code path
+  on a document of the namespace's own that the viewer's labels let them read, the oldest
+  first, with the document's address, the mark's id and worst state and the section,
+  never a commit, author or code path
   ([the worklist](./namespaces-and-sharing.md#the-worklist)).
 - A document's stewardship item carries `open_marks` in every `stewardship.list`,
-  `stewardship.get`, `stewardship.assign` and `stewardship.review` answer, and the
-  weekly reminder counts `stale_sections` with the age of the oldest
+  `stewardship.get`, `stewardship.assign` and `stewardship.review` answer, for a document
+  the caller is listed an item of, and the weekly reminder counts `stale_sections` with
+  the age of the oldest, every open mark stored under the namespace's own name
   ([stewardship](../architecture/stewardship.md#reminders)).
 
 ## Reading a document with `knowledge.get`
@@ -1744,7 +1746,17 @@ When the drafts cannot be read, the document is still served, the three fields a
 and the answer's `degraded` names `drafts_unread`. A copy of an assigned source that
 `knowledge.get` answers as missing, because nobody verified its connection in time, serves
 no drafts either: `knowledge.list`, the worklist, the weekly reminder and
-`namespace.list_mine`'s review counts list or count none of its drafts.
+`namespace.list_mine`'s review counts list or count none of its drafts. A draft an agent's
+write holds carries the label of what its author read, and a reader that label leaves out
+is served none of it: `knowledge.get`, `knowledge.list`, the worklist and the review counts
+serve, list and count it as one that does not exist, `knowledge.draft_decide` answers 404
+for it, and `code.draft_targets` and `code.draft_doc` name no such code draft, nor let
+another author's decide what a call drafts. A draft that carries no label of its own, one
+written before drafts recorded labels or one whose publish keeps the document's label
+(`knowledge.add`, Loom's own writers), is judged by the document while it is still on the
+revision it was written over, and once outdated is served only to a reader whose labels
+hide no document of the namespace
+([a draft's own label](../architecture/labels.md#a-drafts-own-label)).
 `knowledge.list` `has_open_draft: true` keeps the documents with an open draft in the
 namespaces you write, and `my_drafts: true` those you hold a draft of; either answers
 the drafts in `drafts`, and neither combines with `delimiter`.
@@ -1856,7 +1868,8 @@ purpose came from, as the call's row for the document names it: `docstring` or `
 for one quoted from the repository, `model` for one a model wrote from the facts, and
 `none` for a draft that prints none.
 
-A redraft compares the new digest before it asks a model or writes anything:
+A redraft compares the new digest, with the drafts and the document you are served,
+before it asks a model or writes anything:
 
 - equal to an open draft's or the live document's: `unchanged`, nothing written, and the
   row names the draft that still waits;
@@ -1919,7 +1932,11 @@ The answer carries the stored `rules` and `children_without`.
 - **No weekly reminder.** The weekly reminder covers namespaces, not collections. A
   collection's open drafts and open marks are counted for the people who can publish in
   it: `namespace.list_mine` with `include_review_counts: true` answers
-  `open_document_drafts` and `open_marks` on those rows, and null on the others.
+  `open_document_drafts` and `open_marks` on those rows, and null on the others. Each
+  counts only the drafts and marks of the collection's own documents the caller's labels
+  let them read, and none of a copy of a source that is withheld; where the caller's
+  label state cannot be read, the row carries null for both and `degraded` names
+  `review_counts_unread`.
 
 `collection.list` serves each collection's `document_rules`: null for one that holds
 none, and on every row when the rules could not be read, which `degraded` then names

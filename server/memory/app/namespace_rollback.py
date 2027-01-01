@@ -98,29 +98,6 @@ async def leaves_out(org: str, name: str) -> bool:
     return (await reads_scope(org, name)).leaves_out(name)
 
 
-# What a rollback past each bound (`refuse_short_scope`) is refused with: the bound, and
-# what lifts it.
-_PAST_REMOVALS: Final = (
-    "The organization holds more label removal entries than LOOM_LABEL_REMOVALS_MAX, so rows"
-    " the caller may read can be hidden; nothing was planned or written. It is refused again"
-    " until the organization holds fewer entries, or an operator raises"
-    " LOOM_LABEL_REMOVALS_MAX above them."
-)
-_PAST_ITEMS: Final = (
-    "The namespace's derived shadow holds more label sets that carry items than one request"
-    f" checks ({label_scope.SHADOW_IDS_BOUND_MAX:,}), or they hold more item rows"
-    f" ({label_scope.LABEL_ITEM_ROWS_LOADED_MAX:,}), so rows the caller may read can be"
-    " hidden; nothing was planned or written. It is refused again until the shadow holds"
-    " fewer; no setting raises this bound."
-)
-_PAST_SETS: Final = (
-    "The namespace's derived shadow holds more label sets than one read loads"
-    f" ({namespace_labels.SETS_READ_MAX:,}), so rows the caller may read can be hidden;"
-    " nothing was planned or written. It is refused again until the shadow holds fewer; no"
-    " setting raises this bound."
-)
-
-
 async def refuse_short_scope(org: str, namespace: str) -> None:
     """Refuse a rollback, a dry run as an applied one, 503 `label_state_unavailable`, while
     the caller's scope of `namespace` hides rows the caller may read. Either a failure a
@@ -147,20 +124,10 @@ async def refuse_short_scope(org: str, namespace: str) -> None:
     `include_per_item`, no content in its answer), so no per-item mode, collection limit or
     audience leaves out a row the caller may read."""
     scope = await reads_scope(org, namespace)
-    # Both are raised before the rollback ran, so a resend is safe though it is not idempotent.
-    if scope.removals_unverified or scope.shadows_unread or scope.items_unchecked:
-        raise namespace_labels.LabelStateUnavailable(
-            "The label state of the namespace could not be read whole; nothing was planned or"
-            " written.",
-            retryable=True,
-        )
-    # With the removals read, an unread summary is past `label_removals_max`.
-    if scope.summary_unread:
-        raise namespace_labels.LabelSetsPastBound(_PAST_REMOVALS, retryable=True)
-    if scope.items_past_bound:
-        raise namespace_labels.LabelSetsPastBound(_PAST_ITEMS, retryable=True)
-    if scope.capped:
-        raise namespace_labels.LabelSetsPastBound(_PAST_SETS, retryable=True)
+    # Raised before the rollback ran, so a resend is safe though it is not idempotent.
+    refused = namespace_labels.short_scope(scope, "nothing was planned or written.")
+    if refused is not None:
+        raise refused
 
 
 async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
