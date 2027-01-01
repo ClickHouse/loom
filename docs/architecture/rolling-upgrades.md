@@ -37919,12 +37919,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       part under the record of another tier's first upload to an N pod.
       Under the Postgres authority a failing N run leaves the batch's job running where an
       upload recorded a part since the run's claim, and an N part that replaces one, or the
-      last of those a failed run found no longer stored, makes an ended job ready again. An
-      N-1 pod counts no part it records and makes no ended job ready: a failing N run sees
-      such a part by its hash alone, so a lost one sent again through N-1 with the bytes it
-      had leaves the batch failed until it is sent through N. A part that N-1 records after
-      the job ended leaves it ended until an operator runs `loom code scip-retry`. An N-1
-      worker ends the job whatever an upload replaced meanwhile, as before.
+      last of those a failed N run found no longer stored, makes an ended job ready again.
+      An N-1 pod does not count the parts sent (`sent`) and makes no ended job ready: a
+      failing N run sees a part N-1 recorded by its hash alone, so a lost one sent again
+      through N-1 with the bytes it had leaves the batch failed. A part N-1 records after the
+      job ended leaves it ended until an N part makes it ready as above, or an operator runs
+      `loom code scip-retry`. An N-1 worker ends the job whatever an upload replaced
+      meanwhile, as before, and does not record which parts a failed run found lost, so a
+      batch it failed for one needs `loom code scip-retry` once the part is stored again.
       N's apply of a compiler delta writes, retires and
       marks only the files of the tier that owns them (`path_tier`), where N-1's takes every
       path the delta names, so an N-1 upload whose producer names no tier, applied for the

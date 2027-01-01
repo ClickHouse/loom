@@ -1466,8 +1466,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   (`app/build.json` and `app/test.json`): a file there may be either's, so a file one
   config stopped naming is retired only once both ran.
 - **Any other TypeScript window lists as deleted each file it changed that the index
-  lacks.** A window that changes no config, manifest or lockfile, and no file or link an
-  import of a workspace package resolves through, and runs the indexer indexes each
+  lacks.** A window that changes no config, manifest or lockfile, moves no import of a
+  workspace package, and runs the indexer indexes each
   project it runs whole too. It counts each tracked file of an added or a deleted file's
   name
   beside it as changed: a `.ts` file added beside a `.tsx` one of its name takes that one
@@ -1500,7 +1500,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   `imports` target that names a package rather than a `./`
   path can resolve to any file, and the harness does not follow it: while a config
   extends an entry that can reach one, every window that changes a path other than a
-  TypeScript source converts each such project whole. A window that deletes a config a
+  TypeScript source converts the whole index of the project (of every member, under an
+  umbrella root). A window that deletes a config a
   tsconfig still extends runs the
   indexer too, which cannot load that tsconfig: one project's pass fails instead of moving
   the watermark past the change, and under an umbrella root the member that extends it
