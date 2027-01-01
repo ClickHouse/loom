@@ -805,9 +805,10 @@ async def _restored_rows(
     mark a person's restore (`restore_marked_by`): `memory.restore` writes no edge. A
     document's restore leaves such a row and its edge as they are, and counts it in none, so
     the cascade's next pass keeps the restore on the edges (R8), or releases them once every
-    document is back (R11). A row a restore of another of its documents brought back marks
-    none, and its edge here turns live as the restore turns it. One read of those rows'
-    edges, none when no edge names such a row."""
+    document is back (R11). A row a restore of another of its documents brought back before
+    the read marks none, and its edge here turns live as the restore turns it; one brought
+    back after the read answers `back` (`_restore_one`). One read of those rows' edges,
+    none when no edge names such a row."""
     keys = sorted(
         {e.key for e in edges if e.key in heads and served(heads[e.key]) and _own(heads[e.key], e)}
     )
@@ -1048,8 +1049,9 @@ async def clear_served_stamps(stamped: Sequence[LineageEdge]) -> None:
     restore found served, brought back by another call after the read, a person's perhaps,
     so the row's edges mark that restore. No pass clears a stamp on a served row while one
     of its documents is gone, so a failed write raises. An edge rewritten since the stamp
-    is left as stored: a person's restore that lands after the stamp clears it first
-    (`clear_person_restore`)."""
+    is left as stored and the clear answers as done: a person's restore that lands after
+    the stamp clears it first (`clear_person_restore`), but a privacy mark (`mark_source`)
+    rewrites it with the stamp kept, which then stays on the row a person restored."""
     await _write_clears(stamped)
 
 
@@ -1097,10 +1099,11 @@ async def _restore_one(
         return "replaced"  # its text was deleted or blacklisted, or its key is pinned
     if out.expired:
         return "expired"
-    if not out.restored and (out.memory_id != e.memory_id or out.redacted):
-        return "replaced"
-    if not out.restored and not read_served and e.kept_by != DOCUMENT_RESTORE:
-        return "back"
+    if not out.restored:
+        if out.memory_id != e.memory_id or out.redacted:
+            return "replaced"
+        if not read_served and e.kept_by != DOCUMENT_RESTORE:
+            return "back"
     versions[e.key] = int(out.version or 0)
     return "restored"
 
