@@ -4603,6 +4603,27 @@ async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
 
 
+async def _declassified_links(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The declassify writer's retirement of a memory's links in the shadow to turns stored
+    there: the memory's live links, then which of their turns the shadow holds."""
+    from server.memory.store import apart_turns
+
+    await apart_turns.retire_links(ORG, shadow_of(NS), "k", _UUID, ch=ch)  # type: ignore[arg-type]
+
+
+# A live link of the memory, so the read of its turns renders.
+_LIVE_LINK = {
+    "key": "k",
+    "mid": _UUID,
+    "eid": _UUID,
+    "support_type": "window",
+    "char_start": 0,
+    "char_end": 0,
+    "at": _DT,
+    "live": 1,
+}
+
+
 async def _declassify_select(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A declassification's selection of each labelled table that holds tags, under a
     filter by tags: tags that name no person, then tags that name a people tag of a
@@ -6212,6 +6233,15 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("disclosure_reads", "server.memory.store.declassify", _disclosure_reads, {}))
+    out.append(
+        Case(
+            "declassified_links",
+            "server.memory.store.apart_turns",
+            _declassified_links,
+            {},
+            rows=rows_by_substring({"memory_belief_sources": [_LIVE_LINK]}),
+        )
+    )
     out.append(Case("declassify_select", "server.memory.store.declassify", _declassify_select, {}))
     out.append(
         Case("labelled_list_heads", "server.memory.store.declassify", _labelled_list_heads, {})

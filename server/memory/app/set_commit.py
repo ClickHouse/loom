@@ -22,6 +22,7 @@ from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import ItemRef
 from server.core.naming import SENTINEL, is_shadow, named
 from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_scope
@@ -57,7 +58,7 @@ from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.drops import record_drop
 from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_undeclared_drop
 from server.memory.app.graph_holders import states_graph_facts
-from server.memory.app.high_fence import fence_high, fenced_once_committed
+from server.memory.app.high_fence import fence_high, fenced_once_committed, may_have_landed
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import (
     project_stated_relations,
@@ -447,6 +448,13 @@ class _SetWrite:
     max_distance: float = 0.0
     # The primary row was acknowledged, before cancellable follow-ups.
     inserted: bool = False
+    # Its insert or commit was sent: the row may be in, whatever answered. A commit that
+    # raised and so wrote nothing (a refusal, unless its answer was lost) clears it.
+    sent: bool = False
+    # Whether the row's links in the derived shadow are retired, and over what
+    # (`labels.retire_narrowed_links`): judged before the row, and taken by the retirement
+    # once it is sent.
+    retiring: bool | None = None
     # The key's live versions under its target and derived shadow (`labels.key_pair`):
     # those under the other name than the row's are tombstoned once it is stored.
     pair: Pair[MemoryRow] | None = None
@@ -505,17 +513,34 @@ async def _store_label_state(w: _SetWrite) -> None:
     (`_SetWrite.label`, `labels.record_write`), right before the row, so a write refused
     before then leaves none: one over a memory only a person may change, under either name,
     is refused here as its commit would refuse it, a version its request is not served
-    judged as one of another text, as the pass's commit judges it (`admission.unserved`).
+    judged as one of another text, as the pass's commit judges it (`admission.unserved`). A
+    row stored in the shadow that drops the kept entry of a version it is written over
+    there under its id, the one it is served or the head it lands on, a deleted one too, or
+    that lands where the version it is served is not, on a deleted head at its identity
+    there or a live one it reads the links wider than, or, with none there, wider than every
+    live head of its id under its key at the others, or finds none, first retires the links
+    it would read to the turns stored beside them (`labels.retire_narrowed_links`), and
+    keeps that judgement for the retirement once the row is sent (`_SetWrite.retiring`); a
+    retirement, or a read it is judged by, that fails refuses the write with nothing stored.
     A dry run stores none."""
     input = w.input
     if input.dry_run:
         return
     if w.pair is not None and w.label is not None and labels.carries_label(w.label):
         await protection_gate.refuse_row(w.memory_row, w.pair.live)
+    w.retiring = await labels.retire_narrowed_links(
+        w.memory_row, w.existing, w.head, items=stored_items(w)
+    )
     if w.label is not None:
         # A rename's carried label counts no per-item outcome: no read of the move settled it.
         record = labels.record_carried if input._label_carried else labels.record_write
         await record(input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or "")
+
+
+def stored_items(w: _SetWrite) -> tuple[ItemRef, ...]:
+    """The items of the label the write's row stores, whose label set may not be stored
+    when its links are judged (`labels.retire_narrowed_links`)."""
+    return w.label.items if w.label is not None else ()
 
 
 async def finished[T](w: _SetWrite, step: Awaitable[T]) -> T:
@@ -562,7 +587,10 @@ async def commit_set_rows(
     VerdictStale sends the write back to its verdict. What the head recheck holds the
     write to: `pg_memory.write_recheck`, and the key under the other name than the row's
     too (`_other_name_guard`); a write held to the version it read
-    (`MemorySetInput.held_to_read`), to the very heads it read."""
+    (`MemorySetInput.held_to_read`), to the very heads it read. The write is `sent` from
+    the commit on, and not once the commit raised, which wrote nothing unless its answer
+    was lost (`may_have_landed`): a moved head or scope, a protected memory, or a policy
+    that moved at the commit."""
     compare = w.input.held_to_read
     held = write_recheck(w.head, rows[0], compare=compare, restates=w.restated)
     guard = _other_name_guard(w)
@@ -596,6 +624,7 @@ async def commit_set_rows(
             write_scope=_write_scope(w.input),
             label=label,
         )
+    w.sent = True
     try:
         return await pg_publish.commit(
             rows,
@@ -604,7 +633,11 @@ async def commit_set_rows(
             idempotent=True,
             documents=documents or (),
         )
+    except HeadMoved:
+        w.sent = False  # refused at the commit, which wrote nothing
+        raise
     except AdmissionMoved as moved:
+        w.sent = False  # refused at the commit, which wrote nothing
         pg_admission.restart_on_policy(moved.generations)
         absorbed = None
         if label is not None and w.peer_rows is not None and not isinstance(moved, PeerErased):
@@ -629,6 +662,10 @@ async def commit_set_rows(
         else:
             w.generations, w.peer_rows = absorbed
         raise VerdictStale() from moved
+    except BaseException as e:
+        if not may_have_landed(e):
+            w.sent = False  # refused at the commit, which wrote nothing
+        raise
 
 
 def _other_name_guard(w: _SetWrite) -> dict[IdentityKey, Any]:
@@ -998,7 +1035,7 @@ async def _land_plain_clickhouse(
 
     def mark_sent() -> None:
         nonlocal sent
-        sent = True
+        sent = w.sent = True
 
     def mark_inserted() -> None:
         w.inserted = True
@@ -1641,12 +1678,15 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
 
     w.inserted = False
 
+    def mark_sent() -> None:
+        w.sent = True
+
     def mark_inserted() -> None:
         w.inserted = True
 
     async def _insert_memory() -> None:
         with traced("ch.insert.memory", table="loom.memory"):
-            await _insert_version(w, ch, on_inserted=mark_inserted)
+            await _insert_version(w, ch, on_send=mark_sent, on_inserted=mark_inserted)
 
     async def _insert_embedding() -> None:
         with traced(

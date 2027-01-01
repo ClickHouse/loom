@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from server.core import (
     governance_journal,
@@ -31,7 +31,7 @@ from server.core import (
     pg_lease,
     request_work,
 )
-from server.core.ch import get_client, sequential_reads
+from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import (
     as_aware_utc,
@@ -70,6 +70,7 @@ from server.memory.app.projection_errors import (
 )
 from server.memory.domain import probation
 from server.memory.domain.graph_quality import IntervalRepair
+from server.memory.domain.labels import LabelIds, stands_for
 from server.memory.domain.trust import subject_of
 from server.memory.store import pg_projection_repairs as pg_repairs
 from server.memory.store.rows import IdentityKey, MemoryRow
@@ -153,10 +154,26 @@ SENSITIVITY_FACTS = "sensitivity_facts_owed"
 # item is a demote, whose replay copies the live head's expiry, confidence and tags.
 EXPIRY_MIRROR = "memory_expiry_mirror"
 # The evidence links of rows a capture stored apart for their label, under the derived
-# shadow they are stored in: payload evidence_ids and memory_ids, the rows to link. Its own
-# name: an older build replays `memory_belief_sources` by linking every live row of the
-# failure's keys, another user's row of the same key included.
+# shadow they are stored in: payload evidence_ids, memory_ids, the rows to link (aligned
+# with memory_keys), and versions, each row's id to the version the capture stored and,
+# when it read them back, that version's label_set_id and reach_removed, which decide
+# whether a later version still stands for it (`_retry_apart_links`). Its own name: an
+# older build replays `memory_belief_sources` by linking every live row of the failure's
+# keys, another user's row of the same key included.
 BELIEF_SOURCES_APART = "memory_belief_sources_apart"
+# A write's second retirement of its rows' links in the derived shadow to turns stored
+# there, run once its write was sent under labels admitting more readers, that failed or ran
+# before rows not confirmed in (`labels.retire_landed_rows`), one per identity of its rows:
+# payload memory_ids, aligned with memory_keys, and through, the writer's clock when it
+# recorded the failure. The retry waits until `LINKS_RETIRE_MARGIN_S` past it, then retires
+# the links each row holds that were written by then (`apart_turns.retire_links_of`).
+LINKS_RETIRE = "memory_belief_sources_retire"
+# How far past a links retirement's `through` its repair reaches, and how long after it the
+# repair waits: a link's time is stamped by the capture's replica, whose clock may run ahead
+# of the writer's, and a row sent and not confirmed in may land a little after its writer
+# recorded the failure. A capture's link written within it, of a version that stands, is
+# retired too, and that row loses the evidence.
+LINKS_RETIRE_MARGIN_S = 60  # not a setting: protocol timing between writer and repair
 # The raw-turn chunks of a capture that stores its turns apart for their label, under the
 # derived shadow and the user its evidence rows are stored under: payload the label columns
 # the chunks carry (`label_scope.DEPENDENT_COLUMNS`) and the call's evidence ids, the only
@@ -288,14 +305,17 @@ def _joined(users: Mapping[str, Any]) -> dict[str, Any]:
 
 def _new_job(row: Mapping[str, Any], *, intent: bool) -> jobs.NewJob:
     """A `projection_failure_row` as its job: the recorded payload under each user it names
-    (`_by_user`), due now, or for an intent its writer settles once its writer's flush has
-    had its turn (`OWED_GRACE_S` for those the repair leaves that long)."""
+    (`_by_user`), due now, a links retirement once its margin passed
+    (`LINKS_RETIRE_MARGIN_S`), or for an intent its writer settles once its writer's flush
+    has had its turn (`OWED_GRACE_S` for those the repair leaves that long)."""
     payload = _decode_payload(row["payload"])
     writer = str(payload.get("user_id") or "-")
     projection = str(row["projection"])
     delay = 0.0
     if projection in _GRACED:
         delay = OWED_GRACE_S
+    elif projection == LINKS_RETIRE:
+        delay = LINKS_RETIRE_MARGIN_S
     elif intent:
         delay = 2 * intent_marks.FLUSH_S
     return jobs.NewJob(
@@ -865,6 +885,11 @@ async def _retry(failure: ProjectionFailureRow, *, ch: Any) -> ProjectionFailure
             return _pending(failure)
         if failure.projection in ("memory_belief_sources", BELIEF_SOURCES_APART):
             reason = await _retry_belief_sources(failure, ch=ch)
+        elif failure.projection == LINKS_RETIRE:
+            retired = await _retry_links_retire(failure, ch=ch)
+            if retired is None:
+                return _pending(failure)
+            reason = retired
         elif failure.projection in _CHUNKS:
             reason = await _retry_memory_chunks(failure, ch=ch)
         elif failure.projection == "memory_chunk_sources":
@@ -1023,6 +1048,46 @@ async def scan_active_projection_failures(
     return [_row_from_ch(dict(row)) for row in rows]
 
 
+class _Stored(NamedTuple):
+    """What a capture stored of a row it stored apart: the version, and that version's
+    `(label_set_id, reach_removed)` when the capture read them back, else None."""
+
+    version: int
+    label: LabelIds | None
+
+
+def _stored_rows(payload: Mapping[str, Any]) -> dict[str, _Stored]:
+    """Each row's id to what its capture stored, as `BELIEF_SOURCES_APART` records it;
+    empty for a payload that names none, as an older build records it, or that names one
+    unreadably."""
+    raw = payload.get("versions")
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, _Stored] = {}
+    try:
+        for mid, entry in raw.items():
+            if not isinstance(entry, Mapping):
+                return {}
+            label = None
+            if "label_set_id" in entry:
+                removed = tuple(sorted({str(r) for r in entry.get("reach_removed") or ()}))
+                label = (int(entry["label_set_id"]), removed)
+            out[str(mid)] = _Stored(int(entry["version"]), label)
+    except (KeyError, TypeError, ValueError):
+        return {}
+    return out
+
+
+def _named_rows(failure: ProjectionFailureRow) -> list[tuple[str, str]]:
+    """The `(memory_id, memory_key)` of each row a failure names, its payload's ids aligned
+    with its keys. Raises for ids not aligned with the keys, which no retry can read
+    whole: the failure stays open, where an operator finds it."""
+    ids = [str(m) for m in failure.payload.get("memory_ids") or ()]
+    if len(ids) != len(failure.memory_keys):
+        raise ValueError("a failure's memory ids are not aligned with its keys")
+    return list(zip(ids, failure.memory_keys, strict=True))
+
+
 # A capture's rows under its user: those of its session, and the rows it adopted by id. With
 # `adopted` empty the second term folds away, and the read keeps `session_id` in its key
 # range (`EXPLAIN indexes = 1`).
@@ -1043,14 +1108,15 @@ async def _retry_belief_sources(
     its keys under the capture's agent, user and session, one a key, as
     `extract.evidence._written_links` read them, and the rows it adopted, which keep
     their own sessions, by the key and id it names (`adopted`) under that agent and user;
-    with no session read (`_failure_session`) it links nothing. Rows stored apart
-    (`BELIEF_SOURCES_APART`) are those of the ids the failure names. So no row the capture
-    did not link takes its turns: the table keeps one link per key and turn, so a second
-    row of a key would replace the capture's link under FINAL.
+    with no session read (`_failure_session`) it links nothing. So no row the capture did
+    not link takes its turns: the table keeps one link per key and turn, so a second row
+    of a key would replace the capture's link under FINAL. Rows stored apart
+    (`BELIEF_SOURCES_APART`) are linked as `_retry_apart_links` links them.
 
     A failure that names no key and no adopted row (a capture that only adopted, recorded
-    by a build that names no adopted row), or one of rows stored apart that names no id,
-    is given up before any read (`NO_ROWS_NAMED`): no pass can tell which rows to link.
+    by a build that names no adopted row) is given up before any read (`NO_ROWS_NAMED`):
+    no pass can tell which rows to link.
+
     The rows found are linked. It fails while a row it names that `loom.memory` does not
     show is a live head (`_unpublished`), so a later pass links that one; one deleted
     since is waited for no longer, whether named by id or by key alone. A delete leaves a
@@ -1060,16 +1126,14 @@ async def _retry_belief_sources(
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
     if not evidence_ids:
         raise ValueError("memory_belief_sources retry requires evidence_ids")
-    apart = failure.projection == BELIEF_SOURCES_APART
-    # The rows the failure names by id: those stored apart, or the capture's own rows it
-    # linked by id since ClickHouse did not hold them yet (`_link_retry`).
+    if failure.projection == BELIEF_SOURCES_APART:
+        return await _retry_apart_links(failure, evidence_ids, ch=ch)
+    # The capture's own rows it linked by id since ClickHouse did not hold them yet
+    # (`_link_retry`).
     named = {str(mid) for mid in failure.payload.get("memory_ids") or ()}
-    # Rows stored apart are linked by the ids their failure names: another user's row of
-    # the same key in that namespace is not theirs to link.
-    ids = named if apart else set()
     # The rows a capture adopted, (memory_key, memory_id); none from an older build.
     adopted = {(str(k), str(mid)) for k, mid in failure.payload.get("adopted") or ()}
-    if not (failure.memory_keys or adopted) or (apart and not named):
+    if not (failure.memory_keys or adopted):
         return NO_ROWS_NAMED
     params: dict[str, Any] = {
         "org": failure.org,
@@ -1077,14 +1141,12 @@ async def _retry_belief_sources(
         "agent": failure.agent,
         "keys": sorted({*failure.memory_keys, *(key for key, _ in adopted)}),
     }
-    owner: tuple[str, str] | None = None
-    if not apart:
-        session = _failure_session(failure)
-        if session is None:
-            return UNREAD_SESSION
-        owner = str(failure.payload.get("user_id") or "-"), session
-        params["uid"], params["sid"] = owner
-        params["adopted"] = sorted(mid for _, mid in adopted)
+    session = _failure_session(failure)
+    if session is None:
+        return UNREAD_SESSION
+    owner = str(failure.payload.get("user_id") or "-"), session
+    params["uid"], params["sid"] = owner
+    params["adopted"] = sorted(mid for _, mid in adopted)
     # The rows are read whatever the caller is served, and the keys `_unpublished` reads
     # next are those this read did not find: the org decides the request's store figures
     # before either reads.
@@ -1098,7 +1160,7 @@ async def _retry_belief_sources(
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND agent = {{agent:String}}
-              {"" if apart else _CAPTURE_ROWS}
+              {_CAPTURE_ROWS}
               AND memory_key IN {{keys:Array(String)}}
               AND tombstoned_at IS NULL
             """,
@@ -1111,14 +1173,10 @@ async def _retry_belief_sources(
         key, mid = str(row["memory_key"]), str(row.get("memory_id") or "")
         if not mid:
             continue
-        if apart:
-            linked = mid in ids
-        else:
-            mine = key in own and row["session_id"] == session
-            if mine:
-                found_keys.add(key)
-            linked = mine or (key, mid) in adopted
-        if linked:
+        mine = key in own and row["session_id"] == session
+        if mine:
+            found_keys.add(key)
+        if mine or (key, mid) in adopted:
             links.append((key, mid))
     if links:
         from server.memory.app.evidence import link_belief_sources
@@ -1136,8 +1194,8 @@ async def _retry_belief_sources(
     waiting = await _unpublished(
         failure,
         named - {mid for _, mid in links},
-        adopted=set() if apart else adopted - set(links),
-        keys=set() if apart else own - found_keys,
+        adopted=adopted - set(links),
+        keys=own - found_keys,
         owner=owner,
         ch=ch,
     )
@@ -1146,26 +1204,114 @@ async def _retry_belief_sources(
     return ""  # each row not found was deleted since
 
 
+async def _retry_apart_links(
+    failure: ProjectionFailureRow, evidence_ids: list[str], *, ch: Any
+) -> str:
+    """The links of rows a capture stored apart, by the ids their failure names, since
+    another user's row of the same key in that namespace is not theirs to link (one that
+    names no id is given up before any read, `NO_ROWS_NAMED`), and only while each head
+    stands for the version the capture stored (`labels.stands_for`): the turns were
+    stored under that version's label, and a later version under another label may admit
+    readers it did not, as a declassification's does. The heads are read from the
+    authority (`heads_by_ids_for_write`: Postgres's under its authority, else ClickHouse
+    with sequential consistency and the decision settings), and once the links are in,
+    each row is read again and the links of one that no longer stands are retired
+    (`evidence.unlink_moved`). A failure that names no version links nothing
+    (`version_unrecorded`). A row that no longer stands, or has left the shadow (deleted,
+    moved to the target, superseded), has this failure's links retired, in case an earlier
+    attempt or the capture wrote some, under the key the failure recorded for it, and
+    links nothing; with no row left standing the failure is given up (`version_changed`).
+    A row read behind its version raises, and so do ids not aligned with the failure's
+    keys: the failure stays open."""
+    import server.memory.store as memory_repo
+    from server.memory.app.evidence import link_belief_sources, unlink_moved
+    from server.memory.store import apart_turns
+
+    if not failure.payload.get("memory_ids"):
+        return NO_ROWS_NAMED
+    stored = _stored_rows(failure.payload)
+    if not stored:
+        return "version_unrecorded"
+    # The key each id was stored under, for a row that left the shadow: no head names it.
+    recorded = dict(_named_rows(failure))
+    with sequential_reads(), decision_reads():
+        heads = await memory_repo.heads_by_ids_for_write(
+            failure.org, failure.namespace, sorted(stored), ch=ch, strong=True
+        )
+    if any(int(head.version) < stored[mid].version for mid, head in heads.items()):
+        raise ValueError("a row stored apart is not read at the version its capture stored")
+    at: dict[str, tuple[str, int, LabelIds | None]] = {}
+    for mid, kept in sorted(stored.items()):
+        head = heads.get(mid)
+        if head is not None and stands_for(head, kept.version, kept.label):
+            at[mid] = (str(head.memory_key), kept.version, kept.label)
+            continue
+        key = str(head.memory_key) if head is not None else recorded.get(mid, "")
+        if key:
+            await apart_turns.retire_links(
+                failure.org, failure.namespace, key, mid, only=evidence_ids, ch=ch
+            )
+    if not at:
+        return "version_changed"
+    await link_belief_sources(
+        org=failure.org,
+        namespace=failure.namespace,
+        memory_links=[(key, mid) for mid, (key, *_) in sorted(at.items())],
+        evidence_ids=evidence_ids,
+        support_type="extracted_from",
+        ch=ch,
+    )
+    await unlink_moved(failure.org, failure.namespace, at, evidence_ids, ch=ch)
+    return ""
+
+
+async def _retry_links_retire(failure: ProjectionFailureRow, *, ch: Any) -> str | None:
+    """A `LINKS_RETIRE` failure: the links of each row it names in the shadow to turns
+    stored there, retired again, those written by the time its writer recorded it
+    (`through`) plus `LINKS_RETIRE_MARGIN_S`: a link a capture wrote later, of a version
+    that stands, is not the failed retirement's to take. None (pending) until this clock is
+    past that bound, so a row sent and not confirmed in has had its time to land. The bound
+    rides the payload, which a claimed job carries whole (`_claimed`), not the time the
+    failure or its job was created. One with no bound is given up with nothing retired
+    (`malformed_payload`): every build that records this projection records one. One that
+    names no row, or not a key for each, raises and stays open."""
+    from server.memory.store import apart_turns
+
+    rows = _named_rows(failure)
+    if not rows:
+        raise ValueError("a links retirement names no memory")
+    try:
+        through = to_naive_utc(datetime.fromisoformat(failure.payload["through"]))
+    except (KeyError, TypeError, ValueError):
+        return "malformed_payload"
+    bound = through + timedelta(seconds=LINKS_RETIRE_MARGIN_S)
+    if naive_utc_now() <= bound:
+        return None
+    await apart_turns.retire_links_of(
+        failure.org, failure.namespace, [(key, mid) for mid, key in rows], through=bound, ch=ch
+    )
+    return ""
+
+
 async def _unpublished(
     failure: ProjectionFailureRow,
     memory_ids: set[str],
     *,
     adopted: set[tuple[str, str]],
     keys: set[str],
-    owner: tuple[str, str] | None,
+    owner: tuple[str, str],
     ch: Any,
 ) -> bool:
     """Whether a row of a belief-source failure that a read of ClickHouse did not find is a
-    live head: one of `memory_ids` under one of the failure's keys and, but for a row
-    stored apart (None), of the capture's `owner`, its user and session; one of the
-    `adopted` (key, id) of the capture's user; and, under the Postgres memory authority,
-    the capture's row of one of `keys` under its session. The retry links no other, so it
-    waits for none. Such a row is committed and not yet published, or a deleted row whose
-    restore or rollback is not published yet, or ClickHouse was restored from a backup
-    before `loom reconcile` publishes the head again. A row whose delivery is parked is
-    waited for until an operator retries it, a later write of its key is published (which
-    keeps the id, so the retry links it) or the memory is deleted: ending sooner would
-    lose its link. A failed read raises, and the failure stays."""
+    live head: one of `memory_ids` under one of the failure's keys and of the capture's
+    `owner`, its user and session; one of the `adopted` (key, id) of the capture's user;
+    and, under the Postgres memory authority, the capture's row of one of `keys` under its
+    session. The retry links no other, so it waits for none. Such a row is committed and not
+    yet published, or a deleted row whose restore or rollback is not published yet, or
+    ClickHouse was restored from a backup before `loom reconcile` publishes the head again.
+    A row whose delivery is parked is waited for until an operator retries it, a later write
+    of its key is published (which keeps the id, so the retry links it) or the memory is
+    deleted: ending sooner would lose its link. A failed read raises, and the failure stays."""
     by_id = memory_ids | {mid for _, mid in adopted}
     heads: dict[str, MemoryRow] = {}
     if by_id:
@@ -1178,9 +1324,6 @@ async def _unpublished(
     named_heads = [
         h for mid, h in live if mid in memory_ids and h.memory_key in failure.memory_keys
     ]
-    if owner is None:
-        # Rows stored apart: named by id under any user and session, with no adopted row.
-        return bool(named_heads)
     uid, session = owner
     if any((h.user_id, h.session_id) == owner for h in named_heads) or any(
         (h.memory_key, mid) in adopted and h.user_id == uid for mid, h in live
