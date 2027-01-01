@@ -229,6 +229,10 @@ DIRECTORY_REMEDY = (
     "amend the design before the next hosted run; choose no probe count from this result"
 )
 ANSWER_DISTRACTOR = "inside a distractor namespace at f=0.3"
+# How far the distractors reached each query of a distractor set, over its exact top 100 rows
+# counted as distinct documents: the corpus documents in its top 10 and top 100, the
+# query's relevant documents in each, and how many relevant documents it has.
+REACH_COUNTS = ("corpus_top10", "corpus_top100", "relevant_top10", "relevant_top100", "relevant")
 # What follows each outcome but a pass of the embedder's cost run
 # (`bench/embedder_cost.py`).
 EMBEDDER_REMEDIES = {
@@ -1501,9 +1505,10 @@ def _scaling(section: Mapping[str, Any], then: list[str]) -> list[Check]:
 
 def hosted_answers(results: Results, model: Model) -> GateResult:
     """At H1: each harness corpus inside a distractor namespace of about 10^8 chunks with
-    access groups at f = 0.3, agents completing tasks on the shard search path, each within
-    its harness's noise, and the chosen self-hosted model against today's provider search
-    on the same harnesses."""
+    access groups at f = 0.3, with how far its distractors reached each query recorded
+    beside it (`REACH_COUNTS`), agents completing tasks on the shard search path, each
+    within its harness's noise, and the chosen self-hosted model against today's provider
+    search on the same harnesses."""
     section = results.get("answers") or {}
     checks: list[Check] = []
     then: list[str] = []
@@ -1519,6 +1524,8 @@ def hosted_answers(results: Results, model: Model) -> GateResult:
             checks.append(_missing(way))
             continue
         found = _answer_sets(way, sets)
+        if way == ANSWER_DISTRACTOR:
+            found += [_reach(way, name, r.get("reach")) for name, r in sorted(sets.items())]
         checks += found
         if any(c.verdict == "fail" for c in found):
             then.append(fail)
@@ -1531,6 +1538,22 @@ def hosted_answers(results: Results, model: Model) -> GateResult:
         if not ok:
             then.append("the cutover does not merge; swap stages back to find the one that fails")
     return outcome("answers", checks, then)
+
+
+def _reach(way: str, name: str, reach: Mapping[str, Any] | None) -> Check:
+    """A distractor set's reach, recorded: a distractor far from every query passes the
+    paired check without being tested, so its means stand beside the set's row."""
+    check = f"{way}: {name}, the distractors' reach"
+    means = (reach or {}).get("means") or {}
+    if any(means.get(k) is None for k in REACH_COUNTS):
+        return _missing(check)
+    c10, c100, r10, r100, relevant = (float(means[k]) for k in REACH_COUNTS)
+    return Check(
+        check,
+        "recorded",
+        f"corpus documents {c10:.1f} in the top 10 and {c100:.1f} in the top 100; relevant "
+        f"documents {r10:.1f} in the top 10 and {r100:.1f} in the top 100 of {relevant:.1f}",
+    )
 
 
 def _answer_sets(way: str, sets: Mapping[str, Mapping[str, Any]]) -> list[Check]:
