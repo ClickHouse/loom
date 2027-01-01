@@ -698,7 +698,7 @@ class Runner:
         d = self.d
         assert isinstance(d, ContentDeployment), d.profile
         found = await self.blocking(
-            lambda: d.child(command, {"case": case, "shards": d.shard_ports})
+            lambda: d.child(command, {"case": case, "shards": d.shard_targets()})
         )
         self.fact(case, found["problems"])
         for problem in found["problems"]:

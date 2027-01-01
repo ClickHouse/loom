@@ -2,14 +2,16 @@
 (`server.memory.app.decision_cascade_acts`), over fakes of the edge store, the tombstone
 write and the purge: a retire tombstones exactly with no content refusal and writes own
 edges only; a contended edge write leaves the key, and a retire or drop that an erasure
-scrub overtook leaves the stamp for the purge; a keep under a privacy cause empties
-the quotes and marks the earlier edges; a judge records the version judged; a drop names
-own edges only and leaves a PR's edge after another hand's delete; a PR's address reads
-live; a privacy delete's first phase stamps and tombstones with no audit row,
-its second purges by the record's deadline and leaves an unconfirmed key; a tombstoned
-head that holds a procedure loses its run ledger inside the cascade's journal path; a
-pass over a mirror purges a pinned decision the rolling leg stamped and hands none on; the
-public counts (the kill switch: tests/unit/test_decision_cascade_backfill.py)."""
+scrub overtook leaves the stamp for the purge; a keep under a privacy cause empties the
+quotes and marks the earlier edges; a judge records the version judged; a drop names own
+edges only and leaves a PR's edge after another hand's delete; a PR's address reads live;
+a privacy delete's first phase stamps and tombstones with no audit row, its second purges
+by the record's deadline and leaves an unconfirmed key; a tombstoned head that holds a
+procedure loses its run ledger inside the cascade's journal path; a pass over a mirror
+purges a pinned decision the rolling leg stamped and hands none on; a decision a labelled
+write stored in the derived shadow is judged by its row there, whole, and a row there
+beside the namespace's is judged apart from it; the public counts (the kill switch:
+tests/unit/test_decision_cascade_backfill.py)."""
 
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core import audit_label, governance_journal
+from server.core.naming import shadow_of
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
@@ -36,7 +39,8 @@ from server.memory.app import decision_cascade as dc
 from server.memory.app import decision_cascade_acts as acts
 from server.memory.app import decision_governing, decision_purge
 from server.memory.app.decision_purge import DerivedPurge
-from server.memory.domain.decision_schema import window_tag
+from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, window_tag
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT, LineageEdge, Verdict
 from server.memory.domain.provenance import pipeline_actor_var
 from server.memory.domain.search_types import SHARED_AGENT
@@ -102,7 +106,9 @@ def _edge(uri: str, memory_id: str = M2, **over: Any) -> LineageEdge:
 
 class _Store:
     """The edge writes and the tombstone, recorded; `short` makes the next edge write
-    answer one edge fewer than it was given."""
+    answer one edge fewer than it was given. The decision stated nothing under the
+    namespace's name (`stated_by_key`), so a delete under a row kept beside the head redacts
+    nothing there."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[tuple[str, Any]] = []
@@ -111,6 +117,8 @@ class _Store:
         self.stored: dict[Any, list[LineageEdge]] = {}
         # The pipeline actor each purge ran under: the one its lineage link sends carry.
         self.purge_actors: list[str] = []
+        # The namespace of each head tombstoned that names one.
+        self.tombstoned: list[str] = []
 
         async def set_edge_state(edges: Any, **kw: Any) -> int:
             self.calls.append(("set_edge_state", ([e.source_uri for e in edges], kw)))
@@ -124,6 +132,8 @@ class _Store:
 
         async def tombstone(head: Any, **kw: Any) -> None:
             self.calls.append(("tombstone", kw))
+            if (ns := getattr(head, "namespace", None)) is not None:
+                self.tombstoned.append(ns)
 
         async def retire_derived(head: Any, **kw: Any) -> None:
             self.calls.append(("retire_derived", kw))
@@ -142,6 +152,9 @@ class _Store:
         async def unmarked(org: str, ns: str, key: str, edges: Any) -> bool:
             return True
 
+        async def stated(org: str, key: Any) -> decision_purge.Stated:
+            return decision_purge.Stated([], [])
+
         @contextlib.asynccontextmanager
         async def lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator[None]:
             yield
@@ -152,6 +165,7 @@ class _Store:
         monkeypatch.setattr(acts.store, "drop_edges", drop_edges)
         monkeypatch.setattr(acts.store, "edges_of_decisions", edges_of_decisions)
         monkeypatch.setattr(acts.decision_current, "unmark_source_gone", unmarked)
+        monkeypatch.setattr(acts.decision_purge, "stated_by_key", stated)
         monkeypatch.setattr(acts, "review_lease", lease)
         monkeypatch.setattr(handlers, "_write_tombstone_row", tombstone)
         monkeypatch.setattr(handlers, "_retire_derived", retire_derived)
@@ -539,6 +553,7 @@ async def test_phase_two_purges_by_cause_in_the_window_and_leaves_the_unconfirme
         "pass_id": "p1",
         "vectors": "window",
         "due_by": T0 + PURGE_DUE_BY,
+        "other_name": True,
     }
     assert fake.purge_actors == [CASCADE_ACTOR]
     assert batch.counts == Counter(deleted=1)
@@ -1141,6 +1156,7 @@ async def test_a_pinned_decision_in_a_mirror_the_rolling_leg_stamped_is_purged_n
 
     monkeypatch.setattr(decision_sources, "candidates", candidates)
     monkeypatch.setattr(dc, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
     monkeypatch.setattr(document_state, "head_facts", head_facts)
     monkeypatch.setattr(decision_sources, "content_authors", content_authors)
     monkeypatch.setattr(decision_purge, "mutations_behind", mutations_behind)
@@ -1496,6 +1512,62 @@ async def test_a_row_of_the_same_writer_in_another_session_is_kept(terms: _Terms
     assert kw["kept"] == {other}
 
 
+# The derived purge as its module defines it, before a fixture fakes it.
+PURGE_DERIVED = decision_purge.purge_derived
+
+
+@pytest.mark.asyncio
+async def test_a_key_whose_row_a_person_keeps_in_the_shadow_is_not_taken_whole(
+    terms: _Terms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A provider's terms took d's document. Decision e, derived from d, is deleted in the
+    same batch under a privacy cause while a person stands behind e's row in the shadow,
+    which its purge leaves (`other_name` False), and another writer's row at e's key is
+    derived from d too. The derived purge, run over a faked store, takes that row, and the
+    tables that name no writer go whole at every other key derived from d but not at e's:
+    e's procedure runs, learning candidates and suggestions, which are the key's whichever
+    name holds its row, stay. Fails when the purge is told no row stays at e's key, which
+    takes them whole."""
+    e = DECISION_ROW[5]
+    e_own = (NS, EXTRACTOR_AGENT, "-", "-", e)
+    other = ("acme", NS, "agent-z", "-", "-", e)
+    terms.rows.add(other)
+    taken: list[tuple[list[str], list[Any]]] = []
+    groups: list[tuple[Any, list[str]]] = []
+
+    async def delete_key_derived(org: str, ns: str, whole: Any, rows: Any, **kw: Any) -> None:
+        taken.append((sorted(whole), sorted(rows)))
+
+    async def purge_group(org: str, ns: str, identity: Any, group: Any, **kw: Any) -> list[str]:
+        groups.append((identity, sorted(group)))
+        return list(group)  # every row's deletes ran and its residue check reads clean
+
+    async def send_mutations(org: str, ns: str, rows: Any) -> None:
+        return None
+
+    monkeypatch.setattr(decision_purge, "purge_derived", PURGE_DERIVED)
+    monkeypatch.setattr(decision_purge.store, "delete_key_derived", delete_key_derived)
+    monkeypatch.setattr(decision_purge, "_purge_group", purge_group)
+    monkeypatch.setattr(decision_purge, "_send_mutations", send_mutations)
+    batch = terms.batch()
+    batch.heads = {**batch.heads, e: _frozen_head(memory_key=e, pinned=False)}
+    batch.edges[e] = [_edge("b.md", key=e_own)]
+    batch.beside, batch.beside_authors = (
+        {e: _apart(memory_key=e, pinned=True)},
+        {e: EXTRACTOR_WRITER},
+    )
+    ready = [(KEY, Verdict("delete", TERMS)), (e, Verdict("delete", "retention"))]
+    await acts.act_deletes(batch, ready, NOW)
+    ((whole, partial),) = taken
+    derived = {i[5] for i in DERIVED if i != DECISION_ROW}
+    assert whole == sorted(derived - {e}) and e not in whole
+    assert other[2:] in partial
+    assert (("agent-z", "-", "-"), [e]) in groups
+    assert all(e not in keys for identity, keys in groups if identity == e_own[1:4])
+    purged = {tuple(keys): kw["other_name"] for keys, kw in terms.fake.named("purge_decisions")}
+    assert purged[(e_own,)] is False
+
+
 ONE_HOP = ("decision:e",)
 TWO_HOPS = ("decision:f", "decision:e")
 
@@ -1545,3 +1617,401 @@ async def test_decisions_derived_from_each_other_wait_on_none(
     assert await acts.act_deletes(batch_e, [(e_key, Verdict("delete", TERMS))], NOW) == []
     assert d_row in terms.rows and terms.fake.named("purge_derived") == []
     assert [keys for keys, _ in terms.fake.named("purge_decisions")] == [[e_own]]
+
+
+SHADOW = shadow_of(NS)
+EXTRACTOR_WRITER = "worker:knowledge-source-sync"
+
+
+def _moved_here() -> SimpleNamespace:
+    """The tombstone a labelled write left under the namespace's name when it stored the
+    decision in the derived shadow (`SUPERSEDED_TRACE`)."""
+    return _head(tombstoned_at=T0, source_trace=SUPERSEDED_TRACE, version=8)
+
+
+def _apart(**over: Any) -> SimpleNamespace:
+    """The decision's row under the shadow's name, with its identity and id, a label set
+    and the text `sha-edit`; not pinned unless `over` says."""
+    base: dict[str, Any] = dict(
+        namespace=SHADOW, version=12, label_set_id=7, pinned=False, content_sha256="sha-edit"
+    )
+    return _frozen_head(**(base | over))
+
+
+def _ident(namespace: str, key: str) -> tuple[str, ...]:
+    return ("acme", namespace, EXTRACTOR_AGENT, "-", "-", key)
+
+
+# A person's attestation of the text `sha-edit`, and the tags of a recorded outcome.
+ATTESTED: dict[str, Any] = dict(verified_by="user:u-1", verified_sha256="sha-edit")
+OUTCOME = ["decision", OUTCOME_KNOWN_TAG]
+
+
+@pytest.mark.asyncio
+async def test_a_head_is_read_where_its_decision_is_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every key is read under the shadow's name too, in one statement. A key whose newest
+    row under the namespace's name is the tombstone a move left, or that holds none there,
+    takes its newest row under the shadow's name, unless that is a move's tombstone too. A
+    key whose row here stands keeps it as its head, with the shadow's row beside it while
+    that is served (a supersede that failed), or while it is the cascade's tombstone under
+    a privacy cause, whose purge is owed. A row there that is neither (the tombstone a
+    move back left, the cascade's retire, a person's delete, a live row a review rejected)
+    marks the key unjudged there, with that row. Fails when the batch judges the move's
+    tombstone, reads the other name only for a key whose row here is gone, sets beside a
+    head a row no reader is served and no purge is owed, drops an owed purge, or leaves a
+    row there that no verdict judged unmarked."""
+    moved = _moved_here()
+    owed = _apart(tombstoned_at=T0, source_trace="decision_cascade:privacy:retention")
+    stored = {
+        _ident(SHADOW, "both"): _apart(),
+        _ident(SHADOW, "owed"): owed,
+        _ident(SHADOW, "gone"): _apart(tombstoned_at=T0, source_trace="decision_cascade:x"),
+        _ident(SHADOW, "moved"): _apart(),
+        _ident(SHADOW, "none"): _apart(),
+        _ident(SHADOW, "back"): _apart(tombstoned_at=T0, source_trace=SUPERSEDED_TRACE),
+        _ident(SHADOW, "returned"): _apart(tombstoned_at=T0, source_trace=SUPERSEDED_TRACE),
+        _ident(SHADOW, "deleted"): _apart(tombstoned_at=T0, source_trace="memory.delete"),
+        _ident(SHADOW, "rejected"): _apart(status="rejected"),
+    }
+    asked: list[list[tuple[str, ...]]] = []
+
+    async def rows_by_identity(idents: Any, **kw: Any) -> dict[Any, Any]:
+        asked.append(sorted(idents))
+        return {i: stored[i] for i in idents if i in stored}
+
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
+    keys = (
+        "alone",
+        "both",
+        "owed",
+        "gone",
+        "moved",
+        "none",
+        "back",
+        "returned",
+        "deleted",
+        "rejected",
+    )
+    standing = ("alone", "both", "owed", "gone", "returned", "deleted", "rejected")
+    here = {_ident(NS, k): _head(memory_key=k) for k in standing}
+    found = {**here, _ident(NS, "moved"): moved, _ident(NS, "back"): moved}
+    heads, beside, unjudged = await dc._where_stored([_ident(NS, k) for k in keys], found)
+    assert heads == {
+        **here,
+        _ident(NS, "moved"): stored[_ident(SHADOW, "moved")],
+        _ident(NS, "none"): stored[_ident(SHADOW, "none")],
+        _ident(NS, "back"): moved,
+    }
+    assert beside == {_ident(NS, "both"): stored[_ident(SHADOW, "both")], _ident(NS, "owed"): owed}
+    there = ("gone", "back", "returned", "deleted", "rejected")
+    assert unjudged == {_ident(NS, k): stored[_ident(SHADOW, k)] for k in there}
+    assert asked == [sorted(_ident(SHADOW, k) for k in keys)]
+
+
+# The key's newest row under the namespace's name beside the shadow's served row: the
+# tombstone a move left; an unfrozen row a supersede that failed left served; a tombstone
+# another hand wrote. Each with the namespaces whose row a delete tombstones with no one
+# behind the shadow's row, and with someone behind it, None where that keeps the key.
+HERE: dict[str, tuple[SimpleNamespace, list[str], list[str] | None]] = {
+    "moved": (_moved_here(), [SHADOW], None),
+    "both names served": (_frozen_head(pinned=False), [NS, SHADOW], [NS]),
+    "deleted here": (
+        _frozen_head(pinned=False, tombstoned_at=T0, source_trace="memory.delete", version=10),
+        [SHADOW],
+        [],
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("here", sorted(HERE))
+@pytest.mark.parametrize(
+    ("row", "written", "kept_by"),
+    [
+        (_apart(pinned=True), (NS, EXTRACTOR_WRITER), "pinned"),
+        (_apart(**ATTESTED), (NS, EXTRACTOR_WRITER), "attested"),
+        (_apart(), (SHADOW, "user:u-1"), "edited"),
+        (_apart(tags=OUTCOME), (NS, EXTRACTOR_WRITER), "outcome"),
+        (_apart(), (NS, EXTRACTOR_WRITER), ""),
+    ],
+    ids=["pinned", "attested", "edited", "outcome", "no one stands behind it"],
+)
+async def test_a_decision_stored_in_the_shadow_is_judged_by_its_row_there(
+    fake: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    row: SimpleNamespace,
+    written: tuple[str, str],
+    kept_by: str,
+    here: str,
+) -> None:
+    """A labelled write stored the decision in the derived shadow, and a privacy removal
+    that is not a provider's terms marked its edge. Under the namespace's name the key
+    holds the tombstone the move left, an unfrozen row a supersede that failed left served,
+    or a tombstone another hand wrote. A pass judges the row the shadow holds too: pinned,
+    attested at its text, holding a text a person wrote (its author read under the
+    shadow's name, since no version under the namespace's name holds that text) or a
+    recorded outcome, that row stays. Where it is the head (the move's), the key stays
+    (R8), its edge written `kept` with its quotes emptied, and no purge runs. Where it is
+    beside the namespace's row, that row keeps its own verdict (R9, R2p): a served one
+    leaves every read by the cascade's tombstone, and the purge takes the namespace's name
+    alone. With no one behind it, the served rows leave every read by the cascade's
+    tombstone and the key is purged under both names. The audit row carries the shadow
+    row's label where that row is the head or the purge takes it, and not where the purge
+    takes the namespace's name alone and writes nothing there, the row's history stating no
+    text it takes. Fails when the pass judges the namespace's row alone, purges the
+    row a person stands behind, keeps the namespace's row nobody stands behind served, or
+    reads the shadow row's author under the namespace's name alone."""
+    ns_row, tombstoned, kept_here = HERE[here]
+    edge = _edge("a.md", cause="retention")
+    key = (NS, EXTRACTOR_AGENT, "-", "-", KEY)
+    fake.stored = {key: [edge]}
+    heads = {_ident(NS, KEY): ns_row, _ident(SHADOW, KEY): row}
+    authors = {(NS, "sha"): EXTRACTOR_WRITER, (written[0], "sha-edit"): written[1]}
+    audited: list[dict[str, Any]] = []
+    asked: list[str] = []
+
+    async def candidates(org: str, ns: str, dns: Any, limit: int, **kw: Any) -> list[Any]:
+        return [Candidate(memory_key=KEY, memory_id=M2, edges=(), fresh=False)]
+
+    async def rows_by_identity(idents: Any, **kw: Any) -> dict[Any, Any]:
+        return {i: heads[i] for i in idents if i in heads}
+
+    async def head_facts(org: str, ns: str, uris: Any, **kw: Any) -> dict[str, HeadFacts]:
+        live = HeadFacts(2, False, None, "-", "d1", 2, {}, ())
+        return {u: live for u in uris if (ns, u) == ("docs", "a.md")}
+
+    async def content_authors(org: str, ns: str, pairs: Any) -> dict[str, str]:
+        if pairs:
+            asked.append(ns)
+        return {k: authors[(ns, sha)] for k, sha in pairs if (ns, sha) in authors}
+
+    async def closed() -> bool:
+        return False
+
+    async def no_plan(*args: Any, **kw: Any) -> None:
+        raise AssertionError("a version plan over a row stored apart")
+
+    async def emit_many(kind: str, *, namespace: str, subjects: Any, **kw: Any) -> None:
+        audited.extend(subjects)
+
+    monkeypatch.setattr(decision_sources, "candidates", candidates)
+    monkeypatch.setattr(dc, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(document_state, "head_facts", head_facts)
+    monkeypatch.setattr(decision_sources, "content_authors", content_authors)
+    monkeypatch.setattr(dc.decision_gates, "versions_ready", closed)
+    monkeypatch.setattr(decision_purge, "mutations_behind", closed)
+    monkeypatch.setattr(dc.decision_lineage_links, "ready", closed)
+    monkeypatch.setattr(dc, "act_versions", no_plan)
+    monkeypatch.setattr(audit, "emit_many", emit_many)
+    counts: Counter[str] = Counter()
+    res = await dc.cascade_namespace("acme", NS, ["docs"], counts)
+    (subject,) = audited
+    if kept_by and kept_here is None:
+        assert fake.tombstoned == [] and fake.named("purge_decisions") == []
+        ((uris, kw),) = fake.named("set_edge_state")
+        assert uris == ["a.md"]
+        assert (kw["state"], kw["kept_by"], kw["judged_version"], kw["scrub_text"]) == (
+            "kept",
+            kept_by,
+            12,
+            True,
+        )
+        assert subject["action"] == "kept" and counts["kept"] == 1
+    else:
+        assert fake.tombstoned == (kept_here if kept_by else tombstoned)
+        for tomb in fake.named("tombstone"):
+            assert tomb["trace"] == "decision_cascade:privacy:retention"
+        ((keys, kw),) = fake.named("purge_decisions")
+        assert keys == [key] and kw["other_name"] is not bool(kept_by)
+        assert subject["action"] == "deleted" and counts["deleted"] == 1
+    stored = audit_label.stored_subject("acme", NS, subject)
+    if kept_by and kept_here is not None:
+        # The purge takes the namespace's name alone and finds nothing to redact there.
+        assert audit_label.FIELD not in stored
+    else:
+        assert [entry["namespace"] for entry in stored[audit_label.FIELD]] == [SHADOW]
+    # The served head's author, then the shadow row's beside it, each under the
+    # namespace's name first.
+    first = [NS, NS] if here == "both names served" else [NS]
+    assert asked == (first + [SHADOW] if kept_by == "edited" else first)
+    assert res.left == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pinned", "action"), [(True, "kept"), (False, "deleted")], ids=["pinned", "unpinned"]
+)
+async def test_a_decision_stored_in_the_shadow_that_a_removal_reached_in_part_is_judged_whole(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, pinned: bool, action: str
+) -> None:
+    """The decision the shadow holds cites two documents, and one was removed for privacy.
+    A decision's row stored apart takes no new version, so no plan moves it: pinned, the
+    row stays, its edge at the removed document written `kept` with its quotes emptied and
+    the other left, and the plan's steps that leave the row run over its versions
+    (`_settle_apart`, tests/unit/test_decision_cascade_versions.py); otherwise it leaves
+    every read and is purged whole. Fails when the pass plans to move the row, or leaves
+    the key with the removed document's words on its edge."""
+    settled: list[str] = []
+
+    async def ready() -> bool:
+        return True
+
+    async def settle_apart(batch: acts.Batch, key: str, verdict: Verdict) -> bool:
+        settled.append(verdict.kept_by)
+        return True
+
+    async def closed() -> bool:
+        return False
+
+    async def no_plan(*args: Any, **kw: Any) -> None:
+        raise AssertionError("a version plan over a row stored apart")
+
+    monkeypatch.setattr(dc.decision_gates, "versions_ready", ready)
+    monkeypatch.setattr(dc.decision_purge, "mutations_behind", closed)
+    monkeypatch.setattr(dc.decision_lineage_links, "ready", closed)
+    monkeypatch.setattr(dc, "act_versions", no_plan)
+    monkeypatch.setattr(acts, "_settle_apart", settle_apart)
+    causes = {"a.md": ("retention", T0)}
+    edges = [_edge("a.md"), _edge("b.md")]
+    batch = _batch(_apart(pinned=pinned), edges, gone={"a.md"}, causes=causes)
+    row = dc.Candidate(memory_key=KEY, memory_id=M2, edges=(), fresh=True)
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], {KEY: EXTRACTOR_WRITER}, set(), res)
+    assert [s["action"] for s in batch.subjects] == [action] and res.left == 0
+    if pinned:
+        ((uris, kw),) = fake.named("set_edge_state")
+        assert uris == ["a.md"]
+        assert (kw["state"], kw["kept_by"], kw["scrub_text"]) == ("kept", "pinned", True)
+        assert fake.tombstoned == [] and fake.named("purge_decisions") == []
+        assert settled == ["pinned"]
+    else:
+        assert fake.tombstoned == [SHADOW] and settled == []
+        assert [keys for keys, _ in fake.named("purge_decisions")] == [[batch.key(KEY)]]
+
+
+async def _gates_closed(monkeypatch: pytest.MonkeyPatch, *, versions: bool) -> None:
+    """The version gate as `versions` says, the mutation tables caught up, no lineage link
+    written, and no plan over a row stored apart."""
+
+    async def gate() -> bool:
+        return versions
+
+    async def closed() -> bool:
+        return False
+
+    async def no_plan(*args: Any, **kw: Any) -> None:
+        raise AssertionError("a version plan over a row stored apart")
+
+    monkeypatch.setattr(dc.decision_gates, "versions_ready", gate)
+    monkeypatch.setattr(dc.decision_purge, "mutations_behind", closed)
+    monkeypatch.setattr(dc.decision_lineage_links, "ready", closed)
+    monkeypatch.setattr(dc, "act_versions", no_plan)
+
+
+async def _decide(batch: acts.Batch) -> dc.SweepResult:
+    """`_decide_batch` over the batch's key, whose content the extractor wrote."""
+    res = dc.SweepResult()
+    row = dc.Candidate(memory_key=KEY, memory_id=M2, edges=(), fresh=True)
+    await dc._decide_batch(batch, [row], {KEY: EXTRACTOR_WRITER}, set(), res)
+    return res
+
+
+def test_a_tombstone_under_the_namespace_name_is_deleted_while_the_row_beside_it_stays() -> None:
+    """Another hand tombstoned the namespace's row, and the shadow still serves the
+    decision, pinned. A privacy removal deletes the tombstone (R2p), judged by its own
+    row, and the pin keeps the row beside it, which the delete neither tombstones nor
+    purges, unless a provider's terms took the source. With the author of the shadow
+    row's text not read, no verdict is given. Fails when the pin on the row beside keeps
+    the key, or goes unheard."""
+    tomb = _frozen_head(pinned=False, tombstoned_at=T0, source_trace="memory.delete")
+    for cause, kept in (("retention", True), (TERMS, False)):
+        batch = _batch(tomb, [_edge("a.md")], gone={"a.md"}, causes={"a.md": (cause, T0)})
+        batch.beside, batch.beside_authors = {KEY: _apart(pinned=True)}, {KEY: EXTRACTOR_WRITER}
+        verdict, frozen = acts.verdict_of(batch, KEY, {}, set(), NOW)
+        assert verdict is not None and (verdict.action, frozen) == ("delete", ""), verdict
+        assert acts._keeps_beside(batch, KEY, verdict.cause) is kept
+        batch.beside_authors = {}
+        assert acts.verdict_of(batch, KEY, {}, set(), NOW) == (None, "")
+
+
+@pytest.mark.asyncio
+async def test_a_version_plan_judges_the_head_by_its_own_reason(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both names serve the decision, no one stands behind the namespace's row, the
+    shadow's row is pinned, and a privacy removal took one of the two documents. The
+    namespace's row is planned version by version by its own reason, none, so the plan
+    takes from it what the removal took, and the pinned row beside it stays
+    (`_take_beside`), as the expiry leaves it (`decision_rederive._expire_key`, which
+    purges the namespace's name alone while that row stands). Fails when the plan hears
+    the pin on the row beside, which would keep the namespace's row serving the removed
+    document's words."""
+    planned: list[str] = []
+
+    async def plan(
+        batch: acts.Batch, key: str, verdict: Verdict, frozen: str, *a: Any, **kw: Any
+    ) -> Verdict:
+        planned.append(frozen)
+        return Verdict("none")
+
+    await _gates_closed(monkeypatch, versions=True)
+    monkeypatch.setattr(dc, "act_versions", plan)
+    edges = [_edge("a.md"), _edge("b.md")]
+    causes = {"a.md": ("retention", T0)}
+    batch = _batch(_frozen_head(pinned=False), edges, gone={"a.md"}, causes=causes)
+    batch.beside, batch.beside_authors = {KEY: _apart(pinned=True)}, {KEY: EXTRACTOR_WRITER}
+    res = await _decide(batch)
+    assert planned == [""] and res.left == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("row", "kept_by"),
+    [(_apart(), ""), (_apart(pinned=True), "pinned"), (_apart(tags=OUTCOME), "outcome")],
+    ids=["no one stands behind it", "pinned", "outcome"],
+)
+async def test_a_decision_stored_in_the_shadow_that_lost_a_document_is_settled(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, row: SimpleNamespace, kept_by: str
+) -> None:
+    """The decision the shadow holds cites two documents, and one went with no privacy
+    cause. No plan runs over its versions, and the key settles, so no sweep selects it
+    again (tests/unit/test_decision_candidates_sql.py): its own edge at the gone document
+    is dropped and the row stays served by the other; for a row a person or a process
+    stands behind, that edge is written `kept` with its quotes and nothing is dropped.
+    Fails when the verdict stays `none`, which leaves the live edge at the gone document
+    for every sweep to select again."""
+    await _gates_closed(monkeypatch, versions=True)
+    edges = [_edge("a.md"), _edge("b.md")]
+    batch = _batch(row, edges, gone={"a.md"}, causes={"a.md": ("deleted", T0)})
+    res = await _decide(batch)
+    assert fake.named("tombstone") == [] and fake.named("purge_decisions") == []
+    if kept_by:
+        ((uris, kw),) = fake.named("set_edge_state")
+        assert uris == ["a.md"]
+        assert (kw["state"], kw["kept_by"], kw["scrub_text"]) == ("kept", kept_by, False)
+        assert fake.named("drop_edges") == []
+    else:
+        assert fake.named("drop_edges") == [["a.md"]] and fake.named("set_edge_state") == []
+    assert res.left == 0
+
+
+@pytest.mark.asyncio
+async def test_a_decision_stored_in_the_shadow_whose_documents_went_stays_served(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both documents of the decision the shadow holds went with no privacy cause, and no
+    one stands behind it. It is not retired (R10), which would tombstone the row under the
+    shadow's name for a revive to restore: its own edges are dropped and the row stays
+    served, as the move's tombstone under the namespace's name is judged (R4). Fails when
+    the pass tombstones the row or leaves an edge at a gone document."""
+    await _gates_closed(monkeypatch, versions=True)
+    causes = {"a.md": ("deleted", T0), "b.md": ("store_retired", T0)}
+    edges = [_edge("a.md"), _edge("b.md")]
+    batch = _batch(_apart(), edges, gone={"a.md", "b.md"}, causes=causes)
+    res = await _decide(batch)
+    assert fake.named("drop_edges") == [["a.md", "b.md"]]
+    assert fake.named("tombstone") == [] and fake.named("set_edge_state") == []
+    assert fake.named("purge_decisions") == [] and res.left == 0

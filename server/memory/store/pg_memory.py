@@ -6820,7 +6820,7 @@ def _profile_built_from(f: Mapping[str, str]) -> str:
 def _unscrubbed(f: Mapping[str, str]) -> str:
     """A row a redaction has yet to clear, in the table whose fields are `f`: one not
     redacted, or one an `anonymize` expiry stamped, whose stored reason starts with the
-    expiry's marker and which holds the columns a redaction clears. A redacted row that
+    expiry's marker and which can hold the columns a redaction clears. A redacted row that
     stores no reason reads NULL there, and is not one. ClickHouse's test
     (`redaction._UNSCRUBBED`) also takes a redacted row without the marker whose
     rejection reason is left; the authority holds no such row."""

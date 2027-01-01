@@ -1825,6 +1825,30 @@ other caller, one whose removals could not be read included, is answered a null 
 skipped and a `skipped` line that names no count. A label state the loader cannot read fails the
 report with a 503, as the report's other reads of the same scope do.
 
+`knowledge.inspect`'s document check and its `anchors` totals take only the live
+documents the caller's label scope serves. An anchor row carries no label, so the anchor
+reads (`document_anchors.broken`, `totals`) read the anchors of the names the scope
+reads and keep one only where a live document the condition admits stands at its
+namespace and address, as the parse reports match a record to its document
+([reading a shadow](#reading-a-shadow)): the anchors of a document carrying a removal
+the caller does not hold, of one in a shadow set it does not read, and those left at an
+address whose document a labelled write moved into the shadow are in no finding, place
+or count. A link into another namespace holds only at a live document the caller's scope
+there admits, under the target's name or a shadow set it reads
+(`documents.served_live_at`), so a hidden target and a missing one read alike, and a
+document moved into a set the caller reads holds the link. The withheld-copy check reads
+the same targets, those in a namespace the caller reads, under the caller's scope of
+each, and a withheld copy among them, one in a shadow set included, is left out of that
+answer. A source a document was built from (`document_links.derived_sources`) is judged
+the same way, its deleted half answered from ClickHouse's rows too
+(`documents.served_deleted_at`, whose moved-address term reads the shadow's owed heads
+under the Postgres authority), so a hidden source reads as no longer available whatever
+its stored state, and one the caller is served deleted as deleted. A place is
+named from the record of the name that stores it, and its key holds that name. Each read
+decides the request's store figures by the scope first (`request_work.decided_scope`),
+and binds only the names the scope reads, so what it sends follows the scope and never
+what the addresses hold.
+
 Each other table that stores a shadow's rows beside its target's sorts them the same way,
 under a key that starts with `(org, namespace)`: the documents with their chunks, copies,
 parses, marks and links, the conversation turns and their vectors, the records and their
@@ -1849,7 +1873,7 @@ knowledge: the condition the filtered reads share (`documents.documents_term`), 
 `near_duplicates._compared`, `section_counts`, `other_model_documents`), the past-time
 reads (`past_time.retired_in_second`, `holds_imported`), the link reads
 (`documents.live_uris_by_link`, `source_documents.uris_by_link`,
-`document_links.gone_sources`, `item_links.witness_candidates`, `link_checks._filled`),
+`document_links.derived_sources`, `item_links.witness_candidates`, `link_checks._filled`),
 the parse, mark and stratum reads (`document_parses._scoped`, the other reads of
 `document_marks` by namespace, `decision_strata._names`), a source's copies
 (`sources.source_documents`, `count_documents`, `count_items`, `sample_source_uris`,
@@ -4757,7 +4781,10 @@ person. Who reads such a decision is the current list of the item it governs fro
   row over one that records a decision purged for good, so that deletion counts in the
   namespace that purged it alone. A scope that leaves no row of the namespace out
   (`LabelScope.leaves_out`) counts every other edge, those of a decision with no row under
-  either name and a label not known included. In an org that may hold a labelled row its
+  either name and a label not known included; an edge with no row whose purge recorded a
+  label that names another namespace counts for no caller, as its `deleted` edge will, so a
+  decision whose rows a purge took from the shadow is not counted while its edges wait for
+  the confirm. In an org that may hold a labelled row its
   statement also reads the decision rows of the namespace and of the shadow sets the scope
   reads, under the condition, after the merge, and the key and id's rows under both names
   without it, as `labels.key_pair` does. It leaves out a decision with a row it is not
@@ -5866,7 +5893,7 @@ chunk retirements alone, so a row rewritten under a set the reader does not hold
 legs admitted it, or one whose set the reader lost since its page was parked, answers as
 missing, and a request whose label sets could not be read is served no shadow row.
 
-The derived-from listing (`document_links.gone_sources`), the parse reports
+The derived-from listing (`document_links.derived_sources`), the parse reports
 (`document_parses.parse_coverage`, `over_budget` and the reads through `current_of_live`,
 such as `warned` and `identical_bodies`) and the near-duplicate rule's check-off list
 (`near_duplicates._checked_out`, which reads a document's own switch under the label
@@ -6759,15 +6786,17 @@ carries the entry of each labelled row it counts, named or not, and `knowledge.b
 batch row carries the entries the request noted at the address of every document it
 counts: neither is served to a reader of only some of the rows its `count` counts. The
 `memory.copy_rule.run` row of a preview or run carries the entry of each labelled copy
-whose state it counts, beside those the request noted of the proposals it wrote. It
-carries no candidate's entry: its counts over the source are answered only to a reader of
-the source who holds every removal entry of it ([copy
-rules](copy-rules.md#who-reads-a-runs-record)). The row of a preview, the owner's run or a
-requested run counts what its caller was answered. A scheduled run's row, which has no
-caller, counts what each copy at a candidate's key decided, a copy no request reads
-included. Its count of stopped copies covers those under the destination's own name.
-Either row's `pending` counts only the undecided proposals every reader of the destination
-reads, which carry no label ([copy rules](copy-rules.md#answer)). The
+whose state it counts, and of each label a write of the run computed for a copy some
+reader of the destination does not read, whether its bound deferred the match or not,
+beside those the request noted of the proposals it wrote. It carries no candidate's entry:
+its counts over the source are answered only to a reader of the source who holds every
+removal entry of it ([copy rules](copy-rules.md#who-reads-a-runs-record)). The row of a
+preview, the owner's run or a requested run counts what its caller was answered. A
+scheduled run's row, which has no caller, counts what each copy at a candidate's key
+decided, a copy no request reads included. Its count of stopped copies covers those under
+the destination's own name. Either row's `pending` counts only the undecided proposals
+every reader of the destination reads, which carry no label ([copy
+rules](copy-rules.md#answer)). The
 `curator.opinions_request` row of a filed request names no proposal, and its counts turn
 on the row the plan judged of each id, so it carries the entry of each judged row that
 carries a removal, whether its proposal is asked about or passed over: a newer copy of an
@@ -8139,14 +8168,16 @@ one of a caller that reads no set of the shadow, reads plainly and costs no sync
 (`evidence_support._counted_reads`). The rows and bytes all three read grow with
 those other rows and their links, so each holds the request's store figures back by the
 scope it reads under ([reading labelled rows](#reading-labelled-rows)); hits that name no
-memory send no statement. Every other read that serves a session's
-turns reads the target alone, the session read that tells whether a session holds evidence
-turns among them (`session_lexical.session_source`), so such a turn never shows. Who may
-delete a session counts such a turn only for its writer and an admin of the namespace
-(`session_writers`, `session_reach.delete_verdict`): another reader's turn neither refuses
-a delete nor confirms the session, a session of the caller's turns there alone stays
-theirs to delete, and the session's erasure deletes them. The raw-turn chunks are stored
-in the shadow beside the evidence rows, under the same user, carrying the label
+memory send no statement. For a page whose hits all name their memories by key, the
+search's count reads those keys' live links first, and no version when none is live. Every
+other read that serves a session's turns reads the target alone, the session read that
+tells whether a session holds evidence turns among them
+(`session_lexical.session_source`), so such a turn never shows. Who may delete a session
+counts such a turn only for its writer and an admin of the namespace (`session_writers`,
+`session_reach.delete_verdict`): another reader's turn neither refuses a delete nor
+confirms the session, a session of the caller's turns there alone stays theirs to delete,
+and the session's erasure deletes them. The raw-turn chunks are stored in the shadow
+beside the evidence rows, under the same user, carrying the label
 (`label_scope.DEPENDENT_COLUMNS`), so the chunk leg serves them under the label scope, and
 name the first fact stored apart as their parent, so the redaction of that fact purges
 them (`redaction.key_derivative_scrubs`). A chunk is keyed by its session, its place in
@@ -8984,11 +9015,32 @@ tombstoned one included.
     which every viewer of the destination reads, learns that such a row is there. A
     proposal the owner's run wrote beside an accepted copy it is not served leaves two
     live copies of the source across the two names, and a call that reads both is
-    answered by the accepted one. The bound of 25 undecided proposals counts those the
-    caller is not served, so a new match beside them can answer `deferred`. Under the
-    ClickHouse authority a run on another replica within its watermark poll of a new label
-    set (`acl_watermark_poll_seconds`) may not read the proposal just written under that
-    set, and writes the source's proposal again over it, one more version and audit row.
+    answered by the accepted one. The bound of 25 undecided proposals counts only those
+    every reader of the destination reads, so no other proposal defers a match or makes a
+    run `waiting`. Each other label holds 25 of its own, which a write judges by the
+    proposals of its copy's label alone: a caller of the run who is not served that label,
+    such as the owner where their copy's label names a removal or a namespace they are not
+    served, or a requester who reads the source, can learn from a match deferred so that
+    the rule holds 25 proposals of that label. A match deferred so keeps its place, and so
+    does a match whose write of such a copy is refused after its label had room, unless
+    the destination's blacklist or a kind's row refused it, which every run judges before
+    any label's bound: a place handed on would let that label's bound decide which later
+    match is written, a copy of another label, whose readers need not read the first,
+    among them. The cost is that such a refusal holds its place for the rest of the run,
+    and in every run where it repeats: collisions at the write with memories the caller
+    does not read, locks or pins on the copies a write would replace, or values an earlier
+    deletion in the destination refuses can stop the rule's later matches until its
+    conditions are narrowed ([copy rules](copy-rules.md#refusals-and-failures)). A write
+    that replaces or supersedes a proposal every reader reads waits for no label's bound.
+    So whether a run writes a proposal turns on no label's bound but that of the
+    proposal's own label, and no count of its record turns on any. The run's audit row
+    carries every label a write of the run computed for a copy, and a write computes its
+    copy's label before it judges that label's bound, so the row carries the label whether
+    its bound deferred the match or not: only a reader of the label, who can count its
+    proposals, is served the row. Under the ClickHouse authority a run on another replica
+    within its watermark poll of a new label set (`acl_watermark_poll_seconds`) may not
+    read the proposal just written under that set, and writes the source's proposal again
+    over it, one more version and audit row.
   - **A move's `old_edges_kept`.** `memory.move` answers `old_edges_kept: false` when only
     a row its caller cannot read keeps the old key's edges, so a live link out of the old
     key beside that answer tells the caller that such a row rests there
@@ -9356,11 +9408,13 @@ tombstoned one included.
   (`document_marks.served_open_rows`); it matches protection rules, `protected_prefix` and
   the items under stewardship of a stale or `mine` list by the document's target. The
   repositories a stale list, an inspection's anchor and repository totals and the document
-  check read as a namespace's scope are those of the live parse records of the documents
-  the condition admits under either name (`document_parses.repos_of_namespaces`), so a
-  hidden document names no repository and takes no place of the cut. `exclude_replaced`
-  leaves out a document under either name that a live replaces edge names by the name it
-  is stored under, as a get's `replaced_by` matches it, and counts only an edge whose
+  check read as a namespace's scope are those of the live parse records of the live
+  documents the condition admits under either name, under a scope that keeps every row
+  too (`document_parses.repos_of_namespaces`), so a hidden document, and the record a
+  document left where it was deleted or moved into the shadow, name no repository and
+  take no place of the cut. `exclude_replaced` leaves out a document under either name
+  that a live replaces edge names by the name it is stored under, as a get's
+  `replaced_by` matches it, and counts only an edge whose
   declaring document no label hides from the caller: one the condition admits, or a plain
   document of another namespace that carries no removal entry, which a get names
   `readable: false` to a caller without a grant there. A document of another namespace's
