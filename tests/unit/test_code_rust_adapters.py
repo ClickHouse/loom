@@ -243,3 +243,91 @@ async def test_an_ambiguous_or_missing_method_keeps_the_original_page(case: str)
         st.work["named_definitions"] = 1
     assert (await _order(st, rows, _DELAY))[:5] == rows[:5]
     assert not st.body_group
+
+
+def _delay_calls() -> list[CodeUnit]:
+    rows = _rows(False)
+    front = [rows.pop(0)]
+    for name in ("Dial", "Pair", "Pulse::delay", "Meter::reset_delay", "Pulse::signal"):
+        unit = next(u for u in rows if u.symbol.endswith("::" + name))
+        rows.remove(unit)
+        front.append(unit)
+    return front + rows
+
+
+async def test_an_inner_closing_brace_cannot_prove_the_trait_default_is_inherited() -> None:
+    source = _CLOCKS.replace(
+        "fn signal(&self) -> u32 { self.clock.now() }",
+        "fn signal(&self) -> u32 { self.clock.now()" + " + 1" * 30 + " }",
+    )
+    chunks = [
+        c
+        for c in chunk_file(parse_rust("src/clocks.rs", source.encode()), max_chars=200)
+        if c.scope.endswith("::Delay::impl Pulse")
+    ]
+    assert len(chunks) > 1
+    first = chunks[0]
+    assert first.content.rstrip().endswith("self.by }")
+    partial = unit_from_chunk(asdict(first) | {"chunk_id": first.chunk_id("ns")})
+    rows = [
+        u
+        for u in _delay_calls()
+        if not u.symbol.endswith(("::Delay::signal", "::Delay::impl Pulse"))
+    ]
+    rows.append(partial)
+    st = _state()
+    query = "I use beacons::Pulse::delay and call signal(). What value comes back?"
+    assert (await _order(st, rows, query))[:5] == rows[:5]
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("evidence", ["method", "outline", "both", "structure"])
+async def test_a_bare_call_on_another_named_type_does_not_select_the_adapter(evidence: str) -> None:
+    rows = _delay_calls()
+    if evidence == "method":
+        rows = [u for u in rows if not u.symbol.endswith("::Meter::impl")]
+    elif evidence == "outline":
+        rows.pop(4)
+    elif evidence == "structure":
+        rows = [u for u in rows if "::Meter::" not in u.symbol]
+        rows.append(
+            rows[1].model_copy(
+                update={
+                    "unit_id": "meter",
+                    "symbol": "crate::clocks::Meter",
+                    "body": "pub struct Meter<T> { rate: T }",
+                }
+            )
+        )
+    st = _state()
+    query = "I use beacons::Pulse::delay. I call reset_delay(2) on a Meter. What happens?"
+    assert (await _order(st, rows, query))[:5] == rows[:5]
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        'fn now(&self) -> u32 { log!("}"); self.clock.now() }',
+        "fn now(&self) -> u32 {\n        self.clock.now()\n    }",
+        "fn now(\n        &self,\n    ) -> u32 {\n        self.clock.now()\n    }",
+    ],
+)
+async def test_a_complete_impl_can_inherit_a_default_beside_a_multiline_method(method: str) -> None:
+    source = "impl<T: Pulse> Pulse for Delay<T> {\n    " + method + "\n}\n"
+    chunk = next(
+        c
+        for c in chunk_file(parse_rust("src/clocks.rs", source.encode()))
+        if c.scope.endswith("::Delay::impl Pulse")
+    )
+    rows = [
+        u
+        for u in _delay_calls()
+        if not u.symbol.endswith(("::Delay::signal", "::Delay::impl Pulse"))
+    ]
+    rows.append(unit_from_chunk(asdict(chunk) | {"chunk_id": chunk.chunk_id("ns")}))
+    st = _state()
+    query = "I use beacons::Pulse::delay. I call signal() on a Delay. What happens?"
+    order = await _order(st, rows, query)
+    assert rows[5].unit_id in st.body_group
+    assert rows[5].unit_id in {u.unit_id for u in order[:5]}

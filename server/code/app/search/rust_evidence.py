@@ -11,7 +11,7 @@ from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, asks_for_implementation, is_generated_file
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
 from server.code.domain.anchor import unnumbered
-from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.extract.chunker import _ELIDE_MARKER, continuation_prefix
 from server.code.domain.extract.lang_rust import module_scope_rust
 from server.code.domain.extract.py_layouts import is_vendored
 from server.code.domain.idents import spelled_names
@@ -34,6 +34,10 @@ _OTHER_FORMAT = re.compile(
 )
 _CALL = re.compile(r"(?<![.:\w])([a-z_]\w*)\(")
 _INERT = re.compile(r"""//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'""")
+_ELIDED_METHOD = re.compile(
+    r"(?m)^[ \t]*(?:(?:pub(?:\(\w+\))?|unsafe|async|const)[ \t]+)*fn[ \t]+[^\n]*\n"
+    + re.escape(_ELIDE_MARKER["rust"])
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -737,6 +741,15 @@ def _adapter_type(code: str, pool: _Pool) -> _Adapter | None:
     return _Adapter(match[1], shape.path, params[1].count(",") + 1)
 
 
+def _complete_impl(block: CodeUnit) -> bool:
+    # The marker replaces everything after the first line of a method,
+    # including its closing brace. A one-line method keeps both braces.
+    source = _ELIDED_METHOD.sub("\n", block.body)
+    if re.search(r'\br#*"|/\*', source):
+        return False
+    return _one_block(_INERT.sub(" ", source).rstrip())
+
+
 def _adapter_impl(pool: _Pool, shape: _Adapter, trait: str, bound: str) -> CodeUnit | None:
     owner = shape.owner
     key = f"{owner}::impl" + (f" {trait}" if trait else "")
@@ -749,7 +762,7 @@ def _adapter_impl(pool: _Pool, shape: _Adapter, trait: str, bound: str) -> CodeU
     match = re.fullmatch(
         rf"impl<([\w, :+]+)> {role}{owner}<([\w, ]+)>(?: where ([\w, :+]+))?", header
     )
-    if not match or not outline.rstrip().endswith("}"):
+    if not match or not _complete_impl(block):
         return None
     # A specialized impl, or an extra bound on its parameters, can select a
     # different method for the concrete values supplied in the question.
@@ -779,6 +792,9 @@ def _adapter_member(
     for role in roles:
         block = _adapter_impl(pool, shape, role, trait)
         if not block:
+            # A partial inherent impl could hide a method that takes precedence.
+            if not role and f"{owner}::impl" in pool.by_name:
+                return None
             continue
         if re.search(rf"\bfn\s+{name}\b", _INERT.sub(" ", block.body)):
             return pool.member(block, owner, name)
@@ -806,6 +822,39 @@ def _factory_scope(modules: list[str], entry: CodeUnit, trait: str) -> bool:
     for line in docs:
         match = re.fullmatch(rf"/// use {modules[0]}::(\w+|\{{[\w, ]+\}});", line.strip())
         if match and trait in (s.strip() for s in match[1].strip("{}").split(",")):
+            return True
+    return False
+
+
+def _other_receiver(
+    hits: list[CodeUnit], words: set[str], owner: str, trait: str, name: str
+) -> bool:
+    # A named type, its impl and its method can rank independently.
+    for unit in hits:
+        if not unit.path.endswith(".rs"):
+            continue
+        scope, _, member = unnumbered(unit.symbol).rpartition("::")
+        if (
+            member in words
+            and member not in {owner, trait}
+            and _outline(unit, r"\s*(?:pub(?:\(\w+\))? )?(?:struct|enum|union)\b")
+        ):
+            return True
+        other = scope.rpartition("::")[2]
+        if other in {owner, trait} or other not in words:
+            continue
+        if unit.kind == "function" and member == name:
+            return True
+        if (
+            unit.kind == "class_skeleton"
+            and member.startswith("impl")
+            and (
+                member == f"impl {trait}"
+                or unit.elided
+                or len(unit.body) > MAX_BODY_CHARS
+                or re.search(rf"\bfn\s+{name}\b", _INERT.sub(" ", unit.body))
+            )
+        ):
             return True
     return False
 
@@ -842,7 +891,10 @@ def _adapters(
     ):
         return None
     selected = {entry.unit_id} if entry in ranked[:_FIRST_PAGE] else set()
+    words = set(re.findall(r"\b\w+\b", prose))
     for i, parts in enumerate(names[1:], 1):
+        if len(parts) == 1 and _other_receiver(hits, words, shape.owner, trait, parts[-1]):
+            return None
         default = pool.one(f"{trait}::{parts[-1]}", first.path)
         method = _adapter_member(pool, shape, trait, parts, default)
         if (
