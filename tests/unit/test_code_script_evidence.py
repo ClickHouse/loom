@@ -51,6 +51,23 @@ def test_a_direct_call_can_reach_a_method_beyond_the_page() -> None:
     assert ranked[1] is _ENTRY and ranked[-1] is _HELPER
 
 
+@pytest.mark.parametrize("slot", [1, 6])
+def test_a_function_can_keep_a_namesake_in_place_and_still_show_its_helper(slot: int) -> None:
+    st = _SearchState(
+        CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
+    )
+    entry = _ENTRY.model_copy(update={"via": "both"})
+    namesake = _unit("tests/print.test.ts", "tests.print::render", "function render() {}")
+    noise = [_unit("other.ts", f"other::f{i}", f"function f{i}() {{}}") for i in range(6)]
+    ranked = [entry, *noise, _HELPER]
+    ranked.insert(slot, namesake)
+    placed = place_related(st, ranked, _QUESTION, [])
+    assert placed[slot] == namesake
+    assert placed[2 if slot == 1 else 1] == _HELPER
+    assert [u for u in placed if u in noise] == noise
+    assert st.body_group == (entry.unit_id, _HELPER.unit_id)
+
+
 def test_a_return_question_can_mention_the_callers_result() -> None:
     root = _ENTRY.model_copy(
         update={

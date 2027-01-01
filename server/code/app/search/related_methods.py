@@ -56,21 +56,27 @@ def _eligible(st: _SearchState, ranked: list[CodeUnit], query: str) -> bool:
 
 
 def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed: int) -> list[int]:
-    # Keep the leading result, any resolved name and explicitly mentioned
-    # methods on the first page. Leave all other hits in their relative order.
+    # A directly ranked function can have namesakes in its tests. Leave
+    # every mentioned hit in place and fill the free slots around them.
+    # A type alone cannot settle which competing method the caller means.
     mentioned = set(re.findall(r"\b\w+\b(?!\.\w)", query))
-    order = list(range(fixed))
-    order.extend(i for i in selected if i >= fixed)
-    if len(order) > _FIRST_PAGE:
+    named = {
+        i
+        for i, unit in enumerate(ranked[:_POOL_KEEP])
+        if bare_name(unnumbered(unit.symbol)) in mentioned
+    }
+    pinned = set(range(fixed))
+    if ranked[0].kind == "function":
+        pinned.update(named.difference(selected))
+    moved = [i for i in selected if i not in pinned]
+    free = iter(moved + [i for i in range(len(ranked)) if i not in pinned and i not in selected])
+    order = [i if i in pinned else next(free) for i in range(len(ranked))]
+    if not set(selected).issubset(order[:_FIRST_PAGE]):
         return []
-    order.extend(i for i in range(fixed, len(ranked)) if i not in selected)
     # A two-result page must protect the caller just as a full page does.
     # Keep the decision independent of how deep a cursor retry searches.
-    for position, previous in enumerate(order):
-        if previous >= _POOL_KEEP or position <= previous:
-            continue
-        if bare_name(unnumbered(ranked[previous].symbol)) in mentioned:
-            return []
+    if any(previous in named and position > previous for position, previous in enumerate(order)):
+        return []
     return order
 
 
