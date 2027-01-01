@@ -1757,8 +1757,30 @@ statement; a scope that leaves out no candidate's rows sends no judgement statem
 slice's scope is built apart from the request (`namespace_labels.judged_apart`), in memos of its
 own: its label-state reads (the namespaces' incarnations, by key) are sent for each slice, twice
 for a slice judged only in part, and the candidates' scopes note nothing on the request or on the
-run's record. Inspect's repository totals take every candidate the caller reads, with no such
-judgement.
+run's record.
+
+`knowledge.inspect`'s repository totals and flag precision judge their candidates the same way,
+and the namespaces of a repository's trend by the mark events the scope serves
+(`document_marks.served_event_namespaces`). Each count then takes only what the scope serves,
+under the names and shadow sets it reads, a shadow's row only where its episode is served and
+every row only where the condition admits its document: a repository's open code marks
+(`repo_open_count`), its trend's openings and closings (`daily_events`), the flag precision's
+closed parts and its open marks older than the window (`precision_counts`), and the namespace's
+open marks by state (`namespace_states`). An event carries no label, so a shadow's event is
+judged by its episode, which carries the label of the document version it describes, and every
+event by its document. A mark or event of a document hidden from the caller counts nowhere and
+takes no place of either cap, and removals that could not be read leave out every row that
+carries one, as under any read of the condition. Each count loads its scope through
+`request_work.decided_scope`, one statement per piece of the names one form field carries
+(`label_scope.pieces`).
+
+`knowledge.inspect`'s `postings` block counts every chunk of the namespace's own name
+(`chunk_terms.postings`), where its `chunks` take the caller's condition, so the two would
+differ by the chunks the caller's labels hide. The block and the `lexical_ranks_from_text`
+finding go only to a caller whose label scope leaves none of the namespace's own rows out
+(`LabelScope.leaves_out`), decided before the postings are read. Any other caller, one whose
+removals or label scope could not be read included, is answered a null block, the rule skipped
+and a `skipped` line that names no count.
 
 Each other table that stores a shadow's rows beside its target's sorts them the same way,
 under a key that starts with `(org, namespace)`: the documents with their chunks, copies,

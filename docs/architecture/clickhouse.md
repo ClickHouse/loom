@@ -3942,9 +3942,10 @@ answers a namespace that holds no chunk. The check's time is answered only from 
 that holds the check's counts: the row of a sweep under way or of a reset keeps the
 time and not the counts, and reads as no check. It reads the key columns of the chunk
 rows and the filter columns of `chunks` with the length of each text, and no text.
-`knowledge.inspect` returns it as `postings` and reports `lexical_ranks_from_text` for
-a namespace of more than 100,000 rankable chunks that a search ranks from text: the
-rule is one function (`text_ranking_reason` in
+`knowledge.inspect` returns it as `postings`, to a caller whose labels leave none of the
+namespace's own rows out ([labels](labels.md#reading-labelled-rows)), and reports
+`lexical_ranks_from_text` for a namespace of more than 100,000 rankable chunks that a
+search ranks from text: the rule is one function (`text_ranking_reason` in
 `server/knowledge/domain/chunk_terms.py`) that the search and the report both call, and
 the finding says which of its two reasons holds. The report reads the state and the
 counts at each call and the search keeps them, the state for 30 s and the counts for

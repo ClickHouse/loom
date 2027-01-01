@@ -2,9 +2,9 @@
 (`marks_read.repo_namespaces`, `event_namespaces`): candidates read a page at a time, the
 ones the caller cannot read dropped before the cap of 200, a cut list noted under the op
 reading it, one whose check could not be verified left out and noted, and the gate's own
-rules when auth is off. A `repo` list also drops, before the cap, a candidate holding no
-mark its label scope serves, judged in slices of the cap plus one, until past the cap;
-inspect does not. No statement runs."""
+rules when auth is off. Each also drops, before the cap, a candidate holding no mark, or
+for inspect's trend no mark event, its label scope serves, judged in slices of the cap
+plus one, until past the cap. No statement runs."""
 
 from __future__ import annotations
 
@@ -76,17 +76,28 @@ def pages(monkeypatch: pytest.MonkeyPatch) -> _Pages:
 
 
 class _Served:
-    """The judgement of a `repo` list's candidates (`document_marks.served_mark_namespaces`),
-    keeping those not in `hidden`; the candidates of each call are kept."""
+    """The judgement of the candidates by their served marks
+    (`document_marks.served_mark_namespaces`) and by their served events
+    (`served_event_namespaces`), keeping those not in `hidden`; the candidates of each
+    call are kept, the events' in `event_calls`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.hidden: frozenset[str] = frozenset()
         self.calls: list[list[str]] = []
+        self.event_calls: list[list[str]] = []
         monkeypatch.setattr(document_marks, "served_mark_namespaces", self._judge)
+        monkeypatch.setattr(document_marks, "served_event_namespaces", self._judge_events)
 
     async def _judge(self, org: str, namespaces: list[str], repo_id: str) -> list[str]:
         assert (org, repo_id) == ("acme", "r1")
         self.calls.append(list(namespaces))
+        return [ns for ns in namespaces if ns not in self.hidden]
+
+    async def _judge_events(
+        self, org: str, namespaces: list[str], repo_id: str, *, first: date, last: date
+    ) -> list[str]:
+        assert (org, repo_id, first, last) == ("acme", "r1", date(2026, 3, 1), date(2026, 3, 30))
+        self.event_calls.append(list(namespaces))
         return [ns for ns in namespaces if ns not in self.hidden]
 
 
@@ -101,10 +112,6 @@ def _names(count: int, prefix: str = "ns") -> list[str]:
 
 async def _repo(op: str = "knowledge.list") -> list[str]:
     return await marks_read.repo_namespaces("acme", "r1", op=op)
-
-
-async def _listed(op: str = "knowledge.list") -> list[str]:
-    return await marks_read.repo_namespaces("acme", "r1", op=op, served_only=True)
 
 
 async def _events(op: str = "knowledge.inspect") -> list[str]:
@@ -197,7 +204,7 @@ async def test_a_repo_list_reads_on_past_a_page_of_candidates_it_serves_nothing_
     served.hidden = frozenset(hidden)
     monkeypatch.setattr(_Gate, "readable", frozenset(pages.namespaces))
     with degradations.scoped():
-        assert await _listed() == open_
+        assert await _repo() == open_
         assert degradations.current() == []
     assert pages.afters == ["", hidden[99]]
     assert served.calls == [hidden, open_]
@@ -216,7 +223,7 @@ async def test_a_repo_list_judges_slices_of_the_cap_plus_one_until_past_the_cap(
     served.hidden = frozenset(names[:150])
     monkeypatch.setattr(_Gate, "readable", frozenset(names))
     with degradations.scoped():
-        assert await _listed() == names[150 : 150 + CAP]
+        assert await _repo() == names[150 : 150 + CAP]
         assert degradations.current() == ["knowledge.list: repo_namespaces_capped (r1)"]
     assert served.calls == [names[: CAP + 1], names[CAP + 1 : 2 * (CAP + 1)]]
     assert pages.afters == [""]
@@ -235,27 +242,35 @@ async def test_a_repo_list_near_the_cap_judges_hidden_candidates_a_slice_at_a_ti
     served.hidden = frozenset(names[CAP:])
     monkeypatch.setattr(_Gate, "readable", frozenset(names))
     with degradations.scoped():
-        assert await _listed() == names[:CAP]
+        assert await _repo() == names[:CAP]
         assert degradations.current() == []
     assert [len(call) for call in served.calls] == [CAP + 1, CAP + 1, 98]
     assert pages.afters == [""]
 
 
-async def test_inspects_namespaces_are_not_judged_by_their_served_marks(
+async def test_inspects_namespaces_are_judged_by_the_marks_and_events_the_scope_serves(
     pages: _Pages, served: _Served, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Inspect's repository totals read every namespace the caller reads that holds a
-    mark: fails when they are judged by the marks the label scope serves."""
+    """Inspect's repository totals and flag precision read the namespaces the caller reads
+    that hold a mark, or saw a mark event, its label scope serves: fails when either list
+    keeps a namespace whose marks or events are all of hidden documents, or judges its
+    candidates by the other list's rows."""
     pages.namespaces = _names(3)
-    served.hidden = frozenset(pages.namespaces)
+    served.hidden = frozenset(pages.namespaces[:1])
     monkeypatch.setattr(_Gate, "readable", frozenset(pages.namespaces))
-    assert await _repo("knowledge.inspect") == pages.namespaces
-    assert served.calls == []
+    shared = marks_read.MarkNamespaces("acme", op="knowledge.inspect")
+    holding, active = await shared.of("r1", first=date(2026, 3, 1), last=date(2026, 3, 30))
+    assert holding == active == pages.namespaces[1:]
+    assert served.calls == served.event_calls == [pages.namespaces]
 
 
-@pytest.mark.parametrize("read", [_listed, _repo, _events], ids=["repo list", "inspect", "events"])
+@pytest.mark.parametrize(
+    ("read", "op"),
+    [(_repo, "knowledge.list"), (_repo, "knowledge.inspect"), (_events, "knowledge.inspect")],
+    ids=["repo list", "inspect", "events"],
+)
 async def test_every_read_of_the_candidates_holds_the_figures_back(
-    pages: _Pages, served: _Served, read: Any
+    pages: _Pages, served: _Served, read: Any, op: str
 ) -> None:
     """The candidates' pages read the org's marks of every namespace, those the caller
     does not read included: fails when a read of them, inspect's too, leaves the request's
@@ -264,5 +279,5 @@ async def test_every_read_of_the_candidates_holds_the_figures_back(
 
     request_work.begin()
     assert not request_work.store_parts_withheld()
-    assert await read() == []
+    assert await read(op) == []
     assert request_work.store_parts_withheld()

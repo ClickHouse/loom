@@ -82,6 +82,12 @@ _KEPT_KEYS = (
     "leaves out a second version that condition admits"
 )
 _OPERATOR = "called only by the CLI, an operator's tool"
+_POSTINGS_GATE = (
+    "the postings' counts of every chunk of a namespace's own name: the operator's status "
+    "command reads them, and `knowledge.inspect` serves its postings block only to a "
+    "caller whose label scope leaves none of the namespace's own rows out "
+    "(`LabelScope.leaves_out`), deciding before the read"
+)
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
     "rewrites or deletes, of the turns it deletes beside an erased fact, or of the decisions "
@@ -210,6 +216,7 @@ _OWN_ROWS_REMOVALS = (
 )
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
+    "server.knowledge.store.chunk_terms:_counts_sql": _POSTINGS_GATE,
     **dict.fromkeys(
         (
             "server.memory.store.sweeps:_escaped_documents",
@@ -582,7 +589,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.insights.store.ops:embedding_stub_count",
             "server.knowledge.app.bm25:_corpus",
-            "server.knowledge.store.chunk_terms:_counts_sql",
             "server.knowledge.store.documents:highest_number",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
