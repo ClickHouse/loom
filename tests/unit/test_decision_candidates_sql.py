@@ -17,14 +17,17 @@ from __future__ import annotations
 
 import pytest
 
+from server.core.naming import shadow_of
 from server.knowledge.app.removal_audit import address_sha256
 from server.memory.domain import lineage
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import decision_sources
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 ORG, NS, DNS = "o", "ns", "docs"
+SHADOW = shadow_of(NS)
 VERSION = 7  # every head's version unless a case names another
 TABLES = (ddl("decision_sources"), ddl("documents"), ddl("memory"), ddl("document_removals"))
 
@@ -65,12 +68,15 @@ def head(
     status: str = "active",
     tombstoned: bool = False,
     version: int = VERSION,
+    namespace: str = NS,
+    trace: str = "",
 ) -> str:
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        " memory_type, value, version, memory_id, status, tombstoned_at) VALUES"
-        f" ('{ORG}', '{NS}', 'loom-decisions', '-', '-', '{key}', 'decision', 'Decided.',"
-        f" {version}, '{memory_id}', '{status}', {'now()' if tombstoned else 'NULL'})"
+        " memory_type, value, version, memory_id, status, tombstoned_at, source_trace) VALUES"
+        f" ('{ORG}', '{namespace}', 'loom-decisions', '-', '-', '{key}', 'decision',"
+        f" 'Decided.', {version}, '{memory_id}', '{status}',"
+        f" {'now()' if tombstoned else 'NULL'}, '{trace}')"
     )
 
 
@@ -538,11 +544,27 @@ async def test_a_decision_stored_apart_settles_once_its_gone_document_is_judged(
     namespace's name is the move's tombstone. Its own live edge at a document that went
     with no privacy cause selects the key. Once the cascade dropped that edge, or wrote it
     `kept` for a row a person stands behind, with the edge at the live document left,
-    nothing selects it. Fails when a key judged whole (`judged_whole`) is selected again at
-    each sweep of its namespace."""
+    nothing selects it. So it is under a privacy removal of a.md, once the keep of the row
+    the move stored in the shadow wrote the edge `kept` under the privacy cause, which it
+    does once the row's versions settled; with that row no longer served, the edge selects
+    the key again, as it does beside a namespace's row that is not a move's tombstone, the
+    head a verdict judges. Fails when a key judged whole (`judged_whole`) is selected again
+    at each sweep of its namespace, a privacy keep judged by the namespace's row alone
+    included."""
     stored_apart = [head("k", tombstoned=True), doc("a.md", gone=True), doc("b.md")]
     standing = edge("k", "b.md", "live")
     assert await _selected(*stored_apart, edge("k", "a.md", "live"), standing) == ["k"]
     assert await _selected(*stored_apart, standing) == []
     kept = edge("k", "a.md", "kept", cause="deleted", kept_by="pinned")
     assert await _selected(*stored_apart, kept, standing) == []
+
+    moved = head("k", tombstoned=True, trace=SUPERSEDED_TRACE)
+    private = [doc("a.md", gone=True), removal("a.md"), doc("b.md"), standing]
+    there = head("k", namespace=SHADOW)
+    assert await _selected(moved, there, *private, edge("k", "a.md", "live")) == ["k"]
+    kept_private = edge("k", "a.md", "kept", cause="retention", kept_by="pinned")
+    assert await _selected(moved, there, *private, kept_private) == []
+    gone_there = head("k", namespace=SHADOW, tombstoned=True)
+    assert await _selected(moved, gone_there, *private, kept_private) == ["k"]
+    retired_here = head("k", tombstoned=True)
+    assert await _selected(retired_here, there, *private, kept_private) == ["k"]

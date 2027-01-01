@@ -38069,8 +38069,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       memory versions that state a text the plan takes, the row's own text kept in either
       stage form: a delete then tombstones the head alone, redacts from that row's history
       the memory versions that state the text of any of the decision's records, whatever
-      its status, or of its memory versions under the namespace's name, the row's own
-      kept, and once none is left purges the namespace's name alone, which writes every
+      its status (a stripped one states none), or of its memory versions under the
+      namespace's name, the row's own kept in either stage form, read from the row's own
+      text, and once none is left purges the namespace's name alone, which writes every
       edge of the key `deleted`; under a provider's terms, or with no one behind that row,
       it tombstones both rows and purges both names. A version plan that takes the text
       the shadow's served row states (a version's text in either stage form, or that of a
@@ -38100,7 +38101,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       that leave the row: its records under the namespace's name restamped and settled,
       the memory versions of its history in the shadow that state a text the plan takes
       redacted, its own text kept, and the versions a removed source supported purged once
-      none of those is left. N's re-derivation expiry, whose whole purge takes both names,
+      none of those is left; only then are its edges written `kept`, after which N's
+      candidates statement leaves the key out, judging that edge by the row a verdict
+      judges under either name, and until then it selects the key on every sweep. N's
+      re-derivation expiry, whose whole purge takes both names,
       leaves a served row under the shadow's name that a person stands behind, unless the
       cause is a provider's terms, so the rows N-1 queued from a plan that read the
       namespace's row alone take no such row. N-1 reads the namespace's name alone: it
@@ -38153,7 +38157,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `test_a_row_a_person_keeps_beside_loses_the_taken_text_from_its_history`,
       `test_a_row_a_person_keeps_beside_keeps_its_own_text_in_either_form`,
       `test_a_decision_kept_by_its_row_stored_apart_loses_the_taken_text_there`,
-      `test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_texts_there`),
+      `test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_texts_there`,
+      `test_a_delete_after_a_strip_keeps_the_words_of_a_row_a_person_keeps_beside`,
+      `test_a_delete_whose_redaction_there_meets_a_live_head_purges_the_namespace`,
+      `test_an_act_on_the_namespace_s_row_alone_is_served_to_its_plain_reader`),
       `tests/unit/test_decision_purge_by_id_sql.py`
       (`test_the_versions_under_the_other_name_a_plan_redacts_are_read_by_text`),
       `tests/unit/test_decision_versions_read.py`

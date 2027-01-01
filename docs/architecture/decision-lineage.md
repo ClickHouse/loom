@@ -611,21 +611,23 @@ edges or documents it is judged whole, and no version plan moves its row
 - while a person or a process stands behind it (a pin, an attestation, an edit, a recorded
   outcome) and the cause is not a provider's terms, it stays (R8), its own edges at the
   removed documents written `kept`, with their quotes emptied under a privacy cause. Under
-  a privacy cause its versions then take the steps of a version plan that leave the row
+  a privacy cause its versions first take the steps of a version plan that leave the row
   (`decision_cascade_acts._settle_apart`, once every live server keeps one record per
-  mined decision): its records and its memory versions from before the move stay under the
-  namespace's name, where `memory.history` serves them (its rows, its `decision_versions`,
-  and `memory.chain`'s version ends). The plan keeps the active version by the row's
-  reason, so the kept versions are restamped without the people fields the removed
-  author's source gave them and settled with no row move, and the versions a removed
-  source supported are purged, past the protection rule and under the decision's review
-  lease, the purge waiting while the mutation tables are behind. Before that purge, the
-  row's own history under the shadow's name (an earlier build's revisions there) loses the
-  memory versions that state a text the plan takes, the row's own text, in either stage
-  form, and the texts of the versions that stay kept, so its live version is never among
-  them; while such a version is left, the purge waits and the key is selected again. No
-  version is stripped for its remaining sources to state again, which would write the row:
-  such a version is purged. The row keeps its people tags;
+  mined decision), and the edges are written `kept` once those are done: while they wait,
+  the edges stay in their state, emptied of their words, so the key is selected again. Its
+  records and its memory versions from before the move stay under the namespace's name,
+  where `memory.history` serves them (its rows, its `decision_versions`, and
+  `memory.chain`'s version ends). The plan keeps the active version by the row's reason,
+  so the kept versions are restamped without the people fields the removed author's source
+  gave them and settled with no row move, and the versions a removed source supported are
+  purged, past the protection rule and under the decision's review lease, the purge
+  waiting while the mutation tables are behind. Before that purge, the row's own history
+  under the shadow's name (an earlier build's revisions there) loses the memory versions
+  that state a text the plan takes, the row's own text, in either stage form, and the
+  texts of the versions that stay kept, so its live version is never among them; while
+  such a version is left, the purge waits. No version is stripped for its remaining
+  sources to state again, which would write the row: such a version is purged. The row
+  keeps its people tags;
 - otherwise, under a privacy cause, the cascade's tombstone under the shadow's name takes
   it out of every read and the purge takes it whole;
 - otherwise, with no privacy cause, its own edges at the gone documents are dropped and
@@ -638,23 +640,24 @@ beside it (`Batch.beside`). The head is judged by its own reason. A person or a 
 behind the row beside keeps that row alone, unless a provider's terms took a source
 (`decision_cascade_acts._keeps_beside`): a privacy plan leaves that row served and redacts
 from its history only the memory versions that state a text the plan takes, the row's own
-text kept in either stage form, the words the person stands behind (`_redact_kept_there`).
+text kept in either stage form, the words the person stands behind, both forms read from
+the row's own text, which no strip or rewrite of a record changes (`_redact_kept_there`).
 A delete tombstones the head alone, and before its purge that row's history loses the
-memory versions that state the text of any of the decision's records, in either stage
-form, or that of any of its memory versions under the namespace's name, the row's own text
-kept alike (`_redact_kept_whole`). Those are read from what only the purge deletes
-(`decision_purge.stated_by_key`: the records whatever their status, since the head's
-tombstone closes the active record, and the memory versions), so a later pass reads them
-as the first did. While such a version is left, or a read or the redaction fails, the
-purge waits and the key keeps its mark, so a later pass redacts and purges it; a version
-refused as the row's live head ends the wait, as in a plan's redaction. The purge then
-takes the namespace's name alone, as the expiry's does ([re-derivation](#re-derivation)),
-the key's records there with it, so `memory.history` lists no decision version for the row
-kept in the shadow. That purge also writes every edge of the key `deleted`, so the row
-kept in the shadow leaves the cascade for good: no later removal of a document it cites
-reaches it. With no one behind the row beside, or under a provider's terms, a delete
-tombstones both rows and its purge takes both names ([the decision
-purge](#the-decision-purge)).
+memory versions that state the text of any of the decision's records (a stripped one
+states none), in either stage form, or that of any of its memory versions under the
+namespace's name, the row's own text kept alike (`_redact_kept_whole`). Those are read
+from what only the purge deletes (`decision_purge.stated_by_key`: the records whatever
+their status, since the head's tombstone closes the active record, and the memory
+versions), so a later pass reads them as the first did. While such a version is left, or a
+read or the redaction fails, the purge waits and the key keeps its mark, so a later pass
+redacts and purges it; a version refused as the row's live head ends the wait, as in a
+plan's redaction. The purge then takes the namespace's name alone, as the expiry's does
+([re-derivation](#re-derivation)), the key's records there with it, so `memory.history`
+lists no decision version for the row kept in the shadow. That purge also writes every
+edge of the key `deleted`, so the row kept in the shadow leaves the cascade for good: no
+later removal of a document it cites reaches it. With no one behind the row beside, or
+under a provider's terms, a delete tombstones both rows and its purge takes both names
+([the decision purge](#the-decision-purge)).
 
 A privacy plan that purges, strips or scrubs takes under the shadow's name the texts of
 the versions it purges or strips (stripped for their remaining sources to state again),
@@ -707,11 +710,14 @@ can be, ends the wait: the plan completes, the version stays in the shadow, and 
 counts it `other_name_refused`, logs the key and notes a failure.
 
 The candidates statement reads the head under the namespace's name, which for a decision
-kept by its row in the shadow is a tombstone, the move's or another hand's. A key whose
-edges a keep wrote under a privacy cause is selected again at each sweep of its
-namespace: its review lease is taken, its lineage link set sent again and its versions
-read again for the plan. One whose document is live again is not selected to release its
-edges.
+kept by its row in the shadow is the move's tombstone. Its privacy arm judges a `kept` edge
+under a privacy cause by the head a verdict judges, read under both names
+(`decision_cascade._where_stored`): the namespace's row, or where that is missing or a
+move's tombstone, the row the move stored in the shadow. A key whose served row is stored
+apart is therefore left out once its keep wrote its edges `kept`, which the keep does only
+once the row's versions settled (`_settle_apart`); until then its edges keep their state,
+emptied of their words, and the key is selected again. One whose document is live again is
+not selected to release its edges.
 
 ### Causes
 
@@ -776,7 +782,11 @@ A terms delete also writes one subject per derived row it purged, with
 `worker:decision-cascade`; a restore made by a request (`knowledge.restore`) writes them
 under the caller. Each subject of a pass carries the label of the decision's head as the
 pass read it, so a reader the decision's removal entries hide is not served the row,
-whether or not the act wrote a memory row. A subject about a key whose head the pass did
+whether or not the act wrote a memory row. A subject of an act that reached the key's row
+under the shadow's name (a take, retire or redaction there, or a delete that purges both
+names or redacts there) carries that row's label too; one of an act on the head alone does
+not, so whether a reader of the namespace is served it does not turn on a row that reader
+may not read (`Batch.labelled`). A subject about a key whose head the pass did
 not read leaves the document's namespace and address hash out and carries no label, so the
 record of a purge confirmed on a later pass stays listed and names no document ([audit
 rows of labelled rows](labels.md#audit-rows-of-labelled-rows)). A restore's subjects take
