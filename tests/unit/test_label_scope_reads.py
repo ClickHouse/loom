@@ -582,6 +582,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.insights.store.ops:embedding_stub_count",
             "server.knowledge.app.bm25:_corpus",
             "server.knowledge.store.chunk_terms:_counts_sql",
+            "server.knowledge.store.chunk_terms:postings",
             "server.knowledge.store.documents:highest_number",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
@@ -618,6 +619,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunk_terms:batch_end",
             "server.knowledge.store.chunk_terms:fill",
             "server.knowledge.store.chunk_terms:missing",
+            "server.knowledge.store.chunk_terms:orphans",
+            "server.knowledge.store.chunk_terms:state",
+            "server.knowledge.store.chunk_terms:states",
             "server.knowledge.store.chunk_vector_clear:pending_partitions",
             "server.knowledge.store.conversations:saved_page",
             "server.knowledge.store.conversations:saved_row_count",
@@ -683,6 +687,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.projections:held_pairs_ctes",
             "server.memory.app.reembed:_database_memory_page_sql",
             "server.memory.domain.spelling_rollup_sql:fold_sql",
+            "server.memory.store.bm25_stats:index_late_rows",
             "server.memory.store.chunk_vector_index:batch_end",
             "server.memory.store.code_links:_drop_unlinkable",
             "server.memory.store.code_links:_heads",
@@ -906,6 +911,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.core.ch:probe_reader_user",
             "server.core.pg_profile:_ch_holds_memory",
             "server.core.pg_profile:_require_authority",
+            "server.core.schema.mode_views:redefined",
+            "server.core.schema.mode_views:stale",
+            "server.core.schema.mode_views:statement",
             "server.core.schema.prechecks:_say_other_widths",
             "server.core.schema.prechecks:copy_backfill_complete",
             "server.core.schema.prechecks:no_ordinary_access_lists",
@@ -1323,6 +1331,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.document_purge:purge_revisions",
             "server.knowledge.store.document_purge:revision_plan",
+            "server.knowledge.store.speaker_matches:candidate_count",
+            "server.knowledge.store.speaker_matches:candidate_uris",
+            "server.knowledge.store.speaker_matches:deleted_candidate_uris",
             "server.knowledge.store.speaker_matches:discussion_namespaces_sql",
             "server.knowledge.store.speaker_matches:label_counts",
             "server.knowledge.store.speaker_matches:matching_by_hash",
@@ -1443,7 +1454,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.content_cutover:chunks",
+            "server.knowledge.store.content_cutover:tally_embedded",
             "server.knowledge.store.content_cutover:tally_versions",
+            "server.knowledge.store.content_cutover:vectors",
         ),
         _CUTOVER,
     ),
@@ -2050,6 +2063,71 @@ def test_the_check_reads_through_a_tuple_or_dict_of_statement_names() -> None:
         "through_a_list": {"chunks"},
         "through_a_dict": {"documents", "chunks"},
     }
+    assert not any(fn.guarded for fn in reads.values())
+
+
+_BUILT_FIXTURE = """
+from server.core import label_scope
+
+
+def _counted(sql):
+    return f"SELECT count() FROM ({sql})"
+
+
+_CHUNKS = "SELECT 1 FROM loom.chunks WHERE org = {org:String}<of>"
+ALL_CHUNKS = _CHUNKS.replace("<of>", "")
+_DOCUMENTS = "SELECT 1 FROM loom.documents FINAL WHERE org = {org:String} AND {term}"
+FORMATTED = _DOCUMENTS.format(term="1")
+COUNTED = _counted(_DOCUMENTS)
+KINDS = {_DOCUMENTS: "documents"}
+_IN_DIRECTORY = (
+    "SELECT 1 FROM loom.memory FINAL WHERE {names} AND namespace IN "
+    "(SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String}<of>)"
+)
+IN_NAMED = _IN_DIRECTORY.replace("<of>", " AND namespace = {ns:String}")
+
+
+async def replaced(ch, org):
+    return await ch.query_all(ALL_CHUNKS, {"org": org})
+
+
+async def formatted(ch, org):
+    return await ch.query_all(FORMATTED, {"org": org})
+
+
+async def counted(ch, org):
+    return await ch.query_all(COUNTED, {"org": org})
+
+
+def kind_of(sql):
+    return KINDS.get(sql)
+
+
+async def converted_bounded_by_a_replaced_directory_read(ch, org, ns):
+    params = {"org": org, "ns": ns}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return await ch.query_all(IN_NAMED.format(names=names), params)
+"""
+
+
+def test_the_check_reads_a_statement_built_by_replace_or_another_call() -> None:
+    """Fails when a module-level statement built of another by `replace`, by another
+    method of it or by a call it is handed to is not seen as a read of that statement's
+    tables, so a read with no condition would pass; when a dict's keys are read as the
+    statements a lookup serves; or when a `replace` is not made where it stands, so the
+    namespace term it puts in a read of a table without labels would count as the
+    converted read's own."""
+    module = label_reads.parse("server.fixture", "server/fixture.py", _BUILT_FIXTURE)
+    index = label_reads.analyse([module])
+    reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
+    assert {name: fn.tables for name, fn in reads.items()} == {
+        "replaced": {"chunks"},
+        "formatted": {"documents"},
+        "counted": {"documents"},
+        "converted_bounded_by_a_replaced_directory_read": {"memory"},
+    }
+    converted = reads.pop("converted_bounded_by_a_replaced_directory_read")
+    assert converted.guarded and not label_reads.own_term(converted, module)
     assert not any(fn.guarded for fn in reads.values())
 
 

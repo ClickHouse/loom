@@ -6,9 +6,12 @@ A function reads a table when one of its strings names it after `FROM` or `JOIN`
 (`loom.documents`), through a constant assigned the name (`TABLE = "loom.documents"`, this
 module's or one it imports), or through a module-level string it uses that does, or a
 module-level tuple, list or dict of such strings' names (`STATEMENTS = (_ONE, _TWO)`, a
-dict by its values). A string imported from another module counts for the tables it names
-itself, never for those of the names it holds, so an imported tuple of statement names
-reads nothing. A module-level constant built of calls that each name a table
+dict by its values). A module-level string built of another by `replace`
+(`ONE = _ALL.replace("<of>", "")`) is that string's text with the replacement made; one
+built any other way (`_ALL.format(p="")`, `_sql(_ALL)`) reads what each name it uses
+reads, a dict's keys aside. A string imported from another module counts for the tables
+it names itself, never for those of the names it holds, so an imported tuple of statement
+names reads nothing. A module-level constant built of calls that each name a table
 (`table="loom.documents"`) reads each one, as the statements its functions build from it
 do. A function reads a field of a parameter annotated with a bare class name of its module
 (`copy: Copy`, `copy.dead_keys`), its own or that of a function it is nested in, as the
@@ -35,7 +38,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -130,7 +133,9 @@ def module_name(path: Path, root: Path) -> str:
     return ".".join(path.relative_to(root).with_suffix("").parts)
 
 
-def _text(node: ast.AST) -> str | None:
+def _text(node: ast.AST, constants: Mapping[str, str] | None = None) -> str | None:
+    """A string, an f-string or a concatenation as one text; given the texts the module
+    assigned so far (`constants`), a `replace` too (`_replaced`)."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
@@ -141,14 +146,54 @@ def _text(node: ast.AST) -> str | None:
             for part in node.values
         )
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left, right = _part(node.left), _part(node.right)
+        left, right = _part(node.left, constants), _part(node.right, constants)
         return None if left is None or right is None else left + right
-    return None
+    return None if constants is None else _replaced(node, constants)
 
 
-def _part(node: ast.AST) -> str | None:
+def _part(node: ast.AST, constants: Mapping[str, str] | None = None) -> str | None:
     """`_text` of one side of a concatenation, a name standing for what it names."""
-    return "{" + node.id + "}" if isinstance(node, ast.Name) else _text(node)
+    return "{" + node.id + "}" if isinstance(node, ast.Name) else _text(node, constants)
+
+
+def _replaced(node: ast.AST, constants: Mapping[str, str]) -> str | None:
+    """`X.replace(old, new)` of a string `old`, on a text or on a name of `constants`, as
+    that text with `old` replaced by the text of `new`; None for any other node."""
+    if not (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "replace"
+        and len(node.args) == 2
+        and not node.keywords
+    ):
+        return None
+    receiver, (old, new) = node.func.value, node.args
+    if not (isinstance(old, ast.Constant) and isinstance(old.value, str)):
+        return None
+    if isinstance(receiver, ast.Name):
+        held = constants.get(receiver.id)
+    else:
+        held = _text(receiver, constants)
+    given = _part(new, constants)
+    return None if held is None or given is None else held.replace(old.value, given)
+
+
+def _with_names(text: str | None, value: ast.AST) -> str | None:
+    """`text` with the `{name}` field of each name `value` uses that `text` does not
+    hold as one: a value built of a module string some other way (`_sql(X)`,
+    `X.format(p="")`, `f"{X.strip()}"`) reads what that string reads."""
+    held = set(_FIELD.findall(text or ""))
+    fields = ["{" + name + "}" for name in dict.fromkeys(_names(value)) if name not in held]
+    return " ".join([text, *fields]) if text is not None else " ".join(fields) or None
+
+
+def _names(node: ast.AST) -> Iterator[str]:
+    """Each name under `node` but those of a dict's keys, which a read through the dict
+    never reads."""
+    if isinstance(node, ast.Name):
+        yield node.id
+    for child in node.values if isinstance(node, ast.Dict) else ast.iter_child_nodes(node):
+        yield from _names(child)
 
 
 def _listed(node: ast.AST) -> str | None:
@@ -210,15 +255,21 @@ def parse(name: str, path: str, source: str) -> Module:
         elif isinstance(stmt, ast.Assign | ast.AnnAssign):
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             value = stmt.value
-            text = _text(value) if value is not None else None
+            text = _text(value, module.constants) if value is not None else None
             if text is None and value is not None:
                 text = _listed(value) or " ".join([*_strings(value), *_named_tables(value)]) or None
+            if value is not None:
+                text = _with_names(text, value)
             for target in targets:
                 if isinstance(target, ast.Name) and text is not None:
                     module.constants[target.id] = text
             if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
                 for k in value.keywords:
-                    given = _text(k.value) or _listed(k.value) or " ".join(_strings(k.value))
+                    given = (
+                        _text(k.value, module.constants)
+                        or _listed(k.value)
+                        or " ".join(_strings(k.value))
+                    )
                     if k.arg is not None and given:
                         module.fields.setdefault((value.func.id, k.arg), []).append(given)
 
