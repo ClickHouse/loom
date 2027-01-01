@@ -34,7 +34,7 @@ def check_memory_rows(rows: Sequence[Mapping[str, Any]]) -> None:
             )
 
 
-APPLIES_WHEN_MIGRATION = 561
+APPLIES_WHEN_MIGRATION = 563
 
 
 async def require_cue_support(rows: Sequence[Mapping[str, Any]]) -> None:

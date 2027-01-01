@@ -144,9 +144,10 @@ _MEMORY_FINAL_PROJECTION = f"""
             sensitivity, actor, source_class, evidence_class,
             grounding, evidence,
             lock_mode, lock_reason, lock_until, locked_by, locked_at,
-            on_expire, expire_reason, capture_demote_days,
+            on_expire, expire_reason, capture_demote_days, seq,
             capture_origin, capture_sha256, client_op_id,
-            input_namespaces, label_set_id, reach_removed, derived_from_run
+            input_namespaces, label_set_id, reach_removed, derived_from_run,
+            readers
         FROM loom.memory FINAL"""
 
 

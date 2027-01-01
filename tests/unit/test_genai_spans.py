@@ -453,10 +453,9 @@ def test_billed_tokens_come_from_the_provider_not_an_estimate() -> None:
     """The span's cost and the ClickHouse billing figure must share one input.
 
     `embed()` routes through `cached_embed`, so the provider's `usage` block is
-    only reachable if `_embed_one_raw` hands it back. Passing a local
-    `count_tokens` estimate as `billed_tokens` made the two backends disagree for
-    the same call — and `count_tokens` silently degrades to `len(text)//4 + 1`
-    when tiktoken is missing, so the divergence could be large and invisible.
+    only reachable if `_embed_one_raw` hands it back. A local `count_tokens`
+    count passed as `billed_tokens` would make the two backends disagree for the
+    same call wherever the local count and the provider's differ.
     """
     src = (ROOT / "server" / "embedding" / "openai.py").read_text()
     body = src.split("async def embed(self, text: str)", 1)[1].split("\n    async def", 1)[0]
@@ -464,7 +463,7 @@ def test_billed_tokens_come_from_the_provider_not_an_estimate() -> None:
         "billed_tokens must be the provider's usage count, not count_tokens"
     )
     # The estimate may only feed the cache-savings figure.
-    assert "cached_tokens=self.count_tokens(text) if was_hit else 0" in body
+    assert "cached_tokens=estimated_tokens(text) if was_hit else 0" in body
 
 
 def _recording_tracer(monkeypatch: pytest.MonkeyPatch) -> Any:

@@ -113,6 +113,13 @@ class SearchQuery:
     memory_types: tuple[str, ...] = ()
     user_id: str | None = None
     run_id: str | None = None
+    # Position in the run. None = no filter. `seq_window` is the neighbour radius
+    # of `near_seq` (1 when that is set and this is None).
+    seq: int | None = None
+    seq_from: int | None = None
+    seq_to: int | None = None
+    near_seq: int | None = None
+    seq_window: int | None = None
     # Read scope (server/identity/domain/read_scope.py): when set, only rows written
     # under this session are eligible. None = no session filter.
     session_id: str | None = None

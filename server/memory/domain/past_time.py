@@ -258,11 +258,15 @@ def decide[R: HeldVersion](
     version at or below it is redacted. `first_write` is the key's first write, when the
     caller knows it. `settled` is false while a write may still land at or below K.
     `exact_version` asks for that one revision whatever came after it. `truncated`
-    says `rows` holds only the newest versions up to the caller's bound. `readable` says
-    whether the caller may read a row, every one when None: a status is dated by the
-    version below among those alone (`_status_dated`), and the start of a version is
-    lifted to the end of a bounded correction's span only when the version below it among
-    those is the correction, so one the caller may not read changes neither."""
+    says `rows` holds only the newest versions up to the caller's bound: the caller
+    counts toward it the versions it may read alone, and counts a name's list full too
+    when its rows reach `store.past_time.LIST_ROWS_MAX`, whatever their labels.
+    `readable` says whether the caller may read a row, every one when None: a status is
+    dated by the version below among those alone (`_status_dated`), and the start of a
+    version is lifted to the end of a bounded correction's span only when the version
+    below it among those is the correction, so one the caller may not read changes
+    neither. When no version the caller may read counts at K and the walk passes over
+    every hidden one, the key answers as one with no version counted at K."""
     newest_first = sorted(rows, key=lambda r: r.version, reverse=True)
     dated_by = newest_first if readable is None else [r for r in newest_first if readable(r)]
 
@@ -294,8 +298,8 @@ def decide[R: HeldVersion](
             return Decision("no_recorded_assertion")
         return answer("redacted" if _removed(exact, anonymized_through) else "value", exact)
 
-    counted = [r for r in newest_first if _counts(r, record_ns)]
-    if not counted:
+    def unheld() -> Decision[R]:
+        """What a key with no version the caller may read at K answers."""
         if not settled:
             return Decision("pending")
         if truncated:
@@ -303,6 +307,10 @@ def decide[R: HeldVersion](
         if first_write is not None and _second_ns(first_write) + _SECOND_NS <= record_ns:
             return Decision("not_retained")
         return Decision("no_recorded_assertion")
+
+    counted = [r for r in newest_first if _counts(r, record_ns)]
+    if not counted:
+        return unheld()
 
     deleted_at = next((i for i, r in enumerate(counted) if r.tombstoned_at is not None), None)
     last_delete = None if deleted_at is None else counted[deleted_at]
@@ -320,6 +328,15 @@ def decide[R: HeldVersion](
         return state(head, last_delete)
 
     asked = as_aware_utc(world)
+    # The version below each live one among those the caller may read, found in one pass
+    # from the oldest, so a walk past many hidden versions stays linear in the rows.
+    below_of: list[R | None] = []
+    nearest: R | None = None
+    for r in reversed(live):
+        below_of.append(nearest)
+        if readable is None or readable(r):
+            nearest = r
+    below_of.reverse()
     for i, row in enumerate(live):
         start = world_start(row)[0]
         end = None if row.valid_to is None else as_aware_utc(row.valid_to)
@@ -327,7 +344,7 @@ def decide[R: HeldVersion](
             if end is not None and (start is None or start <= asked) and asked < end:
                 return state(row, last_delete)
             continue
-        below = next((r for r in live[i + 1 :] if readable is None or readable(r)), None)
+        below = below_of[i]
         if below is not None and is_correction(below.source_trace) and below.valid_to is not None:
             # The copy `memory.amend` writes two stamps above a correction holds from the
             # span's end at the earliest, whatever start the build that wrote it gave it.
@@ -338,6 +355,10 @@ def decide[R: HeldVersion](
         if end is not None and asked >= end:
             return answer("ended", row, last_delete)
         return state(row, last_delete)
+    if readable is not None and last_delete is None and not any(readable(r) for r in live):
+        # Every version counted at K is hidden and decided nothing: the key answers as
+        # one the caller holds no version of at K, as it would were they never written.
+        return unheld()
     # An unread version below the caller's bound may decide; below a delete none can.
     cut = truncated and last_delete is None
     return Decision("no_recorded_assertion", cut=cut, last_delete=last_delete)

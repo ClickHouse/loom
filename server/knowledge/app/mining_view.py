@@ -58,6 +58,7 @@ async def views(
     waiting: Mapping[str, KnowledgeSourceMiningNotice],
     *,
     windows: Mapping[str, rolling.Rolling | None],
+    uncounted: Collection[str],
     op: str,
 ) -> dict[str, KnowledgeSourceMiningView]:
     """source name -> its view, for each of `sources` (a source with its stored mining
@@ -68,8 +69,10 @@ async def views(
     cards hold mail fields (None when the cards were unread: an assigned source's origin,
     which its card's shape decides, and the default reason that names it are then left
     empty), and `waiting`, by source name, its channels waiting for the notice that names
-    mining (`pending_notice`), and `windows`, by source name, the window each source is
-    under (`source_windows.window`). A failed read is noted for `op`."""
+    mining (`pending_notice`), `windows`, by source name, the window each source is under
+    (`source_windows.window`), and `uncounted`, by source name, the sources whose mining
+    counts the read withholds (`sources._mining_uncounted`), whose spend and discovery
+    state are not read: their views answer 0 and false. A failed read is noted for `op`."""
     # It imports the sources module, which imports this one.
     from server.knowledge.app.decision_mining import backfilling
 
@@ -87,7 +90,11 @@ async def views(
     spent: Mapping[str, float] = {}
     starting: set[str] = set()
     if counts is not None and (
-        on := [s for s, raw in minable if mining.mines(s, raw, windowed=s.name in windowed)]
+        on := [
+            s
+            for s, raw in minable
+            if mining.mines(s, raw, windowed=s.name in windowed) and s.name not in uncounted
+        ]
     ):
         spent, starting = await asyncio.gather(
             _or_empty(

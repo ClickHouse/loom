@@ -71,7 +71,11 @@ class ValidationError(LoomServerError):
     `insights.query` answers it with `reason` `labels_leave_rows_out` and the `table` for a
     report over `memory_usage_totals` or `memory_record_conflicts` by a caller whose labels
     leave out rows of the namespace, and `knowledge.source.consolidate` with that reason
-    for a confirm by a caller whose labels may hide a copy in a namespace it counts.
+    for a confirm by a caller whose labels may hide a copy in a namespace it counts; with
+    `per_item_into_collection_wide` for a confirm by a request with a principal, or narrowed
+    to an audience, while a registration it counts is read per item, that retires a
+    registration read per item into a survivor read collection-wide; and with
+    `read_per_item` for any other such confirm that sends `extend` or `keep_reason`.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
@@ -488,7 +492,9 @@ class ValidationError(LoomServerError):
     again in Loom's shape: with `procedure.add` when a name makes its key, with
     `memory.set` of the value otherwise, and a copied row by the import that copied it. A
     procedure of more than 256 steps or nodes is written again as several, each within
-    the bound, and a `graph` of more than 66,560 edges without its repeated transitions."""
+    the bound, and a `graph` of more than 66,560 edges without its repeated transitions.
+    `memory.promote` answers it with `reason` `redacted` for a redacted row, which holds
+    no text to share; nothing was written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -655,8 +661,9 @@ class LabelTooWideError(ValidationError):
     worker's copy, which is stored in its namespace, names one (`limit` 0); `record`, a
     typed record, which is stored in its namespace too, names a namespace or a person, or
     removes a namespace its writer's memory row does not, or a decision's or another kind's
-    row, stored beside its record, would be stored apart from its namespace (`limit` 0).
-    Not retryable."""
+    row, stored beside its record, would be stored apart from its namespace (`limit` 0);
+    `unheld`, a change request's label names what its asker's labels no longer read, so its
+    own list would not show the request (`limit` 0). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -810,24 +817,28 @@ class KeyTakenError(LoomServerError):
 
 class ScopeTooLargeError(ValidationError):
     """422 — the scope is too large: a search, a coding-agent report, a source's retention
-    preview or a cost summary by group would read past its bound. A memory.search or
-    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows (`field`
-    `read_scope`, with `ceiling`, and with `vector_rows` only for a caller whose labels were
-    read and hide no row of the namespace): narrow it with read_scope (own_user with
-    user_id, own_session with session_id), user_id, session_id or session_ids, or an agent
-    under scope private. A `code.agent_use` or `code.agent_sessions` read past its budget:
-    fewer days (since_days), one branch or one client. A `knowledge.source.set_retention`
-    whose preview would read more than 200,000 of the source's documents or chat threads in
-    scope past the cut-off: set a longer retention first and shorten it in steps. A
-    `cost.summary` grouped by `idp_group` under the Postgres authority, for an org whose
-    groups hold more than `cost_group_members_ceiling_rows` member rows (`field` `group_by`,
-    with `ceiling`): group by other dimensions. A content read by a bot that can write whose
-    answer holds more items than Loom reads to record which namespaces its run read
-    (`reason` `answer_too_large`), which was not sent: ask for fewer items. A search's
-    `facets` or `facet_counts` (`field` `facets`) over namespaces whose live sources are
-    more than one read takes: narrow the namespaces. A `knowledge.query` facets dataset
-    (`field` `datasets`) over a namespace whose live sources are more than one read takes,
-    which its `sources` and `kinds` do not narrow."""
+    preview, a cost summary by group or an admin audit summary would read past its bound. A
+    memory.search or memory.search_trace of a namespace past `search_scope_ceiling_rows`
+    vector rows (`field` `read_scope`, with `ceiling`, and with `vector_rows` only for a
+    caller whose labels were read and hide no row of the namespace): narrow it with
+    read_scope (own_user with user_id, own_session with session_id), user_id, session_id or
+    session_ids, or an agent under scope private. A `code.agent_use` or
+    `code.agent_sessions` read past its budget: fewer days (since_days), one branch or one
+    client. A `knowledge.source.set_retention` whose preview would read more than 200,000 of
+    the source's documents or chat threads in scope past the cut-off: set a longer retention
+    first and shorten it in steps. A `cost.summary` grouped by `idp_group` under the
+    Postgres authority, for an org whose groups hold more than
+    `cost_group_members_ceiling_rows` member rows (`field` `group_by`, with `ceiling`):
+    group by other dimensions. A content read by a bot that can write whose answer holds
+    more items than Loom reads to record which namespaces its run read (`reason`
+    `answer_too_large`), which was not sent: ask for fewer items. A search's `facets` or
+    `facet_counts` (`field` `facets`) over namespaces whose live sources are more than one
+    read takes: narrow the namespaces. A `knowledge.query` facets dataset (`field`
+    `datasets`) over a namespace whose live sources are more than one read takes, which its
+    `sources` and `kinds` do not narrow. A `/v1/admin/audit.summary` whose window's audit
+    rows carry more than 50,000 pairs of an org and a label list or namespace (`field`
+    `since_seconds`, with `ceiling`): a shorter window, or name an org or a namespace where
+    the call named none."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -1442,8 +1453,9 @@ class NotProtectedError(LoomServerError):
 
 
 class ChangeRequestLimitError(LoomServerError):
-    """429 — the namespace holds 200 changes that agents asked for and no person decided
-    yet. Nothing was filed: tell the user what you would change."""
+    """429 — 200 changes that agents asked for wait for a person, of those the caller is
+    shown (`memory.change_requests`). Nothing was filed: tell the user what you would
+    change."""
 
     code = "CHANGE_REQUEST_LIMIT"
     status_code = 429
@@ -2104,8 +2116,8 @@ class QuotaExceededError(LoomServerError):
             counted: dict[str, Any] = {}
         else:
             message = (
-                f"this org holds {usage} live {unit}, and adding {adding} would pass its "
-                f"limit of {limit}"
+                f"adding {adding} more to the {usage} this org holds would pass its limit "
+                f"of {limit} {unit}"
             )
             counted = {"usage": usage}
         super().__init__(
@@ -2874,6 +2886,10 @@ class BackendUnavailableError(LoomServerError):
     that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
+    A search at a past time whose label scope can leave a version out answers it with
+    `reason: "search_outlived_horizon"`, `retryable` and a 1 s wait when a retention window
+    is in force and it reads its candidates after the second its as-of set judged the
+    window at: nothing was served, so resend the search.
     `facts.list`, `facts.related` and `facts.traverse` with a type filter, and
     `memory.search` and `search.query` with `entity_type`, answer it with
     `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the
@@ -3048,6 +3064,20 @@ class BackendUnavailableError(LoomServerError):
     than `label_removals_max`, which hide copies from every caller. Nothing was changed,
     so it is `retryable`, but past `label_removals_max` the same confirm is refused again
     until the org holds fewer entries or an operator raises `LOOM_LABEL_REMOVALS_MAX`.
+    `memory.suggest_change` answers it so where it could not tell whether the caller reads
+    the label of what its run read: that label's set, read by its id when this replica's
+    copy of the shadow's sets lacks it, its grants or its items could not be read, or its
+    items are past one check's bound. Nothing was filed. It answers with `reason:
+    "open_changes_past_ceiling"`, `retryable: false`, no retry hint and the
+    `configuration` category, which no SDK resends, as `memory.change_requests` and
+    `memory.change_request_decide` do, when a statement of a read of the namespace's open
+    changes needs more memory than one statement may hold: the read groups the
+    namespace's change rows a range of memories and changes at a time, and reads the
+    changes it keeps a batch of their rows at a time, each far below it. A change stores a
+    bounded number of asks, so a fault reaches it, or one change of more than about a
+    million rows, as a build before the bound can store while both serve. Nothing was
+    filed or decided, and the refusal ends once the rows past the bound are deleted.
+    `namespace.worklist` lists its change requests as unavailable then.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it
     when the directory's read of that handle ended at its bound with no handle that is
@@ -3117,8 +3147,9 @@ class BackendUnavailableError(LoomServerError):
     namespaces' derived shadows, together, wait on their publication to ClickHouse: which
     tombstones of moved documents to leave out could not be told, so nothing was listed.
     Parked deliveries count and wait for an operator, who retries or removes them, as the
-    Postgres operations page describes (health's `postgres.parked_knowledge_deliveries`
-    counts them; docs/operations/postgres.md); resend once they are published.
+    Postgres operations page describes (`postgres.parked_knowledge_deliveries` in health
+    read with a platform admin's token counts them; docs/operations/postgres.md); resend
+    once they are published.
 
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be
@@ -3354,7 +3385,9 @@ class ProviderUnavailableError(LoomServerError):
     call drops and is named in `degraded` instead. Content embedding under the Postgres
     authority also raises it, and caches nothing, when the content endpoint answers as
     another model than the one sent. It raises it without sending anything for a content
-    model this process cannot embed with, which a namespace serves until its switch flips."""
+    model this process cannot embed with, which a namespace serves until its switch flips,
+    and for an embedder that counts with cl100k while that encoding does not load
+    (`TokenEncoderUnavailable`)."""
 
     code = "PROVIDER_UNAVAILABLE"
     status_code = 503

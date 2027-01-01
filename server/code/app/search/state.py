@@ -10,6 +10,7 @@ from typing import Any
 from server.code.api.models_search import CodeSearchInput
 from server.code.app import history as code_history
 from server.code.app.read import PreviewReader
+from server.code.app.search.result_windows import ResultWindow
 from server.code.domain import deadline as code_deadline
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit
@@ -25,6 +26,39 @@ class PreviewPair:
     modifier: str
     detail: frozenset[str]
     model: str
+
+
+@dataclass(frozen=True)
+class DeferredSource:
+    """Source changes to apply together if room remains after risk annotation."""
+
+    changes: tuple[tuple[CodeUnit, CodeUnit], ...]
+    extra_tokens: int
+    prefer_source: bool = False
+
+    def apply(self, page: list[CodeUnit]) -> list[CodeUnit] | None:
+        # Never move annotations onto another span or install half a group.
+        updates: dict[int, CodeUnit] = {}
+        for unit, source in self.changes:
+            if (
+                not any(unit is current for current in page)
+                or unit.unit_id != source.unit_id
+                or unit.path != source.path
+                or unit.start_line != source.start_line
+                or unit.end_line != source.end_line
+            ):
+                return None
+            updates[id(unit)] = unit.model_copy(
+                update={
+                    "body": source.body,
+                    "next": source.next,
+                    "signature": source.signature,
+                    "description": source.description,
+                    "elided": source.elided,
+                    "granularity": source.granularity,
+                }
+            )
+        return [updates.get(id(u), u) for u in page]
 
 
 @dataclass
@@ -71,6 +105,9 @@ class CodeSearchResult:
     # budgeted). The continuation cursor stores its ids so the next page is
     # a point read, not a re-search (code/app/search_cursor.py).
     pool: list[CodeUnit] = dc_field(default_factory=list)
+    deferred_source: DeferredSource | None = None
+    # A continuation's declaration is rebuilt from live chunks on a later page.
+    signature_parts: dict[str, tuple[str, ...]] = dc_field(default_factory=dict)
     # Constrained search: a pattern / path filter narrowed both legs' pools;
     # matched_files is the pre-count the cap was read on.
     constrained: bool = False
@@ -202,12 +239,25 @@ class _SearchState:
     # A unique method can be called through a local variable rather than
     # its declaring type. None records a collision in the same name lookup.
     java_methods: dict[str, tuple[str, str] | None] = dc_field(default_factory=dict)
+    # Other unique named functions, retained only until we check the script exports.
+    script_definitions: dict[str, dict[str, Any]] = dc_field(default_factory=dict)
     # Keep verified source together when it fits on the first page.
     body_group: tuple[str, ...] = ()
+    # Compare the direct results before and after placing supporting code.
+    # These references live only through the first page.
+    direct_sources: tuple[list[CodeUnit], frozenset[str]] | None = None
+    # Physical ranges to use when the group would exceed the reply budget.
+    result_windows: dict[str, ResultWindow] = dc_field(default_factory=dict)
+    # A verified options declaration can use space left after annotation.
+    option_table_id: str = ""
+    # Only retained through first-page serving, to verify a split factory.
+    script_parts: list[CodeUnit] | None = None
     # Only the subject check can ignore a verified example's input.
     group_question: str = ""
     # These hits explain the same call, but their bodies are optional.
     supporting_ids: tuple[str, ...] = ()
+    # A function may have a continuation outside the distinct first page.
+    repeated_units: list[CodeUnit] = dc_field(default_factory=list)
     named_method_id: str = ""
     imported_id: str = ""
     # the units a reranker ordered: saturation does not sort them by score again

@@ -371,5 +371,108 @@
     "lines": [
       "Decision mining: not mined. Decisions are mined only from a source shown to every reader of its namespace."
     ]
+  },
+  {
+    "case": "counts withheld from a caller whose labels may hide a document",
+    "withheld": true,
+    "view": {
+      "mine_decisions": true,
+      "origin": "document",
+      "default_reason": "set_by_admin",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 10.0,
+      "daily_budget_default": false,
+      "spent_today_usd": 0.0,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 0,
+      "quiet_period_default": true
+    },
+    "lines": [
+      "Decision mining: on. Set by an admin.",
+      "Mining counts and today's spend are not shown: your labels may hide documents of this namespace.",
+      "Mines everything",
+      "Daily budget: $10",
+      "Quiet period: none (deployment default)"
+    ]
+  },
+  {
+    "case": "counts of a per-item source, which no caller is shown",
+    "per_item": true,
+    "view": {
+      "mine_decisions": true,
+      "origin": "document",
+      "default_reason": "set_by_admin",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 10.0,
+      "daily_budget_default": false,
+      "spent_today_usd": 0.0,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 0,
+      "quiet_period_default": true
+    },
+    "lines": [
+      "Decision mining: on. Set by an admin.",
+      "Mining counts and today's spend are not shown: each item's list decides who reads its documents.",
+      "Mines everything",
+      "Daily budget: $10",
+      "Quiet period: none (deployment default)"
+    ]
+  },
+  {
+    "case": "an older server's counts of a per-item source, which no caller is shown",
+    "per_item": true,
+    "view": {
+      "mine_decisions": true,
+      "origin": "document",
+      "default_reason": "set_by_admin",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 10.0,
+      "daily_budget_default": false,
+      "spent_today_usd": 1.5,
+      "queued": 3,
+      "pending": 5,
+      "discovering": true,
+      "quiet_period_s": 0,
+      "quiet_period_default": true
+    },
+    "lines": [
+      "Decision mining: on. Set by an admin.",
+      "Mining counts and today's spend are not shown: each item's list decides who reads its documents.",
+      "Mines everything",
+      "Daily budget: $10",
+      "Quiet period: none (deployment default)"
+    ]
+  },
+  {
+    "case": "counts withheld while mining is off",
+    "withheld": true,
+    "view": {
+      "mine_decisions": false,
+      "origin": "document",
+      "default_reason": "set_by_admin",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 10.0,
+      "daily_budget_default": false,
+      "spent_today_usd": 0.0,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 0,
+      "quiet_period_default": true
+    },
+    "lines": [
+      "Decision mining: off. Set by an admin.",
+      "Mines everything",
+      "Daily budget: $10",
+      "Quiet period: none (deployment default)"
+    ]
   }
 ]

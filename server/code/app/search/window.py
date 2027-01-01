@@ -4,6 +4,7 @@ seen-set, per-symbol diversity and per-file saturation."""
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable
 from itertools import chain
 
@@ -11,17 +12,28 @@ from server.code.api.models_search import CodeDeliveredRange
 from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
 from server.code.app.search import constructors, delivery
-from server.code.app.search.called_helpers import place_called
+from server.code.app.search.called_helpers import _SCRIPT, place_called
 from server.code.app.search.command_reference import place_command_reference
 from server.code.app.search.factory_export import binds_factory
 from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.go_effect import place_go_effect
+from server.code.app.search.go_registrations import place_go_registrations
+from server.code.app.search.java_field_readers import place_java_readers
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
+from server.code.app.search.python_bound_operations import place_bound_operations
+from server.code.app.search.python_callback import place_python_callback
+from server.code.app.search.python_protocols import place_python_protocols
+from server.code.app.search.python_registry import place_python_registry
+from server.code.app.search.python_views import place_python_views
 from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.registration_path import place_registration
-from server.code.app.search.related_methods import place_java_context, place_related
+from server.code.app.search.related_methods import (
+    place_java_context,
+    place_python_operations,
+    place_related,
+)
 from server.code.app.search.script_options import uses_options
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
@@ -128,7 +140,10 @@ async def _order_window(
         allow_forwarded=allow_forwarded,
     )
 
-    ranked, saturation_explain, resolved = _spread_files(
+    ranked, saturation_explain, resolved = await _spread_files(
+        repo,
+        org,
+        ns,
         st,
         ranked,
         distinct,
@@ -164,13 +179,26 @@ async def _order_window(
         duplicates=duplicates,
     )
 
+    if (
+        allow_forwarded
+        and not refillable
+        and not path_prefix
+        and ranked
+        and ranked[0].path.endswith(_SCRIPT)
+    ):
+        st.script_parts = duplicates
+
+    st.repeated_units = duplicates
     # Cursor offsets must address the order used for the served page.
     result.pool = ranked[:_POOL_KEEP]
     st.fan_in_explain, st.saturation_explain = fan_in_explain, saturation_explain
     return ranked
 
 
-def _spread_files(
+async def _spread_files(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
     st: _SearchState,
     ranked: list[CodeUnit],
     distinct: list[CodeUnit],
@@ -195,10 +223,15 @@ def _spread_files(
     decay = float(settings.code_search_file_saturation)
     saturation_explain = ""
     resolved: list[CodeUnit] = []
-    # Decide a Java evidence group on the distinct pool. File decay can
-    # otherwise split the group, or change when a cursor reaches an enum.
+    # Decide on the distinct pool. File decay can otherwise split the group.
     if allow_forwarded and not path_prefix and not refillable:
         grouped = place_java_context(st, ranked, query, duplicates)
+        if grouped is ranked:
+            grouped = place_python_operations(st, ranked, query, duplicates)
+        if grouped is ranked:
+            grouped = await place_bound_operations(repo, org, ns, st, ranked, query, duplicates)
+        if grouped is ranked:
+            grouped = place_python_callback(st, ranked, query, duplicates)
         if grouped is not ranked:
             return grouped, "saturation=skipped(related_methods)" if 0.0 < decay < 1.0 else "", []
     if 0.0 < decay < 1.0:
@@ -212,6 +245,8 @@ def _spread_files(
             query=query,
             head=distinct if refillable else ranked[:top_k] + resolved,
         )
+        if not skip and _calls_initialism(query, distinct):
+            skip = "named_symbol"
         # A reranked repeat fixes every distinct hit even before a later page includes it.
         fixed = _fixed_prefix(st.reranked, chain(distinct, duplicates) if refillable else ranked)
         if not skip and fixed and fixed >= len(ranked):
@@ -321,8 +356,32 @@ async def _focus_window(
             ),
         )
         if related is ranked:
+            if ranked and ranked[0].path.endswith(".go"):
+                choices = await place_go_registrations(repo, org, ns, st, ranked, query, duplicates)
+                if choices is not ranked:
+                    return choices
             calls = await place_ranked_calls(repo, org, ns, st, ranked, query, duplicates)
-            return place_command_reference(st, calls, query) if calls is original else calls
+            if calls is original:
+                calls = place_command_reference(st, calls, query)
+            # Preserve the positions visible after file saturation, including
+            # a competing public name in another module.
+            if calls is original and not st.result.path_prefix:
+                calls = place_python_registry(st, calls, query, duplicates)
+            if calls is original and calls and calls[0].path.endswith(".java"):
+                return await place_java_readers(repo, org, ns, st, calls, query, duplicates)
+            if (
+                calls is original
+                and calls
+                and not st.result.path_prefix
+                and calls[0].path.endswith(".py")
+            ):
+                protocols = await place_python_protocols(
+                    repo, org, ns, st, calls, query, duplicates
+                )
+                if protocols is calls:
+                    return place_python_views(st, calls, query, duplicates)
+                return protocols
+            return calls
         if related[0].path.endswith(".go"):
             return await place_go_effect(repo, org, ns, st, related, query, duplicates)
         return await place_registration(repo, org, ns, st, related, query)
@@ -438,6 +497,20 @@ def _same_path_in_window(ranked: list[CodeUnit], top_k: int) -> int:
             n += 1
         seen.add(u.path)
     return n
+
+
+# A leading initialism has no lower-to-upper transition. Require a call
+# and an exact match in code so words such as "URLs" stay ordinary prose.
+_INITIAL_CALL = re.compile(r"\b([A-Z]{2,}[a-z]{2}[a-zA-Z0-9]*)\((?!e?s\))")
+
+
+def _calls_initialism(query: str, distinct: list[CodeUnit]) -> bool:
+    # A retry can ask for more hits. Check the same distinct prefix at every depth.
+    calls = set(_INITIAL_CALL.findall(query))
+    return bool(calls) and any(
+        u.kind in {"function", "class_skeleton"} and not calls.isdisjoint(u.symbol.split("::"))
+        for u in distinct[:_FIRST_PAGE]
+    )
 
 
 def _saturation_skip_reason(

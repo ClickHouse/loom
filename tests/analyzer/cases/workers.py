@@ -49,6 +49,8 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ir.TOMBSTONE_STATUS_DRIFT_SQL,
         ir.ACTIVE_PAST_VALID_TO_SQL,
         ir.HIGH_WITH_EMBEDDING_SQL,
+        # over every org, and with the scope bound in the head read and both subqueries
+        ir.high_with_chunk_sql(org=ORG if scoped else None, namespace=NS if scoped else None),
         nc.UNREGISTERED_LIVE_SQL,
         nc.BENCH_GC_CANDIDATES_SQL,
         # the fragment the scoped reader sends, so the corpus holds no text of its own
@@ -76,6 +78,12 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
             for stop in bounds[1:]
         ),
         sw.HIGH_WITH_EMBEDDING_SQL,
+        *(  # a page of the keys whose live `high` head has a live embedding row or chunk
+            sweep_sql.under_high_keys_sql(
+                org=ORG if scoped else None, namespace=NS if scoped else None, after=after
+            )
+            for after in bounds[:2]
+        ),
         reinforcement_lookup_sql(),
         folds_by_memory_sql(),
         REGISTRY_CLASS_SQL,
@@ -145,6 +153,8 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await ir.integrity_counts(ch=ch)
+    # The closing count of `loom sensitivity-sweep`: live `high` rows with a live chunk.
+    await sw.high_with_chunk_count(org=org, namespace=NS if c["scoped"] else None, ch=ch)
     await ir.dangling_links(limit=5, org=org, namespace=NS if c["scoped"] else None, ch=ch)
     await admin_repo.list_loom_tables(ch=ch)
     await admin_repo.budget_violations(3600, 50, orgs=[org] if org else None, ch=ch)
@@ -158,6 +168,10 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await status_store.last_passes("embedding_worker", "deploy:workers:", this_host=True, ch=ch)
     # What one worker's passes of 28 days counted: its own range of the sort key.
     await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
+    # The integrity census's newest row and its age, from which a pass reads a count.
+    from server.observability import integrity_census
+
+    await integrity_census.stored_reading("high_with_embedding", "high_with_chunk", ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
     # failing document sources.
     from server.insights.store import ops as ops_store
@@ -293,6 +307,9 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                     kwargs[pname] = c["operator"]
                 elif pname == "hidden":
                     kwargs[pname] = hidden
+                elif pname == "collections":
+                    # A signed-in summary always names the collections it reads.
+                    kwargs[pname] = [(ORG, "col-x")] if c["scoped"] else None
                 continue
             value: Any
             if pname == "group_by":
@@ -301,6 +318,8 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                 value = ORG
             elif pname in ("namespace", "ns"):
                 value = NS
+            elif pname == "served":
+                value = [(ORG, "")]
             elif p.annotation in ("int", int):
                 value = 10
             elif p.annotation in ("float", float):
@@ -912,6 +931,14 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
         scrubbed=[2],
         scrubbed_in=NS,
         keeping=["cd" * 32],
+        ch=ch,
+    )
+    await D.versions_stating(
+        ORG,
+        (shadow_of(NS), *D.EXTRACTOR, "decision:a"),
+        [],
+        keeping=["cd" * 32],
+        written_by=["worker:knowledge-source-sync"],
         ch=ch,
     )
     kept = [("bot", "u1", "s2", "note:b")]

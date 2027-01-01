@@ -1,5 +1,6 @@
 import react from "@astrojs/react";
 import { defineConfig } from "blume";
+import { z } from "zod";
 import { vercel } from "blume/deploy";
 import { gettingStartedOverview } from "./lib/documentation-routes.mjs";
 import { application, publisher, siteDescription, siteUrl, website } from "./lib/site-identity.mjs";
@@ -29,6 +30,13 @@ export default defineConfig({
   content: {
     root: ".blume-content",
     include: ["**/*.{md,mdx}"],
+  },
+  frontmatter: {
+    extend: {
+      languageAlternates: z
+        .array(z.object({ hreflang: z.string().min(2), href: z.string().startsWith("/") }))
+        .optional(),
+    },
   },
   seo: {
     sitemap: { alternates: true },
@@ -71,6 +79,8 @@ export default defineConfig({
       { code: "pt-BR", label: "Português (Brasil)" },
       { code: "ru", label: "Русский" },
       { code: "zh-CN", label: "简体中文" },
+      { code: "hi", label: "हिन्दी" },
+      { code: "ar", label: "العربية", dir: "rtl" },
     ],
   },
   theme: {
@@ -100,6 +110,8 @@ export default defineConfig({
           "pt-BR": "Primeiros passos",
           ru: "Начало работы",
           "zh-CN": "开始使用",
+          hi: "शुरू करें",
+          ar: "ابدأ",
         },
         path: "/getting-started",
         href: gettingStartedOverview,
@@ -113,6 +125,8 @@ export default defineConfig({
           "pt-BR": "Guias",
           ru: "Руководства",
           "zh-CN": "指南",
+          hi: "गाइड",
+          ar: "الأدلة",
         },
         path: "/guides",
       },
@@ -125,6 +139,8 @@ export default defineConfig({
           "pt-BR": "Recursos",
           ru: "Возможности",
           "zh-CN": "功能",
+          hi: "सुविधाएँ",
+          ar: "الميزات",
         },
         path: "/features",
       },
@@ -137,6 +153,8 @@ export default defineConfig({
           "pt-BR": "Referência",
           ru: "Справочник",
           "zh-CN": "参考",
+          hi: "संदर्भ",
+          ar: "المرجع",
         },
         path: "/reference",
       },
@@ -149,6 +167,8 @@ export default defineConfig({
           "pt-BR": "Operação",
           ru: "Эксплуатация",
           "zh-CN": "运维",
+          hi: "संचालन",
+          ar: "التشغيل",
         },
         path: "/operations",
       },

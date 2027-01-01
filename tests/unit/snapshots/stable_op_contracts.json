@@ -334,6 +334,8 @@
       "too_many_series",
       "too_many_charts",
       "rows_cut",
+      "counts_misassigned",
+      "partial_values",
       "screened"
      ],
      "required": true,
@@ -5685,6 +5687,12 @@
       "object"
      ]
     },
+    "columns[].counts": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "columns[].name": {
      "required": true,
      "type": [
@@ -6526,6 +6534,12 @@
      "required": false,
      "type": [
       "integer"
+     ]
+    },
+    "doc_sets[].tested": {
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "doc_sets[].truncated": {
@@ -9816,6 +9830,12 @@
       "integer"
      ]
     },
+    "repository_sets[].counts_withheld": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "repository_sets[].data_sets": {
      "required": false,
      "type": [
@@ -12048,6 +12068,12 @@
      "required": false,
      "type": [
       "integer"
+     ]
+    },
+    "sources[].counts_withheld": {
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "sources[].data_sets": {
@@ -30188,6 +30214,21 @@
       "string"
      ]
     },
+    "entries[].readers": {
+     "default": null,
+     "maxItems": 64,
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "entries[].readers[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
     "entries[].relations": {
      "required": false,
      "type": [
@@ -30231,6 +30272,16 @@
      "required": false,
      "type": [
       "string"
+     ]
+    },
+    "entries[].seq": {
+     "default": null,
+     "maximum": 9223372036854775807,
+     "minimum": -9223372036854775808,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "entries[].source_class": {
@@ -31509,6 +31560,21 @@
       "boolean"
      ]
     },
+    "readers": {
+     "default": null,
+     "maxItems": 64,
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "readers[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
     "relations": {
      "maxItems": 8,
      "required": false,
@@ -31563,6 +31629,16 @@
      "required": false,
      "type": [
       "string"
+     ]
+    },
+    "seq": {
+     "default": null,
+     "maximum": 9223372036854775807,
+     "minimum": -9223372036854775808,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "session_id": {
@@ -39213,6 +39289,8 @@
       "too_many_series",
       "too_many_charts",
       "rows_cut",
+      "counts_misassigned",
+      "partial_values",
       "screened"
      ],
      "required": true,
@@ -41454,6 +41532,8 @@
       "too_many_series",
       "too_many_charts",
       "rows_cut",
+      "counts_misassigned",
+      "partial_values",
       "screened"
      ],
      "required": true,

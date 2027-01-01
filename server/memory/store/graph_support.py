@@ -20,14 +20,19 @@ each fact by the expressions of `Fact.reached`), each gathered once in a stateme
   lists the keys of the rows that hold it now (`held_keys`) and of the rows that named
   it at any value (`stated_keys`).
 
-A past-time read of relations leaves out the links of a redacted version (`redacted`,
-the redacted versions of the linked rows, from `loom.memory_versions` by the rows' sort
-keys): a relation only a redacted version stated is served at no time.
+A past-time read under the test (`facts.list`, `facts.related`, a `facts.traverse` hop,
+a `facts.path` frontier over pairs, a search's expansion hop at the query's date) leaves
+out the links of two kinds of version (`redacted`, from `loom.memory_versions` by the
+linked rows' sort keys, of the keys in `marked`): a redacted version, and every version
+of a key at or below the key's newest version an expiry anonymized. Where the test
+applies, a pair or a relation only such versions named is served at no past time. A
+`facts.path` with `labeled` or `relations` places no test: it reads no row at any time.
 
 A link with no key names no row and supports nothing: the relink worker keys the links
 written without one (`store.graph_relink.key_links`). All reads are scoped by the
 `{org:String}` and `{ns:String}` of the statement they are placed in; a read of several
-namespaces names each fact with its namespace and tests it there (`SCOPED_PAIRS`).
+namespaces names each fact with its namespace and tests it there, against the rows and
+the versions of that namespace (`SCOPED_PAIRS`).
 
 A read that keeps `top_k_per_hop` facts of each `src` tests only the facts it can keep:
 `reached` is then each `src`'s first `top_k_per_hop * WINDOW` candidates in the read's
@@ -41,6 +46,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
+from server.memory.domain.expire_reasons import ANONYMIZED_THROUGH_SQL
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
 from server.memory.store import graph_relink
 from server.memory.store.graph_relink import LinkTables
@@ -66,10 +72,9 @@ class Fact:
     says a fact is served without a row; `sources` adds the keys of the rows behind each
     fact to `backed`, the first `source_keys` of a fact by key; `own` is one memory key,
     as an expression, of which `backed` says in `held_own` whether a holder under it
-    names each fact, which the cut of the keys cannot tell; `unredacted` says a
-    past-time read counts no link of a redacted version. `scope` is the namespaces the
-    links and the rows are read in, and `row` the columns that find a link's row inside
-    them."""
+    names each fact, which the cut of the keys cannot tell. `scope` is the namespaces
+    the links, the rows and the versions are read in, and `row` the columns that find a
+    link's row, and the versions of its key, inside them."""
 
     links: LinkTables
     reached: tuple[str, ...]
@@ -78,7 +83,6 @@ class Fact:
     exempt: str = ""
     sources: bool = False
     own: str = ""
-    unredacted: bool = False
     source_keys: int = SOURCE_KEYS
     scope: str = "namespace = {ns:String}"
     row: tuple[str, ...] = _KEY
@@ -115,7 +119,6 @@ RELATIONS = Fact(
     f"{NOT_WITHDRAWN_SQL} AND sensitivity != 'high'",
     exempt="facet_only",
     sources=True,
-    unredacted=True,
 )
 # A relation a labeled hop reached: `direction` says which end of it `src` is.
 WALKED_RELATIONS = replace(
@@ -140,15 +143,58 @@ def _links_sql(fact: Fact) -> str:
           AND content_sha256 != ''"""
 
 
-# The versions of the linked rows that were redacted, read by the rows' sort keys. A
-# redaction rewrites a version in place and keeps its hash.
-_REDACTED_SQL = f"""
-        SELECT DISTINCT {", ".join(_LINK_KEY)}
+def _version_key(fact: Fact) -> tuple[str, ...]:
+    """What a link says of the version it names, among the versions of the fact's scope:
+    the version's sort key less its number, its id and the value it held."""
+    return (*fact.row, "memory_id", "content_sha256")
+
+
+def _marked_sql(fact: Fact) -> str:
+    """The linked keys that hold a version with a redaction time or reason, each with its
+    newest version an expiry anonymized (0 for a key with none), by the aggregate the
+    guards of a read at another time find it by (`store.past_time._BOUNDS_SQL`). A
+    version below an anonymized one carries no mark of its own, so a key's marks are
+    read first, from those two columns and the sort key alone, and folded per key as
+    they are read: what `marked` holds follows the keys, not the versions a key holds. A
+    read of several namespaces folds them per namespace (`fact.row`), so an expiry in
+    one marks no key of the same name in another. That version is the key's under the
+    namespace's own name, the one name these reads open for links, rows and versions:
+    one an expiry anonymized in the key's derived shadow is not read here, where the
+    guards count it under both names for a caller that may read both. The statement
+    binds `{anonymized:String}`, `expire_reasons.ANONYMIZED_REASON`."""
+    key = ", ".join(fact.row)
+    return f"""
+        SELECT {key}, {ANONYMIZED_THROUGH_SQL} AS anonymized_through
         FROM loom.memory_versions
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND ({", ".join(_KEY)}) IN (
-              SELECT {", ".join(_KEY)} FROM links)
-          AND redacted_at IS NOT NULL"""
+        WHERE org = {{org:String}} AND {fact.scope}
+          AND ({key}) IN (
+              SELECT {key} FROM links)
+          AND (redacted_at IS NOT NULL OR redaction_reason != '')
+        GROUP BY {key}"""
+
+
+def _redacted_sql(fact: Fact) -> str:
+    """The versions of the linked rows whose links a past-time read leaves out, read by
+    the rows' sort keys: of the keys in `marked`, the versions a link names that are
+    redacted, which a redaction rewrites in place with its hash kept, or at or below
+    the key's newest version an expiry anonymized. The `IN` over `marked` cuts the read
+    to those keys' granules, with or without ClickHouse's join runtime filters
+    (`enable_join_runtime_filters`); the join brings each key's `anonymized_through`.
+    `memory.history` lists both kinds without their text. A link names its row's value
+    by hash, so a later version that holds the text of one of these versions again
+    shares its link, which then counts for neither."""
+    key = ", ".join(fact.row)
+    version = ", ".join(_version_key(fact))
+    return f"""
+        SELECT DISTINCT {version}
+        FROM loom.memory_versions AS v
+        INNER JOIN marked AS m USING ({key})
+        WHERE org = {{org:String}} AND {fact.scope}
+          AND ({key}) IN (
+              SELECT {key} FROM marked)
+          AND ({version}) IN (
+              SELECT {version} FROM links)
+          AND (v.redacted_at IS NOT NULL OR v.version <= m.anonymized_through)"""
 
 
 def _backed_sql(fact: Fact, *, unredacted: bool) -> str:
@@ -170,9 +216,10 @@ def _backed_sql(fact: Fact, *, unredacted: bool) -> str:
         keys += f""",
                max({holds} AND l.memory_key = {fact.own}) AS held_own"""
     if unredacted:
+        version = _version_key(fact)
         where = f"""
-        WHERE ({", ".join(f"l.{column}" for column in _LINK_KEY)}) NOT IN (
-            SELECT {", ".join(_LINK_KEY)} FROM redacted)"""
+        WHERE ({", ".join(f"l.{column}" for column in version)}) NOT IN (
+            SELECT {", ".join(version)} FROM redacted)"""
     return f"""
         SELECT {", ".join(f"l.{column} AS {column}" for column in fact.links.fact)},
                max({holds}) AS held{keys}
@@ -219,11 +266,11 @@ def support_sql(
 ) -> str:
     """The `WITH` clause of a read that tests support: `reached` (the rows of the
     SELECT `reached`, which returns `columns`, among them the ones `fact.reached`
-    reads), the `links` of its facts and the facts `backed`, each read once. `past`,
-    for relations: a link of a redacted version backs nothing (`redacted`). `first`:
-    the (name, select, columns) of what the read gathers once before `reached`, for
-    its SELECT and the statement to read."""
-    unredacted = past and fact.unredacted
+    reads), the `links` of its facts and the facts `backed`, each read once. `past`:
+    a link of a version in `redacted` backs nothing, and the statement binds
+    `{anonymized:String}` (`_marked_sql`). `first`: the (name, select, columns) of
+    what the read gathers once before `reached`, for its SELECT and the statement to
+    read."""
     named = fact.links.fact
     backed = (
         *named,
@@ -235,8 +282,15 @@ def support_sql(
         *first,
         ("reached", reached, columns),
         ("links", _links_sql(fact), (*named, *_LINK_KEY)),
-        *([("redacted", _REDACTED_SQL, _LINK_KEY)] if unredacted else []),
-        ("backed", _backed_sql(fact, unredacted=unredacted), backed),
+        *(
+            [
+                ("marked", _marked_sql(fact), (*fact.row, "anonymized_through")),
+                ("redacted", _redacted_sql(fact), _version_key(fact)),
+            ]
+            if past
+            else []
+        ),
+        ("backed", _backed_sql(fact, unredacted=past), backed),
     )
 
 

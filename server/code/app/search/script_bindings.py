@@ -181,12 +181,14 @@ def matching_text(sources: dict[str, bytes], chain: list[CodeUnit]) -> dict[str,
     return text
 
 
-def _matches(sources: dict[str, bytes], chain: list[CodeUnit], lines: list[int]) -> bool:
+def _matches(
+    sources: dict[str, bytes], chain: list[CodeUnit], lines: list[int], direct: bool
+) -> bool:
     if not (text := matching_text(sources, chain)):
         return False
     root = chain[0]
     if root.path.endswith(".py"):
-        return callback_methods(text[root.path], chain)
+        return callback_methods(text[root.path], chain, direct=direct)
     modules = {}
     for path, data in sources.items():
         if b"\\u" in data or re.search(rb"\b(?:eval|with)\s*\(", data):
@@ -248,6 +250,8 @@ async def verified(
     files: dict[str, dict[str, Any]],
     chain: list[CodeUnit],
     lines: list[int],
+    *,
+    direct: bool,
 ) -> bool:
     sources = await verified_sources(org, ns, head, files, [u.path for u in chain])
-    return await asyncio.to_thread(_matches, sources, chain, lines)
+    return await asyncio.to_thread(_matches, sources, chain, lines, direct)

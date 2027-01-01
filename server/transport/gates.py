@@ -138,7 +138,14 @@ from server.code.app.common import (
     plane_namespace_for,
     plane_org_for,
 )
-from server.core import fail_open, label_scope, limiter_errors, per_item_scope, request_work
+from server.core import (
+    audit_label,
+    fail_open,
+    label_scope,
+    limiter_errors,
+    per_item_scope,
+    request_work,
+)
 from server.core.errors import (
     AudienceRequiredError,
     AuthInsufficientError,
@@ -1045,8 +1052,18 @@ async def _stored_answer_admitted(
     the op's role on it in the org the call is admitted in, which is the handler's own
     check (`authz.row_in_scope`), and then leaves what a handler's admission leaves
     (`_row_admitted`) and files the call's ledger row there. The row is not looked up
-    again: where it is now, or that it is gone, changes nothing. The check is a wait the
-    op's budget does not price."""
+    again: where it is now, or that it is gone, changes nothing. An answer that served a
+    mirrored item (`CacheHit.served_items`) may be of a per-item decision read through
+    that namespace, and one that touched a labelled row (`CacheHit.touched_labelled`) of a
+    row held in its derived shadow; it keeps neither the decision's key nor the row's
+    label, so the access rows and the ledger row the call leaves there, its checks asked
+    again included, carry an entry no reader's scope admits (`audit_label.unread_entry`).
+    The check is a wait the op's budget does not price."""
+    held_through = hit.served_items or hit.touched_labelled
+    unread = op.row_scoped and held_through and hit.row_namespace not in ("", SENTINEL)
+    if unread and target.org is not None:
+        entry = audit_label.unread_entry(hit.row_namespace)
+        request_work.note_access_item(target.org, hit.row_namespace, {audit_label.FIELD: [entry]})
     if not await _handler_checks_held(target, hit):
         return False
     if not op.row_scoped or hit.row_namespace == SENTINEL:

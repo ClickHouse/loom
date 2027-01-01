@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core.naming import named
+from server.core.token_counter import estimated_tokens
 
 if TYPE_CHECKING:
     from server.observability.cost_accumulator import _Accumulator
@@ -246,17 +247,13 @@ class SpendPart:
     input_tokens: int = 0
 
 
-# not a setting: counting tokens holds the event loop, tens of milliseconds at this length.
-_COUNTED_CHARS = 200_000
-
-
 def parts_of_rows(
     rows: Sequence[Mapping[str, Any]], billed: Callable[[int], Sequence[str]]
 ) -> list[SpendPart]:
     """One part for each scope and run among the memory `rows` of one model call, weighed by
-    the texts the provider billed for them: `billed(i)` gives row i's, and a row with none
-    takes no share. Past `_COUNTED_CHARS` in all, every part is weighed by the length of its
-    texts."""
+    the texts the provider billed for them, at about four characters a token: `billed(i)`
+    gives row i's, and a row with none takes no share. The bill may be any model's, so no
+    one tokenizer counts it, and a share reads no tokenizer file."""
     from server.observability.run_context import clean_run_id
 
     groups: dict[SpendPart, list[str]] = {}
@@ -275,10 +272,8 @@ def parts_of_rows(
         groups.setdefault(part, []).extend(texts)
     if len(groups) == 1:  # one part takes the bill whole: nothing to weigh
         return list(groups)
-    counted = sum(len(t) for own in groups.values() for t in own) <= _COUNTED_CHARS
-    measure = weight if counted else _length_weight
     return [
-        dataclasses.replace(part, input_tokens=sum(map(measure, own)))
+        dataclasses.replace(part, input_tokens=sum(map(estimated_tokens, own)))
         for part, own in groups.items()
     ]
 
@@ -287,22 +282,6 @@ def one_value(values: Iterable[str]) -> str:
     """The one value that `values` name, '' when they name none or several."""
     found = {v for v in values if named(v)}
     return found.pop() if len(found) == 1 else ""
-
-
-def weight(text: str) -> int:
-    """`text`'s tokens, for a share of a bill; by its length for a text the tokenizer
-    refuses (one that spells a special token, such as `<|endoftext|>`)."""
-    from server.embedding._provider import count_tokens
-
-    try:
-        return count_tokens(text)
-    except ValueError:
-        return _length_weight(text)
-
-
-def _length_weight(text: str) -> int:
-    """`text`'s tokens at about four characters each."""
-    return len(text) // 4 + 1
 
 
 def split_by_tokens(
@@ -371,6 +350,43 @@ def emit_split_cost_events(
                 )
     except Exception:
         log.warning("cost-event emit failed for %s", operation, exc_info=True)
+
+
+async def write_marked_cost_event_for(
+    *, org: str, namespace: str, operation: str, started: float
+) -> None:
+    """`emit_worker_cost_event_for` for work whose spend goes where a marked request's
+    goes (`events.write_marked_worker_event`): the active accumulator drained into one
+    marked worker row of (org, namespace), when it holds any spend, committed before it
+    returns so the cap's next read counts it. The same spend goes on the cost counters
+    first, as the queue's rows put it there whether or not they land, so a cancel during
+    the insert still counts it. Fail-quiet, with bounded I/O."""
+    import asyncio
+
+    from server.observability import cost_accumulator, metrics
+    from server.observability.events import write_marked_worker_event
+
+    try:
+        acc = cost_accumulator.current()
+        snap = acc.drain() if acc is not None else None
+        if not spent(snap):
+            return
+        event = dataclasses.replace(
+            _worker_event(snap, org=org, namespace=namespace, operation=operation, started=started),
+            mirror_marked=True,
+        )
+        metrics.record_cost(
+            operation,
+            cost_usd=event.upstream_cost_usd,
+            embed_tokens=event.embedding_tokens,
+            llm_input_tokens=event.input_tokens,
+            llm_output_tokens=event.output_tokens,
+        )
+        # not a setting: the same bound as a mirror's own row (`write_private_cost_event_for`).
+        async with asyncio.timeout(5.0):
+            await write_marked_worker_event(event)
+    except Exception:  # fail quiet: a lost cost row must not fail the worker
+        log.warning("marked cost-event write failed for %s", operation, exc_info=True)
 
 
 async def write_private_cost_event_for(

@@ -1363,8 +1363,13 @@ was served nothing.
   key, and reads their versions from the table's own order, a range an identity and
   key. One more statement reads the versions at or below the ones the receipts name,
   the named ones with their text and the others without, and today's text of the items
-  that changed since is one more statement by identity and key. Each statement reads
-  the ranges of the run's items, whatever the namespace holds:
+  that changed since is one more statement, of the history's row at the name, identity
+  and version `now` names, so the text is that version's even where another person's
+  kept version is stored over it. A changed item whose version the history does not hold
+  yet has `found: true` and the version but no `value`: under the Postgres memory
+  authority, a head written after the request's wait for ClickHouse; on ClickHouse, a
+  write cut off between its row and its history row. Each statement reads the ranges of
+  the run's items, whatever the namespace holds:
   `tests/integration/test_run_as_served_scale.py` holds each statement to twice the
   rows of the index granules that hold the run's items, a bound below the namespace's
   rows when the run's keys lie beside each other in key order, and checks in the query
@@ -1390,8 +1395,12 @@ was served nothing.
   tuple and the history never held the version named; `none` otherwise. A receipt names
   the namespace and the key and not the writer, so two writers' rows under one key are
   not told apart by a version the history does not hold, and no text is returned for
-  them. The ladder lists the newest 512 versions of a key under each writer, and of its
-  shared copy. Below the lowest version of a list that holds more, only `hash` answers:
+  them. The ladder lists the newest 512 versions of a key under each writer and name
+  that the caller's labels let it read, with the hidden ones above the 512th of them,
+  every one of a list with fewer, at most 1,026 versions a list, and the newest 512 of
+  its shared copy; no rung answers with a hidden version
+  ([labels](labels.md#reading-labelled-rows)). Below the lowest version of a list that
+  holds more, only `hash` answers:
   a version named there may be one the list left out, so it answers `none` and the
   coverage lists `cut` under memory, never the text of a lower version another list
   holds. A shared copy is read under the guards of a read of shared copies at a past
@@ -1444,7 +1453,7 @@ was served nothing.
   `delete` act removed since, or whose files no longer hash to the receipt's hash,
   returns nothing.
 - **`now` stands beside it**: whether today's read serves the item, its version, and
-  its value when the item changed since.
+  its value when the item changed since and the history holds that version.
 - **The read writes nothing**: no receipt, no credit and no audit row of its own.
 
 `run.list` with `served_key` (and `served_kind`, `memory` by default) keeps the runs
@@ -1739,6 +1748,16 @@ The handler is `server/insights/app/session_receipt.py`.
   namespace, key and request, so a memory two legs of one search noted is one serving, and
   one whose versions `memory.history` lists is one, at the newest of them. It lists the
   first 5,000 in time order.
+- **A serving the caller's labels may hide is left out.** In a namespace where the caller's
+  label scope may hide a row, the statement keeps a receipt only where the scope admits
+  every row of its key under the namespace's own name and its derived shadow, before the
+  cut; a key no row holds now is left out there too. Under the Postgres authority that
+  statement waits for ClickHouse to hold what Postgres committed there, and a wait that
+  fails leaves out every receipt of those namespaces and notes `servings_unpublished`;
+  when nothing else shows, the receipt answers that wait's error. Elsewhere every receipt
+  is kept. A namespace the caller administers shows the session
+  only where the session's calls, turns or runs lie in it or a serving there is kept
+  ([labels](labels.md#what-a-coding-session-was-served)).
 - **What became of a memory is read now.** `heads_at_keys` reads the heads of the served keys
   inside the caller's label scope, and `since_of` (`server/memory/domain/session_memory.py`)
   compares text hashes: a pin or a verification writes a version and changes no text. A
@@ -1768,10 +1787,16 @@ The handler is `server/insights/app/session_receipt.py`.
   unless an operator changes it. One that fails leaves the other, unless that one shows the caller
   nothing: the op then answers the error, since only both halves tell that a session is not the
   caller's. The live state of the runs is read beside them; when it cannot be read, `repo` and
-  `branch` are empty and `client` is the one the turns name. The whole receipt is cached for 30
-  seconds per caller, reach, label scope, session and window; a later page checks the reach again.
+  `branch` are empty and `client` is the one the turns name. The count of the cut past 512
+  namespaces served (`session_memory.served_past_cap`) is read beside them too, under the same
+  statement timeout; when it fails, it marks no cut and `degraded` notes `session: cut_unread`. The
+  whole receipt is cached for 30 seconds per caller, reach, label scope, session and window; a later
+  page checks the reach again.
 
-`session.list` counts a page's servings with `served_counts`, by the session's id alone.
+`session.list` counts a page's servings with `served_counts`, by the session's id alone, and
+counts again, as private work, each namespace where the caller's labels may hide a row, a
+receipt there only where the caller is served every row of its key
+(`judged_served_counts`).
 
 ## Cost
 

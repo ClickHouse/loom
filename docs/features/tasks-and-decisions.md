@@ -1332,11 +1332,12 @@ answer for a missing decision from `decision.review` and never sees the decision
 their role on the collection. A caller the list admits reviews it when they hold writer on the collection (an admin
 among them), or when they took part in the item the decision governs from (its record's `origin_item`), by their
 verified emails, verified aliases and person keys against that item's recorded participants. Every surface judges this
-on that one item, though a later version may quote another item of the same list. `decision.review` names which one
-let them in `review_rule` (`writer` or `participant`), and the review's audit row records it. A queue row of a
-per-item decision carries `access: per_item` and the collection as its `namespace`. As `memory.get` serves the
-decision, the row's quotes, check flags and item title, link and address come only from the item the decision governs
-from, and a pending revision stated in another item shows only its origin, its quotes' times and the fields it changes.
+on that one item, though a later version may quote another item of the same list. `decision.review` names which one let
+them in `review_rule` (`writer` or `participant`), and the review's audit row records it. That row, filed under the
+collection, is listed only to a caller the item's list admits, as the decision is. A queue row of a per-item decision
+carries `access: per_item` and the collection as its `namespace`. As `memory.get` serves the decision, the row's quotes,
+check flags and item title, link and address come only from the item the decision governs from, and a pending revision
+stated in another item shows only its origin, its quotes' times and the fields it changes.
 
 - **No reviewer.** When the list admits none of the collection's writers and no one who took part in the item and
   reads the collection, the decision has no reviewer: a person with no access to the collection can't reach the
@@ -2252,11 +2253,13 @@ if (q.status === "answered" || q.status === "settled_by_precedent") {
 - **Where it waits.** A question waits in the run namespace's question inbox, `questions-<namespace>` (a name past 128
   characters, or with a character an inbox name refuses, is cut and ends in 8 hex characters of its hash). The first
   question registers it, owned by the run's namespace, so the namespace's writers answer it; an admin of the namespace
-  may register it first with `inbox.register`, to set a webhook. `inbox.register` refuses any other new name that
-  starts with `questions-` (422), so no namespace takes another's question inbox. `to` names another namespace's
-  question inbox, registered by its first question or its admin, to ask that namespace's people. A question inbox
-  another namespace holds (two namespaces whose names map to one inbox) refuses a question asked without `to` (409
-  `QUESTION_INBOX_TAKEN`); a `to` that does not start with `questions-` answers 422 `NOT_A_QUESTION_INBOX`.
+  may register it first with `inbox.register`, to set a webhook. `inbox.register` refuses any other name that starts
+  with `questions-` and that the namespace does not hold (422, whether or not another namespace registered it), so no
+  namespace takes another's question inbox and the refusal tells nothing of which namespaces ask. `to` names another
+  namespace's question inbox, registered by its first question or its admin, to ask that namespace's people. A
+  question inbox another namespace holds (two namespaces whose names map to one inbox) refuses a question asked
+  without `to` (409 `QUESTION_INBOX_TAKEN`); a `to` that does not start with `questions-` answers 422
+  `NOT_A_QUESTION_INBOX`.
 - **Who may post.** The inbox's posters and policy rows apply as for `task.create`. A row that denies the kind
   `question` refuses the ask (403 `TASK_POSTER_DENIED`). In every other mode, `review` and `auto` alike, the question
   waits for a person: it never lands in triage.
@@ -2778,6 +2781,11 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   shifts the ratio by the rows written in that window. A count of 0 with keys shown makes the fraction 1, so a count
   taken before the namespace filled cannot turn the rule off. Under `enforce`, a gated write is denied when its process
   has no count that recent and the count fails; the next gated call counts again.
+- The count is every caller's, and a denial and `policy.check` name it as `namespace_rows`, so it counts only the rows
+  every reader of the namespace reads: none that carries a removal entry whose rule lapsed, none of its derived
+  shadow, and while the removals cannot be read none that carries an entry
+  ([labels](../architecture/labels.md#reading-labelled-rows)). A namespace that holds such rows has a smaller count, and
+  the same keys shown make a larger fraction.
 - The count is per process, so each web worker (`LOOM_WEB_WORKERS`) of each replica keeps its own. A process serves its
   cached count only when it gets a gated call on that namespace at least once every two TTLs. A namespace's calls are
   spread over every process, so a namespace with fewer such calls than one per process per two TTLs waits for a count on

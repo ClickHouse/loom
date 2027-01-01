@@ -22,6 +22,7 @@ from server.core.label_scope import LabelScope
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryRedactInput, MemoryRedactOutput
 from server.memory.app import curation, definition_review
+from server.memory.store import change_requests
 from server.memory.store.rows import build_first_version_row
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -40,6 +41,8 @@ CURRENT = "the launch date is not public"
 DEFINITION = {"agent": "-", "user_id": "-", "memory_key": "definition/launch"}
 DRAFT_ID = "33333333-3333-3333-3333-333333333333"
 _REDACT_CANDIDATES = definition_review.redact_candidates
+# The store's delete of a key's change requests, which the fixture stubs.
+_PURGE_REQUESTS = change_requests.purge_keys
 _WRITTEN = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=2)
 _SUPERSEDED_AT = _WRITTEN + timedelta(hours=1)
 # The columns the scrub writes on the redacted version's rows, in both version tables.
@@ -332,6 +335,71 @@ async def test_a_shadow_versions_rows_are_scrubbed_under_the_shadow_and_recorded
     assert [(event, change["namespace"], change["version"]) for event, change in announced] == [
         ("memory.redacted", SHADOW, 100)
     ]
+
+
+@pytest.mark.parametrize("keep", [False, True], ids=["purged", "kept"])
+async def test_a_redaction_told_to_keep_the_change_requests_leaves_them(
+    redacting: tuple[KeptCH, list[dict[str, Any]], list[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    keep: bool,
+) -> None:
+    """A change request filed on the key under each of its names and one on another key,
+    in `loom.memory_change_requests` on clickhouse-local, read back after the redaction.
+    Fails when a redaction leaves a request on the key, under either name, or takes the
+    other key's, or when one told to keep them (`keep_requests`: a decision move's
+    redaction of a kept row's history, whose purge carries each one the target lacks and
+    then deletes them) deletes any."""
+    from server.memory.store import history
+
+    ch, _records, _announced = redacting
+    await _seed(ch)
+    ch.create(ddl("memory_change_requests"))
+    monkeypatch.setattr(change_requests, "purge_keys", _PURGE_REQUESTS)
+    monkeypatch.setattr(change_requests, "_default_client", lambda: ch)
+    other = (TARGET, "other", "asked about another key")
+    # In the order the read sorts them.
+    filed = [
+        other,
+        (TARGET, KEY, "asked under the target"),
+        (SHADOW, KEY, "asked under the shadow"),
+    ]
+    for namespace, key, requester in filed:
+        await ch.insert(
+            "loom.memory_change_requests",
+            [
+                {
+                    "org": ORG,
+                    "namespace": namespace,
+                    **WHO,
+                    "memory_id": LABELLED_ID,
+                    "memory_key": key,
+                    "fingerprint": sha256_value(requester),
+                    "requester": requester,
+                    "action": "update",
+                    "asked_at": _WRITTEN,
+                    "version": 1,
+                }
+            ],
+        )
+    target = await history.find_history_target(ORG, LABELLED_ID, 100)
+    assert target is not None
+    out = await curation.redact_version(
+        ORG,
+        target,
+        100,
+        memory_id=LABELLED_ID,
+        reason="pii",
+        redacted_by="",
+        gated=False,
+        keep_requests=keep,
+    )
+    assert out.redacted
+    left = await ch.query_all(
+        "SELECT namespace, memory_key, requester FROM loom.memory_change_requests"
+        " ORDER BY namespace, memory_key, requester"
+    )
+    held = [(r["namespace"], r["memory_key"], r["requester"]) for r in left]
+    assert held == (filed if keep else [other])
 
 
 REMOVED = "gone#0"

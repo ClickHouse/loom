@@ -23,7 +23,7 @@ import base64
 import json
 import math
 import time
-from collections.abc import Container, Iterable, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime
 from enum import StrEnum
@@ -35,7 +35,14 @@ from server.core.vectors.prefix import CONTENT_DIMS, parse_prefix_label
 from server.erasure.domain import scopes
 from server.knowledge.domain.access_groups import GROUP_ZERO, Group, Member
 from server.knowledge.domain.content_postings import CORPUS_TERM, Chunk, Posting, posting_rows
-from server.knowledge.domain.content_seal import DIRECT, DocumentKey, doc_address, place, seal
+from server.knowledge.domain.content_seal import (
+    DIRECT,
+    DocumentKey,
+    doc_address,
+    place,
+    seal,
+    unseal,
+)
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.segments import Segment, window_text
@@ -331,26 +338,50 @@ def seals(table: str, row: Mapping[str, Any]) -> bool:
     return table in PER_DOCUMENT and any(c.endswith(SEALED_SUFFIX) for c in row)
 
 
+def _places(table: str, row: Mapping[str, Any], org_id: int, ns_id: int) -> Callable[[str], bytes]:
+    """The place of each sealed column of `row` of `table`: the row's ids, document and
+    version and the rest of its sort key (`PER_DOCUMENT`), so a value opens in no other
+    row."""
+    rest = [
+        _key_part(row[c]) for c in PER_DOCUMENT[table] if c not in ("doc_key", "content_version")
+    ]
+    doc_key, version = bytes(row["doc_key"]), int(row["content_version"])
+    return lambda column: place(table, column, org_id, ns_id, doc_key, version, *rest)
+
+
 def seal_carried(
     table: str, row: Mapping[str, Any], key: DocumentKey | None, org_id: int, ns_id: int
 ) -> dict[str, Any]:
     """`row` of `table`, its version's columns filled in, as its shard stores it: each
     sealed column of a per-document table, which an entry holds plain, sealed under its
-    version's document key `key` at its own place, the row's ids, document and version and
-    the rest of its sort key (`PER_DOCUMENT`), so it opens in no other row. ValueError for a
-    row with a sealed column and no key."""
+    version's document key `key` at its own place (`_places`). ValueError for a row with a
+    sealed column and no key."""
     if not seals(table, row):
         return dict(row)
     if key is None:
         raise ValueError(f"a {table} row seals its text under its version's document key")
-    rest = [
-        _key_part(row[c]) for c in PER_DOCUMENT[table] if c not in ("doc_key", "content_version")
-    ]
-    doc_key, version = bytes(row["doc_key"]), int(row["content_version"])
+    at = _places(table, row, org_id, ns_id)
     out = dict(row)
     for c, value in row.items():
         if c.endswith(SEALED_SUFFIX):
-            out[c] = seal(value, key, place(table, c, org_id, ns_id, doc_key, version, *rest))
+            out[c] = seal(value, key, at(c))
+    return out
+
+
+def open_carried(
+    table: str, row: Mapping[str, Any], key: DocumentKey, org_id: int, ns_id: int
+) -> dict[str, Any]:
+    """`row` of `table` as its shard stores it, with each sealed column opened under its
+    plain name, the inverse of `seal_carried`: `row` holds the rest of the table's sort key
+    (`PER_DOCUMENT`), its document key and its version. SealBroken for a value sealed under
+    another key or at another place."""
+    at = _places(table, row, org_id, ns_id)
+    out: dict[str, Any] = {}
+    for c, value in row.items():
+        if c.endswith(SEALED_SUFFIX):
+            out[c.removesuffix(SEALED_SUFFIX)] = unseal(str(value), key, at(c))
+        else:
+            out[c] = value
     return out
 
 
@@ -384,7 +415,9 @@ class Entry:
     inserts after its heads; a `SYNC` carries them alone, its `source_uri` only choosing its
     writer bucket. `changed_at`: when the upstream last changed a write's document, which
     its org's embedding cap reads (`embed_controls`); None for a direct write, changed when
-    it is written."""
+    it is written. `retiring`: the live documents its op deletes after it (a move's copy,
+    its source), which the documents quota counts against what it adds, as main's
+    `org_quota.retiring` does."""
 
     source_uri: str
     op: Op
@@ -405,6 +438,7 @@ class Entry:
     rows: Mapping[str, tuple[Mapping[str, Any], ...]] = field(default_factory=dict)
     erasure: bool = False
     changed_at: datetime | None = None
+    retiring: int = 0
 
     def __post_init__(self) -> None:
         unknown = set(self.head) - HEAD_COLUMNS
@@ -748,11 +782,18 @@ def postings_and_pairs(
         group_index=group_index,
         chunks=chunks,
     )
-    passages = {s.chunk: s.hidden_passage for s in segments}
-    return (
-        [p._replace(hidden_passage=passages[p.chunk]) for p in postings],
-        [p._replace(hidden_passage=passages[p.chunk]) for p in pairs],
-    )
+    # A mark built without its passage gives 0, so only a chunk whose segment names one
+    # takes new rows.
+    passages = {s.chunk: s.hidden_passage for s in segments if s.hidden_passage}
+    if passages:
+        postings = [_with_passage(p, passages) for p in postings]
+        pairs = [_with_passage(p, passages) for p in pairs]
+    return postings, pairs
+
+
+def _with_passage(p: Posting, passages: Mapping[int, int]) -> Posting:
+    passage = passages.get(p.chunk)
+    return p if passage is None else p._replace(hidden_passage=passage)
 
 
 # A restore's marker: a `pass_sets` row in a partition no pass run's number takes, naming
@@ -784,7 +825,20 @@ def restore_marker(
 # -- the batch log's payload ----------------------------------------------------------------
 
 
+# The types JSON holds as they are, which `_plain` returns unchanged.
+_JSON: Final = frozenset({str, int, float, bool, type(None)})
+# The types `_plain` tags, each as a dict of one key.
+_TAGGED: Final = frozenset({bytes, UUID, datetime, date})
+# A row whose values are all of these is encoded as it stands (`_encoded`).
+_FLAT: Final = _JSON | _TAGGED
+# Not a setting: the rows of one encode (`_encoded`), which holds the GIL from its start to
+# its end. It bounds only that hold, a few milliseconds; no operator has a reason to tune it.
+_ENCODE_ROWS: Final = 1000
+
+
 def _plain(value: Any) -> Any:
+    if type(value) in _JSON:
+        return value
     if isinstance(value, bytes):
         return {"b": base64.b64encode(value).decode()}
     if isinstance(value, UUID):
@@ -794,10 +848,41 @@ def _plain(value: Any) -> Any:
     if isinstance(value, date):
         return {"day": value.isoformat()}
     if isinstance(value, (list, tuple)):
+        if _JSON.issuperset(map(type, value)):
+            return list(value)
         return [_plain(v) for v in value]
     if isinstance(value, dict):
         return {"d": {k: _plain(v) for k, v in value.items()}}
     return value
+
+
+def _tagged(value: Any) -> Any:
+    """The tag `_plain` gives a value of `_TAGGED`, as the encoder's `default`: the encoder
+    calls it for a value JSON does not hold."""
+    if type(value) not in _TAGGED:
+        raise TypeError(f"a batch log holds no {type(value).__name__}")
+    return _plain(value)
+
+
+_ENCODER: Final = json.JSONEncoder(separators=(",", ":"), sort_keys=True, default=_tagged)
+
+
+def _encoded(rows: Sequence[Mapping[str, Any]]) -> str:
+    """`rows` as a JSON array holds them, less its brackets, each value as `_plain` gives
+    it. A dict whose values are all of `_FLAT` is encoded as it stands, its tagged values by
+    the encoder's `default`, so no copy of it is made; any other row through `_plain`. The
+    rows are encoded `_ENCODE_ROWS` at a time: a payload built on a worker thread then
+    leaves the event loop the GIL between them."""
+    out = []
+    for i in range(0, len(rows), _ENCODE_ROWS):
+        part = [
+            r
+            if type(r) is dict and _FLAT.issuperset(map(type, r.values()))
+            else {k: _plain(v) for k, v in r.items()}
+            for r in rows[i : i + _ENCODE_ROWS]
+        ]
+        out.append(_ENCODER.encode(part)[1:-1])
+    return ",".join(out)
 
 
 def _value(value: Any) -> Any:
@@ -819,31 +904,82 @@ def _value(value: Any) -> Any:
 def payload(rows: Mapping[str, Sequence[Mapping[str, Any]]]) -> str:
     """A batch log's payload: every row the batch inserts, by table, as inserted (sealed
     where sealed), less the tables `NOT_LOGGED` names; a `term_df` row also names its
-    delta's deduplication token (`TERM_DF_TOKEN`)."""
-    return json.dumps(
-        {
-            table: [{k: _plain(v) for k, v in r.items()} for r in found]
-            for table, found in rows.items()
-            if table not in NOT_LOGGED and found
-        },
-        separators=(",", ":"),
-        sort_keys=True,
-    )
+    delta's deduplication token (`TERM_DF_TOKEN`). The text is `json.dumps` of the tables'
+    rows, each value as `_plain` gives it, with sorted keys and no spaces."""
+    tables = [
+        f"{_ENCODER.encode(table)}:[{_encoded(rows[table])}]"
+        for table in sorted(rows)
+        if table not in NOT_LOGGED and rows[table]
+    ]
+    return "{" + ",".join(tables) + "}"
+
+
+_DECODER: Final = json.JSONDecoder()
 
 
 def rows_of(text: str) -> dict[str, list[dict[str, Any]]]:
-    """The rows a batch log's payload holds, by table, as the batch inserted them."""
-    return {
-        table: [{k: _value(v) for k, v in r.items()} for r in found]
-        for table, found in json.loads(text).items()
-    }
+    """The rows a batch log's payload holds, by table, as the batch inserted them, parsed a
+    row a call (`_rows_at`)."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    at = 1
+    while text.startswith('"', at):
+        table, at = _DECODER.raw_decode(text, at)
+        found[table], at = _rows_at(text, at + 1)
+        at += 1
+    return found
 
 
-def same_columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
-    """`rows` in groups that share their columns, in order: one insert's rows do."""
-    groups: dict[tuple[str, ...], list[Mapping[str, Any]]] = {}
+def heads_of(text: str) -> list[dict[str, Any]]:
+    """`rows_of(text).get("heads", [])`, reading no table after the heads. A payload holds
+    its tables in sorted order and without spaces, so the postings and pairs, most of a
+    large payload, come after the heads and are never parsed."""
+    at = 1
+    while text.startswith('"', at):
+        table, at = _DECODER.raw_decode(text, at)
+        if table > "heads":
+            break
+        if table == "heads":
+            return _rows_at(text, at + 1)[0]
+        _, at = _array_at(text, at + 1, lambda item: item)
+        at += 1
+    return []
+
+
+def _rows_at(text: str, at: int) -> tuple[list[dict[str, Any]], int]:
+    """`_array_at` of a table's rows, each value as the batch inserted it (`_value`). Column
+    names are interned per table."""
+    names: dict[str, str] = {}
+
+    def row(found: dict[str, Any]) -> dict[str, Any]:
+        return {names.setdefault(k, k): _value(v) for k, v in found.items()}
+
+    return _array_at(text, at, row)
+
+
+def _array_at[T](text: str, at: int, item: Callable[[Any], T]) -> tuple[list[T], int]:
+    """The JSON array that starts at `at` in `text`, each item as `item` makes it, and the
+    index just past it. One `raw_decode` an item, so a worker thread hands the GIL back
+    between items."""
+    items = []
+    at += 1
+    while text[at] != "]":
+        found, at = _DECODER.raw_decode(text, at)
+        items.append(item(found))
+        if text[at] == ",":
+            at += 1
+    return items, at + 1
+
+
+def same_columns(rows: Sequence[Mapping[str, Any]]) -> list[Sequence[Mapping[str, Any]]]:
+    """`rows` in groups that share their columns, in order: one insert's rows do. When every
+    row has row 0's columns, the one group is `rows` itself, not a copy."""
+    if rows:
+        first = rows[0].keys()
+        if all(r.keys() == first for r in rows):
+            return [rows]
+    groups: dict[frozenset[str], list[Mapping[str, Any]]] = {}
     for r in rows:
-        groups.setdefault(tuple(sorted(r)), []).append(r)
+        groups.setdefault(frozenset(r), []).append(r)
     return list(groups.values())
 
 
@@ -905,6 +1041,7 @@ def entry_to_wire(e: Entry) -> Any:
             "rows": {t: [dict(r) for r in found] for t, found in e.rows.items()},
             "erasure": e.erasure,
             "changed_at": e.changed_at,
+            "retiring": e.retiring,
         }
     )
 
@@ -915,8 +1052,8 @@ def vector_to_wire(v: Embedded) -> Any:
 
 
 def vector_from_wire(value: Any) -> Embedded:
-    """A vector `vector_to_wire` wrote; ValueError, KeyError or TypeError for one that is
-    not."""
+    """A vector `vector_to_wire` wrote; ValueError, KeyError, TypeError or AttributeError
+    for one that is not."""
     d = _value(value)
     return Embedded(
         doc_key=bytes(d["doc_key"]),
@@ -943,7 +1080,8 @@ def _known(d: Mapping[str, Any], names: frozenset[str]) -> dict[str, Any]:
 
 
 def entry_from_wire(value: Any) -> Entry:
-    """An entry `entry_to_wire` wrote; ValueError for one that is not."""
+    """An entry `entry_to_wire` wrote; ValueError, KeyError, TypeError or AttributeError
+    for one that is not."""
     d = _value(value)
     g = d["group"]
     return Entry(
@@ -985,4 +1123,5 @@ def entry_from_wire(value: Any) -> Entry:
         rows={str(t): tuple(found) for t, found in d["rows"].items()},
         erasure=bool(d["erasure"]),
         changed_at=d["changed_at"],
+        retiring=int(d["retiring"]),
     )

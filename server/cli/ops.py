@@ -873,8 +873,13 @@ def _cmd_sensitivity_sweep(args: argparse.Namespace) -> int:
     `--dry-run` (default) prints the counts by level, by probe shape and by
     namespace and writes nothing. `--apply` writes one new memory version per
     labelled row, tombstones a `high` row's embedding rows and entity
-    vectors, tags a `medium` row's embedding rows. The closing line is the
-    high-sensitivity invariant: live `high` rows that still have a live embedding row.
+    vectors, tags a `medium` row's embedding rows. Then, with or without a row
+    to label, it retires the embedding rows, entity vectors and chunks of each
+    live `high` row that still has a live embedding row or a live chunk, in
+    `--org` and `--namespace` alone: `--limit`, `--since-days` and
+    `--only-shape` select the rows to label and do not bound it. The closing
+    lines are the two high-sensitivity invariants: live `high` rows that still
+    have a live embedding row, and those whose writer still has a live chunk.
     """
     return run_connected(
         lambda ch: _sensitivity_sweep_run(ch, args),
@@ -929,13 +934,30 @@ async def _sensitivity_sweep_run(ch: Any, args: argparse.Namespace) -> int:
     elif report.candidates:
         print("dry run — pass --apply to write the labels")
         rc = 1
+    if not args.dry_run:
+        # With or without a row to label: no scan reads a row that is already `high`.
+        retired = await sweep.retire_under_high(
+            org=org,
+            namespace=ns,
+            page_size=int(settings.sensitivity_sweep_max_rows_per_pass),
+            max_keys=None,
+            ch=ch,
+        )
+        counts = json.dumps(retired.as_dict(), sort_keys=True)
+        print(f"retired what live high rows still had: {counts}")
+        for err in retired.errors[:10]:
+            print(f"  error: {err}", file=sys.stderr)
+        if retired.errors:
+            rc = 1
     high_live = await sweep.high_with_embedding_count(org=org, namespace=ns, ch=ch)
     print(f"invariant: high rows with a live embedding row = {high_live}")
-    return rc if high_live == 0 else 1
+    high_chunked = await sweep.high_with_chunk_count(org=org, namespace=ns, ch=ch)
+    print(f"invariant: high rows with a live chunk = {high_chunked}")
+    return rc if high_live == 0 and high_chunked == 0 else 1
 
 
 def _cmd_integrity_repair(args: argparse.Namespace) -> int:
-    """Read the three row-level invariants and, with
+    """Read the row-level invariants and, with
     `--apply`, re-emit the dim-0-with-vector rows with their true dimension.
     The drift and valid_to counts and the links that end at a memory that is gone are
     listed, not repaired; the links do not change the exit code."""
@@ -1007,9 +1029,11 @@ def _add_sensitivity_sweep_parser(sub: Any) -> None:
         help="Label live rows the sensitivity detector would have "
         "labelled on write but a path skipped. Dry run by default: "
         "counts by level, probe shape and namespace. --apply writes one new version "
-        "per row, tombstones a high row's embedding rows and tags a medium row's. "
-        "The closing line is the high-sensitivity invariant (high rows with a live "
-        "embedding).",
+        "per row, tombstones a high row's embedding rows and tags a medium row's, then "
+        "retires the embedding rows and chunks of each live high row that still has a "
+        "live embedding row or a live chunk. "
+        "The closing lines are the two high-sensitivity invariants (high rows with a "
+        "live embedding row, and with a live chunk).",
     )
     p_ssw.add_argument("--org", default="", help="Limit to one org")
     p_ssw.add_argument("--namespace", default="", help="Limit to one namespace")
@@ -1031,7 +1055,11 @@ def _add_sensitivity_sweep_parser(sub: Any) -> None:
         "the detector reads as high (a credential, card number, SSN or stated PIN); the "
         "phone shape is a ten-digit run and the noisiest, so apply credential + email first",
     )
-    add_apply_flags(p_ssw, writes="write the labels")
+    add_apply_flags(
+        p_ssw,
+        writes="write the labels and retire the embedding rows and chunks of each live high "
+        "row that still has a live embedding row or a live chunk",
+    )
     p_ssw.set_defaults(func=_cmd_sensitivity_sweep)
 
 

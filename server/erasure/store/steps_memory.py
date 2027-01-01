@@ -26,6 +26,7 @@ from typing import Any, Final, NamedTuple
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import leases, object_store, pg
+from server.core.audit_label import unread_labels_sql
 from server.core.background import gather_or_cancel
 from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
@@ -291,13 +292,20 @@ ARGS_SCRUB_KEYS: tuple[str, ...] = tuple(
     sorted(_ARGS_NAMES | {RESULT_PREFIX + name for name in _ARGS_NAMES})
 )
 _ARGS_SCRUB_IN = ", ".join(f"'{k}'" for k in ARGS_SCRUB_KEYS)
-# What a row pointed at: the memory_key column and the listed entries of the args map,
-# rewritten in place. An empty one stays empty, so "none" stays distinguishable from
-# "rewritten". The map keeps its keys and every entry the list does not name.
+# The labels a ledger row carries once an erasure took what they named (`row_labels`, the
+# entry of the row its call was filed through: a per-item decision's key, or a label entry
+# that can name a person): an entry no reader is served, never an empty value, which would
+# serve the row to every reader.
+_UNREAD_LABELS = unread_labels_sql()
+# What a row pointed at: the memory_key column, the listed entries of the args map and the
+# row's labels, rewritten in place. An empty one stays empty, so "none" stays
+# distinguishable from "rewritten". The map keeps its keys and every entry the list does
+# not name.
 _EVENT_REFS_SCRUB = (
     f"memory_key = if(memory_key = '', '', '{ERASED}'), "
     f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}) AND v != '', "
-    f"'{ERASED}', v)), args)"
+    f"'{ERASED}', v)), args), "
+    f"row_labels = if(row_labels = '', '', {_UNREAD_LABELS})"
 )
 # The entries that hold a user by value, on the request side and the result side.
 _ARGS_USER = frozenset({"subject", "read_user_id"})
@@ -315,21 +323,38 @@ _FORMS_AS_STORED = (
 # An entry `(k, v)` of a row's `args` that names the user: its value is a spelling that
 # names the user and nobody else (`naming`), alone or after `user:`, as stored.
 _ENTRY_NAMES_USER = f"k IN ({_ARGS_USER_IN}) AND has({_FORMS_AS_STORED}, lowerUTF8(v))"
+# A row's labels that name the user: a string of their JSON is such a spelling, in any
+# letter case. Labels an erasure already rewrote are not taken again.
+_LABELS_NAME_USER = (
+    f"row_labels != '' AND row_labels != {_UNREAD_LABELS} AND arrayExists(f -> "
+    f"position(lowerUTF8(row_labels), concat('\"', f, '\"')) > 0, {EVENT_USER_FORMS})"
+)
+# A row an erasure of a build that knows no labels scrubbed: a column it rewrote to
+# `<erased>` beside labels it left, a decision's key or an entry that can name the person
+# (a rolling upgrade's older build). Every user or person erasure takes such rows again
+# and rewrites their labels alone; the rest of each was scrubbed then.
+_LABELS_LEFT = (
+    f"row_labels != '' AND row_labels != {_UNREAD_LABELS} AND (user_id = '{ERASED}' "
+    f"OR subject = '{ERASED}' OR audience = '{ERASED}' OR impersonated_by = '{ERASED}')"
+)
 # The user's own call (by `user_id`, as the end user `user:<user_id>`, or by a subject
 # that names them), a call answered to them, or a call their token carried.
 _USER_BY_COLUMN = (
     f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {EVENT_AUDIENCE_USER} "
     f"OR {EVENT_SUBJECT_USER} OR {EVENT_CARRIED_BY_USER})"
 )
-# A user erasure's ledger rows: those, and a call of another caller with an entry that
-# names the user.
+# A user erasure's ledger rows: those, a call of another caller with an entry or labels
+# that name the user, and the rows of the org an older build's erasure left labels on.
 _USER_EVENTS = (
     f"org = {{org:String}} AND ({_USER_BY_COLUMN} "
-    f"OR mapExists((k, v) -> {_ENTRY_NAMES_USER}, args))"
+    f"OR mapExists((k, v) -> {_ENTRY_NAMES_USER}, args) OR {_LABELS_NAME_USER} "
+    f"OR {_LABELS_LEFT})"
 )
-# The user erasure's. A row a column selects loses what it pointed at; a row selected by
-# an entry alone loses the entries that name the user and the digest of its arguments,
-# and keeps its caller's `user_id` and `subject`, its `memory_key` and every other entry.
+# The user erasure's. A row a column selects loses what it pointed at, its labels too; a
+# row selected by an entry or its labels alone loses the entries that name the user, the
+# digest of its arguments and labels that name the user, and keeps its caller's `user_id`
+# and `subject`, its `memory_key` and every other entry. A row an older build's erasure
+# left labels on loses them, and the digest it lost then.
 _USER_EVENTS_SCRUB = (
     f"UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, "
     f"'{ERASED}', user_id), "
@@ -338,7 +363,9 @@ _USER_EVENTS_SCRUB = (
     f"OR ({_ENTRY_NAMES_USER}) OR k = '_sha256') AND v != '', '{ERASED}', v)), args), "
     f"subject = if(subject = {{p:String}} OR {EVENT_SUBJECT_USER}, '{ERASED}', subject), "
     f"impersonated_by = if({EVENT_CARRIED_BY_USER}, '{ERASED}', impersonated_by), "
-    f"audience = if({EVENT_AUDIENCE_USER}, '{ERASED}', audience)"
+    f"audience = if({EVENT_AUDIENCE_USER}, '{ERASED}', audience), "
+    f"row_labels = if(row_labels != '' AND ({_USER_BY_COLUMN} OR {_LABELS_NAME_USER} "
+    f"OR {_LABELS_LEFT}), {_UNREAD_LABELS}, row_labels)"
 )
 
 
@@ -408,6 +435,9 @@ async def scrub_events_by_user(
 # mirrors, and name no other Loom user (`SPEAKER_EVENT_SQL`). The rows stay for cost, as
 # a user's do.
 SPEAKER_EVENTS = f"org = {{org:String}} AND {NS_IN} AND {SPEAKER_EVENT_SQL}"
+# The rows the person erasure scrubs: those, and the rows in the same namespaces an older
+# build's erasure left labels on, whose columns and entries that scrub already rewrote.
+_SPEAKER_SCRUBBED = f"org = {{org:String}} AND {NS_IN} AND ({SPEAKER_EVENT_SQL} OR {_LABELS_LEFT})"
 # The person's rows of the hourly spend rollup in those namespaces.
 SPEAKER_SPEND = f"org = {{org:String}} AND {NS_IN} AND scope = 'u' AND {spelled('user_id', 'sp')}"
 # Each identity column that names the person, and what the row pointed at. A column that
@@ -430,9 +460,10 @@ async def scrub_speaker_events(
     ch: _CHClient | None = None,
 ) -> int:
     """`scrub_events_by_user`'s scrub over the rows `SPEAKER_EVENTS` takes: the `user_id`,
-    `subject` and `audience` that name the person and what each row pointed at, then the
-    person's rows of the hourly spend rollup in `namespaces`. No spelling or no namespace:
-    no statement."""
+    `subject` and `audience` that name the person and what each row pointed at, with the
+    labels an older build's erasure left in those namespaces (`_SPEAKER_SCRUBBED`), then
+    the person's rows of the hourly spend rollup in `namespaces`. No spelling or no
+    namespace: no statement."""
     if not spellings or not namespaces:
         return 0
     ch = ch or _default_client()
@@ -441,9 +472,9 @@ async def scrub_speaker_events(
     for table in EVENT_TABLES:
         total += await count_then_mutate(
             table,
-            count_where=SPEAKER_EVENTS,
+            count_where=_SPEAKER_SCRUBBED,
             mutation=_SPEAKER_EVENTS_SCRUB,
-            mutation_where=SPEAKER_EVENTS,
+            mutation_where=_SPEAKER_SCRUBBED,
             params=params,
             final=False,
             ch=ch,
@@ -1929,8 +1960,11 @@ async def _delete_suggestion_versions(
     return n
 
 
-# Change requests: a row is one session's request, or one decision on them, so each version
-# of a row names the same memory and asker, and the rows go by predicate.
+# Change requests: a row is the asks of one session or run, or of a principal whose asks
+# name neither or come past the bound on asks, or one decision on them. Each version of a
+# row names the same memory and carries the session it came from in `asked_session`, so
+# the rows go by predicate; an older version of a principal's row from another session,
+# outside the scope, can be read again once the newest is deleted.
 async def delete_change_requests_by_user(
     org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:

@@ -2132,13 +2132,28 @@ def unkept_and(
             f" AND label_set_id NOT IN {{{name}_i:Array(UInt64)}})"
         )
     else:
-        kept = scope.kept.get(shadow.name, frozenset())
-        unread = sorted(kept.difference(shadow.ids, shadow.own))
         sets, bound = ch_params.one_of_unfolded(
-            f"{of}label_set_id", unread, f"{name}_sets", of="UInt64"
+            f"{of}label_set_id", sorted(_kept_unread(scope, shadow)), f"{name}_sets", of="UInt64"
         )
         params |= bound
     return f" AND NOT ({of}namespace = {{{name}_shadow:String}} AND {sets})"
+
+
+def _kept_unread(scope: LabelScope, shadow: _Shadow) -> frozenset[int]:
+    """The loaded kept sets of `shadow` that its render does not read."""
+    return scope.kept.get(shadow.name, frozenset()).difference(shadow.ids, shadow.own)
+
+
+def kept_unread(scope: LabelScope, target: str, *, table: str = "") -> frozenset[int] | None:
+    """The kept sets of `target`'s shadow that `unkept_and` binds on `table`: the loaded kept
+    sets a read of `target` under the request's mode does not read, an empty set when there
+    are none. None when the read names no set of the shadow, and so none of its rows. Under
+    the Postgres memory authority, which holds no `admit`, these are the sets its term
+    leaves out, a capped shadow's included; a capped shadow whose sets are stored in
+    ClickHouse is judged by the term's subquery instead, past the sets the loader read."""
+    render = _render(scope, Rows.ADMITTED, "", table)
+    read = _readable_shadows(scope, [target], render.mode, render.owns, table)
+    return _kept_unread(scope, read[0]) if read else None
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
@@ -3003,6 +3018,12 @@ _PIPELINE = (
     "derived by Loom's own pipelines (extraction, consolidation, the entity graph, word "
     "statistics) from rows of its own namespace, and read in that namespace"
 )
+_ENTITY_SUGGESTIONS = (
+    "pairs of entity addresses the suggestion pass proposes to a namespace's admins, with "
+    "their evidence, derived from its entity records and from the links of its own items "
+    "that carry no label set and no removal entry, which every reader of it reads whatever "
+    "grants or settings change later"
+)
 _OWN_CORRECTIONS = (
     "a person's corrections of their own sessions, recorded by the session capture: one "
     "line each of what was wrong and what to do instead, the turn they typed, and the key "
@@ -3307,7 +3328,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.conversation_states",
                 "loom.decision_proposals",
                 "loom.discussion_turns",
-                "loom.entity_pairs",
                 "loom.knowledge_gaps",
                 "loom.memory_categories",
                 "loom.memory_doc_stats",
@@ -3324,6 +3344,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             ),
             _PIPELINE,
         ),
+        "loom.entity_pairs": _ENTITY_SUGGESTIONS,
         "loom.memory_user_corrections": _OWN_CORRECTIONS,
         "loom.memory_change_requests": _CHANGE_ASKS,
         # Each document's newest row of `loom.documents`, its label columns among them, which

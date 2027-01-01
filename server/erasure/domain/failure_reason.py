@@ -27,7 +27,12 @@ from server.knowledge.domain import removals
 from server.knowledge.domain.legal_holds import AUDIT_EVENTS as HOLD_EVENTS
 from server.knowledge.domain.legal_holds import audit_subject as hold_audit_subject
 from server.knowledge.domain.served_counts import AUDIT_EVENTS as SOURCE_COUNT_EVENTS
-from server.knowledge.domain.served_counts import LABELS_FIELD, NO_COUNTS, AuditCounts
+from server.knowledge.domain.served_counts import (
+    LABELS_FIELD,
+    NO_COUNTS,
+    AuditCounts,
+    listed_served,
+)
 from server.knowledge.domain.served_counts import audit_subject as source_audit_subject
 from server.memory.domain.audit_naming import NAMING_EVENTS, scoped_naming_subject
 from server.memory.domain.copy_rules import (
@@ -126,12 +131,33 @@ CUT_EVENTS: Final = frozenset(
         *NAMING_EVENTS,
         *HOLD_EVENTS,
         *SOURCE_COUNT_EVENTS,
+        removals.DELETE_EVENT,
         *_COUNTED_EVENTS,
     }
 )
 # The audit events whose counts `caller_audit_subject` serves as `hold_counts` says, judged
-# for the namespace the row is filed under (`served_counts.audit_counts_shown`).
-LABEL_COUNTED_EVENTS: Final = frozenset({*HOLD_EVENTS, *SOURCE_COUNT_EVENTS})
+# for the namespace the row is filed under (`served_counts.audit_counts_shown`), a delete's
+# only where it lists its addresses (`label_counted`).
+LABEL_COUNTED_EVENTS: Final = frozenset({*HOLD_EVENTS, *SOURCE_COUNT_EVENTS, removals.DELETE_EVENT})
+# Those whose rows name the lapsed removal entries their counts were decided under
+# (`served_counts.LABELS_FIELD`), so the decision also gives the reader the entries it holds
+# (`audit_counts_shown`'s `labels_for`).
+LABELS_NAMED_EVENTS: Final = frozenset({*SOURCE_COUNT_EVENTS, removals.DELETE_EVENT})
+
+
+def label_counted(event_type: str, subject: str) -> bool:
+    """Whether the counts of a row of `event_type` holding `subject` are served by its
+    reader's label scope (LABEL_COUNTED_EVENTS): a delete's only where it lists its
+    addresses (`removals.lists_addresses`). A person's delete names one address and counts
+    nothing, so it is served as stored whatever the scope, and a page that holds no other
+    such row asks the label state nothing."""
+    if event_type != removals.DELETE_EVENT:
+        return event_type in LABEL_COUNTED_EVENTS
+    try:
+        parsed = json.loads(subject)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and removals.lists_addresses(parsed)
 
 
 def caller_audit_subject(
@@ -208,11 +234,21 @@ def caller_audit_subject(
     counts `hold_counts` serves the caller, judged for the namespace the row is filed under
     (`served_counts.audit_counts_shown`), and say `counts_withheld` beside the others,
     which read null (`legal_holds.audit_subject`). A source removal's, a retention change's
-    and an exclusion rule's subjects (`served_counts.AUDIT_EVENTS`) record their counts
-    whole too, with the lapsed removal entries they were decided under, and keep them where
-    `hold_counts` serves the counts over the namespace's documents and holds every entry
-    the row names; otherwise each reads null beside `counts_withheld`, without those
-    entries (`served_counts.audit_subject`). Each default withholds."""
+    and an exclusion rule's subjects record their counts whole too, and a source
+    exclusion's its `retired`, the copies its caller's label scope kept
+    (`served_counts.AUDIT_EVENTS`), each with the lapsed removal entries its counts were
+    decided or taken under. They keep them where `hold_counts` serves the counts over the
+    namespace's documents and holds every entry the row names; otherwise each reads null
+    beside `counts_withheld`, without those entries (`served_counts.audit_subject`). An
+    earlier build's exclusion row of a mirrored source loses its `add`, `remove`,
+    `retired` and hash lists for every reader (`served_counts.mirrored_exclusion`). A
+    delete's `knowledge.delete` subject that lists its addresses, a retirement page's or a
+    released hold's, counts and names every copy retired, one stored under a removal
+    entry the caller does not hold included. It keeps its count and keyed hashes where
+    `hold_counts` serves the counts over the namespace's documents and, where it names the
+    lapsed removal entries of its namespace when it was written, holds every one
+    (`served_counts.listed_served`); otherwise it reads `documents` null with neither list
+    nor the entries (`removals.uncounted_delete`). Each default withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
@@ -230,6 +266,8 @@ def caller_audit_subject(
         return _label_counted_subject(event_type, subject, hold_counts, hold_audit_subject)
     if event_type in SOURCE_COUNT_EVENTS:
         return _label_counted_subject(event_type, subject, hold_counts, source_audit_subject)
+    if event_type == removals.DELETE_EVENT:
+        return _delete_subject(subject, hold_counts)
     try:
         parsed = json.loads(subject)
     except ValueError:
@@ -280,13 +318,31 @@ def _label_counted_subject(
     return subject if answered == parsed else json.dumps(answered, sort_keys=True)
 
 
+def _delete_subject(subject: str, shown: AuditCounts) -> str:
+    """`caller_audit_subject` of a delete's row: one that lists its addresses as stored to
+    a reader `shown` its counts (`served_counts.listed_served`), else without its count,
+    hashes and removal entries (`removals.uncounted_delete`); any other as stored. One that
+    is no JSON object, which no builder writes, is withheld whole to every reader: its
+    count cannot be told from the rest, and it names no entry to judge."""
+    try:
+        parsed = json.loads(subject)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        return json.dumps({"documents": None})
+    if not removals.lists_addresses(parsed) or listed_served(parsed, shown):
+        return subject
+    return json.dumps(removals.uncounted_delete(parsed), sort_keys=True)
+
+
 def kept_as_stored(stored: str, answered: str, *, event_type: str = "") -> str:
     """The part of an answered subject (`caller_audit_subject`) of a row of `event_type`
     that its stored row holds at the same place, a line each: the name of every field the
     stored object has, the values the answer did not change and, of a list, the items the
     stored list holds. A subject answered as stored is itself; one that is no JSON object
-    and is answered otherwise keeps nothing. A source op's keyed hashes of the label state
-    its counts were decided under (`served_counts.LABELS_FIELD`) are never part of it.
+    and is answered otherwise keeps nothing. The keyed hashes of the lapsed removal entries
+    a source op's or a delete's row names (`served_counts.LABELS_FIELD`) are never part of
+    it.
 
     A user's `erasure.export` matches a user id against this text, so neither a word only
     the answer holds (`withheld` for a run's counts, a count of the names left out) nor a
@@ -294,7 +350,7 @@ def kept_as_stored(stored: str, answered: str, *, event_type: str = "") -> str:
     `LABELS_FIELD`, up to a thousand keyed hashes a row holds whatever user it names, whose
     hex text a user id of hex characters alone would match. A line is JSON text, which
     holds no raw line break, so no id matches across two of them."""
-    hashed = event_type in SOURCE_COUNT_EVENTS
+    hashed = event_type in LABELS_NAMED_EVENTS
     if answered == stored and not hashed:
         return answered
     try:
@@ -363,6 +419,7 @@ __all__ = [
     "ABANDONED_REASON_PREFIX",
     "CUT_EVENTS",
     "LABEL_COUNTED_EVENTS",
+    "LABELS_NAMED_EVENTS",
     "LAST_REASON_SEP",
     "NONCURRENT_UNEXPIRED_REASON",
     "REPLAY_PENDING_REASON",
@@ -371,6 +428,7 @@ __all__ = [
     "caller_audit_subject",
     "caller_reason",
     "kept_as_stored",
+    "label_counted",
     "shown_reason",
     "uncounted_reason",
 ]

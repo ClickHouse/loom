@@ -8,12 +8,12 @@ each group of one source and cause asked of the evaluator registered for the sou
 and the cause (`register`). An evaluator answers each record `remove`, `cancel` or `keep`;
 a cause with no evaluator on this build keeps its records, never deletes by guesswork. A
 mirror holds no registry row: its records of a cause judged by the source's own state
-(`credential_revoked`) are judged by the row of the namespace it serves, and the others
-with none. A record the retirement queue owns (`change_id` `QUEUE`) is cancelled: the
-queue deletes the copy once nothing holds it. The leg reads the namespace a mirror serves
-and the source's row as decision statements at sequential consistency (each a Postgres
-statement under the Postgres authority) and calls each evaluator inside
-`ch.decision_reads()`.
+(`credential_revoked`, `excluded_author`) are judged by the source's row in the namespace
+it serves, naming the mirror (`_homed`), and the others with none. A record the retirement
+queue owns (`change_id` `QUEUE`) is cancelled: the queue deletes the copy once nothing
+holds it. The leg reads the namespace a mirror serves and the source's row as decision
+statements at sequential consistency (each a Postgres statement under the Postgres
+authority) and calls each evaluator inside `ch.decision_reads()`.
 
 A restorable removal deletes only the sync worker's unchanged write: the head must be live,
 written by the sync worker with the source's tag, and older than the deferral; anything
@@ -51,7 +51,7 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import groupby
 from typing import Any, Final, Literal
 
@@ -67,6 +67,7 @@ from server.knowledge.app import (
     document_state,
     legal_holds,
     legal_holds_boot,
+    served_counts,
     writes,
 )
 from server.knowledge.app.removal_audit import address_hmac
@@ -80,6 +81,7 @@ from server.knowledge.domain.removals import (
     decision_subject,
     deferred_ns,
 )
+from server.knowledge.domain.served_counts import LABELS_FIELD
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import documents
@@ -113,10 +115,12 @@ Verdict = Literal["remove", "cancel", "keep"]
 Evaluator = Callable[[KnowledgeSource | None, Sequence[Removal]], Awaitable[Mapping[str, Verdict]]]
 
 _EVALUATORS: dict[tuple[str, str], Evaluator] = {}  # filled only by register()
-# Causes whose evaluators judge a record by its source's own state, which its registry row
-# and sync state hold, never by the copy's head: a mirror holds no registry row, so a
-# mirror's records of these are judged by the row of the namespace the mirror serves.
-_BY_REGISTRY_ROW: Final = frozenset({"credential_revoked"})
+# Causes whose evaluators judge a record by its source's own state, which its registry row,
+# controls and sync state hold, never by the copy's head: a mirror holds no registry row, so
+# a mirror's records of these are judged by the source's row in the namespace the mirror
+# serves, handed over naming the mirror (`_homed`), under which a mirrored source keeps its
+# own sync state (`source_sync.mirror_state`).
+_BY_REGISTRY_ROW: Final = frozenset({"credential_revoked", "excluded_author"})
 # The modules whose import registers an evaluator; each PR that adds one appends its own.
 EVALUATOR_MODULES: tuple[str, ...] = (
     "server.knowledge.app.revocation_purge",
@@ -549,7 +553,8 @@ async def run_namespace(
                     await sources_store.latest_source(org, where, name) if name and where else None
                 )
         judged_in[(name, cause)] = where
-        for verdict, rs in (await _judge(rows[(where, name)], cause, records, result)).items():
+        src = _homed(rows[(where, name)], namespace, where)
+        for verdict, rs in (await _judge(src, cause, records, result)).items():
             verdicts[verdict].extend(rs)
     before = result.released + result.cancelled
     await _cancel(org, namespace, verdicts["cancel"], pass_id, result)
@@ -596,14 +601,28 @@ async def _judge(
     return out
 
 
+def _homed(src: KnowledgeSource | None, namespace: str, where: str) -> KnowledgeSource | None:
+    """`src`, read in `where`, as the records of `namespace` are judged by it: naming
+    `namespace` as its mirror when that is a mirror `where` is served by, since a registry
+    row stores none and a mirrored source keeps its own sync state there."""
+    return replace(src, mirror=namespace) if src is not None and where != namespace else src
+
+
 async def _judged_again(
-    org: str, where: str, name: str, cause: str, records: list[Removal], result: LegResult
+    org: str,
+    namespace: str,
+    where: str,
+    name: str,
+    cause: str,
+    records: list[Removal],
+    result: LegResult,
 ) -> tuple[KnowledgeSource | None, list[Removal]]:
-    """The second judgement of one group's records answered remove for privacy, made right
-    before they are removed: the source's row read again in `where`, and the records its
-    evaluator answers remove again."""
+    """The second judgement of one group's records of `namespace` answered remove for
+    privacy, made right before they are removed: the source's row read again in `where`
+    (`_homed`), and the records its evaluator answers remove again."""
     with sequential_reads(), decision_reads():
-        src = await sources_store.latest_source(org, where, name) if name and where else None
+        row = await sources_store.latest_source(org, where, name) if name and where else None
+    src = _homed(row, namespace, where)
     return src, (await _judge(src, cause, records, result)).get("remove", [])
 
 
@@ -624,7 +643,8 @@ async def _remove_judged_again(
         groups[(r.source_name, r.cause)].append(r)
     unconfirmed = 0
     for (name, cause), asked in groups.items():
-        src, again = await _judged_again(org, judged_in[(name, cause)], name, cause, asked, result)
+        where = judged_in[(name, cause)]
+        src, again = await _judged_again(org, namespace, where, name, cause, asked, result)
         unconfirmed += len(asked) - len(again)
         await _remove_for_privacy(
             org, namespace, again, {(name, cause): src}, held, pass_id, result
@@ -714,14 +734,16 @@ async def _audit_retired(
     org: str, namespace: str, records: Sequence[Removal], pass_id: str
 ) -> None:
     """One `knowledge.delete` row per source and decision the retirement carried out:
-    counts, the keyed hash of each address (`address_hmac`) and how the records say it was
-    decided (one that names nothing, its cause's, as its rewrite does), never an address
-    or an unkeyed hash of one."""
+    counts, the keyed hash of each address (`address_hmac`), how the records say it was
+    decided (one that names nothing, its cause's, as its rewrite does) and the lapsed
+    removal entries of the namespace (`served_counts.lapsed_labels`), which a reader must
+    hold to be served the counts and hashes; never an address or an unkeyed hash of one."""
 
     def decided(r: Removal) -> tuple[str, str, int, str, str]:
         mechanism = r.mechanism or MECHANISM_OF_CAUSE.get(r.cause, "")
         return (r.source_name, mechanism, r.listing_count, r.listing_digest, r.profile_digest)
 
+    labels = await served_counts.lapsed_labels(org, namespace)
     for (name, mechanism, count, digest, profile), rs in groupby(
         sorted(records, key=decided), key=decided
     ):
@@ -743,6 +765,7 @@ async def _audit_retired(
                     profile_digest=profile,
                 ),
                 "address_hmacs": hashes,
+                LABELS_FIELD: labels,
             },
         )
 

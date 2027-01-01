@@ -270,6 +270,43 @@ async def get_by_key_for_write(
     )
 
 
+async def get_shared_by_key(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    principals: Collection[str],
+    *,
+    agent: str = "*",
+    ch: _CHClient | None = None,
+) -> MemoryRow | None:
+    """A live row of `memory_key` whose reader list names one of `principals`, under
+    another user than the caller's own lookup. None when `principals` is empty."""
+    if not principals:
+        return None
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "key": memory_key,
+        "reader_ids": list(principals),
+    }
+    agent_sql = ""
+    if agent not in ("", "*", "-"):
+        agent_sql = " AND agent = {agent:String}"
+        params["agent"] = agent
+    row = await ch.query_one(
+        f"""{_MEMORY_FINAL_PROJECTION}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND memory_key = {{key:String}} AND tombstoned_at IS NULL
+          AND hasAny(readers, {{reader_ids:Array(String)}})
+          {agent_sql}
+        LIMIT 1
+        """,
+        params=params,
+    )
+    return _hydrate(row) if row else None
+
+
 async def _get_by_key(
     identity: Identity,
     memory_key: str,
@@ -563,15 +600,15 @@ async def statuses_by_ids(
 
 
 # `_STATUSES_SQL`'s read for the newest version alone: the same groups in the same
-# order (`_PICKED_FIRST`), cut to the same one entry an id. `lapsed` is a `high` row
-# past its retention, which a read by id serves to nobody.
+# order (`_PICKED_FIRST`), cut to the same one entry an id. `expired` is a row past
+# its expiry, which a read by id serves to nobody.
 _LIVE_VERSIONS_SQL = (
     """
         SELECT toString(memory_id) AS id,
                max(version) AS newest,
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
-               argMax(sensitivity = 'high' AND ifNull(expires_at <= now(), 0), version)
-                   AS lapsed/*newest_label*//*newest_writer*/"""
+               argMax(ifNull(expires_at <= now(), 0), version)
+                   AS expired/*newest_label*//*newest_writer*/"""
     + _NEWEST_BY_IDS_TAIL
 )
 
@@ -581,14 +618,14 @@ async def versions_by_ids(
 ) -> dict[str, int]:
     """The newest version of each id among `ids` whose row the namespace holds live inside
     `scope`, read strongly: a tombstoned id, one outside the scope or the request's label
-    scope and a `high` row past its retention are absent, as a read by id finds none of
-    them. Each mode reads the store `get_by_id` reads, so a version compares with one read
-    by id. An id held under more than one key, of the namespace, of its derived shadow or
-    of both, answers with the row that read picks: the newest undeleted one, at one
-    version the namespace's own. An id whose row a write of the same key replaced under
-    another id is absent under the Postgres authority, which reads a key's head alone,
-    and under the ClickHouse authority answers with its own last version until a merge
-    replaces it (`statuses_by_ids`)."""
+    scope and a row past its expiry are absent, as a read by id finds none of them. Each
+    mode reads the store `get_by_id` reads, so a version compares with one read by id. An
+    id held under more than one key, of the namespace, of its derived shadow or of both,
+    answers with the row that read picks: the newest undeleted one, at one version the
+    namespace's own. An id whose row a write of the same key replaced under another id is
+    absent under the Postgres authority, which reads a key's head alone, and under the
+    ClickHouse authority answers with its own last version until a merge replaces it
+    (`statuses_by_ids`)."""
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
     if pg.enabled():
@@ -597,12 +634,12 @@ async def versions_by_ids(
     params: dict[str, Any] = {"org": org, "ids": ids}
     sql = _newest_by_ids_sql(_LIVE_VERSIONS_SQL, label, scope, params)
     # One row an id, the entry the statement picks (`_PICKED_FIRST`): a deleted one
-    # where the id has no undeleted entry, a lapsed one where a read by id picks a
-    # lapsed row. Either leaves the id out, with no other entry to answer for it.
+    # where the id has no undeleted entry, an expired one where a read by id picks an
+    # expired row. Either leaves the id out, with no other entry to answer for it.
     return {
         str(r["id"]): int(r["newest"])
         for r in await query_all_sliced(ch, sql, params, "ids")
-        if not (r["deleted"] or r["lapsed"])
+        if not (r["deleted"] or r["expired"])
     }
 
 
@@ -866,31 +903,44 @@ async def namespaces_of_id(
     ch: _CHClient | None = None,
     own_actor: str = "",
     label: LabelScope | None = None,
+    removed: set[str] | None = None,
 ) -> list[str]:
     """The namespaces of `org` whose head of `memory_id` is live (a namespace restored
-    from another's snapshot keeps its memory ids), a head in a derived shadow counted as
-    its target's, which a read by id authorizes and fetches through its label scope
-    (`id_namespace.namespace_for_id`). A miss is read again with sequential
-    consistency, as a point read's is: the id may have been handed out moments ago.
+    from another's snapshot keeps its memory ids), as stored: a head in a derived shadow
+    names the shadow, which a read by id counts as its target's and authorizes and
+    fetches through its label scope (`id_namespace.namespace_for_id`). A miss is read
+    again with sequential consistency, as a point read's is: the id may have been handed
+    out moments ago.
     `strong`: read with sequential consistency at once, for a write that acts on the
     answer. `own_actor`: a write's writer, whose own derived shadow heads count too.
-    `label`: the request's org-wide scope, as an org-wide `live_heads` takes it."""
+    `label`: the request's org-wide scope, as an org-wide `live_heads` takes it.
+    `removed`, when given, takes those of them outside a derived shadow whose live head
+    carries a removal entry, which its label entry names (`audit_label.label_of`), of the
+    heads read with their label columns: under an org-wide `label` that leaves rows out
+    (`LabelScope.reads_labels`), and on ClickHouse for an `own_actor` too; under any other
+    read it takes none."""
     if pg.enabled():
         heads = await live_heads(org, [memory_id], strong=strong, own_actor=own_actor, label=label)
-        return _live_namespaces(heads)
-    live = _live_namespaces(
-        await live_heads(org, [memory_id], strong=strong, ch=ch, own_actor=own_actor, label=label)
-    )
-    if not live and not strong and _reads_a_miss_again():
-        live = _live_namespaces(
-            await live_heads(org, [memory_id], strong=True, ch=ch, own_actor=own_actor, label=label)
+    else:
+        heads = await live_heads(
+            org, [memory_id], strong=strong, ch=ch, own_actor=own_actor, label=label
         )
-    return live
+        if not _live_namespaces(heads) and not strong and _reads_a_miss_again():
+            heads = await live_heads(
+                org, [memory_id], strong=True, ch=ch, own_actor=own_actor, label=label
+            )
+    if removed is not None:
+        removed.update(
+            h.namespace
+            for h in heads
+            if h.tombstoned_at is None and h.reach_removed and not is_shadow(h.namespace)
+        )
+    return _live_namespaces(heads)
 
 
 def _live_namespaces(heads: Sequence[IdHead]) -> list[str]:
-    """The namespaces whose head is live, a derived shadow's counted as its target's."""
-    return sorted({target_of(h.namespace) for h in heads if h.tombstoned_at is None})
+    """The namespaces whose head is live, a derived shadow's named as stored."""
+    return sorted({h.namespace for h in heads if h.tombstoned_at is None})
 
 
 async def get_by_id(
@@ -3542,6 +3592,38 @@ async def shadow_holds_other_sets(
     return bool(rows)
 
 
+# `memory_shadows_holding_other_sets`: the shadows with a memory row outside their own sets.
+_OTHER_SETS_BY_SHADOW_SQL: Final = """
+SELECT DISTINCT namespace
+FROM loom.memory
+WHERE org = {org:String} AND namespace IN {shadows:Array(String)} AND /*outside*/
+LIMIT {most:UInt64}
+"""
+
+
+async def memory_shadows_holding_other_sets(
+    org: str, sets_by_shadow: Mapping[str, Collection[int]], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Those of the shadows of `sets_by_shadow` holding a memory row of a label set other
+    than the shadow's own: `shadow_holds_other_sets` over loom.memory for many shadows in
+    one statement, each (shadow, set) pair of their own sets bound, which stops once every
+    shadow is found. Every stored version is read, with no merge. It reads label set ids
+    alone. No shadow, no statement. A decision read."""
+    if not sets_by_shadow:
+        return set()
+    shadows = sorted(sets_by_shadow)
+    pairs = [(shadow, known) for shadow in shadows for known in sorted(set(sets_by_shadow[shadow]))]
+    outside, bound = ch_params.none_of(
+        "(namespace, label_set_id)", pairs, "sets", of="Tuple(String, UInt64)"
+    )
+    with query_step_tag("memory_shadows_holding_other_sets"), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            _OTHER_SETS_BY_SHADOW_SQL.replace("/*outside*/", outside),
+            {"org": org, "shadows": shadows, "most": len(shadows), **bound},
+        )
+    return {str(r["namespace"]) for r in rows}
+
+
 def _key(row: dict[str, Any]) -> str:
     return str(row["memory_key"])
 
@@ -3932,6 +4014,8 @@ def _identity_where(
     params: dict[str, Any],
     own_kept: OwnKept | None = None,
     label: LabelScope | None = None,
+    *,
+    share: bool = False,
 ) -> OwnKept | None:
     """The identity axes `list_by_namespace` and `count_by_namespace` share: `*` on an axis
     drops it from WHERE; a user they name takes the caller's own kept rows beside it with
@@ -3946,7 +4030,16 @@ def _identity_where(
     else:
         own_kept = own_kept_read(own_kept, label, identity.namespace)
     if identity.user_id != "*":
-        where.append(user_sql(identity.user_id, identity.namespace, own_kept, params))
+        term = user_sql(identity.user_id, identity.namespace, own_kept, params)
+        if share:
+            from server.memory.domain.memory_readers import caller_principals, reach_sql
+
+            term = reach_sql(term, params, caller_principals(identity.user_id))
+        where.append(term)
+    elif share:
+        from server.memory.domain.memory_readers import caller_principals, reach_sql
+
+        where.append(reach_sql(None, params, caller_principals(identity.user_id)))
     if identity.session_id != "*":
         where.append("session_id = {sid:String}")
         params["sid"] = identity.session_id
@@ -4205,7 +4298,7 @@ async def list_by_namespace(
     if repo_tags:
         where.append(fact_scope.SAME_REPOSITORY_SQL)
         params["repo_tags"] = list(repo_tags)
-    own_kept = _identity_where(identity, where, params, own_kept, label)
+    own_kept = _identity_where(identity, where, params, own_kept, label, share=True)
     where.extend(user_session_bounds(None, None, list(session_ids), params, alias=""))
     where.extend(scope_where(scope, params))
     where.extend([] if kept_sets else _one_version_per_key(label, identity, scope, params))
@@ -4649,7 +4742,7 @@ async def count_by_namespace(
         where.append("status != 'superseded'")  # as list_by_namespace
     if not include_proposed:
         where.append("status != 'proposed'")  # as list_by_namespace
-    own_kept = _identity_where(identity, where, params, own_kept, label)
+    own_kept = _identity_where(identity, where, params, own_kept, label, share=True)
     where.extend(scope_where(scope, params))
     where.extend([] if kept_sets else _one_version_per_key(label, identity, scope, params))
     _content_where(

@@ -26,7 +26,7 @@ from examples.software_factory.harbor import corrections, launch
 from examples.software_factory.harbor import corrections_report as report
 from examples.software_factory.harbor.arms import STUDY_ARMS, validate_series_schedule
 from examples.software_factory.harbor.billing import ledger_params
-from examples.software_factory.harbor.native_environment import mcp_settings, plugin_env
+from examples.software_factory.harbor.native_environment import plugin_env
 from examples.software_factory.harbor.scopes import binding_for, series_subject
 from examples.software_factory.tests.harbor.test_harbor_conventions import (
     ERR_1,
@@ -708,10 +708,6 @@ class Bindings(TestCase):
                 "LOOM_SESSION_END_WAIT", plugin_env(self.study.protocol, self.slot(1, arm))
             )
 
-    def test_mcp_settings_empty_for_plugin_arms(self):
-        for arm in STUDY_ARMS:
-            self.assertEqual(mcp_settings(self.study.protocol, self.slot(1, arm)), "")
-
     def test_billing_windowed_by_attempt(self):
         binding = binding_for(self.study.protocol, self.slot(1, "both"))
         params = ledger_params({**binding, "attempt_window": [10, 20], "session_ids": ["s1"]})
@@ -1208,7 +1204,6 @@ class Stops(TestCase):
                     "budget_usd": None,
                     "max_spend_usd": "300",
                     "pilot_task": None,
-                    "loom_schema_profile": "standard",
                 }
             )
         )
@@ -1234,7 +1229,6 @@ class Stops(TestCase):
                 descriptor={"id": "flask"},
                 pilot_task=None,
                 pilot_repeats=1,
-                loom_schema_profile=None,
                 workspace_manifest_path=None,
                 disable_prompt_caching=False,
             )
@@ -1384,7 +1378,6 @@ class Stops(TestCase):
                             "pilot_task": None,
                             "study": "corrections",
                             "repeats": 1,
-                            "loom_schema_profile": "standard",
                         }
                     )
                 )
@@ -2295,7 +2288,7 @@ class Prepare(TestCase):
             self.assertIn(json.dumps(plugin_image), toml)
             self.assertNotIn(no_loom_image, toml)
 
-    def test_build_plugin_image_adds_node_and_plugin(self):
+    def test_build_plugin_image_adds_the_plugin(self):
         from examples.software_factory.harbor import study
 
         plugin = self.root / "source/integrations/claude-code-plugin"
@@ -2307,7 +2300,7 @@ class Prepare(TestCase):
         with (
             mock.patch.object(study, "_inspect_image", return_value={"RepoTags": ["noloom:1"]}),
             mock.patch.object(study, "_build_runtime", return_value=built) as build,
-            mock.patch.object(corrections, "node_version", return_value="v18.19.1"),
+            mock.patch.object(study, "node_version", return_value="v18.19.1"),
         ):
             image = corrections.build_plugin_image(
                 self.root / "out", TASKS[0], "sha256:n", self.root / "source", None
@@ -2315,14 +2308,13 @@ class Prepare(TestCase):
         self.assertEqual(image, {"image": built, "node_version": "v18.19.1"})
         folder = build.call_args.args[0]
         dockerfile = (folder / "Dockerfile").read_text()
-        self.assertTrue(dockerfile.startswith("FROM noloom:1\nUSER root\n"))
-        self.assertIn("COPY loom-plugin /opt/loom-src/integrations/claude-code-plugin", dockerfile)
+        self.assertEqual(dockerfile, f"FROM noloom:1\nCOPY loom-plugin {PLUGIN_DIR}\n")
         self.assertTrue((folder / "loom-plugin/hooks/session.mjs").is_file())
         self.assertFalse((folder / "loom-plugin/tests").exists())
         with (
             mock.patch.object(study, "_inspect_image", return_value={"RepoTags": ["noloom:1"]}),
             mock.patch.object(study, "_build_runtime", return_value=built),
-            mock.patch.object(corrections, "node_version", return_value="v16.20.2"),
+            mock.patch.object(study, "node_version", return_value="v16.20.2"),
             self.assertRaisesRegex(
                 corrections.Refused, "has node v16.20.2; the plugin needs Node 18"
             ),

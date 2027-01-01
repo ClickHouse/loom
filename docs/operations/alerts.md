@@ -827,9 +827,12 @@ Causes and remedies:
    `rate budget`), and the pages left to a later pass; `--json` also answers the `listed`
    count.
 2. A source that grew past what its budget meets for the bound, an integration shared
-   with more pages, or a sync interval or sync pass raised past it: set the bound to at
-   least that smallest one, or, when the rate budget sets it, raise the source's rate
-   budget. Set the bound with
+   with more pages, a sync interval or sync pass raised past it, or a bound set by an
+   admin whose labels may hide a document of the namespace: the pages are counted over
+   every copy, so such an update is held to the sync turns' floor alone and can set a
+   bound the pages cannot hold, which fires the alert from the first pass after it. Set
+   the bound to at least that smallest one, or, when the rate budget sets it, raise the
+   source's rate budget. Set the bound with
    `loom knowledge source update --kind-option unshare_bound_s=<seconds>`.
 3. Pages left to a later pass: the search missed more of the source's pages than one pass
    looks up (4% of its pages), unshared at once or left out of the search. The passes look
@@ -1011,12 +1014,16 @@ First steps:
   counts any, names each org and source, at most 20.
 - `knowledge.source.list` gives each source's queued documents in
   `sync.mining_queued`, and a read's coverage gives them in `mining_queued` of the
-  source's entry.
+  source's entry. Both withhold them for a source whose copies are in a mirror, from
+  every caller, and for a caller whose labels may hide a document of the namespace:
+  `sync.mining_queued` reads 0 and the coverage entry has no `mining_queued`. The log
+  line above still names such a source.
 - Health's **Decision mining spend** section (Is it working) shows what each source spent
-  today and over the last 7 days, in UTC.
+  today and over the last 7 days, in UTC. It shows a source whose copies are in a mirror
+  only to an org admin of the org on a token it uses itself.
 - `loom knowledge source inspect` and the **Decision mining** section of the source's
   details on the dashboard show the source's budget, what it spent today and the documents
-  queued.
+  queued, withheld as `knowledge.source.list` withholds them.
 
 Remedies: raise the source's daily budget, or narrow what it mines, with
 `loom knowledge source update` (or the budget in the **Decision mining** section, for a
@@ -2158,7 +2165,8 @@ or past `LOOM_PG_ADMISSION_DEADLINE_MS` when another writer's unpublished revisi
 a write's reach; other writes keep committing.
 
 First step: ClickHouse's health and its errors for `loom.memory` inserts, then `GET
-/v1/health?include=postgres` (`postgres.backlog`) and LoomPublishLaneUnheld. Once ClickHouse
+/v1/health?include=postgres` with a platform admin's token (`postgres.backlog`) and
+LoomPublishLaneUnheld. Once ClickHouse
 takes inserts again the lanes publish the backlog with no other step.
 
 ## LoomTaskEventsBehind
@@ -2173,8 +2181,8 @@ read the outbox. Only that worker reads it, so the alert has a `source` label wh
 reading came.
 
 First step: the `task_event_send` worker's status and log (its `backlog not read` warning),
-then ClickHouse reachability. In `GET /v1/health?include=postgres`,
-`postgres.backlog.task_outbox` counts the events waiting.
+then ClickHouse reachability. In `GET /v1/health?include=postgres` with a platform
+admin's token, `postgres.backlog.task_outbox` counts the events waiting.
 
 ## LoomDeliveryParked
 
@@ -2185,7 +2193,7 @@ address with a purged privacy removal, or a delivery has nothing to send.
 First step: the delivery's `last_error`, which says which
 ([storage authority](../architecture/storage-authority.md#delivery)), and
 `parked_deliveries`, `parked_audits` and `parked_knowledge_deliveries` in
-`GET /v1/health?include=postgres`. A knowledge delivery held with `held by loom reconcile`
+`GET /v1/health?include=postgres` with a platform admin's token. A knowledge delivery held with `held by loom reconcile`
 stays parked until a reconcile run completes: with none running, run it again whole
 ([restoring one store](backup-and-recovery.md#restoring-one-store)). A delivery parked with
 `payload cleared, nothing to send` stays parked, and keeps this alert firing, until its row

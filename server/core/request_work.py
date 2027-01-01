@@ -127,6 +127,12 @@ class RequestWork:
     # slowly, or the read plan's skip reason (`building`, `filtered`, `failed`, ...).
     # Each reason once.
     vector_fallback: list[str] = field(default_factory=list)
+    # How many words, the query's and a glossary definition's names', a content search's
+    # lexical plan dropped to keep each shard's candidate statement within ClickHouse's
+    # limits, and the limit that bound first (`note_lexical_words_dropped`): `ast`, `text`,
+    # `fields` or `value`.
+    lexical_words_dropped: int = 0
+    lexical_words_limit: str = ""
     # Each hit a knowledge search render ranked, by its (namespace, source_uri,
     # chunk_idx): `namespace|source_uri#section_key` of the stored document and the
     # section whose open mark ranked it lower (the URI cut at _SECTION_URI_CHARS), None
@@ -152,6 +158,10 @@ class RequestWork:
     # of the row the call acts on (`note_row_namespace`); None again once the call
     # answers that the row is not there (`drop_row_namespace`).
     row_namespace: tuple[str, str] | None = None
+    # `row_namespace` when the row's id is held in that namespace's derived shadow alone
+    # (`note_row_in_shadow`), so the row the call acts on carries a label before the read
+    # that serves it notes which.
+    row_in_shadow: tuple[str, str] | None = None
     # The (org, namespace) the rows the call leaves are filed in, whatever namespace it
     # names (`file_in`); None for every call that names no private note.
     filed_in: tuple[str, str] | None = None
@@ -159,6 +169,10 @@ class RequestWork:
     # (`note_platform_access`), until the transport writes their audit rows
     # (`take_platform_access`).
     platform_access: set[tuple[str, str]] = field(default_factory=set)
+    # By (org, namespace) the call reached through a row another store holds, the subject
+    # fields the `namespace.restricted_access` and `namespace.platform_access` rows it
+    # leaves there carry (`note_access_item`).
+    access_items: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     # The checks that admitted the calling principal on a namespace while the call's
     # handler ran (`note_handler_check`): (org, namespace) to the name and rank of the
     # highest role admitted. None until a handler starts; `noting_handler_checks` only
@@ -596,6 +610,26 @@ def note_row_namespace(org: str, namespace: str) -> None:
         bag.row_namespace = (org, namespace)
 
 
+def note_row_in_shadow(org: str, namespace: str) -> None:
+    """Note that the row of (org, namespace), the pair `note_row_namespace` keeps, is held in
+    the namespace's derived shadow alone, or by the namespace with a removal entry
+    (`id_namespace.namespace_for_id`): until the read that serves the row notes its label
+    (`audit_label.note`), the rows the call leaves there carry an entry no reader is
+    served (`audit_label.held_fields`), so a call that fails in between leaves none to
+    every reader."""
+    bag = _current.get()
+    if bag is not None:
+        bag.row_in_shadow = (org, namespace)
+
+
+def row_in_shadow() -> tuple[str, str] | None:
+    """The pair `note_row_in_shadow` kept, while it is still `row_namespace`; None else."""
+    bag = _current.get()
+    if bag is None or bag.row_in_shadow != bag.row_namespace:
+        return None
+    return bag.row_in_shadow
+
+
 def note_lookup_by_id() -> None:
     """Keep the `mirrored` marks as they are now (`RequestWork.marks_at_lookup`): called
     before a lookup of the namespace that holds a row's org-wide id reads anything
@@ -823,7 +857,7 @@ def drop_row_namespace() -> None:
     if bag is None:
         return
     withhold_store_parts()
-    bag.row_namespace = None
+    bag.row_namespace = bag.row_in_shadow = None
     found, bag.marks_at_lookup = bag.marks_at_lookup, None
     if found is None:
         return
@@ -953,6 +987,25 @@ def note_platform_access(org: str, namespace: str) -> None:
     bag = _current.get()
     if bag is not None:
         bag.platform_access.add((org, namespace))
+
+
+def note_access_item(org: str, namespace: str, fields: Mapping[str, Any]) -> None:
+    """Keep `fields` for the `namespace.restricted_access` and `namespace.platform_access`
+    rows the call leaves under (org, namespace), a namespace it reached through a per-item
+    decision its mirror holds (`decision_mirror.collection_of_id`) or whose stored answer
+    served a mirrored item (`gates._stored_answer_admitted`): the label entry those rows are
+    judged by, so they are listed only to a reader the decision is served to. Kept with the
+    pair, whatever the call answers, so no row a check left there is filed without them. A
+    later note for the pair replaces an earlier one. Nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.access_items[(org, namespace)] = dict(fields)
+
+
+def access_item(org: str, namespace: str) -> dict[str, Any]:
+    """What `note_access_item` kept for (org, namespace); empty for none."""
+    bag = _current.get()
+    return dict(bag.access_items.get((org, namespace), {})) if bag is not None else {}
 
 
 def take_platform_access() -> list[tuple[str, str]]:
@@ -1864,6 +1917,16 @@ def note_vector_fallback(reason: str) -> None:
         bag.vector_fallback.append(reason)
 
 
+def note_lexical_words_dropped(count: int, limit: str) -> None:
+    """Note that a content search's lexical plan dropped `count` of its words, those that
+    did not fit beside the rarer ones, at `limit`, none at 0; nothing outside a request. A
+    later plan of the request, a retry's or another search's, replaces it, one that drops
+    none too."""
+    bag = current()
+    if bag is not None:
+        bag.lexical_words_dropped, bag.lexical_words_limit = count, limit
+
+
 def note_schema_skipped(table: str) -> None:
     bag = current()
     if bag is None or not table:
@@ -1928,6 +1991,7 @@ def summary_int(v: Any) -> int | None:
 
 __all__ = [
     "RequestWork",
+    "access_item",
     "admitted_scope",
     "argument_clamps",
     "begin",
@@ -1944,6 +2008,7 @@ __all__ = [
     "mark_stage",
     "memo",
     "next_query_seq",
+    "note_access_item",
     "note_argument_clamp",
     "note_ch_refused",
     "note_ch_summary",

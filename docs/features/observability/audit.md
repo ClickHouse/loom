@@ -30,8 +30,8 @@ primitive, not a compliance certification.
 | `memory.import`                                                                                        | `memory.bulk_set` for the facts it writes; `memory.import` for the category links it writes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | the bulk write's row; for the links, `count` and `category_links` (key and category name). Never the text                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | A request to forget in `memory.set_from_messages` that removes a key                                   | `memory.delete`: one row a key removed, and one with `outcome` (`unconfirmed`) a key whose delete failed or was cancelled, whose tombstone may be in; a queued window that is retried can leave one such row for each attempt. None for a delete Loom refused (a locked memory, one only a person may delete, a row revised since it was read), which wrote no tombstone                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | the delete's input as a `memory.delete` call's row holds it (the key and the identity it was deleted under), `via` (`memory.set_from_messages`), and `queued` (`true`) on a row a queued window's extraction writes, with the extraction's time and no request id. The actor is who asked, by the subject such a call's row names: the token's, else the one a queued window was queued under, else, in a request, a single-user server's user. With none: `anonymous` in a request, `process:extraction-worker` from the queue. A worker's own replay names `process:loom`. [Two cases](../memory/history-and-provenance.md#who-removed-a-memory) differ from such a call's row                         |
 | A read of a `high` row, or of evidence held as `high`                                                  | `memory.sensitive_read` (from `memory.get`, `memory.get_by_id`, `memory.bulk_get`, `memory.history`, `memory.evidence`, `namespace.snapshot`, `erasure.export`, and `memory.export_evidence` with `include_high`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | key and memory id (`memory.history` and `erasure.export` add the version); for released evidence, its kind, session, chunk index and linked keys; for a conversation turn `erasure.export` serves, its agent, thread id and message id; for a thread, its agent and thread id                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| An admitted request to a restricted namespace                                                          | `namespace.restricted_access` (from an op naming it, an op addressed by the id of a row it holds, of those [tokens and grants](../../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted) lists, a code read of a repository whose trunk it is (`code.why`, `code.catch_up`, `code.draft_targets`), `code.draft_doc` into it, `extraction_policy.get` of its rules (transport `op` for the org's admin), an admin's `namespace.register` of it, `admin.users` naming it (transport `op`), a `knowledge.get` item in it (transport `op`), a composite read's part in it (transport `composite`), the document download and upload, an inbox watch, `admin/claim_release`, a `person.remove` releasing the person's own namespace (transport `op`), `admin/namespace.adopt`, the delegated token mints and the MCP primer) | `op`, `transport`, the caller's `token_id` and `roles` (and `wielded_roles`, the roles the checks counted, when the token holds a `platform_admin` it does not wield); for a mint, `granted_to`, the new token's subject; for a delegation token, `act`, the bot that reads as the person; for a call about a [private note](../../architecture/security.md#private-notes), whose row is filed in the person's own namespace or under `-`, `restricted`, the namespace                                                                                                                                                                                                                                   |
-| A namespace a [platform grant](../../guides/tokens-and-grants.md#platform-grants) let an operator into | `namespace.platform_access`, once per namespace a request reaches through the grant, its idempotent replay included (from an op, the document download and upload, an inbox watch and the capacity read)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `op`, `transport` and the caller's `token_id`; the actor is `platform:<subject>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| An admitted request to a restricted namespace                                                          | `namespace.restricted_access` (from an op naming it, an op addressed by the id of a row it holds, of those [tokens and grants](../../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted) lists, a code read of a repository whose trunk it is (`code.why`, `code.catch_up`, `code.draft_targets`), `code.draft_doc` into it, `extraction_policy.get` of its rules (transport `op` for the org's admin), an admin's `namespace.register` of it, `admin.users` naming it (transport `op`), a `knowledge.get` item in it (transport `op`), a composite read's part in it (transport `composite`), the document download and upload, an inbox watch, `admin/claim_release`, a `person.remove` releasing the person's own namespace (transport `op`), `admin/namespace.adopt`, the delegated token mints and the MCP primer) | `op`, `transport`, the caller's `token_id` and `roles` (and `wielded_roles`, the roles the checks counted, when the token holds a `platform_admin` it does not wield); for a mint, `granted_to`, the new token's subject; for a delegation token, `act`, the bot that reads as the person; for a call about a [private note](../../architecture/security.md#private-notes), whose row is filed in the person's own namespace or under `-`, `restricted`, the namespace; for a call by the id of a per-item decision its item's list admitted, the decision's `memory_key`                                                                                                                                |
+| A namespace a [platform grant](../../guides/tokens-and-grants.md#platform-grants) let an operator into | `namespace.platform_access`, once per namespace a request reaches through the grant, its idempotent replay included (from an op, the document download and upload, an inbox watch and the capacity read)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `op`, `transport` and the caller's `token_id`, and for a call by the id of a per-item decision its item's list admitted, the decision's `memory_key`; the actor is `platform:<subject>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Loom retiring memories on its own                                                                      | `memory.auto_supersede`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `reason`, `count` and `retired`: up to 200 retired rows (id, key, agent, user and session, the row and key each retired behind, the judge's label, `judge_verdict`, `judge_confidence`, `judge_model` and `judge_prompt_version` for a conflict-resolver retirement, and `unconfirmed` (`"true"`) when the re-read could not confirm the retirement). Never the value. More rows split across several events                                                                                                                                                                                                                                                                                             |
 | A retirement Loom refused for standing                                                                 | `memory.auto_supersede_refused`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `reason` (`lower_standing_successor`), `path` (the retirement reason it would have recorded), `count` and `kept`: up to 200 rows left live (id, key, agent, user and session, and the row and key each would have retired behind). Never the value. More rows split across several events                                                                                                                                                                                                                                                                                                                                                                                                                |
 | A replacement flagging the rows that restate the value it replaced                                     | `memory.restates_flagged`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | the replacing row's id, key and `content_sha256`, the replaced value's `retired_sha256`, `count`, and `flagged`: each row flagged (id, key, agent, user and session, its `value_sha256`, `was_conflicted`, and the `version` and `conflict_with` the flag wrote), and `already`: rows flagged against it before. Never a value                                                                                                                                                                                                                                                                                                                                                                           |
@@ -115,19 +115,26 @@ erasure's `person_sha256`. A document's removal, deferral, purge, rewrite, exclu
 listed retirement or hold wait row names it by a hash of its address keyed by the root
 secret and bound to the row's org and namespace (`address_hmac`, `address_hmacs`,
 `released_hmacs`), since an address can end in a title's words; a row an earlier build
-wrote holds the address's sha256 instead. A sync's retirement of one document
-(`source_sync.retire`) and a person's delete, move or restore name the address in
-`source_uri` ([audit rows and pass
-ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)). `_HASHED_ON_PURPOSE` in
-`tests/unit/test_ledger_withheld_text.py` lists each one an op's declared `audit_subject`
-keeps, with its reason. An op whose input carries a credential (a tracker source's
-password, a repository's access token) declares an `audit_subject` that leaves it out.
-A row keeps no `source_resource_id` that cites a document (`knowledge:`), and the row of a
-write whose label carries per-item items keeps no document reference of its
-`derived_from`, since a citation can name a per-item item by an address that ends in an
-upstream title's words
-([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
-Grant `loom.audit_log` like the data it describes.
+wrote holds the address's sha256 instead. A listed retirement's row, a retirement page's
+or a released hold's, counts and names copies a reader's labels may hide, and names the
+removal entries of the namespace whose rule had lapsed when it was written
+(`label_hmacs`). So `audit.list` answers it without its count or hashes to a reader whose
+labels may hide a document of the namespace or that does not hold every entry it names,
+and to every reader with a caller where that list is null, and a document check leaves it
+out for that reader, answering `documents_withheld: true` for the first ([counts over
+every document](../../architecture/labels.md#counts-over-every-document)). A sync's
+retirement of one document (`source_sync.retire`) and a person's delete, move or restore
+name the address in `source_uri` ([audit rows and pass
+ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)).
+`_HASHED_ON_PURPOSE` in `tests/unit/test_ledger_withheld_text.py` lists each one an op's
+declared `audit_subject` keeps, with its reason. An op whose input carries a credential (a
+tracker source's password, a repository's access token) declares an `audit_subject` that
+leaves it out. A row keeps no `source_resource_id` that cites a document (`knowledge:`),
+and the row of a write whose label carries per-item items keeps no document reference of
+its `derived_from`, since a citation can name a per-item item by an address that ends in
+an upstream title's words ([audit rows of labelled
+rows](../../architecture/labels.md#audit-rows-of-labelled-rows)). Grant `loom.audit_log`
+like the data it describes.
 
 `namespace.register` creates a namespace or writes the settings of a registered one, and
 its row says which. Its `audit_subject` keeps the input as above, each attribution opt-out
@@ -416,13 +423,32 @@ before they are cut for its caller, whoever sent the op: `documents_pending` and
 `label_hmacs` names, by keyed hashes, each removal entry of the namespace whose rule had
 lapsed when the op counted. `audit.list` and `erasure.export` serve the counts to a reader
 whose label scope hides no row of the namespace or of its shadow and that holds every
-entry the row names, and to a request with no caller. Any other reader reads each count
-as null beside `counts_withheld: true`, without `label_hmacs`. A row whose `label_hmacs`
-is null (written with no caller, where the removals could not be read, or past 1,000
-lapsed entries) or missing (written by an earlier build) names no entry to judge: such a
-reader is served its counts only in an org that may hold no labelled row
+entry the row names, and to a request with no caller. Any other reader reads each count as
+null beside `counts_withheld: true`, without `label_hmacs`. An op a request with no caller
+sends names the entries a caller's op names. A row whose `label_hmacs` is null (written
+where the label state could not be read, where its removals went unread or past
+`label_removals_max`, or past 1,000 lapsed entries, or by an earlier build for a request
+with no caller) names an unknown set of entries and serves its counts to no reader with a
+caller. A row with no `label_hmacs`, which an earlier build wrote, names no entry to
+judge: such a reader is served its counts only in an org that may hold no labelled row
 ([labels](../../architecture/labels.md#counts-over-every-document)). A
 `namespace.snapshot`'s audit tail leaves these counts out for every caller.
+
+A source exclusion's `knowledge.source.exclude` row counts in `retired` the copies the
+call retired, an email thread's other parts among them, which are those its caller's
+labels let it read. For a source whose copies live in the namespace, its other fields are
+the list's entries, which every reader of the namespace is shown, and what the caller
+sent: `add` and `address_hmacs` count and key the entries the call listed, an email thread
+once at its first part's address whichever part was named, and `released_hmacs` keys
+those let back in that the list held. So the row goes to every reader of the namespace
+and a document check keeps its verdict. `label_hmacs` names the lapsed removal entries
+the count was taken under, and `retired` is served or read as null beside
+`counts_withheld: true` exactly as the counts above. A mirrored source's row holds no
+count and no hash, as list and inspect show none of its list, so a document check finds
+no exclusion of a mirrored source's document. A row an earlier build wrote for such a
+source, which lists an address but answers `excluded` 0 and names no `label_hmacs`, is
+read without its counts and hashes and matched by no document check; one that only let
+documents back in cannot be told from a namespace source's and is read as stored.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, an
@@ -699,11 +725,48 @@ caller who reads that row, by `audit.list`, `erasure.export`, the audit tail of
 `namespace.snapshot` and the audit chain of `memory.lineage` alike, and never with its
 label
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
-So is the `memory.sensitive_read` row of a read of a per-item decision, filed under its
-collection: it is listed only to a caller the decision's own check admits, on its own read
-under no audience, as the decision is read, while the decision governs from the item the
-row names by a keyed hash of its address
-([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
+So are the `memory.sensitive_read` row of a read of a per-item decision, the
+`decision.review` row of a review of one, and the `namespace.restricted_access` and
+`namespace.platform_access` rows a read or review of one by its id leaves, each filed
+under its collection: such a row is listed only to a caller the decision's own check
+admits, on its own read under no audience, as the decision is read, while the decision
+governs from the item the row names by a keyed hash of its address
+([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). An
+access row of such a call the item's list refuses or that fails before the list admits its
+caller, or of a repeat answered from a stored answer that served a mirrored item, is listed
+to no caller. The access rows of a read by id of a labelled row carry its label, and the
+call's row in the request ledger, filed under the same namespace, carries the same entry
+in its `row_labels` column: the readers of who called, which op and when
+(`agents.connected`, `namespace.summary`, `namespace.audit`, `cost.summary`,
+`session.receipt`, `erasure.export` and the rest) count and list it only for a caller who
+is served the access row, and no reader hands out the column
+([ledger rows of labelled calls](../../architecture/labels.md#ledger-rows-of-labelled-calls)).
+A
+`decision.review` row of a per-item decision that names no such item, as a build that
+wrote none stored it, is listed to no caller, and no count that judges audit rows by their
+labels includes it: it names the `review_rule` that let its reviewer review the decision,
+which only such a row names.
+A row of one document's removal, deferral, purge or rewrite (`knowledge.document.*`), or
+of a waiting erasure finished once its hold was released (`erasure.hold_wait.finished`),
+carries no label, though the document can be a copy the caller's labels leave out, so the
+same readers list it only to a caller whose label scope leaves no row of its namespace out
+([checking whether a document was deleted](../memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
+A read of one namespace leaves those rows out in its statement, decided from the scope
+before any row is read, so its pages read none of them past, and answers
+`documents_withheld: true` when it does and its filters admit such a row; a read across
+the org leaves them out row by row, by the namespace each is filed under, and does not say
+so, which would tell that a namespace the caller is cut from holds such rows.
+The aggregates over the trail count only rows `audit.list` would list to their caller:
+`/v1/admin/audit.summary`'s counts by event type and their first and last times, and the
+last activity `admin.users` and an evidence pack's `grants` file answer for each account
+([counts of audit rows](../../architecture/labels.md#audit-rows-of-labelled-rows)). The
+reads of per-item decisions, which `audit.list` lists to the decision's own reader, count
+for no caller, so an account whose only activity is such reads shows no last activity.
+Neither counts a row of a restricted namespace the caller may not read, of a namespace
+whose default label the request does not hold or of a collection it cannot read, nor an
+erasure row under `-` that names one, as an org-wide `audit.list` lists none of them.
+Neither counts a row of one document, which carries no label, unless the caller's label
+scope leaves no row of its namespace out, as `audit.list` lists it.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or
@@ -1085,11 +1148,14 @@ All settings are in the [configuration reference](../../reference/configuration.
   fail-open writes whose insert raised since it started, its `memory.set` receipts that were
   not acknowledged, and its `memory.set.verdict` rows whose peers could not be read, in
   total and by event type: `GET /v1/health?include=events` reports them under `events.audit`
-  (`dropped`, `by_event_type`), and the `loom.audit.dropped` counter carries the same
-  numbers by `event_type` ([telemetry](./telemetry.md#backlogs-and-process-state)). While
-  the count is above 0 the process lists the problem `audit_writes_dropped` (`warn`) in the
-  `problems` of `/v1/health`, with the total and up to five event types, so the dashboard
-  banner and `loom doctor --client` show it ([problem
+  (`dropped`, `by_event_type`) to a platform admin's token and, with auth off, to every
+  caller, since the count grows with every org's writes while ClickHouse refuses them, and
+  to anyone else `failures_seen`, true once the process lost a row; the
+  `loom.audit.dropped` counter carries the same numbers by `event_type`
+  ([telemetry](./telemetry.md#backlogs-and-process-state)). While the count is above 0 the
+  process lists the problem `audit_writes_dropped` (`warn`) in the `problems` of
+  `/v1/health`, with the total and up to five event types for the callers shown the counts,
+  so the dashboard banner and `loom doctor --client` show it ([problem
   codes](../../operations/monitoring.md#v1health)). The count is the answering process's
   own, starts at 0 on a restart and names no org, namespace or actor. The verifier cannot
   report a row that was not inserted: no hash and no sealed count disagrees. The count is an

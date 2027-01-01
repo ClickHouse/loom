@@ -8,7 +8,7 @@ import {
   type WhoAmI,
 } from "../api";
 import { isCollectionName, landableClaims, reachableNamespaces, sameAnswer } from "./namespace";
-import { hasOwnReach, readsOrg, rolePerRow, rowRole } from "./role";
+import { readsEveryNamespace, readsEveryNamespaceOf, readsOrg, readsOrgOf, rolePerRow, rowRole } from "./role";
 import { shared } from "./sharedReads";
 import { useStore } from "./state";
 
@@ -23,8 +23,8 @@ export function standardMemoryAccess(org: string, who: WhoAmI, row: MyNamespaceE
     isCollectionName(row.namespace)
   )
     return;
-  if (hasOwnReach(who)) return "claim";
   if (who.org !== org) return;
+  if (readsEveryNamespace(who)) return "claim";
   if (!readsOrg(who)) return "grant";
   // A token-only row answers the wildcard role only outside named claims.
   return row.added && rowRole(who, row, []) !== null ? "claim" : "grant";
@@ -54,15 +54,16 @@ export async function reachRow(org: string, namespace: string): Promise<MyNamesp
   }
 }
 
-/** The boot of a token the server admits past its claim and grants (`readsOrg`): `linked`, a
- *  link no claim or active grant opens (a pending request's too), reads namespace.get first,
- *  and so does `saved`, a saved pick the landing rule would pass over, while the link stays
- *  denied. Answers whether the link opens. */
+/** The boot of a token the server admits past its claim and grants in `org` (`readsOrgOf`):
+ *  `linked`, a link no claim or active grant opens (a pending request's too), reads
+ *  namespace.get first, and so does `saved`, a saved pick the landing rule would pass over,
+ *  while the link stays denied. Answers whether the link opens. */
 export async function reachAtBoot(org: string, linked: string | null, saved: string | null): Promise<boolean> {
   let readable = false;
   // The reach can go while namespace.get is out (another tab's sign-in): then nothing opens.
   const { whoami } = useStore.getState();
-  const stillReaches = () => useStore.getState().whoami === whoami && readsOrg(whoami);
+  const stillReaches = () => useStore.getState().whoami === whoami && readsOrgOf(whoami, org);
+  if (!stillReaches()) return false;
   const opens = async (ns: string) => {
     const row = await reachRow(org, ns);
     if (row && stillReaches()) useStore.getState().addReachedNamespace(row);
@@ -109,9 +110,10 @@ export function sharedOrgNamespaces(org: string): Promise<{ rows: OrgNamespace[]
  *  the list, links still open through `reachAtBoot`. */
 export async function reachOrg(org: string): Promise<void> {
   const { whoami } = useStore.getState();
+  if (!readsEveryNamespaceOf(whoami, org)) return;
   const listed = await sharedOrgNamespaces(org).catch(() => null);
   const now = useStore.getState();
-  if (!listed || now.whoami !== whoami || !hasOwnReach(whoami)) return;
+  if (!listed || now.whoami !== whoami) return;
   // A previously restricted grant stays capped until we know this namespace is standard.
   const rows: MineRows | null = now.myNamespaces;
   if (now.identity?.org === org && !now.sessionExpired && rows?.grantOnly?.size) {

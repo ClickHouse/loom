@@ -16,12 +16,15 @@ the stored one in its filter, and is counted first: a copy whose insert wrote fe
 than the count is named, and the move stops before the source is purged. Each copy is keyed:
 the `ReplacingMergeTree` tables keep one row a key and version, so a repeat lands on the
 rows it wrote, and the review records, a plain `MergeTree`, are copied only where the target
-holds no review of that id. The edges are copied after every other keyed row, in one
-statement, and before the records, which a move copies last: a target that holds the
-decision's edges holds every copied row but the records, and one that holds its records
-too holds the whole copy. A `deleted` edge is not copied: it records what left the source
-at the key, a decision purged for good there or one that moved away, and counts, if at
-all, only there."""
+holds no review of that id. Where a redaction of an earlier copy in the target blanked code
+links' suggestions, as it blanks every one not made from the live head's value, in place at
+the link's version, a link is copied with its suggestion only where made from a value whose
+links the target holds with one, so the source's row at that version does not bring the
+text back. The edges are copied after every other keyed row, in one statement, and before
+the records, which a move copies last: a target that holds the decision's edges holds every
+copied row but the records, and one that holds its records too holds the whole copy. A
+`deleted` edge is not copied: it records what left the source at the key, a decision purged
+for good there or one that moved away, and counts, if at all, only there."""
 
 from __future__ import annotations
 
@@ -29,9 +32,10 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, NamedTuple
 
-from server.core import request_work
+from server.core import naming, request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_rederive import PENDING as REDERIVE_PENDING
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_ROWS_SQL, SUPPORTING_STATES
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, Version
 from server.memory.domain.set_chunk_session import set_chunk_session_id
@@ -44,6 +48,9 @@ KEY_VERSIONS_MAX: Final = 10_000
 # not a setting: the keys of one store that hold a decision's ids; a move writes at one or
 # two, so a store past it is a defect
 ID_KEYS_MAX: Final = 1_000
+# not a setting: the values one decision's code links were made from and hold a suggestion
+# from, one or two in practice; past it a copy blanks the suggestions made from the rest
+SUGGESTED_MAX: Final = 1_000
 
 _FROM: Final = "org = {org:String} AND namespace = {ns:String}"
 # The extractor's rows of the key in the source namespace.
@@ -83,6 +90,18 @@ SELECT version, toStringCutToZero(content_sha256) AS sha, toString(memory_id) AS
 FROM loom.memory_versions FINAL
 WHERE {_OWN_KEY}
 ORDER BY version
+LIMIT {{lim:UInt32}}"""
+# The extractor's keys of `keys` that hold, under either of the namespace's names
+# ({names}), a version a redaction stamped, read without FINAL: any row a mutation stamped
+# shows the redaction ran. A version an `anonymize` expiry wrote carries its marker reason
+# and deletes no change request, so it counts only once a redaction scrubbed its value,
+# which keeps that reason (`expire_reasons.redacted_reason`).
+_REDACTED: Final = f"""
+SELECT DISTINCT memory_key
+FROM loom.memory_versions
+WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}} AND {EXTRACTOR_ROWS_SQL}
+  AND memory_key IN {{keys:Array(String)}} AND redacted_at IS NOT NULL
+  AND NOT (startsWith(redaction_reason, {{anonymized:String}}) AND value != {{scrubbed:String}})
 LIMIT {{lim:UInt32}}"""
 # The keys of `keys` whose target namespace ({to}) holds, at the key of `to_keys` in the
 # same place, a live or kept edge under a memory id the source namespace's edges of the key
@@ -132,16 +151,19 @@ class _Copy:
     """The rows of `table` that `where` names in the source namespace, again in the target
     ({to}) with `replace` (the namespace and the key, {to_key}, and the scope for the
     edges), every other column kept: `count` counts them, `insert` copies them, filtering
-    in an inner query."""
+    in an inner query. `source`: the rows `where` filters, read in place of the table's
+    own (with FINAL unless `final` is False)."""
 
     table: str
     where: str
     replace: str = "{to:String} AS namespace, {to_key:String} AS memory_key"
     final: bool = True
+    source: str = ""
 
     @property
     def _rows(self) -> str:
-        return f"FROM {self.table}{' FINAL' if self.final else ''} WHERE {self.where}"
+        source = self.source or f"{self.table}{' FINAL' if self.final else ''}"
+        return f"FROM {source} WHERE {self.where}"
 
     @property
     def count(self) -> str:
@@ -168,15 +190,55 @@ _BY_KEY: Final = (
     _Copy("loom.decision_rederivations", f"{_OWN_KEY} AND state = '{REDERIVE_PENDING}'"),
 )
 # The reference rows copied by every memory id the key held.
-_BY_IDS: Final = tuple(
+_CODE_LINKS: Final = _Copy("loom.memory_code_links", _OF_IDS)
+_REFS: Final = tuple(
     _Copy(table, _OF_IDS)
     for table in (
-        "loom.memory_code_links",
         "loom.memory_event_refs",
         "loom.memory_instruction_refs",
-        "loom.memory_change_requests",
         "loom.memory_belief_sources",
     )
+)
+_BY_IDS: Final = (_CODE_LINKS, *_REFS)
+# The code links copied where a redaction of the target's copy blanked suggestions, as it
+# blanks each not made from the live head's value, in place at the link's version: each
+# with its suggestion and the hash it was judged at only where its `inputs_hash`, the
+# value it was made from, is one the target's links with a suggestion hold ({inputs}).
+_KEPT_IF_HELD: Final = "if(has({inputs:Array(String)}, inputs_hash), {col}, '') AS {col}"
+_CODE_LINKS_BLANKED: Final = _Copy(
+    "loom.memory_code_links",
+    _OF_IDS,
+    replace="{to:String} AS namespace, {to_key:String} AS memory_key, "
+    + ", ".join(_KEPT_IF_HELD.replace("{col}", c) for c in ("suggestion", "judged_hash")),
+)
+# The values the code links of the ids hold a suggestion from in a namespace: as their
+# `inputs_hash` names them.
+_SUGGESTED: Final = f"""
+SELECT DISTINCT inputs_hash
+FROM loom.memory_code_links FINAL
+WHERE {_FROM} AND memory_id IN {{ids:Array(UUID)}} AND suggestion != ''
+LIMIT {{lim:UInt32}}"""
+# Each change request of the ids as it stood at a stamp ({until}): the newest row at or
+# below it of each memory id, change and requester, as the table keeps them. Read without
+# FINAL, under which a filter on the version runs after the newest row is picked, so a
+# request asked again or decided above the stamp between a copy's count and its insert
+# leaves the same rows to both. A background merge in that interval can still fold such a
+# row into the newer one: that copy then writes short, and the move's next call copies again.
+_ASKS_AT: Final = f"""(
+  SELECT * FROM loom.memory_change_requests
+  WHERE {_OF_IDS} AND version <= {{until:UInt64}}
+  ORDER BY version DESC
+  LIMIT 1 BY memory_id, fingerprint, requester)"""
+# The move's copy: every one of them, each of which landed before `request_stamp` returned.
+_ASKS: Final = _Copy("loom.memory_change_requests", "1", source=_ASKS_AT)
+# Those written since a key's stamp, which a move's purge found the other store lacks, or
+# which a repeat over a landed copy brings, but a `closed` decision: one store's verdict on
+# a change against its own head, which the other store reaches from its own
+# (`change_requests.not_held_in`).
+_ASKS_SINCE: Final = _Copy(
+    "loom.memory_change_requests",
+    "version > {since:UInt64} AND state != 'closed'",
+    source=_ASKS_AT,
 )
 # Review records, a plain MergeTree: only those the target holds no copy of.
 _REVIEWS: Final = _Copy(
@@ -271,6 +333,30 @@ async def memory_versions(
         _VERSIONS, _params(org, namespace, memory_key) | {"lim": KEY_VERSIONS_MAX}
     )
     return [int(r["version"]) for r in rows]
+
+
+async def redacted_keys(
+    org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The extractor's keys of `keys` in `namespace` that hold, under either of the
+    namespace's names, a version a redaction stamped, at any time; a version an
+    `anonymize` expiry stamped counts only once a redaction scrubbed it. A version's
+    `redacted_at` is when its redaction began: `memory.redact` stamps the versions it
+    scrubs, then runs its other deletes, and deletes the key's change requests last
+    (`curation.redact_version`), so no time it stores bounds when a request went."""
+    if not keys:
+        return set()
+    wanted = sorted(set(keys))
+    params = {
+        "org": org,
+        "names": naming.key_names(namespace),
+        "keys": wanted,
+        "anonymized": ANONYMIZED_REASON,
+        "scrubbed": REDACTED_VALUE,
+        "lim": len(wanted),
+    }
+    rows = await (ch or _default_client()).query_all(_REDACTED, params)
+    return {str(r["memory_key"]) for r in rows}
 
 
 class KeyHistory(NamedTuple):
@@ -427,19 +513,75 @@ async def copy_rows(
     from_namespace: str,
     to_namespace: str,
     to_key: str,
+    suggested: Collection[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The rows of the key no writer's own path copies, again in `to_namespace` at
     `to_key`: its review records, lexical statistics, folded rows, pending re-derivations
-    and the reference rows of every id in `memory_ids`. The tables whose copy wrote fewer
-    rows than the source holds."""
+    and the reference rows of every id in `memory_ids` but their change requests, which
+    `copy_change_requests` copies; with `suggested`, where a redaction of the target's copy
+    blanked code links' suggestions, each link with its suggestion only where made from a
+    value `suggested` names (`_CODE_LINKS_BLANKED`, `suggested_inputs`). The tables whose
+    copy wrote fewer rows than the source holds."""
     client = ch or _default_client()
     params = _params(org, from_namespace, memory_key) | {"to": to_namespace, "to_key": to_key}
     ids = sorted(set(memory_ids))
     copies = [(c, params) for c in _BY_KEY]
     if ids:
-        copies += [(c, params | {"ids": ids}) for c in (*_BY_IDS, _REVIEWS)]
+        of_ids = params | {"ids": ids}
+        links = (
+            (_CODE_LINKS, of_ids)
+            if suggested is None
+            else (_CODE_LINKS_BLANKED, of_ids | {"inputs": sorted(set(suggested))})
+        )
+        copies += [links, *((c, of_ids) for c in (*_REFS, _REVIEWS))]
     return [c.table for c, p in copies if not await _whole(client, c, p)]
+
+
+async def suggested_inputs(
+    org: str, namespace: str, memory_ids: Collection[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The values the code links of `memory_ids` in `namespace` hold a suggestion from, as
+    their `inputs_hash` names them: after a redaction of the key there, those made from the
+    live head's value and those written since. At most `SUGGESTED_MAX`; a copy that reads
+    them blanks a suggestion made from any other."""
+    if not memory_ids:
+        return set()
+    params = {"org": org, "ns": namespace, "ids": sorted(set(memory_ids)), "lim": SUGGESTED_MAX}
+    rows = await (ch or _default_client()).query_all(_SUGGESTED, params)
+    return {str(r["inputs_hash"]) for r in rows}
+
+
+async def copy_change_requests(
+    org: str,
+    memory_ids: Collection[str],
+    *,
+    from_namespace: str,
+    to_namespace: str,
+    to_key: str,
+    since: int | None,
+    until: int,
+    ch: _CHClient | None = None,
+) -> bool:
+    """The change requests of `memory_ids` as they stood at `until`, a stamp at or below
+    which every one landed (`decision_purge.request_stamp`), each the newest row at or
+    below it (`_ASKS_AT`), again in `to_namespace` at `to_key`: with `since` None every
+    such one, a move's copy, else those at a version newer than `since` but a `closed`
+    decision, what a decision move carries once its purge found the other store lacks one
+    written since the key's stamp (`decision_purge.AsksLeft`), or copies again over a copy
+    an earlier move of the key landed. Whether the insert wrote at least the rows its
+    count read, True with none to copy."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": from_namespace,
+        "to": to_namespace,
+        "to_key": to_key,
+        "ids": sorted(set(memory_ids)),
+        "until": until,
+    }
+    if since is None:
+        return await _whole(ch or _default_client(), _ASKS, params)
+    return await _whole(ch or _default_client(), _ASKS_SINCE, params | {"since": since})
 
 
 async def copy_edges(
@@ -495,9 +637,11 @@ async def copy_reviews(
 __all__ = [
     "KEY_VERSIONS_MAX",
     "SOURCE_KEYS_MAX",
+    "SUGGESTED_MAX",
     "KeyHistory",
     "chunk_rows",
     "copied_keys",
+    "copy_change_requests",
     "copy_edges",
     "copy_reviews",
     "copy_rows",
@@ -507,4 +651,5 @@ __all__ = [
     "memory_versions",
     "proposal_rows",
     "source_keys",
+    "suggested_inputs",
 ]

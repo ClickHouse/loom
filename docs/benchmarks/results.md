@@ -328,7 +328,7 @@ multiple-choice accuracy.
 | Scenario      | Questions |  Accuracy |
 | ------------- | --------: | --------: |
 | Observation   |       140 | **0.879** |
-| Participation |       140 | **0.879** |
+| Participation |       140 | **0.871** |
 
 Per type: observation single-hop 0.95, multi-hop 1.00, comparative 0.80, aggregative 0.70,
 knowledge update 0.85, post-processing 0.95, preference 0.90; participation single-hop
@@ -353,12 +353,12 @@ measurements, despite the source split being named “Accurate Retrieval”; the
 Loom's inline citation markers (`[memory_key]`) removed; they are provenance, not answer
 words.
 
-| Split                                      | Contexts | Questions |     SubEM |        F1 |
-| ------------------------------------------ | -------: | --------: | --------: | --------: |
-| Accurate retrieval (`eventqa_65536`)       |        5 |       500 | **0.990** | **0.957** |
-| Conflict resolution (`factconsolidation_`) |        8 |       800 | **0.772** | **0.227** |
-| Accurate retrieval (`ruler_qa1_197K`)      |        1 |       100 | **0.960** |     0.097 |
-| Test-time learning (`icl_banking77`)       |        1 |       100 | **0.950** |         — |
+| Split                                                | Contexts | Questions |                      SubEM |        F1 |
+| ---------------------------------------------------- | -------: | --------: | -------------------------: | --------: |
+| Accurate retrieval (`eventqa_65536`)                 |        5 |       500 |                  **0.990** | **0.957** |
+| Conflict resolution (`factconsolidation_`)           |        8 |       800 |                  **0.772** | **0.227** |
+| Accurate retrieval (`ruler_qa1_197K`)                |        1 |       100 |                  **0.960** |     0.097 |
+| Test-time learning (`icl_banking77`, label presence) |        1 |       100 | **0.950** (label presence) |       n/a |
 
 Conflict resolution by context: single-hop 6k 0.93, 32k 0.94, 64k 0.92, 262k 0.89;
 multi-hop 6k 0.77, 32k 0.71, 64k 0.56, 262k 0.46. Accurate retrieval on `eventqa_65536`
@@ -366,9 +366,26 @@ answered during ingest scored SubEM 0.994 and F1 0.928.
 
 The RULER 197K context is one 197K-token document (497 chunks). Its answers state the
 answer, then the supporting memories, so F1 against a short gold is low; counting only an
-answer's first sentence, RULER scores 0.91. The test-time-learning score is the harness's
+answer's first sentence, RULER scores 0.91. The test-time-learning label presence score (0.950) is the harness's
 rule (the gold label appears in the answer); an answer often weighs several labels, and
 counting only the first label it names scores 0.85.
+
+In a separate run on the same 100 `icl_banking77` questions, ClickHouse Loom was asked to
+return only one numeric label from 0 to 76. This run scored **0.740** (74/100) with the
+upstream `exact_match` metric on the returned answers. It used `gpt-6-luna` for extraction and
+answering and `text-embedding-3-large` for embeddings, with the same extraction and
+`memory.ask` protocol (top 10). The [per-question
+outputs](../../bench/results/memoryagentbench_ttl_banking77_exact_match.jsonl) contain each
+question, gold label, answer and score.
+
+To reproduce the exact-match run, append a blank line and the following instruction to each
+`icl_banking77` question in the exported data: "Classify the customer query above using the
+labelled examples you memorized. Reply with exactly one numeric label, an integer from 0 to 76.
+Output only the digits, with no explanation, citations, or other text." Run
+`bench/memoryagentbench.py` with the test-time learning options below, and score the
+`prediction` field with `post_process` from [upstream
+`utils/eval_other_utils.py`](https://github.com/HUST-AI-HYZ/MemoryAgentBench/blob/477003a471ba343a0ca54058c5dff2545656aae0/utils/eval_other_utils.py),
+using `sub_dataset=icl_banking77_5900shot_balance`.
 
 - **Models:** the server's above; no bench reader or judge (SubEM, F1).
 - **Artifacts:** `bench/results/memoryagentbench_ar.json` (the accurate-retrieval answers

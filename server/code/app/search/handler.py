@@ -28,6 +28,7 @@ from server.code.app.search.shared import (
     _not_covered_output,
     _read_pool_settling,
     _scope_of,
+    budget_search_page,
     page_plan,
 )
 from server.code.app.search.state import _POOL_KEEP, CodeSearchResult
@@ -42,7 +43,7 @@ from server.code.app.spans import (
 )
 from server.code.domain import deadline as code_deadline
 from server.code.domain.search_scope import SearchScope
-from server.code.domain.units import remaining_token_budget
+from server.code.domain.units import estimate_unit_tokens, remaining_token_budget
 from server.code.store.index import CodeRepo
 from server.core import label_scope
 from server.core.ch import caller_shaped
@@ -89,6 +90,47 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     # repository group left with one member: its read receipts are that one's.
     out._served_namespace = ns
     return out
+
+
+def _prepare_reader(
+    input: CodeSearchInput, bodies: str, offset: int, org: str, ns: str, *, restricted: bool
+) -> bool:
+    if bodies == "preview":
+        return True
+    # Only plain questions reach receiver selection in the hybrid ranking pass.
+    if (
+        bodies != "auto"
+        or offset
+        or restricted
+        or "=" not in input.query
+        or input.path_prefix
+        or input.exclude_unit_ids
+        or input.sort_by != "score"
+        or input.min_fan_in
+        or input.report
+        or input.focus_paths
+        or (input.delivered_ranges and not input.fresh)
+        or input.kind_prior
+        or input.track_path
+        or input.connectivity != "off"
+        or input.pr_leg_before
+        or input.allow_source_pick
+        or input.vector_model
+        or input.vector_shortlist
+        or input.legs not in (None, "hybrid")
+    ):
+        return False
+    from server.code.app.search.priors import query_names_file
+    from server.code.app.search.public_import import module_repository
+    from server.code.app.search.python_bound_operations import may_read_receiver
+    from server.code.app.search_fanout import FANOUT_MEMBER
+
+    return (
+        not FANOUT_MEMBER.get()
+        and may_read_receiver(input.query)
+        and not query_names_file(input.query)
+        and module_repository(org, ns) is not None
+    )
 
 
 async def _single_search(
@@ -188,7 +230,19 @@ async def _single_search(
         return hit
 
     async with read.prepare_preview(
-        org, ns, enabled=bodies == "preview" and budget is None
+        org,
+        ns,
+        enabled=budget is None
+        and _prepare_reader(
+            input,
+            bodies,
+            offset,
+            org,
+            ns,
+            restricted=bool(
+                scope.constrained or recent_dirs or extra_terms or rerank not in ("", "none")
+            ),
+        ),
     ) as reader:
         res = await run_search(
             repo,
@@ -245,7 +299,8 @@ async def _single_search(
     ):
         if offset:
             prefetch.start(res.units)
-        res.tokens_returned += await _annotate_served(res, prefetch, reserve=reserve)
+        spent = await _annotate_served(res, prefetch, reserve=reserve)
+        _charge_annotations(res, spent=spent, reserve=reserve, token_budget=token_budget)
 
     # Generous-budget escalation: when plenty of budget survives body-fill,
     # expand the TOP hit's body toward its whole indexed file (measured
@@ -524,6 +579,50 @@ async def _finish_search(
     return out
 
 
+def _charge_annotations(
+    res: CodeSearchResult, *, spent: int, reserve: int, token_budget: int
+) -> None:
+    """Spend the unused reserve only when the entire source selection fits."""
+    res.tokens_returned += spent
+    room = token_budget - res.tokens_returned
+    if (
+        not 0 < spent < reserve
+        or not (pending := res.deferred_source)
+        or res.partial
+        or room >= _WHOLE_FILE_MIN_TOKENS
+        or (pending.extra_tokens > room and not pending.prefer_source)
+        or not (units := pending.apply(res.units))
+    ):
+        return
+    # Risk counts values. Charge field names and JSON punctuation as well.
+    source_cost = res.tokens_returned - spent + pending.extra_tokens
+    measured = sum(map(estimate_unit_tokens, units))
+    total = max(source_cost + spent, measured)
+    if total > token_budget and pending.prefer_source:
+        from server.code.app.risk import annotation_tokens, reserve_for
+
+        # As in risk.apply_staged, drop optional hints from the tail first.
+        # Keep the original page intact if the complete decision cannot fit.
+        if token_budget - source_cost < reserve_for(1):
+            return
+        for i in range(len(units) - 1, -1, -1):
+            unit = units[i]
+            if not unit.callees:
+                continue
+            charge = annotation_tokens(unit.callees)
+            if charge >= spent:
+                return
+            spent -= charge
+            units[i] = unit.model_copy(update={"callees": []})
+            measured += estimate_unit_tokens(units[i]) - estimate_unit_tokens(unit)
+            total = max(source_cost + spent, measured)
+            if total <= token_budget:
+                break
+    if total <= token_budget:
+        res.units = units
+        res.tokens_returned = total
+
+
 async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:
     """The risk block on the served units, from the prefetch that ran beside the post-fusion
     stages. Returns the tokens spent; never fails the search. What the pool head did not
@@ -774,6 +873,10 @@ def _issue_search_cursor(
         degraded=list(degraded),
         shipment=shipment,
     )
+    if res.signature_parts:
+        for entry in payload["pool"]:
+            if parts := res.signature_parts.get(entry["id"]):
+                entry["signature_parts"] = parts
     if res.retrieval_work.get("overlap_swaps"):
         payload["delivery_head"] = res.delivery_head
     held = paging.ServedPool(
@@ -822,7 +925,6 @@ async def _serve_search_page(
     the reason. A cursor this server did not issue for this request shape
     is a 400."""
     from server.code.app import search_cursor as paging
-    from server.code.domain.units import budget_units
     from server.core.errors import ValidationError
 
     model = input.embedding_model or _embedding_model_name()
@@ -850,17 +952,37 @@ async def _serve_search_page(
     # The pool holds what the first page's fallbacks left: each page says so again.
     degradations.restore(payload.get("degraded"))
     pool = list(payload.get("pool") or [])
-    entries, next_offset, has_more = paging.take_page(
+    entries, read_end, has_more = paging.take_page(
         pool, offset=offset, size=input.top_k, exclude=set(input.exclude_unit_ids)
     )
     rows = await _page_bodies(repo, org, ns, str(payload.get("model") or model), entries)
-    units = paging.rebuild_units(entries, rows)
+    candidates = paging.rebuild_units(entries, rows)
+    held = _page_pool(
+        org,
+        ns,
+        pool_id,
+        candidates,
+        pool[offset:read_end],
+        first=offset,
+        params=ph,
+        row=row,
+        issued=int(fields["t"]),
+    )
 
     # the plan page 1 resolved
     plan = page_plan(input)
-    units, tokens = budget_units(
-        units, remaining_token_budget(plan.token_budget, plan.reserve), bodies=plan.bodies
+    units, tokens = budget_search_page(
+        candidates,
+        remaining_token_budget(plan.token_budget, plan.reserve),
+        bodies=plan.bodies,
+        optional_signatures={e["id"] for e in entries if e.get("signature_parts")},
     )
+    # Exclusions and deleted chunks can separate the last served card from the next live one.
+    next_offset = read_end
+    if held:
+        if 0 < len(units) < len(candidates):
+            next_offset, has_more = held.at[len(units)], True
+        del held.at[len(units) :]
     if plan.annotate and units:
         tokens += await _annotate_page(repo, org, ns, units, reserve=plan.reserve)
 
@@ -943,23 +1065,13 @@ async def _serve_search_page(
                 "embedding_calls": 0,
                 "page_read": 1,
                 "body_rows": len(rows),
-                "excluded_units": max(0, next_offset - offset - len(entries)),
+                "excluded_units": max(0, read_end - offset - len(entries)),
             }
         ),
         trace_run_id=trace_run_id,
         top_similarity=float(calib.get("top_similarity") or 0.0),
     )
-    page._pool = _page_pool(
-        org,
-        ns,
-        pool_id,
-        units,
-        pool[offset:next_offset],
-        first=offset,
-        params=ph,
-        row=row,
-        issued=int(fields["t"]),
-    )
+    page._pool = held
     return page, "", offset
 
 
@@ -971,9 +1083,12 @@ async def _page_bodies(
     if not entries:
         return []
     with code_span("search.page_bodies", results=len(entries)):
-        return await repo.chunks_by_keys(
-            org, ns, model, [(str(e["path"]), str(e["id"])) for e in entries]
-        )
+        keys = [
+            (str(e["path"]), str(cid))
+            for e in entries
+            for cid in (e["id"], *e.get("signature_parts", ()))
+        ]
+        return await repo.chunks_by_keys(org, ns, model, keys)
 
 
 async def _annotate_page(
@@ -1049,6 +1164,7 @@ async def _page_by_research(
 # What a late optional read (the risk block, the whole-file escalation) needs left
 # of a request budget to start.
 _LATE_READ_MS = 100
+_WHOLE_FILE_MIN_TOKENS = 2000
 
 
 def _budget_allows(budget: code_deadline.Budget | None, stage: str, need_ms: int) -> bool:
@@ -1075,7 +1191,9 @@ async def _escalate_top_to_file(
     if not token_budget:
         return
     leftover = token_budget - res.tokens_returned
-    if leftover < 2000 or not _budget_allows(res.budget, "whole-file expansion", _LATE_READ_MS):
+    if leftover < _WHOLE_FILE_MIN_TOKENS or not _budget_allows(
+        res.budget, "whole-file expansion", _LATE_READ_MS
+    ):
         return
     try:
         with code_span("search.expand_top_to_file"):

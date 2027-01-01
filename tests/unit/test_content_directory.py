@@ -1305,9 +1305,12 @@ async def test_a_cutover_that_does_not_verify_names_the_namespace(
         "vectors": {},
         "vector_codes": {},
         "sync_entries": 0,
+        "carried": dict.fromkeys(content_cutover.CARRIED_TABLES, 0),
+        "originals": (0, 0),
+        "hold_waits": {},
     }
 
-    async def counts(_c: object, org_id: int, ns_id: int) -> dict[str, Any]:
+    async def counts(_c: object, org_id: int, ns_id: int, _tables: object) -> dict[str, Any]:
         assert (org_id, ns_id) == (7, 11)
         return held
 
@@ -1371,13 +1374,18 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_capacity.py", "_namespace_chunks"): "writer",
     ("server/knowledge/app/content_shard_add.py", "add"): "writer",
     ("server/knowledge/app/content_cutover.py", "_cutover_namespace"): "writer",
+    ("server/knowledge/app/content_cutover_run.py", "_check_held"): "writer",
+    ("server/knowledge/app/content_cutover_run.py", "_copy_onto"): "writer",
+    ("server/knowledge/app/content_cutover_run.py", "_settle_waits"): "writer",
+    ("server/knowledge/app/content_documents.py", "_originals"): "writer",
     ("server/knowledge/app/content_documents.py", "_stored"): "writer",
     ("server/knowledge/app/content_documents.py", "restore"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
     ("server/erasure/app/content_masking.py", "_daily_step"): "writer",
+    ("server/erasure/app/content_masking.py", "_waited"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
     ("server/knowledge/app/content_erasure.py", "_finish_shard"): "writer",
-    ("server/knowledge/app/content_holds.py", "write_held_keys"): "writer",
+    ("server/knowledge/app/content_holds.py", "lacking_rows"): "writer",
     ("server/knowledge/app/content_holds.py", "_read_back"): "writer",
     ("server/knowledge/app/content_holds.py", "kept_source_keys"): "writer",
     ("server/knowledge/app/content_holds.py", "apply_rule"): "writer",
@@ -1402,6 +1410,7 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_metering.py", "_search_cpu"): "search",
     ("server/knowledge/app/content_quotas.py", "on_shard"): "writer",
     ("server/knowledge/app/content_restore.py", "_bring_back"): "writer",
+    ("server/knowledge/app/content_restore.py", "_copy_base"): "writer",
     ("server/knowledge/app/content_restore.py", "_restore_database"): "writer",
     ("server/knowledge/app/content_restore.py", "restore_org"): "writer",
     ("server/knowledge/app/content_restore.py", "restore_shard"): "writer",
@@ -1436,6 +1445,8 @@ CALLER_ROLES = {
     ("server/knowledge/app/shard_reads.py", "_mirror_kept"): "search",
     ("server/knowledge/store/shard_heads.py", "statement"): "search",
     ("server/knowledge/store/shard_segments.py", "_rows"): "search",
+    ("server/knowledge/store/shard_tables.py", "statement"): "search",
+    ("server/knowledge/store/shard_tables.py", "version_keys"): "search",
     ("server/knowledge/store/shard_sync.py", "_insert_members"): "writer",
     ("server/knowledge/store/shard_sync.py", "statement"): "search",
 }

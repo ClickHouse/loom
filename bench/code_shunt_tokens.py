@@ -6,8 +6,8 @@ Read/`cat` ingests); the "shunted" agent takes the PR's context pack plus one in
 per changed file — the redirect the hook proposes. Two arms select that call:
 `auto-search` (default; code.search path-scoped, top_k=3, the older redirect) and
 `--outline` (one code.outline per file: declarations with line spans, whole-row budgeted
-— the redirect the hook names). Tokens: a real tokenizer (o200k_base via tiktoken) when
-installed, else the measured chars-per-token rates of server.code.domain.units; the
+— the redirect the hook names). Tokens: a real tokenizer (o200k_base via tiktoken) when it
+loads, else the measured chars-per-token rates of server.code.domain.units; the
 server's own tokens_returned is the price on the index side. The outline arm also
 reports code.outline latency percentiles (p50/p95 of the response `took_ms` and of the
 wall clock) and the entry / elided counts per file.
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import json
 import os
 import statistics
@@ -37,12 +38,17 @@ from typing import Any
 
 import httpx
 
-try:  # A real tokenizer when one is installed
-    import tiktoken
 
-    _ENC = tiktoken.get_encoding("o200k_base")
-except Exception:  # noqa: BLE001 — optional dependency
-    _ENC = None
+@functools.cache
+def _encoding() -> Any:
+    """o200k_base, or None where tiktoken cannot load it: its file is fetched at first use,
+    so a process with no network counts by the per-kind rates."""
+    try:
+        import tiktoken
+
+        return tiktoken.get_encoding("o200k_base")
+    except Exception:  # noqa: BLE001 — the per-kind rates stand in
+        return None
 
 
 def count_tokens(text: bytes | str, path: str = "") -> int:
@@ -50,8 +56,8 @@ def count_tokens(text: bytes | str, path: str = "") -> int:
     present, else the per-kind chars/token rates measured
     per kind (never bytes/4 for sql/sh/xml/yaml, where that under-counts)."""
     s = text.decode("utf-8", "replace") if isinstance(text, bytes) else text
-    if _ENC is not None:
-        return len(_ENC.encode(s, disallowed_special=()))
+    if (enc := _encoding()) is not None:
+        return len(enc.encode(s, disallowed_special=()))
     try:
         from server.code.domain.units import estimate_tokens
 
@@ -61,7 +67,9 @@ def count_tokens(text: bytes | str, path: str = "") -> int:
 
 
 def tokenizer_name() -> str:
-    return "o200k_base" if _ENC is not None else "code_units.estimate_tokens (per-kind rates)"
+    return (
+        "o200k_base" if _encoding() is not None else "code_units.estimate_tokens (per-kind rates)"
+    )
 
 
 def pct(xs: list[float], q: float) -> float:

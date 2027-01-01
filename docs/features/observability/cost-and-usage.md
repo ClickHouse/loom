@@ -79,11 +79,19 @@ flowchart LR
    rows past each month's mark, so a readout is exact; when a refresh lands between its
    two reads it reads again, and after three tries it answers `BACKEND_UNAVAILABLE`. The
    roll-up keeps no count of unpriced calls, so the same statement counts the window's
-   ops that made one from the ledger, by the caller's groups. A ledger row dated before
+   ops that made one from the ledger, by the caller's groups. Nor does it fold a ledger
+   row filed through a row some caller may not read, one that carries labels: the same
+   statement reads the window's such rows the caller is served from the ledger
+   ([ledger rows of labelled calls](../../architecture/labels.md#ledger-rows-of-labelled-calls)),
+   so which read a summary takes never turns on them. A ledger row dated before
    the previous month, or whose insert committed more than 70 seconds after ClickHouse
    took it, is never folded: `loom.cost.rollup_missed_rows` counts them. Budgets read
    their own hourly roll-up ([the spend read](../../architecture/cost-budgets.md#the-spend-read))
-   and are unaffected. Any other dimension needs a ledger scan.
+   and are unaffected. Any other dimension needs a ledger scan. A summary that leaves a
+   per-item source's decision mining out (`source` below) reads every decision mining
+   row from the ledger beside the roll-up, which holds no source: where a retention
+   window is set for the ledger, it counts mining spend only for the days the ledger
+   keeps, and it counts a mining row the roll-up never folded.
 
 ## `cost.summary`
 
@@ -164,15 +172,34 @@ bench by label.
   (or `worker.knowledge_source_requests.turn` for a requested turn) in the source's
   namespace, with what the turn spent, whether or not it spent anything. A turn that
   failed, was blocked or was rate limited counts in `errors`, with its sync status as
-  the row's `error_code`; one that raised, with the exception's name. Mining books
-  to the source too: one `worker.knowledge_source_sync` row for each document whose
-  mining spent. A call by a source worker that proves a source's turn, and a push setup
-  call, book to that source, as does a `loom rechunk --source` run: one `cli.rechunk`
-  row for each document whose rewrite spent. `source_name` is the registry's name for
+  the row's `error_code`; one that raised, with the exception's name. A call by a source
+  worker that proves a source's turn, and a push setup call, book to that source, as
+  does a `loom rechunk --source` run: one `cli.rechunk` row for each document whose
+  rewrite spent. `source_name` is the registry's name for
   the source, a removed source's included, or `''` when the registry no longer holds the
   id (its namespace was erased, or a newer source took its name), never held it, or the
   source lives in a namespace the summary does not read. A row of no source reads
   `source` `''`. Rows written before a build that records the source read `''`.
+  The decision mining worker books each document's run to the source it mined, in the
+  source's namespace (`worker.decision_mining`). For a per-item source, mirrored or
+  observed, whose copies each item's list lets only some readers read, and for a row of
+  an id the registry does not hold as that namespace's source, or of no source, those
+  rows go where a marked request's spend goes: to an org admin of the org on a token it
+  uses itself, and into complete namespace-day totals, whose compute leaves them out as it
+  leaves out a marked request's. Any other summary leaves them out of its rows and its
+  totals. The worker writes a per-item source's run as a
+  [marked](../../architecture/live-broker.md#marked-requests) row, in
+  `agent_events_private`, which the roll-up folds as marked spend and every reader that
+  masks a marked row masks. A marked row's latency and errors count in no summary row,
+  for an org admin too. A run booked before the worker marked them is an ordinary
+  row, so a summary that may leave such rows out first reads which sources the window's
+  mining rows book to, then reads the operation's rows from the ledger in a statement
+  leg of their own, while the roll-up answers the rest, so its rows keep the roll-up's
+  fields. A summary that may leave such rows out, which its request alone decides, holds
+  its store figures out of `Server-Timing` and its ledger row whether or not it does, as
+  every summary does, so neither its answer nor its figures tell whether a per-item
+  source mined. While the source registry cannot be read, such a summary fails only
+  when the window's mining rows name a source: it reads the registry only then.
 - **`removal`** is the privacy removal a row's calls answer, the `args['removal_id']` of
   its ledger row: the calls that state a decision again from its remaining sources after
   a removal took one (`worker.decision_rederive`,
@@ -209,7 +236,9 @@ breakdown counts whole when it made no model call), and `extraction_usd` the res
 model calls'. A mirrored source's turns and a rechunk run of its copies write their spend
 to its mirror's private ledger (`loom.agent_events_private`), booked to the source as
 well; no card counts those rows (its `includes_mirrors` is false), since they follow
-items a namespace admin may not be admitted to.
+items a namespace admin may not be admitted to. For the same reason the card of a
+per-item source counts none of its `worker.decision_mining` rows: the worker marks them,
+and one booked before it did sits in the namespace's `agent_events` unmarked.
 
 ### Storage, index memory and compute
 
@@ -264,18 +293,20 @@ the org, and the grouped read joins every membership of the org. Their statement
 no `ch` or `pg` part of `Server-Timing` and in no `out_ch_*` or `out_pg_*` figure of the
 call's ledger row. They carry `cost.summary` alone in `log_comment`, with no request id or
 call tag, so no summary's compute counts them. The call's `app` and `handler` times still
-include them. The ledger read stays counted, except in a summary that reads compute, a
-held request whose `Server-Timing` and ledger row leave its figures out (below); by
-`idp_group` that is the read of the totals, which reads the same ledger rows without the
-memberships. The ledger tables are sorted by `(org, namespace, ...)`, so ClickHouse skips
-the granules that hold no namespace a member's scope lists, and those that hold only
-namespaces an org admin's scope names among those it leaves out. An org admin's scope also
-leaves out mirrors, code stores, derived shadows and the org layer by the form of their
-names, a term the sort key cannot narrow to, so each ledger table carries a skip index on
-it (`reserved_namespace_minmax`), and ClickHouse skips the granules that hold only those
-namespaces' rows. A part written before migration 537 has no such index until a merge
-rewrites it, and a past month's parts may never be merged again, so a window over those
-months counts their rows of those namespaces.
+include them. The ledger read stays counted on the request, but every summary is a held
+request whose `Server-Timing` and ledger row leave its figures out (below): each read
+tests every ledger row of its window for labels, so what it reads grows with a row its
+caller is not served. By `idp_group` the ledger read is the read of the totals, which
+reads the same ledger rows without the memberships. The ledger tables are sorted by
+`(org, namespace, ...)`, so ClickHouse skips the granules that hold no namespace a
+member's scope lists, and those that hold only namespaces an org admin's scope names among
+those it leaves out. An org admin's scope also leaves out mirrors, code stores, derived
+shadows and the org layer by the form of their names, a term the sort key cannot narrow
+to, so each ledger table carries a skip index on it (`reserved_namespace_minmax`), and
+ClickHouse skips the granules that hold only those namespaces' rows. A part written
+before migration 537 has no such index until a merge rewrites it, and a past month's parts
+may never be merged again, so a window over those months counts their rows of those
+namespaces.
 `ALTER TABLE loom.<table> MATERIALIZE INDEX reserved_namespace_minmax` on `agent_events`,
 `agent_events_private`, `agent_cost_rollup_daily` and `agent_turn_usage` builds the index
 into every part; it is a mutation, so run it at a quiet time. The granule at each end of a
@@ -334,16 +365,20 @@ What the measures leave out:
   whose `Server-Timing` and ledger row leave out its statement figures, counts nothing
   except for an org admin of the org on a token it uses itself, in the namespace-day
   totals too: what its statements read depends on rows its caller may not be admitted
-  to. A summary that reads compute is itself a held request too, for every caller, as a
-  second guard behind its compute read's private work, should a statement of that read
-  count on the request: what the hold leaves out of `Server-Timing` and the ledger row is
-  the figures of the summary's ledger reads in the caller's scope. So a viewer's compute
-  leaves out the dashboard's own **Measure** reads. A
+  to. Every summary is itself a held request, for every caller (above), which for one
+  that reads compute is a second guard behind its compute read's private work, should a
+  statement of that read count on the request: what the hold leaves out of
+  `Server-Timing` and the ledger row is the figures of the summary's ledger reads in the
+  caller's scope. So a viewer's compute leaves out the dashboard's own `cost.summary`
+  reads, **Measure** among them. A
   [marked](../../architecture/live-broker.md#marked-requests) request counts only for an
   org admin too, though the namespace-day totals fold its spend in for other callers: its
   statements' work goes to no other reader. Either is left out by its own row, which
   says so, and no other call's statements carry its tag, so no other call is left out
-  with it.
+  with it. A decision mining run of a per-item source counts only for an org admin as
+  well, left out by the source its row books to (see `source` above). A viewer's
+  `cost.summary` call that may leave such a run out is a held request too, so a viewer's
+  compute counts none of those calls, as it counts no `cost.summary` call.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide
@@ -535,8 +570,9 @@ you can read. Supply both `namespace` and `user_id` for one user's allowance and
 `namespace_over_cap` separately reports whether the namespace ceiling blocks that user.
 A token pinned to one user cannot select another user's status. Caps and routing count
 recorded estimated cost even when the response withholds its amount. `partial` and
-`unpriced_ops` leave marked requests out except for an org admin of the org on a token
-it uses itself, since a marked request's model is shown to nobody else.
+`unpriced_ops` leave marked rows out, a per-item source's mining runs included, except
+for an org admin of the org on a token it uses itself, since a marked row's model is
+shown to nobody else. `spent_24h_usd` counts them.
 
 Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog (for
 a collection, `collection.budget_set` or the Documents page's **Budget…**) to an existing task
@@ -783,6 +819,16 @@ What a receipt leaves out:
 - Memories served while read receipts were off, or longer ago than they are kept
   (`coverage.receipts_on`, `coverage.kept_since`).
 - Reads past the first 5,000 memories; `coverage.truncated` says so.
+- Memories your labels hide: in a namespace where they may hide a row, a memory is listed
+  and counted only when you are served every row of its key, and one no row holds now is
+  left out. A session that reached a namespace you administer only through such memories
+  is not found there. Under the Postgres memory authority, when the wait for ClickHouse to
+  hold what Postgres committed fails, those namespaces' memories are left out and
+  `degraded` names `session: servings_unpublished`; when that leaves the receipt nothing
+  to show, the request answers 503 so you can retry, not `no_such_session`.
+- Memories served in more than 512 namespaces: `coverage.truncated` is set only when you
+  read each of the first 513 and see in each a memory you are served; when that count
+  cannot be read, it is not set and `degraded` names `session: cut_unread`.
 
 `session.list` lists a session for 30 days after its last run, and only one whose client
 began a run; `session.receipt` answers any session by its id. Its `memories_served` counts

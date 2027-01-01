@@ -1,0 +1,1 @@
+ClickHouse Loom: coding agents के लिए context plane. मेमोरी, code index और दस्तावेज़ एक self-hosted ClickHouse सर्वर पर जुड़े रहते हैं, और Claude Code, Codex और Cursor उसे साझा करते हैं. जिस कोड की बात एक याद करती है, वह कोड बदलने पर वह याद चिह्नित हो जाती है.

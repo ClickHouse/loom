@@ -254,9 +254,10 @@ def test_a_change_at_the_same_generation_applies_only_its_narrowing_and_drifts(
     check = ac.readiness_check()
     ok, why = check.ok, check.reason
     assert not ok
+    # `/v1/health/ready` answers anyone: no count of the entries of every org.
     assert why == (
-        "configuration changed without a new generation: 1 repositories; raise "
-        "configGeneration (LOOM_CONFIG_GENERATION) and roll out"
+        "configuration changed without a new generation for one or more repositories; "
+        "raise configGeneration (LOOM_CONFIG_GENERATION) and roll out"
     )
 
 
@@ -349,10 +350,11 @@ def test_a_maintainers_value_is_kept_until_the_configuration_sets_the_key(
     assert world.journal == [] and store.stored(world.rows["app"]).source == "op"
 
 
-# The readiness line for one entry whose `audience_grants` cannot be used.
+# The readiness line for an entry whose `audience_grants` cannot be used, which counts
+# none: `/v1/health/ready` answers anyone.
 _UNUSABLE = (
-    "code repo audience grants: 1 entries have audience_grants that cannot be used; an "
-    "entry that is served is served with none (see the log)"
+    "code repo audience grants: one or more entries have audience_grants that cannot be "
+    "used; an entry that is served is served with none (see the log)"
 )
 
 

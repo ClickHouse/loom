@@ -24,14 +24,14 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core import ch_params, governance_journal, label_scope, request_work
-from server.core.ch import own_write_reads
+from server.core.ch import decision_reads, own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import to_naive_utc
 from server.core.errors import PreconditionFailedError
-from server.core.naming import key_names
+from server.core.naming import key_names, shadow_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain.decision_filters import edge_rows_sql
@@ -475,6 +475,7 @@ async def set_edge_state(
     judged_version: int | Mapping[MemoryKey, int] | None = None,
     scrub_text: bool = False,
     recorded_label: bool = False,
+    left_there: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
     """Rewrite each edge's state from its STORED head, never from the caller's copy, while
@@ -483,7 +484,9 @@ async def set_edge_state(
     stored for None) and changed_at (on a state change) are replaced. `scrub_text` (a keep
     under a privacy cause) also empties quotes and check flags. State `deleted` writes the
     key's address-less row and deletes each edge's read version and older; with cause
-    `erasure` (a purge the residue check confirmed) every edge of the keys goes. The
+    `erasure` (a purge the residue check confirmed) every edge of the keys goes, unless
+    `left_there`: the purge left each key's rows under its other name, which the lineage
+    worker's residue pass finds by these `deleted` edges (`decision_residue`). The
     address-less row records no label, or with `recorded_label`, a purge's, the one its
     key's edges record (`_kept_labels`). A move's clean-up (cause `moved`) writes no
     address-less row where that row holds a deletion the counts take, an earlier
@@ -495,7 +498,7 @@ async def set_edge_state(
     _read_copies(edges)
     org = _one_org(edges)
     client = ch or _default_client()
-    if state == "deleted" and cause == ERASURE_CAUSE:
+    if state == "deleted" and cause == ERASURE_CAUSE and not left_there:
         with governance_journal.not_journalled("store.derived"):
             return await _delete_keys(org, edges, client)
     if state == "deleted" and any(e.state == "deleted" for e in edges):
@@ -1124,6 +1127,32 @@ async def drop_edges(
                 },
             )
     return dropped
+
+
+_LEFT_AT_READ: Final = f"""SELECT DISTINCT {_KEY_COLUMNS} FROM loom.decision_sources
+    WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}
+      AND version <= arrayElement({{vers:Array(UInt64)}}, indexOf({_KEYS}, {_KEY}))"""
+
+
+async def delete_at_read(
+    org: str, edges: Sequence[LineageEdge], *, ch: _CHClient | None = None
+) -> set[EdgeKey]:
+    """Delete each edge of `edges`, whatever its state, at the version read and every
+    older one, by its full sort key, and return once the delete applied: an edge another
+    writer wrote at another address, or at the same one since the read, stays. Answers
+    the sort keys of the edges still holding a row at or below their read version."""
+    _read_copies(edges)
+    client = ch or _default_client()
+    left: set[EdgeKey] = set()
+    for part in ch_params.chunks_multi(list(edges), widths=_drop_widths):
+        bound = {"org": org, "keys": [edge_key(e) for e in part], "vers": [e.version for e in part]}
+        with own_write_reads():
+            # the residue pass's delete of the `deleted` edges an erasure's keep left:
+            # housekeeping, with no record of its own
+            with governance_journal.not_journalled("store.derived"):
+                await client.execute(f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 2", bound)
+            left |= {_key_of(r) for r in await client.query_all(_LEFT_AT_READ, bound)}
+    return left
 
 
 def _is_uuid(text: str) -> bool:
@@ -1765,6 +1794,142 @@ async def unbacked_keys(
         params,
     )
     return [str(r["memory_key"]) for r in rows]
+
+
+@dataclass(frozen=True, slots=True)
+class ShadowKey:
+    """An extractor key's history under a namespace's derived shadow, as `shadow_keys`
+    reads it beside the key's edges under the namespace: its newest version's memory id
+    and version, how many of the edges are not `deleted`, and the memory id, cause and
+    `kept_by` of each `deleted` one, the address-less row a purge's confirm writes, whose
+    `kept_by` names a restore that kept the row the purge left under the key's other name
+    ('' for none)."""
+
+    memory_key: str
+    memory_id: str
+    version: int
+    standing_edges: int
+    purges: tuple[tuple[str, str, str], ...]
+
+
+class KeyEdges(NamedTuple):
+    """A key's edges under a namespace, as `shadow_edges` reads them: how many are not
+    `deleted`, and the memory id, cause and `kept_by` of each `deleted` one."""
+
+    standing: int
+    purges: tuple[tuple[str, str, str], ...]
+
+
+async def shadow_keys(
+    org: str, namespace: str, limit: int, *, after: str = "", ch: _CHClient | None = None
+) -> list[ShadowKey]:
+    """The extractor's keys after `after` that hold a version under `namespace`'s derived
+    shadow, at most `limit` in key order, each with its edges under `namespace`
+    (`shadow_edges`): where a purge that took the namespace's name alone left the rows a
+    labelled write stored there. The history names a key until the purge's history
+    mutation ends, so a key whose head went and whose versions wait is read again. The
+    history's read binds the sort key's prefix and aggregates in key order in blocks of
+    1024 rows, so the `LIMIT` stops it a few blocks into each part, wherever the cursor
+    stands and however large the shadow is. What it answers decides what the lineage
+    worker purges, so it is a decision read."""
+    client = ch or _default_client()
+    with decision_reads():
+        rows = await client.query_all(
+            f"""SELECT memory_key, toString(argMax(memory_id, version)) AS memory_id,
+                max(version) AS newest
+            FROM loom.memory_versions
+            WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND {EXTRACTOR_ROWS_SQL}
+              AND memory_key > {{after:String}}
+            GROUP BY memory_key
+            ORDER BY memory_key
+            LIMIT {{limit:UInt32}}
+            SETTINGS optimize_aggregation_in_order = 1, max_block_size = 1024""",
+            {"org": org, "shadow": shadow_of(namespace), "after": after, "limit": limit},
+        )
+    keys = [str(r["memory_key"]) for r in rows]
+    edges = await shadow_edges(org, namespace, keys, ch=client)
+    none = KeyEdges(0, ())
+    return [
+        ShadowKey(
+            memory_key=key,
+            memory_id=str(r["memory_id"]),
+            version=int(r["newest"]),
+            standing_edges=edges.get(key, none).standing,
+            purges=edges.get(key, none).purges,
+        )
+        for key, r in zip(keys, rows, strict=True)
+    ]
+
+
+async def shadow_edges(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, KeyEdges]:
+    """key → the extractor's edges of `keys` under `namespace`, a key with none absent:
+    a page of `shadow_keys`, read by the sort key's prefix and the page's keys alone. What
+    it answers decides what the lineage worker purges, so it is a decision read."""
+    with decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            f"""SELECT memory_key, countIf(state != 'deleted') AS standing,
+                groupArrayIf((toString(memory_id), toString(cause), toString(kept_by)),
+                    state = 'deleted') AS purges
+            FROM loom.decision_sources FINAL
+            WHERE {_PREFIX} AND memory_key IN {{keys:Array(String)}}
+            GROUP BY memory_key""",
+            {"org": org, "ns": namespace, "keys": list(keys)},
+            "keys",
+        )
+    return {
+        str(r["memory_key"]): KeyEdges(
+            int(r["standing"]), tuple((str(i), str(c), str(k)) for i, c, k in r["purges"])
+        )
+        for r in rows
+    }
+
+
+async def erasure_marks(
+    org: str,
+    namespace: str,
+    limit: int,
+    *,
+    after: str = "",
+    upto: str | None = None,
+    ch: _CHClient | None = None,
+) -> dict[str, str]:
+    """memory_key → the memory id of its newest marked edge, for the extractor's keys
+    under `namespace` after `after` and up to `upto` (None for no bound), at most `limit`
+    in key order, every edge of which reads `deleted` and one of which an erasure's purge
+    wrote with a mark (`kept_by`): that purge kept the key's row, the one that id names,
+    in the namespace's derived shadow, and the lineage worker's residue pass deletes the
+    key's lineage links and edges once no row of the key is left under either name
+    (`decision_residue`). The inner read takes the marked edges' keys by the sort key's
+    prefix from the state, cause and mark columns, with no merge, and the outer one merges
+    only those keys' rows. What it answers decides which edges the pass deletes, so it is
+    a decision read."""
+    bound = " AND memory_key <= {upto:String}" if upto is not None else ""
+    marked = "state = 'deleted' AND cause = {erasure:String} AND kept_by != ''"
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"""SELECT memory_key, toString(argMaxIf(memory_id, version, {marked})) AS memory_id
+            FROM loom.decision_sources FINAL
+            WHERE {_PREFIX} AND memory_key IN (
+                SELECT memory_key FROM loom.decision_sources
+                WHERE {_PREFIX} AND memory_key > {{after:String}}{bound} AND {marked}
+            )
+            GROUP BY memory_key
+            HAVING countIf(state != 'deleted') = 0 AND countIf({marked}) > 0
+            ORDER BY memory_key
+            LIMIT {{limit:UInt32}}""",
+            {
+                "org": org,
+                "ns": namespace,
+                "after": after,
+                "upto": upto or "",
+                "erasure": ERASURE_CAUSE,
+                "limit": limit,
+            },
+        )
+    return {str(r["memory_key"]): str(r["memory_id"]) for r in rows}
 
 
 async def content_authors(

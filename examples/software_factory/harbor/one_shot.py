@@ -458,7 +458,6 @@ def execute(args):
                 prepared["schedule"],
                 prepared["memory_histories"],
                 compiled,
-                loom_schema_profile=launch["loom_schema_profile"],
             ),
         )
         disable_prompt_caching = launch.get("disable_prompt_caching", False)

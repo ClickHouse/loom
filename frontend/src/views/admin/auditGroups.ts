@@ -162,7 +162,8 @@ export function rulesLabel(subject: Record<string, unknown>): string {
 }
 
 /** Whether an exclusion row only lets documents back in. Read from the counts, which
- *  every build writes; a row an older build wrote has no hash lists. */
+ *  every build writes but for a mirrored source's row, which holds neither counts nor hash
+ *  lists; a row an older build wrote has no hash lists. */
 export function letsBackInOnly(subject: Record<string, unknown>): boolean {
   return Number(subject["add"] ?? 0) === 0 && Number(subject["remove"] ?? 0) > 0;
 }

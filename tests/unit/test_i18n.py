@@ -964,7 +964,7 @@ def test_update_cli_selects_only_rollout_languages_by_default(
 ) -> None:
     calls: list[tuple[bool, list[str] | None]] = []
     monkeypatch.setattr(t, "update", lambda every, codes: calls.append((every, codes)) or 0)
-    assert t.ROLLOUT_LANGUAGES == ("zh-CN", "ja", "ko", "pt-BR", "es", "ru")
+    assert t.ROLLOUT_LANGUAGES == ("zh-CN", "ja", "ko", "pt-BR", "es", "ru", "hi", "ar")
     assert {language.code for language in t.LANGUAGES} == {
         "zh-CN",
         "ja",
@@ -972,6 +972,8 @@ def test_update_cli_selects_only_rollout_languages_by_default(
         "pt-BR",
         "es",
         "ru",
+        "hi",
+        "ar",
     }
     assert t.main(["update"]) == 0
     assert calls == [(False, list(t.ROLLOUT_LANGUAGES))]
@@ -990,7 +992,7 @@ def test_update_cli_refuses_additional_languages_before_any_mutation(
         t.main(["update", "--all", "--lang", code])
 
 
-@pytest.mark.parametrize("code", ["zh-CN", "ja", "ko", "pt-BR", "es", "ru"])
+@pytest.mark.parametrize("code", ["zh-CN", "ja", "ko", "pt-BR", "es", "ru", "hi", "ar"])
 def test_update_cli_accepts_each_retained_locale(
     monkeypatch: pytest.MonkeyPatch, code: str
 ) -> None:
