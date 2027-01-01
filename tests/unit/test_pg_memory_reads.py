@@ -23,6 +23,7 @@ from server.core.naming import shadow_of
 from server.core.seal import SEALED
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import instructions
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.sealed_memory import CONTENT_FIELDS
@@ -667,6 +668,57 @@ async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> N
     assert "memory_current" not in sql and f"<> '{pg_memory.PAYLOAD_CLEARED}'" in sql
     assert await pg_memory.barrier(NUL, None, pg_memory.SEARCHED) == pg_memory.Barrier({})
     assert len(fake.calls) == 1  # Postgres holds no such org: nothing sent
+
+
+@pytest.mark.asyncio
+async def test_the_redacted_versions_still_owed_are_one_read_of_every_orgs_deliveries(
+    fake: _PG,
+) -> None:
+    """Which revision, if any, still owes ClickHouse a memory row redacted at least so many
+    seconds ago is one statement with the seconds as its only argument, over the
+    deliveries of every org: those still owed, and the parked ones but one parked with its
+    payload cleared, that owe the memory row, each followed to the journal row it points
+    at by a probe. A delivery counts when its row carries `redacted_at`, a time that long
+    before Postgres's now, with a reason that does not start with the marker of an
+    `anonymize` expiry, is no folded profile version, and has a version drawn no later
+    than that time. The answer is the org and namespace of the statement's row, None with
+    no row."""
+    fake.rows = [{"org": "acme", "namespace": "n1"}]
+    assert await pg_memory.redacted_owed(90.5) == ("acme", "n1")
+    sql, args = fake.only()
+    assert args == (90.5,)
+    assert sql.startswith("SELECT d.org, d.namespace FROM loom.memory_deliveries d ")
+    assert f"d {pg_memory._journal_probe(pg_memory._POINTED)} WHERE " in sql
+    # Every org's: the statement names an org only to answer it and to follow its row.
+    assert "d.org" not in sql.removeprefix("SELECT d.org").replace(pg_memory._POINTED, "")
+    cleared = f"d.last_error <> '{pg_memory.PAYLOAD_CLEARED}'"
+    owed, parked = pg_memory._OWED_DELIVERY, pg_memory._PARKED_DELIVERY
+    assert f"(({owed}) OR ({parked} AND {cleared}))" in sql
+    assert f"AND d.targets & {pg_memory.MEMORY_ROW} <> 0 " in sql
+    # The journal row's fields on the probe's alias, so a delivery column of one of their
+    # names cannot make the statement ambiguous.
+    row = "(j.payload->'row')->>"
+    # Stamped by a redaction: redacted, and not with the expiry's marker. A redacted row
+    # that stores no reason reads NULL there, which is not the marker.
+    assert (
+        f"AND ({row}'redacted_at' IS NULL "
+        f"OR starts_with({row}'redaction_reason', '{ANONYMIZED_REASON}')) IS NOT TRUE "
+    ) in sql
+    # A folded profile version names no operand; a row that stores no type is not one.
+    assert (
+        f"AND (j.agent = '-' AND {row}'memory_type' = 'profile' "
+        f"AND starts_with({row}'source_trace', 'profile.fold:')) IS NOT TRUE "
+    ) in sql
+    by = "now() - make_interval(secs => $1)"
+    assert sql.endswith(
+        f"AND ({row}'redacted_at')::timestamp AT TIME ZONE 'UTC' <= {by} "
+        f"AND j.version <= (extract(epoch FROM {by}) * 1000000000)::bigint LIMIT 1"
+    )
+
+    fake.calls.clear()
+    fake.rows = []
+    assert await pg_memory.redacted_owed(90.5) is None
+    assert fake.only() == (sql, args)
 
 
 @pytest.mark.asyncio
