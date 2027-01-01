@@ -1076,13 +1076,15 @@ async def judge_addresses(
     a head there the caller may read is decided as served, and one it may not as at an
     address that holds nothing, as under a scope that reads the shadow whole. The reads of
     sets by id run as private work, and a head the caller may not read answers as a
-    missing one but for the refusals `namespace_labels.citing` names, whose texts name the
-    documents at the address: a read by id of its set that fails refuses
-    `LabelStateUnavailable` (`retryable`), and where the caller holds the entries of its
-    set and the set carries items, they count toward the bounds past which
-    `LabelSetsPastBound` refuses (not `retryable`: the same write is refused again). From
-    here on, a document at those addresses stored since under another set refuses the op
-    (`write_labels.deciding`)."""
+    missing one but for what `namespace_labels.citing` names, whose refusal texts name the
+    documents at the address: a read by id of its set that fails, or a gate check of a
+    namespace its set names, or of whom the caller reads as, that cannot verify, refuses
+    `LabelStateUnavailable` (`retryable`); where the caller holds the entries of its set
+    and the set carries items, they count toward the bounds past which
+    `LabelSetsPastBound` refuses (not `retryable`: the same write is refused again); and
+    the build over its set repeats reads, such as the incarnation reads, that a missing
+    head leaves unread. From here on, a document at those addresses stored since under
+    another set refuses the op (`write_labels.deciding`)."""
     target = naming.target_of(namespace)
     if scope is None:
         scope = await label_scope.scope(org, [target])
@@ -3000,8 +3002,10 @@ async def _draft_under_claim(
     is not served, the removal's or the one deleted before, and the version of the live
     document under the other name that the request is not served and that goes with the
     row (`over.unserved`). A served one is not recorded, and the publish leaves it live
-    beside its row: the write's read before its claim refuses a draft over such a
-    document 403 (`_labelled`), so only one stored there since that read reaches here."""
+    beside its row. A labelled write's read before its claim refuses a draft over such a
+    document 403 (`_labelled`), so of its drafts only one over a document stored there
+    since that read is stored beside it; the code drafter runs no such read, and drafts
+    beside a served one."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     if over.seen is None:

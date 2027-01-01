@@ -67,7 +67,7 @@ import logging
 import re
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -87,7 +87,7 @@ from server.core import (
 )
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import codes_only
-from server.core.errors import ValidationError
+from server.core.errors import ValidationError, classified
 from server.core.event_source import STORE_PARTS_WITHHELD
 from server.core.logging_config import request_id_var
 from server.core.per_item_scope import Items, PerItemScope, Rows
@@ -3063,6 +3063,29 @@ def _whole(monkeypatch: pytest.MonkeyPatch, *, reads: bool) -> None:
     monkeypatch.setattr(label_scope, "_loader", loader)
 
 
+def _checking(
+    targets: tuple[str, ...] | None,
+    short: dict[str, Any],
+    checked: Collection[tuple[str, int]],
+    *,
+    reads: bool,
+) -> label_scope.LabelScope:
+    """The op's label scope of the target, built with `short` by a build that checks the
+    items of the sets `checked` alone, as a citation's does (`namespace_labels.citing`):
+    one that checks the set 7's loads it, as read by its id, and reads it when `reads`;
+    one that checks other sets' reads none."""
+    capped = short.get("capped", frozenset())
+    if (SHADOW, 7) not in checked:
+        return label_scope.LabelScope(targets=targets, shadows={}, capped=capped)
+    return label_scope.LabelScope(
+        targets=targets,
+        shadows={SHADOW: (7,)} if reads else {},
+        loaded={SHADOW: frozenset({7})},
+        items_judged={SHADOW: frozenset({7})},
+        capped=capped,
+    )
+
+
 def _judged_by_id(
     monkeypatch: pytest.MonkeyPatch, short: dict[str, Any], *, reads: bool
 ) -> dict[str, label_scope.LabelScope]:
@@ -3073,7 +3096,6 @@ def _judged_by_id(
     the request's scopes then serve it (`namespace_labels.judged_at`). The dict holds that
     scope; clear it for a new request."""
     built: dict[str, label_scope.LabelScope] = {}
-    capped = short.get("capped", frozenset())
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         checked = per_item_scope.current().checked_sets
@@ -3081,15 +3103,7 @@ def _judged_by_id(
             return built.get("cited") or label_scope.LabelScope(
                 targets=targets, shadows={}, **short
             )
-        if (SHADOW, 7) not in checked:
-            return label_scope.LabelScope(targets=targets, shadows={}, capped=capped)
-        return label_scope.LabelScope(
-            targets=targets,
-            shadows={SHADOW: (7,)} if reads else {},
-            loaded={SHADOW: frozenset({7})},
-            items_judged={SHADOW: frozenset({7})},
-            capped=capped,
-        )
+        return _checking(targets, short, checked, reads=reads)
 
     real = namespace_labels._cited_scope
 
@@ -3291,9 +3305,11 @@ async def test_each_refusal_past_a_bound_names_that_bound_and_what_lifts_it(
     `label_removals_max`, which an operator raises (`namespace_labels.short_scope`); the
     shadow's sets that carry items or their item rows past what one request checks, or
     its sets past what one read loads, which no setting raises, each marked safe to
-    resend, as raised before the op ran; and the sets of the documents at a write's own
-    addresses past the item bounds (`namespace_labels.judged_at`), marked not
-    `retryable`, since the same write is refused again."""
+    resend, as raised before the op ran, after `retry_after_s`; and the sets of the
+    documents at a write's own addresses past the item bounds
+    (`namespace_labels.judged_at`), marked not `retryable`, with no retry hint and of the
+    `configuration` category, which no SDK resends, since the same write is refused
+    again."""
     done = "nothing was changed."
     if refused == "address":
 
@@ -3314,4 +3330,7 @@ async def test_each_refusal_past_a_bound_names_that_bound_and_what_lifts_it(
     assert {b for b in _BOUNDS if b in text} == named, text
     lifts = "an operator raises" if "LOOM_LABEL_REMOVALS_MAX" in named else "no setting raises"
     assert lifts in text and done in text
-    assert error.extra["retryable"] is (refused != "address")
+    resent = refused != "address"
+    detail = classified(error.to_detail(), 503)
+    assert (detail["retryable"], detail.get("retry_after_s")) == (resent, 5 if resent else None)
+    assert (detail["category"] == "configuration") is not resent

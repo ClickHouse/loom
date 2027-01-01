@@ -774,14 +774,15 @@ def _deleting(ch: KeptCH, deleted: dict[str, int]) -> Any:
 async def test_on_the_real_tables_the_step_takes_each_reached_draft_and_the_release_a_held_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The erasure step of the label namespace `r` over NS (`label_reach._erase`), then the
-    release of the wait rows it left (`release_reached`) once no hold covers `held.md`. A
-    draft with a version that carries a removal naming `r` goes with every stored version,
-    an older one that carries none too; one at the held address stays while the hold does,
-    named on that address's wait row, and the release takes it; a draft that carries no
-    such removal stays through both. A merge may have kept a draft's newest version alone:
-    the step counts the versions it found stored. Fails on a step that leaves a reached draft, or
-    that names a held one on no wait row, which no release takes: its text and the erased
+    """The erasure step of the label namespace `r` over NS, at its documents and drafts
+    (`label_reach._erase_documents_of`), then the release of the wait rows it left
+    (`release_reached`) once no hold covers `held.md`. A draft with a version that carries
+    a removal naming `r` goes with every stored version, an older one that carries none
+    too; one at the held address stays while the hold does, named on that address's wait
+    row, and the release takes it; a draft that carries no such removal stays through
+    both. A merge may have kept a draft's newest version alone: the step counts the
+    versions it found stored. Fails on a step that leaves a reached draft, or that names a
+    held one on no wait row, which no release takes: its text and the erased
     incarnation's removal would outlive the hold."""
     from server.erasure.app import label_reach
     from server.erasure.store import hold_waits as waits_store
@@ -817,7 +818,9 @@ async def test_on_the_real_tables_the_step_takes_each_reached_draft_and_the_rele
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     erasure_id = str(uuid.uuid4())
     reached = labels.Reached((), (ENTRY,))
-    erased, waiting = await label_reach._erase(ORG, erasure_id, NS, reached, [0], reference="req-1")
+    erased, waiting = await label_reach._erase_documents_of(
+        ORG, erasure_id, NS, reached, [0], "req-1"
+    )
     assert await left() == {held: 1, plain: 1}
     assert erased == deleted.get(steps_labels.DRAFTS, 0) >= len(reached_ids)
     assert waiting == {}
@@ -879,7 +882,9 @@ async def test_on_the_real_tables_a_held_document_and_its_drafts_wait_on_a_draft
     monkeypatch.setattr(hold_waits, "run_page", run_page)
     erasure_id = str(uuid.uuid4())
     reached = labels.Reached((), (ENTRY,))
-    erased, waiting = await label_reach._erase(ORG, erasure_id, NS, reached, [0], reference="req-1")
+    erased, waiting = await label_reach._erase_documents_of(
+        ORG, erasure_id, NS, reached, [0], "req-1"
+    )
     rows = list((await waits_store.stored_rows(ORG, NS, erasure_id, ["held.md"])).values())
     assert [(r["scope_type"], r["decision_keys"], r["reference"]) for r in rows] == [
         ("label_reached_drafts", [f"draft:{draft}", "version:3"], "req-1")

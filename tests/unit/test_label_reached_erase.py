@@ -569,12 +569,12 @@ async def test_each_reached_draft_goes_whole_and_a_held_ones_wait_row_names_it(
     erased: dict[str, Any],
 ) -> None:
     """A draft with a reached version goes whole, by its id, after the head and derived
-    rows of its namespace; one at an address a hold covers stays, not counted erased, and
-    its address's wait row names it for the release (`DRAFT_KEY`), on a row of its own
-    scope type, as no document of the step's is held there. A derived shadow stores no
-    draft, and none is read there. Fails when the step leaves a reached draft, whose text
-    and the erased incarnation's removal its publish would store, or names a held one on
-    no wait row, which no release would then take."""
+    rows of every namespace and its namespace's documents; one at an address a hold
+    covers stays, not counted erased, and its address's wait row names it for the release
+    (`DRAFT_KEY`), on a row of its own scope type, as no document of the step's is held
+    there. A derived shadow stores no draft, and none is read there. Fails when the step
+    leaves a reached draft, whose text and the erased incarnation's removal its publish
+    would store, or names a held one on no wait row, which no release would then take."""
     erased["held"] = {"doc-held": (3,), "held.md": (1,)}
     erased["drafts"] = {"d": {"a.md": ["d-1", "d-2"], "held.md": ["d-3"]}}
     n, _detail = await _step("org")
@@ -584,8 +584,9 @@ async def test_each_reached_draft_goes_whole_and_a_held_ones_wait_row_names_it(
     assert erased["hold_reads"][-1] == ["a.md", "held.md"]
     order = erased["order"]
     assert "drafts:c~derived" not in order
-    of_d = order[order.index("episodes:c~derived") : order.index("drafts:d")]
-    assert set(steps_labels.REACH_TABLES) <= set(of_d)
+    rows = [i for i, what in enumerate(order) if what in steps_labels.REACH_TABLES]
+    assert order[-2:] == ["drafts:d", steps_labels.DRAFTS]
+    assert rows and rows[-1] < order.index("documents")
     (wait,) = [w for w in erased["waits"] if w[2] == {"held.md": (1,)}]
     assert wait == (
         "d",
@@ -1582,9 +1583,9 @@ async def test_the_postgres_heads_go_before_the_clickhouse_rows_and_the_document
     # and go before the rows that name them, so a rerun finds them again through those
     # rows; the links held for retry are read before the links.
     assert order[:4] == ["pg:c~derived", "pg:d", "held:c~derived", "turns:c~derived"]
-    # Every namespace's rows, then the documents.
-    assert order[-2:] == ["documents", "episodes:c~derived"]
-    assert sorted(order[4:-2]) == sorted([*steps_labels.REACH_TABLES] * 2)
+    # Every namespace's rows, then the documents, and a target's drafts after them.
+    assert order[-3:] == ["documents", "episodes:c~derived", "drafts:d"]
+    assert sorted(order[4:-3]) == sorted([*steps_labels.REACH_TABLES] * 2)
 
 
 async def test_a_shadows_turns_are_taken_and_counted_with_its_rows(

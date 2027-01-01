@@ -4978,14 +4978,16 @@ call is refused 422 `row_key_held` before any model is asked (`code_drafts.refus
 as the write would refuse it. A scope that cannot tell the documents the reader reads from
 those it does not refuses every call before anything is read or a model asked, 503
 `label_state_unavailable` (`code_drafts.refuse_unjudged`), as it refuses the write. Under
-one that reads the shadow short, the write judges the sets of the documents at its
-address by their ids (`writes.write_scope`), so a document under the shadow's name there
-that the reader reads is not recorded for the draft's publish to remove
-(`beside_version`); the checks before it read the target's own rows, which such a read
-hides none of. The requester's own drafts decide too, served or not, as its write
-builds on its own open draft and answers its own last decision: a rerun at their inputs
-answers `unchanged` or `skipped` and writes nothing, and an `unchanged` row names no
-draft the requester is not served. An index page states no purpose from a draft the
+one that reads the shadow short, the sets of the documents at the address are judged by
+their ids before any model is asked (`code_drafts.judge_address`) and by the write
+(`writes.write_scope`), so a document under the shadow's name there that the reader reads
+is not recorded for the draft's publish to remove (`beside_version`); the checks before
+the write read the target's own rows, which such a read hides none of. Where those sets
+pass the item bounds, a one-path call is refused and a tree passes the module over
+(`labels_past_bound_skipped`). The requester's own drafts decide too, served or not, as
+its write builds on its own open draft and answers its own last decision: a rerun at their
+inputs answers `unchanged` or `skipped` and writes nothing, and an `unchanged` row names
+no draft the requester is not served. An index page states no purpose from a draft the
 reader is not served (`purpose_lines`). Each statement that
 lists or counts drafts leaves such a draft out itself (`document_drafts._served`,
 `_RECORDED`), so it takes no place under a limit. `knowledge.get`'s read of one
@@ -8417,20 +8419,25 @@ tombstoned one included.
   shadow's live heads there, whatever their label, and their sets judged as a citation
   judges them (`namespace_labels.judged_at`), by their ids where the loaded copy lacks
   them, their items checked alone. That scope answers the request's later reads of the
-  target, so a head there the caller reads is decided as served, and one it does not as
-  at an address that holds nothing. The reads of sets by id are private work, and a head
-  the caller does not read answers as a missing one, but for the refusals a citation
-  names (`namespace_labels.citing`): a read by id of its set that fails refuses
-  `LabelStateUnavailable`, and where the caller holds its set's entries and the set
-  carries items, their load counts toward the bounds. The op is refused only when those
-  sets could not be read, `retryable`, or themselves carry more sets that carry items or
-  item rows than one check takes (`LabelSetsPastBound`, not `retryable`: the same write
-  is refused again, and no setting raises the bounds; fewer addresses in one call carry
-  fewer). A document stored at a judged address since, under a set the judgement neither
-  read nor hid and the scope neither reads nor judges by its entries, refuses the op,
-  `retryable`, rather than be removed (`write_labels.unjudged`). The code drafter's
-  write judges its own address, each in a block of that address alone
-  (`code_drafts.one_address`).
+  target, so a head there the caller reads is decided as served, and one it does not as at
+  an address that holds nothing. The reads of sets by id are private work, and a head the
+  caller does not read answers as a missing one, but for what a citation names
+  (`namespace_labels.citing`): a read by id of its set that fails, or a gate check of a
+  namespace its set names, or of whom the caller reads as, that cannot verify, refuses
+  `LabelStateUnavailable`; where the caller holds its set's entries and the set carries
+  items, their load counts toward the bounds; and the build over its set repeats reads,
+  such as the incarnation reads, that a missing head leaves unread. The op is refused only
+  when those sets could not be read, `retryable`, or themselves carry more sets that carry
+  items or item rows than one check takes (`LabelSetsPastBound`: the same write is refused
+  again, and no setting raises the bounds, so it is not `retryable`, carries no
+  `retry_after_s` and is classed `configuration`, which no SDK resends; fewer addresses in
+  one call carry fewer). A document stored at a judged address since, under a set the
+  judgement neither read nor hid and the scope neither reads nor judges by its entries,
+  refuses the op, `retryable`, rather than be removed (`write_labels.unjudged`). The code
+  drafter judges each address before it asks a model for it (`code_drafts.judge_address`)
+  and at its write, each in a block of that address alone (`code_drafts.one_address`), and
+  a tree passes over a module whose own sets pass the bounds
+  (`labels_past_bound_skipped`).
   Under the claim, a head it read that names a person is read whole again as private work
   (`source_claims.heads_under_claim`), and the head is removed unserved before the row is
   stored, as private work with the read of the address after it

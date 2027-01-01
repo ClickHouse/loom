@@ -168,15 +168,18 @@ class LabelStateUnavailable(BackendUnavailableError):
     """503: the org's namespace label state could not be read, or holds more settings rows
     than one read takes; nothing was decided. Resend after `retry_after_s`. `retryable`
     True says it was raised before the op ran, so an op that is not idempotent answers it
-    as safe to resend too."""
+    as safe to resend too. `retryable` False says the same request is refused again: it
+    carries no retry hint and is classed `configuration`, which no SDK resends."""
 
     def __init__(self, message: str = "", *, retryable: bool | None = None) -> None:
         super().__init__(
             message or "The namespace label state could not be read; nothing was changed.",
-            retry_after_s=5,
+            retry_after_s=None if retryable is False else 5,
             reason="label_state_unavailable",
             retryable=retryable,
         )
+        if retryable is False:
+            self.extra["category"] = "configuration"
 
 
 class LabelSetsPastBound(LabelStateUnavailable):

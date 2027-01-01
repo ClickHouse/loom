@@ -174,16 +174,27 @@ async def refuse_unjudged(org: str, namespace: str) -> None:
     verified, or the org holds more removals than `label_removals_max`
     (`writes.refuse_unjudged`), so the scope may hide a document the caller reads, which
     the write would remove as one it is not served. 503 `label_state_unavailable` for
-    every address alike, whoever calls. A shadow read short is judged at each address by
-    the write there (`write_code_draft`)."""
+    every address alike, whoever calls. A shadow read short is judged at each address
+    (`judge_address`, `write_code_draft`)."""
     await writes.write_scope(org, namespace)
 
 
+async def judge_address(org: str, namespace: str, source_uri: str) -> None:
+    """Raise, before any model is asked for `source_uri`, the refusal `write_code_draft`
+    answers there on the caller's label scope and the label sets at the address alone
+    (`writes.write_scope`): where the scope reads the target's shadow short, the sets of
+    the documents at the address could not be read by their ids (503
+    `label_state_unavailable`, `retryable`) or pass the item bounds (`LabelSetsPastBound`,
+    not `retryable`). What it judges serves the rest of the address's block
+    (`one_address`), so the write's own judgement there reads nothing more."""
+    await writes.write_scope(org, namespace, [source_uri])
+
+
 def one_address() -> AbstractContextManager[None]:
-    """A block in which what the write at one address judges there (`writes.write_scope`)
-    serves that address alone (`writes.addresses_in_block`): the call's reads of the next
-    address take the caller's own scope, and the next write's judgement counts the sets
-    at its own address alone toward the item bounds."""
+    """A block in which what is judged at one address (`judge_address`,
+    `write_code_draft`) serves that address alone (`writes.addresses_in_block`): the
+    call's reads of the next address take the caller's own scope, and the next address's
+    judgement counts the sets there alone toward the item bounds."""
     return writes.addresses_in_block()
 
 
