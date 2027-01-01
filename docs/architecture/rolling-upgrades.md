@@ -37345,7 +37345,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 applies the batches or runs the native passes, a batch can be written over by a
       native pass's move: a batch at a later commit goes back to the build's commit until the
       next move, and a Go batch at the target loses its batch id, so the next N pass reads it
-      as a native one and does not run every module. An N native pass, a worker's or a
+      as a native one and does not run every module.
+      A rollback leaves the marks, which read stale as above until an apply of the file.
+      `tests/integration/test_code_scip_tier_watermark.py` checks N's marks, the version an
+      N batch takes past a pass's write and the stamp a restamp leaves on a row ahead of
+      ClickHouse's clock, and `tests/unit/test_code_file_rows_fence.py` the rows the fence
+      stamps. The mixed-version gate does not check this rule.
+
+1396. **A native pass and a batch of one compiler tier exclude each other** (no
+      migration): an N native pass, a worker's or a
       `loom code scip-full` run's, holds its tier's compiler rows of the entry from its first
       apply (a Go full run's from before its read of the files with compiler rows, after
       its build), or from before its first read of the marks when it applies nothing, to the end
@@ -37408,9 +37416,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its parts as the watermark's detail, a JSON object, where N-1 writes the ID alone: N
       reads a key whose attempt's digest the watermark does not hold as unmoved, so after
       an N-1 move of a batch an N attempt named, its files read stale until a claim gives
-      the key up. An N batch whose commit the entry's mirror reads an ancestor of the
-      commit its tier's watermark holds, or of the later commit an N late batch's move
-      kept in that detail, leaves each file whose compiler rows' newest versions, a
+      the key up.
+      Under the Postgres authority the batch is a job (rule 408): N reads the named batch
+      from it, gives the key up before the job ends, keeps a job whose batch waits for the lease or
+      its fence running, its namespace's later batches of every tier behind it, until a later
+      pass, and runs a failing job the key still names again up to the job's cap, whose last
+      run records it failed, which the next claim reads as expired; no N-1 process serves
+      beside N there. A pass that finds its tier current restamps under its claim. While N-1
+      runs beside N, an N-1 apply worker can take a batch N named and record it failed with
+      no marks, which N's next claim reads as expired, and an N-1 native pass ignores the
+      key, so either can leave such a batch's rows read current until then, as N-1's passes
+      and batches can always overlap (below). N-1 takes no such lease, so while N-1's workers
+      run beside N's (a handover) an N-1 native pass and an N batch, or an N pass and an N-1
+      batch, can still overlap from the pass's first apply to its move, as N-1's always can:
+      a native pass that applies between a batch's apply and its move leaves its older rows,
+      which read current under the batch's watermark until an apply of the file. Once no N-1
+      process applies batches or runs native passes, no pass and batch of one tier overlap.
+      A rollback leaves the lease keys, which expire, and the `_applying` rows, which N-1
+      ignores. `tests/integration/test_code_scip_tier_watermark.py` checks the lease
+      and the key, and `tests/unit/test_scip_entry_lock.py` the claim. The mixed-version
+      gate does not check this rule.
+
+1397. **A late batch, or one built from another base, marks stale what it does not answer
+      for** (no migration): an N batch whose commit the entry's mirror reads an ancestor of
+      the commit its tier's watermark holds, or of the later commit an N late batch's move
+      kept in the watermark's detail, leaves each file whose compiler rows' newest versions, a
       retirement's included, were written at a commit the batch's does not contain and
       that later commit does, marked stale at its commit, and the marks of the files that
       build added, and moves the watermark back to its commit, keeping the later commit,
@@ -37469,7 +37499,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       each other by key and are not deleted. N-1's whole-namespace state reads, which leave
       out only `scip_stale:` rows, return them too: `code.index_status`'s state on an N-1
       pod, and the reads of every configured namespace's state (`all_state_many`) behind its
-      repository scope, its watches and its memory links. N
+      repository scope, its watches and its memory links.
+      A rollback leaves the marks, as rule 1395 says, and the `scip_dropped:` rows, which
+      an operator deletes per tier as the marks (`code-index-operations.md`).
+      `tests/integration/test_code_scip_tier_watermark.py` checks both. The mixed-version
+      gate does not check this rule.
+
+1398. **A compiler batch applies only as its record names it** (no migration): N
       refuses a batch's parts that are a delta of another commit than its record names,
       where N-1 applies them as that record's, and leaves a batch whose order it cannot read
       pending, where N-1 applies it as not late. An N apply under the ClickHouse authority
@@ -37478,7 +37514,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       before it applies them and before it moves the watermark, where N-1 applies and records
       the parts it read. It reads only the parts the record counts, where N-1 reads every part
       stored under the ID, and holds a batch whose parts are no delta of the record's commit
-      for two minutes after its newest part before it fails it, named by the key or not,
+      for two minutes after its newest part before it fails it, named by the
+      tier's `_applying` key (rule 1396) or not,
       where N-1 fails one it cannot read at once. Its applied or failed record takes one
       version past the record it read, so a record an upload wrote meanwhile stays the newest,
       where N-1's, at its host's clock, hides it. An N part that replaces one stored of an
@@ -37499,32 +37536,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       C++ tier, can write or retire another tier's rows. N keeps the rows of a file a delta
       deletes whose fast-tier row the delta's commit did not compile, by the entry's mirror,
       marked `revision:` and the commit, where N-1 retires them, and the file then reads
-      current there with no compiler row. Under the Postgres authority the batch is a job
-      (rule 408): N reads
-      the named batch from it,
-      gives the key up before the job ends, keeps a job whose batch waits for the lease or
-      its fence running, its namespace's later batches of every tier behind it, until a later
-      pass, and runs a failing job the key still names again up to the job's cap, whose last
-      run records it failed, which the next claim reads as expired; no N-1 process serves
-      beside N there. A pass that finds its tier current restamps under its claim. While N-1
-      runs beside N, an N-1 apply worker can take a batch N named and record it failed with
-      no marks, which N's next claim reads as expired, and an N-1 native pass ignores the
-      key, so either can leave such a batch's rows read current until then, as N-1's passes
-      and batches can always overlap (below). N-1 takes no such lease, so while N-1's workers
-      run beside N's (a handover) an N-1 native pass and an N batch, or an N pass and an N-1
-      batch, can still overlap from the pass's first apply to its move, as N-1's always can:
-      a native pass that applies between a batch's apply and its move leaves its older rows,
-      which read current under the batch's watermark until an apply of the file. Once no N-1
-      process applies batches or runs native passes, no pass and batch of one tier overlap. A
-      rollback leaves the marks, which read stale as above until an apply of the file, the
-      lease keys, which expire, the `_applying` rows, which N-1 ignores, and the
-      `scip_dropped:` rows, which N-1's whole-namespace state reads return and which an
-      operator deletes per tier as the marks (`code-index-operations.md`).
-      `tests/integration/test_code_scip_tier_watermark.py` checks N's marks, the fence, the
-      version an N batch takes past a pass's write and the stamp a restamp leaves on a row
-      ahead of ClickHouse's clock, `tests/unit/test_code_file_rows_fence.py` the rows it
-      stamps, and `tests/unit/test_scip_entry_lock.py` the claim; the mixed-version gate does
-      not check this rule.
+      current there with no compiler row.
+      A rollback leaves those marks, as rule 1395 says.
+      `tests/integration/test_code_scip_tier_watermark.py` checks this rule; the
+      mixed-version gate does not.
 
 ## What checks them
 

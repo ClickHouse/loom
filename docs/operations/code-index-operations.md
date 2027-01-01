@@ -1187,7 +1187,21 @@ memory the workers process has. The full index of such a tree takes about an hou
   It checks the locked checksums only when their cache key matches the shipped Yarn's
   (`10c0`), and recomputes them otherwise. Plain scripts without a package manifest need no
   install. Dependency manifest/lockfile changes trigger a refresh before the next index; a
-  failed or interrupted install is retried without advancing the compiler watermark. A
+  failed or interrupted install is retried without advancing the compiler watermark.
+  Downloads need network access to the repository's package registry. A private package
+  registry, incompatible lockfile or generated types requiring a build can still need
+  project-specific configuration. `workers.status` names the failed installer and its exit
+  code, and the entry's tier-health record (`code.index_status`) holds the end of the
+  installer's output. Server credentials are not passed into the installer environment,
+  except the variables `LOOM_CODE_TIER_ENV_PASSTHROUGH` names for an operator's repository.
+  The server reads the checkout's `package.json` (up to 1 MiB) and each install root's
+  `yarn.lock` (up to 64 MiB) only as regular files, never through a link; a symlinked one
+  fails the TypeScript pass even when the link points inside the repository. The indexer
+  also runs Yarn to list a yarn workspace's projects, with the repository's Yarn binary
+  ignored; for a modern lockfile it runs the shipped modern Yarn without the repository's rc
+  file or plugins, and stops the pass when `yarn-modern` is not on the worker's PATH or is
+  found only through a relative PATH entry.
+- **A TypeScript config, manifest or lockfile change converts whole projects.** A
   window that changes a `tsconfig*.json` or `jsconfig*.json`, a config of another name that
   a reference or `SCIP_TS_PROJECTS` names a project by or a tracked `tsconfig*.json` or
   `jsconfig*.json` link names, a config one of them extends
@@ -1222,7 +1236,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   that link rather than by an alias the rewrite writes; a `package.json` link changes
   with the file it names),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
-  not change. So does a window whose added or deleted files move the source the
+  not change.
+- **So does a file that moves what an import of a workspace package resolves to.** A
+  window whose added or deleted files move the source the
   workspace `paths` rewrite maps an export to, or that changes a link (a
   retarget, a link added or deleted, a file turned into one or back) that a read of those
   sources passes (of every member, under an umbrella root): it takes the first file it finds of the forms the export's target can
@@ -1343,7 +1359,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   a target of a package an entry leads to, where that join names another place than the
   package's own path does. A `package.json` the window changes in a dot-directory counts,
   by any field, where a `node_modules/<name>` a member reads leads into it, and one no
-  entry leads to, as in `.github/actions/`, counts for nothing. The check does not read a
+  entry leads to, as in `.github/actions/`, counts for nothing.
+- **What moves such an import is read from each package's entries and each config's
+  options.** The check does not read a
   subpath import no entry of `exports` names, which the compiler resolves by path: under
   Node10, which reads no `exports`, under `bundler` with
   `resolvePackageJsonExports: false`, and for a package with no `exports` under any
@@ -1385,8 +1403,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   `packages/lib.native.ts` for `@x/lib` and `packages/chart.native.ts` for `@x/chart.js`
   through a scope directory linked to `packages/`, as the compiler joins a suffix
   to that path as text. A window that adds or deletes only files no export reaches, or
-  under the rewrite reaches after the file it takes, converts the files it changed. Such
-  a rebuild lists as deleted each tracked file it no longer compiles (one a tsconfig's
+  under the rewrite reaches after the file it takes, converts the files it changed.
+- **A rebuild of whole TypeScript projects retires the files they no longer compile.** It
+  lists as deleted each tracked file it no longer compiles (one a tsconfig's
   `files` or `include` stopped naming), so its compiler rows are retired before the
   watermark moves: with no member list any such file, and under an umbrella root one
   whose owning members (the most specific ones whose directory holds it, and the project
@@ -1444,9 +1463,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   member is left to own as deleted itself, and an upload retires its rows too. A
   member a rebuild selects brings each member whose config shares its directory
   (`app/build.json` and `app/test.json`): a file there may be either's, so a file one
-  config stopped naming is retired only once both ran. A window with no such change that
-  runs the indexer indexes those projects whole too, and lists so each file it changed
-  that the index lacks. It counts each tracked file of an added or a deleted file's name
+  config stopped naming is retired only once both ran.
+- **A TypeScript window with none of these changes** that runs the indexer indexes each
+  project it runs whole too, and lists so each file it changed that the index lacks. It counts each tracked file of an added or a deleted file's name
   beside it as changed: a `.ts` file added beside a `.tsx` one of its name takes that one
   out of an `include`, edited or not, whose old rows would read as current, and deleting
   that `.ts` file gives the `.tsx` one back, so a window of such a deletion alone runs the
@@ -1454,7 +1473,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   whose compiler file list holds one rebuilds for it wherever it lies, `app` for a
   `shared/view.tsx` its `include` reads through `../shared`. Under an umbrella root such
   a window runs only when it changes a file a member owns, so a changed file no member
-  owns is listed only beside one. A
+  owns is listed only beside one.
+- **A change to an umbrella tsconfig rebuilds every TypeScript member.** A
   change to an umbrella tsconfig the member list is read from, the root's or a
   nested one's (`files: []` with references, which no member owns), or to a link to one
   or on the way to one, rebuilds every member: it can drop a member, or turn one into an
@@ -1480,7 +1500,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   tsconfig still extends runs the
   indexer too, which cannot load that tsconfig: one project's pass fails instead of moving
   the watermark past the change, and under an umbrella root the member that extends it
-  fails, so its files read stale. With no member list (a root tsconfig that references no
+  fails, so its files read stale.
+- **With no member list, one TypeScript process indexes every project.** With no member
+  list (a root tsconfig that references no
   project, whose files no other config covers, beside no workspace package with a
   `tsconfig.json`, or a pnpm or Yarn workspace without a root tsconfig) the indexer
   indexes every project in one process and skips
@@ -1495,19 +1517,6 @@ memory the workers process has. The full index of such a tree takes about an hou
   function, as in a window that indexes one member, so while the config does not load a
   call into a constant the broken project added or changed reads that project's last
   build. A config window that loads every project ends those marks again.
-  Downloads need network access to the repository's package registry. A private package
-  registry, incompatible lockfile or generated types requiring a build can still need
-  project-specific configuration. `workers.status` names the failed installer and its exit
-  code, and the entry's tier-health record (`code.index_status`) holds the end of the
-  installer's output. Server credentials are not passed into the installer environment,
-  except the variables `LOOM_CODE_TIER_ENV_PASSTHROUGH` names for an operator's repository.
-  The server reads the checkout's `package.json` (up to 1 MiB) and each install root's
-  `yarn.lock` (up to 64 MiB) only as regular files, never through a link; a symlinked one
-  fails the TypeScript pass even when the link points inside the repository. The indexer
-  also runs Yarn to list a yarn workspace's projects, with the repository's Yarn binary
-  ignored; for a modern lockfile it runs the shipped modern Yarn without the repository's rc
-  file or plugins, and stops the pass when `yarn-modern` is not on the worker's PATH or is
-  found only through a relative PATH entry.
 - **Two TypeScript windows rebuild a member beside a config that does not load.** Each
   rebuilds a member whose references reach a project whose config does not load, and
   that project's run fails the pass, as an edit of a file in that closure does, so each
@@ -3865,7 +3874,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1395). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1396). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds, from its first apply or, after a full run, from that run's read of the
