@@ -1882,6 +1882,57 @@ A write's own head read takes the org check before the conflict check and the ke
 so what their scope adds is a hold under a scope that reads a label column where this
 replica's check has seen no label yet.
 
+A read of one document at an address first asks whether the namespace withholds the
+address (`copy_freshness.hidden`, `copy_freshness.served`), then reads the document
+`source_claims.served_document` serves (below): `knowledge.get`, at a past time too, the
+passages a run at a past time was served (`past_time.passages_as_served`),
+`knowledge.outline`, the chunks `knowledge.synthesize` reads of a document, both reads of a
+citation check (`citations.served_revision_heads`, `citations._compared`), the check of
+what a row every reader of the namespace reads may cite (`citations.first_unshared`), a
+proposal's document sources (`source_claims.served_document_heads`), a write's label of
+the documents it cites (`document_reads.readable_heads`) and a get's read of the address's
+drafts. Under a native withhold that check reads the tags at the address, and a withheld
+source's tag leaves the address out. Each of these readers passes the request's label
+scope of the target to the check; a write's label builds that scope only where a native
+withhold reads the tags. Where that scope's condition reads a label column, the tags are
+those of the one name whose head a read under the scope serves, as `served_document` picks
+it: of the target and the derived shadows the scope reads, the name whose head (`FINAL`) the
+condition admits, a live head before a deleted one, then the newest, then the target's. To
+them the check adds those of the target whenever the condition admits the target's head, a
+deleted one included (`documents.served_tags`). A name whose head the caller's labels hide
+gives none of its versions a say, and so does a shadow whose document the caller is not
+served: a tagged document there withholds nothing of the target's document served. The
+target's tags are those of every version, one the caller's labels hide included, so a
+document that carried a withheld source's tag stays withheld after an untagged revision,
+under its own name or moved to the shadow by a labelled revision that deleted the target's.
+A shadow's are those of the versions the condition admits: a version there the condition
+hides, of a label set the caller does not read or carrying a removal they do not hold, is
+served to them at no revision, so its tag withholds nothing of the shadow's document they
+read. The drafts of an address are the target document's, and the same check withholds them
+where `knowledge.get` withholds the address. The heads judged are the ones ClickHouse holds,
+as for the statements that leave held addresses out, and under the Postgres authority the
+authority's heads as well, read as `served_document` reads them
+(`documents._said_by_authority`): a name either gives a say has one, and each head the
+authority's judgement picks adds its own tags. So a revision Postgres committed and
+ClickHouse does not hold yet withholds what its own tags and the versions ClickHouse holds
+of the names it gives a say withhold, and what the head it replaces withholds: a readable
+revision over a hidden head with a tagged version below it keeps the address withheld, as
+the label-blind check withholds it, and so does a tagged first revision. The tags of a
+revision committed between the published one and the authority's head are in neither until
+it is published. The tags read reads every row of the scope's names in its range, hidden
+ones included, and the authority's head reads take the target's head whatever label columns it
+carries, so each of these readers holds the request's store figures back by the scope and
+the org before the check (`documents.judged_scope`): `knowledge.get`, `knowledge.outline`
+and the chunks read before their first statement, and `knowledge.get` before it starts its
+reads of the address side by side. The request's time and the ledger row's
+`out_ch_share_wait_ms` and `out_ch_share_peak` still grow with the rows these reads take.
+Under a scope whose condition reads no label column, and for the other callers of the check,
+the hit filter of `knowledge.search` at a past time among them (`past_time._kept`), the tags
+are those of every row of the target at the address (`documents.tags_of`). The statements
+that leave the held addresses out of a search or a list (`documents.held_addresses_sql`)
+take the target's rows alone, a row the caller's labels hide among them, so a document of
+the shadow that carries a withheld source's tag is not left out there.
+
 A read of a document by address that serves the caller reads the target's head at each
 address whatever label columns it carries, counted in the request, and judges it by the
 request's scope of the target after the read: `source_claims.served_document`
@@ -1971,17 +2022,21 @@ are dropped, as in any read of a mirror.
 
 Under a native withhold, the check of an address against it (`copy_freshness.kept`, which
 `served`, `hidden` and `kept_at` call) first reads the tags of every row at its addresses
-(`documents.tags_of`), counted, whatever label columns they carry. An address it leaves out
-answers before the reads that an address holding nothing goes on to, and those reads are
-the ones that hold: `knowledge.get`, at a revision or a past time too, `knowledge.outline`,
-the chunks `knowledge.synthesize` reads of a document and `GET /v1/knowledge.download` read
-no document at a withheld address. So the check holds the request's store figures back
-before its tags read, in an org that may hold a labelled row
+(`documents.tags_of`), counted, whatever label columns they carry, or, under a scope whose
+condition reads a label column that a reader of one document passes, of the versions of the
+names that scope's document is judged by (`documents.served_tags`, above), a hidden one of
+the target included. An address it leaves out answers before the reads that an address
+holding nothing goes on to, and those reads are the ones that hold: `knowledge.get`, at a
+revision or a past time too, `knowledge.outline`, the chunks `knowledge.synthesize` reads of
+a document and `GET /v1/knowledge.download` read no document at a withheld address. So the
+check holds the request's store figures back before its tags read, by the scope and the org
+where a reader passes one, as that reader held them
+(`request_work.withhold_store_parts_under`), else in an org that may hold a labelled row
 (`request_work.withhold_store_parts_in`), whichever reader calls it, and a hidden document
 at a withheld address answers with the figures of an address that holds nothing. A release
 or a purge of `knowledge.source.held` reads the held row its item id names before that
-check, whatever the caller may read of the row's document, and holds before that read by
-its scope of the namespace the row lives in (`documents.judged_scope`), as below.
+check, whatever the caller may read of the row's document, and holds before that read by its
+scope of the namespace the row lives in (`documents.judged_scope`), as below.
 
 A source's held values (`knowledge.source.held`) are rows of `loom.knowledge_held_items`
 in the namespace the source's documents live in. A held row carries the label set and
