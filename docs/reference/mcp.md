@@ -1427,7 +1427,8 @@ its own line before the rest. Score components, explanations, retrieval plans an
 costs, hashes and empty fields are dropped. What a live source returned is not trimmed:
 the `rows` of a `live.query` call and a table's `constants`, and the `rows` of an
 entity's live read under `fresh`, keep a column named as a dropped field and an empty
-cell. **Why:** some clients hand `structuredContent` to the model as well as the text
+cell. A table that names each column as an object keeps its `rows` when they are empty.
+**Why:** some clients hand `structuredContent` to the model as well as the text
 block, and the full diagnostic shape costs several thousand tokens for a short answer.
 `explain: true` on the call returns the full shape. Every read result fits its reply
 budget: at most `mcp_reply_max_chars` characters (48,000 by default), less when the call

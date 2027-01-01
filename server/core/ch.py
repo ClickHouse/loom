@@ -739,6 +739,33 @@ def quorum_writes() -> Iterator[None]:
         quorum_writes_var.reset(token)
 
 
+# The mark every mutation of rows a block sends carries (`marked_mutations`), '' for none.
+mutation_mark_var: ContextVar[str] = ContextVar("ch_mutation_mark", default="")
+_MARK_PARAM = "loom_mutation_mark"
+
+
+@contextmanager
+def marked_mutations(mark: str) -> Iterator[None]:
+    """Every mutation of rows this block sends through `CHClient.execute` (an
+    `ALTER TABLE … UPDATE|DELETE`, a lightweight `DELETE FROM`) carries `mark` in its
+    WHERE as a tautology, which system.mutations keeps in the command: a read of
+    system.mutations finds the block's mutations by it, whichever statement sent them."""
+    token = mutation_mark_var.set(mark)
+    try:
+        yield
+    finally:
+        mutation_mark_var.reset(token)
+
+
+def _marked(sql: str, params: dict[str, Any] | None) -> tuple[str, dict[str, Any] | None]:
+    """`sql` and `params` with the block's mark, for a mutation of rows inside
+    `marked_mutations`; as they are otherwise."""
+    mark = mutation_mark_var.get()
+    if not mark or _MUTATION_RE.match(sql) is None:
+        return sql, params
+    return _tagged(sql, _MARK_PARAM), {**(params or {}), _MARK_PARAM: mark}
+
+
 def _mutation_table(sql: str) -> str | None:
     """The table an `ALTER TABLE … UPDATE|DELETE` or a lightweight `DELETE FROM` names."""
     m = _MUTATION_RE.match(sql)
@@ -2766,7 +2793,9 @@ class CHClient:
         percent-encoded, so a CJK character takes 9 bytes of it. For a statement under
         128 KiB, `form_params` sends parameters past 4 KiB in all as form fields in the body
         instead, each up to `http_max_field_value_size` (`ch_params.text` cuts a longer
-        string); the driver keeps a longer statement's parameters in the URL."""
+        string); the driver keeps a longer statement's parameters in the URL. A mutation
+        of rows inside `marked_mutations` carries the block's mark."""
+        sql, params = _marked(sql, params)
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         settings = await _guard_statement(sql, None, settings)
         from server.core import governance_journal
@@ -3812,10 +3841,10 @@ def _waited_table(sql: str, settings: dict[str, Any] | None) -> str:
     return m.group("table") if asked else ""
 
 
-def _tagged(sql: str) -> str:
-    """`sql` with its tag's tautology ANDed to its WHERE, the last clause before any
+def _tagged(sql: str, param: str = _TAG_PARAM) -> str:
+    """`sql` with the tautology of `param` ANDed to its WHERE, the last clause before any
     SETTINGS."""
-    tautology = f"\nAND ({{{_TAG_PARAM}:String}} = {{{_TAG_PARAM}:String}})\n"
+    tautology = f"\nAND ({{{param}:String}} = {{{param}:String}})\n"
     if m := _OWN_SETTINGS.search(sql):
         return sql[: m.start()] + tautology + sql[m.start() :]
     return sql + tautology
