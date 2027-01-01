@@ -44,7 +44,11 @@ from server.llm.identity import reads_writer
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import subject_of
-from server.memory.store.reads import session_writers
+from server.memory.store.reads import (
+    ESTABLISHED_FACT_SQL,
+    key_holds_established_fact,
+    session_writers,
+)
 from server.memory.store.session_outcomes import RunIdentity, insert_outcomes, session_runs
 from server.observability.genai import llm_stage
 from server.settings import settings
@@ -132,6 +136,8 @@ class DistillResult:
     contrast_candidates: int = 0
     reflections_written: int = 0
     unpaired: int = 0
+    # Failed sessions whose key holds an accepted fact the write's fact guard reads.
+    keys_holding_facts: int = 0
     failures: list[str] = field(default_factory=list)
 
 
@@ -437,7 +443,12 @@ async def label_sessions(
 
 # ------------------------------------------------------------------- pass 2
 
-_NEGATIVE_SQL = """
+# A session is left out when its key holds its own reflection (the row the write rewrites), a
+# reflection of its agent and user with no removals, or an accepted fact with none, which every
+# reader reads and beside which the write's fact guard refuses it. A fact that carries a removal
+# is left to the point check the pass takes before the model call (`_key_holds_fact`).
+_NEGATIVE_SQL = (
+    """
     SELECT o.org AS org, o.namespace AS namespace, o.agent AS agent,
            o.session_id AS session_id, o.reason AS reason, o.confidence AS confidence,
            s.summary_text AS summary_text, s.summary_embedding AS summary_embedding,
@@ -451,21 +462,27 @@ _NEGATIVE_SQL = """
         WHERE tombstoned_at IS NULL AND embedding_dim > 0
     ) AS s ON s.org = o.org AND s.namespace = o.namespace AND s.agent = o.agent
           AND s.user_id = o.user_id AND s.session_id = o.session_id
-    LEFT ANTI JOIN (
-        SELECT org, namespace, agent, user_id,
-               substring(memory_key, {plen:UInt16} + 1) AS session_id
+    LEFT JOIN (
+        SELECT org, namespace, substring(memory_key, {plen:UInt16} + 1) AS reflected,
+               max("""
+    + ESTABLISHED_FACT_SQL
+    + """ AND empty(reach_removed)) AS fact,
+               groupArrayIf((agent, user_id), memory_type = 'reflection'
+                   AND (session_id = reflected OR empty(reach_removed))) AS held
         FROM loom.memory FINAL
-        WHERE memory_type = 'reflection' AND startsWith(memory_key, {prefix:String})
-          AND tombstoned_at IS NULL
-    ) AS r ON r.org = o.org AND r.namespace = o.namespace AND r.agent = s.agent
-          AND r.user_id = s.user_id AND r.session_id = o.session_id
+        WHERE startsWith(memory_key, {prefix:String}) AND tombstoned_at IS NULL
+        GROUP BY org, namespace, reflected
+    ) AS r ON r.org = o.org AND r.namespace = o.namespace AND r.reflected = o.session_id
     WHERE o.outcome = 'negative' AND o.confidence >= {minc:Float32}
       AND has({seed:Array(String)}, o.source)
       AND o.judged_at > now() - INTERVAL {days:UInt16} DAY
+      AND NOT r.fact AND NOT has(r.held, (s.agent, s.user_id))
       /*off*/
     ORDER BY o.judged_at DESC
     LIMIT {lim:UInt32}
+    SETTINGS join_use_nulls = 0
 """
+)
 
 _NEAREST_POSITIVE_SQL = """
     SELECT s.org AS org, s.namespace AS namespace, s.agent AS agent, s.user_id AS user_id,
@@ -595,6 +612,9 @@ async def distil_contrasts(
                 subject=subject_of(writers.get(_session_key(neg), "")),
                 user_id=str(neg.get("user_id") or ""),
             ):
+                if await _key_holds_fact(ch, neg):
+                    result.keys_holding_facts += 1
+                    continue
                 written = await _contrast_pair(ch, llm, cfg, neg, writer)
         except customer.HOLDS:
             continue  # a held call is no failure: the pair is distilled once the org is back
@@ -605,6 +625,22 @@ async def distil_contrasts(
             result.reflections_written += 1
         else:
             result.unpaired += 1
+
+
+async def _key_holds_fact(ch: Any, neg: Any) -> bool:
+    """Whether the failed session's key holds an accepted fact beside which the write's fact
+    guard refuses the pass's proposal (`write._refuse_proposal_over_fact`): the guard's own
+    read, in the label scope the write is judged in, that of no principal
+    (`namespace_labels.unattended_loader`). It runs for each picked session, whatever its key
+    holds, before the pair's reads and model call: a session beside a fact whose removal entry
+    still holds is not sent to the model on each pass only to have its write refused, and a
+    fact whose removal lapsed for some reader skips nothing, as it refuses no write."""
+    from server.auth import namespace_labels
+    from server.core import label_scope
+
+    key = f"{REFLECTION_KEY_PREFIX}{neg.get('session_id') or ''}"
+    with label_scope.judged_as(namespace_labels.unattended_loader()):
+        return await key_holds_established_fact(str(neg["org"]), str(neg["namespace"]), key, ch=ch)
 
 
 async def _contrast_pair(ch: Any, llm: Any, cfg: DistillConfig, neg: Any, writer: Any) -> bool:

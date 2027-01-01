@@ -391,8 +391,10 @@ async def pinned_key_holders(
     stand beside it, and no refusal names it. A write with no caller hides no row, but for
     one judged as no principal (`label_scope.judging`): the rows that scope leaves out are
     hidden from it, as from a request that cannot read them, so it is refused beside a
-    hidden row's own text too and learns nothing of it. Where the request's label sets
-    could not be read whole (`shadows_unread`) and its scope does not read a labelled
+    hidden row's own text too and learns nothing of it. One that judges only its peers so
+    (`label_scope.judging_peers`) takes a row under another agent, user or session as such
+    a peer, and its own row as a write with no caller reads it. Where the request's label
+    sets could not be read whole (`shadows_unread`) and its scope does not read a labelled
     write's set, or a write keeps its row's set that carries items whose check could not
     be verified, or the gate could not answer for an entry of the set
     (`_reads_unseen`), whether the caller reads that set is unknown: the write is refused,
@@ -435,7 +437,9 @@ async def pinned_key_holders(
             rows = await ch.query_all(sql, params=params)
     if not rows:
         return {}
-    label = await label_scope.scope(writer.org, [target])
+    with label_scope.judging_peers():
+        label = await label_scope.scope(writer.org, [target])
+        peers_hidden = label_scope.judging()
     hides = not written.unattended or label_scope.judging()
     holders: dict[tuple[str, str], PinnedHolder] = {}
     for r in rows:  # ranked, one per name: the first of a key and scope holds it
@@ -446,7 +450,7 @@ async def pinned_key_holders(
             session_id=str(r["session_id"]),
             content_sha256=hash_text(r["content_sha256"]),
             own=bool(r["own"]),
-            hidden=hides and not label_scope.admits(r, label),
+            hidden=(hides or (peers_hidden and not r["own"])) and not label_scope.admits(r, label),
             held_by=protection.held_by(r),
             version=int(r["version"]),
             high=r["sensitivity"] == HIGH,

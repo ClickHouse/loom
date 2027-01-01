@@ -18,7 +18,7 @@ name: release
 # -> sign-files (keyless, each file the release serves) -> attach-signatures
 # -> release-check -> pypi, npm, npm-n8n, crates-io, mcp-registry -> sdk-check; and lite
 # (lite.yml: Loom Lite's wheels, built, scanned and smoke-tested) -> pypi-server
-# -> pypi-lite (a final only) -> pypi and npm-lite (both run that Lite).
+# -> pypi-lite (a final only) -> pypi, npm-lite and the Homebrew formula.
 # A final needs the Lite smoke tests before it tags images. Its PyPI job
 # publishes the tested Pipecat package after the SDK.
 # A re-run after a partial publish is safe: the stack bundle keeps the
@@ -1267,6 +1267,75 @@ jobs:
           fi
           # Without ./ npm reads dist/name.tgz as a GitHub repository.
           npm publish "./dist/clickhouse-loom-lite-$VERSION.tgz" --provenance --access public --tag "$TAG"
+
+  homebrew:
+    name: Update the Loom Lite formula
+    if: >-
+      ${{ !cancelled() && needs.release-check.result == 'success'
+      && needs.pypi-lite.result == 'success' }}
+    needs: [version, release-check, pypi-lite]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # Push the formula branch.
+      pull-requests: write # Propose the pin on main.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Pin the highest published final
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          latest=$(python3 scripts/release/make_latest.py "$VERSION")
+          if [ "$latest" != true ]; then exit 0; fi
+          curl -fsS --retry 5 --retry-all-errors --max-time 30 \
+            "https://pypi.org/pypi/clickhouse-loom-lite/$VERSION/json" |
+            python3 scripts/release/homebrew.py "$VERSION"
+          formula=Formula/clickhouse-loom-lite.rb
+          if git diff --quiet -- "$formula"; then exit 0; fi
+
+          branch="homebrew/loom-lite-$VERSION"
+          existing=$(gh pr list --base main --head "$branch" --json number --jq 'length')
+          if [ "$existing" != 0 ]; then exit 0; fi
+          title="Homebrew installs Loom Lite $VERSION"
+          gh auth setup-git
+          # A retry can find the branch after a failure to open the pull request.
+          if git ls-remote --exit-code --heads origin "refs/heads/$branch"; then
+            git fetch origin "$branch"
+            git diff --exit-code FETCH_HEAD -- "$formula"
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add "$formula"
+            git commit -s -m "$title"
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          gh pr create --base main --head "$branch" --title "$title" --body-file - <<'BODY'
+          ### Changelog category (leave one):
+
+          - Not for changelog (changelog entry is not required)
+
+          ### Why
+
+          Homebrew installs the published Loom Lite release.
+
+          ### Scope and risk
+
+          Only the wheel URL and SHA-256 checksum change.
+
+          ### Compatibility, rollout and rollback
+
+          No wire or operator changes. Revert the pin to restore the previous wheel.
+
+          ### Tests
+
+          Check the Homebrew workflow on macOS and Linux. It runs
+          `brew test clickhouse/loom/clickhouse-loom-lite` against the installed server.
+          BODY
 
   npm-n8n:
     name: n8n community nodes
