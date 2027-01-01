@@ -36221,7 +36221,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mcp_worker_setup_link.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1366. **A source's removal, retention change and rule change record their audit counts
+1367. **A source's removal, retention change and rule change record their audit counts
       whole, and each reader is served the counts its labels allow** (no migration, no
       setting, no wire field; a stored form: the counts of the `knowledge.source.remove`,
       `knowledge.source.set_retention` and `knowledge.source.set_rules` audit subjects,
