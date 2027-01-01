@@ -149,7 +149,17 @@ def _tested_methods(
 ) -> set[tuple[str, str]]:
     """A sibling test can exercise a component the public function uses directly."""
     bound = binding_counts(ast.walk(public))
-    components = {n.id for n in ast.walk(public) if isinstance(n, ast.Name) and not bound[n.id]}
+    body = _binding_nodes(ast.Module(body=public.body, type_ignores=[]))
+    # A type hint can mention a class the call never uses.
+    hints: set[ast.AST] = set()
+    for stmt in body:
+        if isinstance(stmt, ast.AnnAssign):
+            hints.update(ast.walk(stmt.annotation))
+        elif isinstance(stmt, ast.TypeAlias):
+            hints.update(ast.walk(stmt))
+    components = {
+        n.id for n in body if isinstance(n, ast.Name) and n not in hints and not bound[n.id]
+    }
     direct: set[tuple[str, str]] = set()
     inherited: set[tuple[str, str]] = set()
     for unit in parts:
@@ -205,7 +215,15 @@ def _owner_available(
     header = _outline_source(outline).partition("\n")[0]
     owner = {**declarations, cls: {outline.start_line: header}}
     competing = imported = False
+    receivers = components - {cls}
     for u in rows:
+        if (
+            u.kind == "class_skeleton"
+            and bare_name(unnumbered(u.symbol)) in receivers
+            and u.path.rpartition("/")[0] == outline.path.rpartition("/")[0]
+            and _conflicting_outline(u, [], {name})
+        ):
+            return False
         if u.path == outline.path:
             if _replaced(u, owner, targets):
                 return False
@@ -314,7 +332,13 @@ def select_input_example(
         or len(ranked) + len(hidden) > 3 * _POOL
         or any(u.namespace for u in hidden)
         or not production_source(root)
-        or not (block := _BLOCK_INPUT.search(query))
+    ):
+        return ()
+    # Memo and cursor keys collapse whitespace. Restore only the fence
+    # boundaries for the line-based parser so a retry keeps the same order.
+    query = re.sub(r" ((?:```|~~~)\S*) ", r"\n\1\n", query)
+    if (
+        not (block := _BLOCK_INPUT.search(query))
         or not asks_for_coding_source(query)
         or len(operators := _OPERATOR.findall(block["code"])) != 1
         or not (public := _function(root))

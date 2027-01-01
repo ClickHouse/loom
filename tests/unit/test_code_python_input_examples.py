@@ -7,6 +7,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from server.code.api.models_search import CodeSearchInput
+from server.code.app import search_cursor, search_memo
 from server.code.app.search.related_methods import place_related
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
@@ -282,8 +284,7 @@ async def test_eligible_complete_search_only() -> None:
     assert not st.body_group
 
 
-@pytest.mark.parametrize("method", ["expand", "other"])
-async def test_a_base_class_reference_needs_a_call_on_that_receiver(method: str) -> None:
+def _inherited_rows(method: str = "expand") -> tuple[list[CodeUnit], _SearchState]:
     rows, st = _rows()
     rows[-3].symbol = rows[-3].symbol.replace("Reader", "Engine")
     rows[1].symbol = rows[1].symbol.replace("Reader", "Engine")
@@ -302,9 +303,34 @@ async def test_a_base_class_reference_needs_a_call_on_that_receiver(method: str)
         )
     )
     rows[-4].unit_id = "Engine::expand"
+    return rows, st
+
+
+@pytest.mark.parametrize("method", ["expand", "other"])
+async def test_a_base_class_reference_needs_a_call_on_that_receiver(method: str) -> None:
+    rows, st = _inherited_rows(method)
     await place_related(st, rows, _QUERY, [])
     assert ("Engine::expand" in st.body_group) == (method == "expand")
     assert st.body_group[-1] == "test_choice_order"
+
+
+async def _two_results(
+    rows: list[CodeUnit], st: _SearchState, query: str = _QUERY
+) -> list[CodeUnit]:
+    return await _order_window(
+        cast(Any, Mock()),
+        "org",
+        "ns",
+        st,
+        rows,
+        query=query,
+        top_k=2,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
 
 
 def _alternate_reader() -> CodeUnit:
@@ -346,20 +372,7 @@ async def test_two_results_keep_the_input_assertion_when_the_component_changes(
         if scope == "impl":
             change.start_line = change.end_line = 42
         rows.append(change)
-    result = await _order_window(
-        cast(Any, Mock()),
-        "org",
-        "ns",
-        st,
-        rows,
-        query=_QUERY,
-        top_k=2,
-        path_prefix="",
-        sort_by="score",
-        min_fan_in=0,
-        exclude_unit_ids=None,
-        allow_forwarded=True,
-    )
+    result = await _two_results(rows, st)
     assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
     assert st.body_group == ("decode", "test_choice_order")
 
@@ -379,3 +392,80 @@ async def test_a_matching_or_unrelated_import_keeps_the_method(source: str) -> N
         rows.append(_alternate_reader())
     await place_related(st, rows, _QUERY, [])
     assert st.body_group == ("decode", "Reader::expand", "test_choice_order")
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+async def test_memo_and_cursor_whitespace_variants_keep_the_same_pool(fence: str) -> None:
+    query = _QUERY.replace("```", fence)
+    variants = [
+        query,
+        query.replace(fence, "  " + fence),
+        " ".join(query.split()),
+        query.replace("\n", "\r\n\t"),
+    ]
+    memo = set()
+    cursor = set()
+    pools = []
+    for variant in variants:
+        inp = CodeSearchInput(query=variant, top_k=2)
+        memo.add(
+            search_memo.key_for(
+                inp,
+                embedding_model="m",
+                rerank="",
+                token_budget=2400,
+                recent_dirs=[],
+                thresholds=(0.3, 0.2, 0.6),
+            )
+        )
+        cursor.add(search_cursor.params_hash(inp, embedding_model="m", rerank=""))
+        rows, st = _rows()
+        await _two_results(rows, st, variant)
+        pools.append([u.unit_id for u in st.result.pool])
+    assert len(memo) == len(cursor) == 1
+    assert pools[0][:3] == ["decode", "Reader::expand", "test_choice_order"]
+    assert all(pool == pools[0] for pool in pools)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def decode(data: Reader | str): return read(data, Writer)\n",
+        "def decode(data) -> Reader: return read(data, Writer)\n",
+        "def decode(data):\n    value: list[Reader] = []\n    return read(data, Writer)\n",
+        "def decode(data):\n    type Input = Reader | str\n    return read(data, Writer)\n",
+    ],
+)
+async def test_a_type_annotation_does_not_link_the_component(source: str) -> None:
+    rows, st = _rows()
+    rows[0].body = source
+    rows[0].end_line = rows[0].start_line + source.count("\n") - 1
+    result = await _two_results(rows, st)
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "expected"),
+    [
+        ("class Reader:\n    def expand(self, item): ...\n", "test_choice_order"),
+        ("class Reader(Engine):\n    def expand(self, item): ...\n", "test_choice_order"),
+        ("class Reader(Engine):\n    expand = replacement\n", "test_choice_order"),
+        ("class Reader(Engine): pass\n", "Engine::expand"),
+    ],
+)
+async def test_a_visible_receiver_can_replace_a_base_method(
+    declaration: str, expected: str
+) -> None:
+    rows, st = _inherited_rows()
+    rows.append(_module(rows[0], "from .reader import Reader, Engine"))
+    rows.append(
+        _unit(
+            "Reader",
+            declaration,
+            50,
+            rows[1].path,
+            "class_skeleton",
+        ).model_copy(update={"unit_id": "concrete"})
+    )
+    result = await _two_results(rows, st)
+    assert [u.unit_id for u in result[:2]] == ["decode", expected]
