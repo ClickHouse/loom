@@ -179,7 +179,7 @@ does: a search whose query could not be embedded lists `cut`.
 | `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Nothing: the versions were removed with their keys.                                                                                                                                                                                                                                                                                                                                                                      |
 | `not_recorded`            | History of this kind, or of an item in the answer, was never recorded: a document restored with no recorded delete time, a run's served item with no retained revision.                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Treat the item as unknown for that time.                                                                                                                                                                                                                                                                                                                                                                                 |
 | `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Ask again once the [settle window](#consistency) has passed.                                                                                                                                                                                                                                                                                                                                                             |
-| `cut`                     | No version one read counted decides, and the key holds at least as many versions at or below the record time as one read counts. On a search, candidates ran out or one leg answered alone.                                                                                                                                                                                                                                                                                                                                                                                                                                | Read the key by `version`, page `memory.history`, or narrow the search.                                                                                                                                                                                                                                                                                                                                                  |
+| `cut`                     | No version one read counted decides, and under one name the key holds as many versions the caller may read at or below the record time as one read counts, or as many versions as one read returns. On a search, candidates ran out or one leg answered alone.                                                                                                                                                                                                                                                                                                                                                             | Read the key by `version`, page `memory.history`, or narrow the search.                                                                                                                                                                                                                                                                                                                                                  |
 | `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Send `stated_dates_only` to leave them out.                                                                                                                                                                                                                                                                                                                                                                              |
 | `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Read the key by its key.                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `todays`                  | Today's state stands in for part of the content: a graph read, or a document's passages of an earlier ingestion.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Read the answer as today's where `todays` and the kind's level say so.                                                                                                                                                                                                                                                                                                                                                   |
@@ -188,9 +188,41 @@ does: a search whose query could not be embedded lists `cut`.
 Every coverage sentence ends with the same two sentences: "Content removed on request
 or by a retention window is not returned. Access is checked as of now."
 
-One read counts a key's newest 256 versions at or below the record time. `cut` is listed
-for a key that holds at least that many, on a read by key and on a list alike, and only
-when none of the 256 decides it.
+One read counts a key's newest 256 versions at or below the record time that the caller
+may read under each name it is held under (the namespace or its derived shadow), and
+reads with them the versions it may not read among them, at most 512 versions under a
+name in all: where the caller may read fewer than 256, it reads every version it may not
+read too, up to 512. `cut` is listed for a key whose read under one name holds 256
+versions the caller may read or reaches 512 versions, on a read by key and on a list
+alike, and only when none of the versions read decides it. A version the caller may not
+read takes none of the 256 places, so short of 512 versions it keeps no version the
+caller may read out of a read and changes no `cut`, though one that decides still answers
+as a key that never existed. It comes without its value and the columns drawn from it. The
+512 versions hold the newest 256 under the name whatever the caller may read, so the
+version that decides among those is always read, and a key the caller may read no version
+of answers as one that never existed. A key whose every version counted at the record
+time is one the caller may not read, and which a read about a world time passes over for
+its start, under a head the caller reads, answers as one with no version counted there
+(`pending`, a `cut` list, `not_retained` or `no_recorded_assertion`), as the namespace
+without them does. Only a name with fewer than 256 versions the caller
+may read among its newest 512 depends on the versions it may not read: it is `cut` when
+none of them decides, and a version it serves with no version the caller may read below it
+among them reports `status_dated: false`, as a read of the newest 256 whatever the caller
+may read answers. One case answers otherwise than that read, and as the rule gives: about
+a world time, a bounded correction the caller may read below the newest 256 versions,
+whose span lies after that time, moves the start of the version above it past the world
+time, and that read never reaches the correction. Where the caller may read that version,
+the key can answer `cut` where that read serves it with `status_dated: false`; where it
+may not, that version no longer decides, so a version below it can be served where that
+read answers as for a key that never existed. On a read by key, a list's walk and a read
+of named versions, a version a consolidation wrote that the caller may not read counts
+only when it is among the 256 newest at the record time under its name: only then does it
+drop the key while a user erasure is unfinished. The statements with which a list names
+and counts its keys drop a key for such a version at any depth while a user erasure is
+unfinished, and a search leaves the key out for one at any depth at or before the record
+time, as the set it ranks judges it ([search and ask](#search-and-ask), [reading labelled
+rows](../../architecture/labels.md#reading-labelled-rows)). A read of named versions
+reads each version once, however many of the versions asked it lies under.
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp
@@ -1310,14 +1342,15 @@ A past-time read is a caller-shaped read: each statement runs under the deployme
 ceilings for one request, and a read that passes one is refused with a 422, never
 answered in part ([configuration](../../reference/configuration.md)).
 
-| Limit                                               | Setting or bound                           | Default       |
-| --------------------------------------------------- | ------------------------------------------ | ------------- |
-| Rows one statement may read                         | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`   | 500,000,000   |
-| Seconds one statement may run                       | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`    | 30            |
-| Bytes of memory one statement may use               | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`   | 4,000,000,000 |
-| Versions of one key the rule walks                  | the newest 256 at or below the record time | fixed         |
-| Keys one list page judges without listing them      | 1,000                                      | fixed         |
-| Rows with no version in the history one read counts | 1,000                                      | fixed         |
+| Limit                                                | Setting or bound                                                                                   | Default       |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------- |
+| Rows one statement may read                          | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`                                                           | 500,000,000   |
+| Seconds one statement may run                        | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`                                                            | 30            |
+| Bytes of memory one statement may use                | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`                                                           | 4,000,000,000 |
+| Versions of one key the rule walks                   | under each name, the newest 256 the caller may read at or below the record time, among at most 512 | fixed         |
+| Versions of one key a run's revisions are matched on | under each writer and name, the newest 512 the caller may read, among at most 1,026                | fixed         |
+| Keys one list page judges without listing them       | 1,000                                                                                              | fixed         |
+| Rows with no version in the history one read counts  | 1,000                                                                                              | fixed         |
 
 A setting of 0 leaves that ceiling to the ClickHouse profile of the user the reads run
 as.
@@ -1420,6 +1453,20 @@ when no gap is listed. The removal rules above apply to each text: an erased key
 answers as one the history never held, a redacted version is its marker, and a `high`
 key's text is read by key alone. `run.list` with `served_key` carries the `receipts`
 kind.
+
+A memory revision is matched on the versions of its key under each writer and name: the
+newest 512 the caller may read, and the versions it may not read above the 512th of them,
+every one of a list with fewer, at most 1,026 versions a list. `cut` is listed under
+memory for a key whose list under a name whose newest version the caller may read holds
+more than 512 readable versions or reaches 1,026 versions, and a revision named below the
+lowest version of that list answers `match: "none"` unless a readable version holds its
+content hash. A version the caller may not read takes none of the 512 places, holds no
+content hash a receipt can match, and makes no writer hold the key whose version of today
+`now` shows. The run may have been served such a version, so a revision answers
+`match: "none"` when it names that version exactly, when that version lies at or below it
+under another writer, and when it is the newest version at or below it of the one writer
+that holds the key; the item's `now` still shows the version of today of the one writer
+whose versions the caller may read.
 
 ## A client checks the coverage
 

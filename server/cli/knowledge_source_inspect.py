@@ -416,7 +416,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
             + _deferred(out)
             + _retirements(out)
             + _profile_block(out)
-            + mining_lines(out.get("mining"))
+            + mining_lines(out.get("mining"), withheld=out.get("counts_withheld") is True)
             + _not_read(out)
         ):
             print(line)
@@ -623,18 +623,21 @@ MINING_DISCOVERING = (
     "Starting: finding the source's documents. Mining starts once all are found, newest first."
 )
 MINING_PAUSED = "Paused: the daily budget is $0."
-MINING_COUNTS_WITHHELD = (
-    "Progress and spend withheld: some of the source's documents may be hidden from you."
+MINING_WITHHELD = (
+    "Mining counts and today's spend are not shown: your labels may hide documents of this "
+    "namespace."
 )
 
 
-def mining_lines(view: Any) -> list[str]:
+def mining_lines(view: Any, *, withheld: bool = False) -> list[str]:
     """A source's decision mining in the lines its source card prints too
     (sdk/testdata/mining_view_lines.json): whether it is mined and why, how far its
-    documents are (or that it is withheld, with the day's spend, `counts_withheld`), how
-    many of its channels wait for the notice that names mining, what it mines, its budget
-    and its quiet period. Nothing for an answer without the view: a caller not shown the
-    source's sync block, or an older server."""
+    documents are, how many of its channels wait for the notice that names mining, what it
+    mines, its budget and its quiet period. Where the answer withheld the source's counts
+    (`counts_withheld`), the view's counts, spend and backfill read 0 and false, which are
+    no count: the day's spend and the queue are left out, and while mining is on one line
+    says so in place of how far its documents are. Nothing for an answer without the view:
+    a caller not shown the source's sync block, or an older server."""
     if not isinstance(view, dict):
         return []
     if not_mined := view.get("not_mined"):
@@ -645,9 +648,8 @@ def mining_lines(view: Any) -> list[str]:
     origin = _one_line(str(view.get("origin") or "document"))
     lines = [f"{head} {reason.format(origin=origin)}" if reason else head]
     pending = _whole(view.get("pending"))
-    withheld = view.get("counts_withheld") is True
     if on and withheld:
-        lines.append(MINING_COUNTS_WITHHELD)
+        lines.append(MINING_WITHHELD)
     elif on and view.get("discovering") is True:
         lines.append(MINING_DISCOVERING)
     elif on and pending:
@@ -669,7 +671,7 @@ def mining_lines(view: Any) -> list[str]:
             lines.append(f"Spent today (UTC): {_usd(view.get('spent_today_usd'))}")
     else:
         lines.append(MINING_PAUSED)
-    if queued := _whole(view.get("queued")):
+    if not withheld and (queued := _whole(view.get("queued"))):
         verb = "waits" if queued == 1 else "wait"
         lines.append(f"Queued: {_documents(queued)} {verb} for the next day's budget")
     quiet = view.get("quiet_period_s")

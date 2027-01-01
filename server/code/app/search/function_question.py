@@ -278,13 +278,28 @@ _SOURCE_SUBJECT = (
     r"(?:\b(?:which|what)|(?:^|,\s*|\b(?:and|or|also|please)\s+)(?:list|identify|name|show))"
     r"\s+(?:(?:other|class|public|private|the)\s+){0,2}"
 )
+_RUNTIME_CONDITION = re.compile(
+    r"^(?:(?:if|when|once|after|before)\s+(?:(?:I|we)\s+"
+    r"(?:call|invoke|disable|enable|restart|reload|reset|send|run)\b|\w+\s*\()|"
+    r"with\s+(?:[\w-]+\s+){1,4}(?:enabled|disabled|on|off)\b)",
+    re.I,
+)
+_EVIDENCE = re.compile(
+    r"\b(?:links?|citations?|cite|call sites?|references?|lines?|locations?|sources?)\b", re.I
+)
+_EXTRA_REQUEST = re.compile(
+    r"^(?:(?:please|also|then) +)*(?:(?:I|we) (?:need|want|would like)|return) +"
+    r"(?:(?:the|a|an|its|their|both|all|exact|full|relevant|corresponding|"
+    r"source|relative|absolute) +){0,5}"
+    r"(?:files?|paths?|callers?|call sites?|tests?|references?|locations?|definitions?|"
+    r"declarations?|line numbers?|citations?|links?|signatures?|modules?|(?:file|path)names?)\b",
+    re.I,
+)
 
 
-def _source_lookup(text: str) -> bool:
-    from server.code.app.search.preview import _OTHER_INTENT
-
+def result_subject(text: str) -> str:
     # A caller can receive a result. A request for callers needs locations.
-    subject = re.sub(
+    return re.sub(
         r"\b(?:(?:returns?|returned|sends?|sent|passes|passed|yields?|propagates?) "
         r"(?:\w+ ){0,3}to (?:a |the )?caller|reach(?:es)? (?:a|the) caller|"
         r"(?:a|the) caller(?= (?:gets?|receives?|sees?|observes?)))\b(?! of\b)",
@@ -292,6 +307,12 @@ def _source_lookup(text: str) -> bool:
         text,
         flags=re.I,
     )
+
+
+def _source_lookup(text: str) -> bool:
+    from server.code.app.search.preview import _OTHER_INTENT
+
+    subject = result_subject(text)
     if (
         _OTHER_INTENT.search(subject)
         or re.fullmatch(r"what is an? [\w-]+\??", subject, re.I)
@@ -331,6 +352,56 @@ def _source_lookup(text: str) -> bool:
     )
 
 
+def _runtime_request(prefix: str, text: str) -> str:
+    # An introductory phrase can request references. Expand the caller
+    # and handler cases only for a direct question or a runtime condition.
+    condition = _RUNTIME_CONDITION.match(prefix)
+    if prefix and (
+        not condition
+        or _LOOKUP.search(prefix)
+        or _LOCATION.search(prefix)
+        or _source_lookup(prefix)
+    ):
+        return text
+    if condition:
+        text = re.sub(
+            r"^(?:which|what) handlers? responds?\b", "which handler runs", text, flags=re.I
+        )
+    # A parameter named path or test supplies an input. Keep prose, argument
+    # values and any second request for evidence available to the lookup checks.
+    text = re.sub(
+        r"\b\w+\([^()\n]{1,512}\)",
+        lambda call: re.sub(r"(?<=[(,])\s*\w+\s*=(?!=)", "option=", call[0]),
+        text,
+    )
+    text = re.sub(
+        r"\b(reach(?:es)?|to) (?:my|our) caller\b(?! of\b)", r"\1 the caller", text, flags=re.I
+    )
+    text = re.sub(
+        r"\b((?:before|after|when|until) (?:I|we)) release (?=(?:a|the|my|our) \w+)",
+        r"\1 unlock ",
+        text,
+        flags=re.I,
+    )
+    if not _ASSERTION.search(text) and not re.search(
+        r"\b(?:check\w*|verif\w*|validat\w*|expect\w*|cover\w*)\b", text, re.I
+    ):
+        text = re.sub(
+            r"\b(holds?|gets?|sees?|receives?|returns?|prints?|emits?|happens?|contains?) "
+            r"(?:in|for|after) (?:(?:each|either) test|both tests)\s*\?$",
+            r"\1 in each run?",
+            text,
+            flags=re.I,
+        )
+    # Keep the qualifier in "the waiting caller receives". It can name a test.
+    return re.sub(
+        r"\b((?:a|the) [\w-]+ )caller(?= (?:gets?|receives?|sees?|observes?)\b)",
+        r"\1recipient",
+        text,
+        flags=re.I,
+    )
+
+
 def asks_for_behavior_source(query: str) -> bool:
     """Inputs can mention a test or a path. Only the requests decide the reply."""
     from server.code.app.search.command_reference import asks_for_command_producer, command_request
@@ -342,21 +413,38 @@ def asks_for_behavior_source(query: str) -> bool:
         return True
     prose = _QUALIFIED_CALL.sub("call(", _QUOTED_INPUT.sub("it", query.strip()))
     behavior = False
+    expanded = False
+    extra = False
     # Setup can come before or after the request. Keep imperative and
     # abbreviated requests like "Point me to the tests." and "Tests please."
     for part in re.split(r"(?<=[.?!;])\s+|\n+", prose):
         ask = _REQUEST.search(part)
+        if not ask and _EXTRA_REQUEST.search(part):
+            extra = True
         if not ask and not re.search(r"(?:\?|\bplease[.!]?)$", part, re.I):
             continue
-        text = part[ask.start() :].lstrip(", ") if ask else part
-        if _source_lookup(text):
+        prefix = part[: ask.start()] if ask else ""
+        request = part[len(prefix) :].lstrip(", ")
+        text = _runtime_request(prefix, request)
+        if text != request:
+            # A conditional input may already have been recognized as such.
+            # Only reconsider a request that would have returned locations.
+            if _source_lookup(request):
+                expanded = True
+            else:
+                text = request
+        if _source_lookup(text) or re.match(
+            r"including\s+(?:[\w-]+\s+){0,3}call sites?\b", prefix, re.I
+        ):
             return False
         if ask and " " in text and (text.endswith("?") or ask.start() == 0):
             behavior |= asks_about_behavior(text) or bool(
                 (_RESULT_QUESTION.match(text) or re.match(r"(?:how|is|are)\b", text, re.I))
                 and _OBSERVATION.search(text)
             )
-    return behavior
+    # Only expand new cases when the caller hasn't also asked for evidence.
+    # A link can otherwise be an input, such as a symbolic link in a directory.
+    return behavior and not (expanded and (extra or _EVIDENCE.search(prose)))
 
 
 def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool:

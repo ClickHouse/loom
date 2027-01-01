@@ -5,8 +5,8 @@ sharing the fact leg's `_build_where`, so `run_id` never reaches it. This
 lint finds every function in the retrieval and search packages and the tag
 filter whose SQL reads loom.memory_embeddings, loom.memory_chunks or
 loom.session_summaries and requires it to (a) test `run_id` in a predicate of its
-own, (b) build its predicates through `_build_where`, or (c) be on the explicit
-allow-list below with a reason.
+own or through `run_bound`, (b) build its predicates through `_build_where`, or (c) be
+on the explicit allow-list below with a reason.
 """
 
 from __future__ import annotations
@@ -23,9 +23,10 @@ MODULES = (
     APP / "search_tag_filter.py",
 )
 _READ = re.compile(r"FROM\s+loom\.(memory_embeddings|memory_chunks|session_summaries)\b")
-# A run test the function writes: `run_id = {run_id:String}`, under any alias. A column
-# it selects or a comment that names the run is no test.
-_RUN_TEST = re.compile(r"\brun_id\s*=\s*\{")
+# A run test the function writes: `run_id = {run_id:String}`, under any alias, or a call
+# of `run_bound`, which builds that term. A column it selects or a comment that names the
+# run is no test.
+_RUN_TEST = re.compile(r"\brun_id\s*=\s*\{|\brun_bound\(")
 
 # Functions that read a memory-plane table and may legitimately carry no run
 # predicate, by name, or as `path:name` (the path under server/memory/app) for a name
@@ -62,16 +63,17 @@ ALLOW: dict[str, str] = {
         "`run_id` for that test"
     ),
     "key_match_precheck_sql": (
-        "a keys-only existence probe (`SELECT 1 … LIMIT 1` over memory_key) "
-        "scoped by the same org/namespace identity predicate as the key-match arm it guards; "
-        "it returns no row content and only decides whether the run-scoped arm statement is issued"
+        "a keys-only existence probe (`SELECT 1 … LIMIT 1` over memory_key) inside the "
+        "key-match arm's namespace, agent, user, session and session set terms "
+        "(`key_match_precheck_where`); it reads no FINAL, and a row's run can differ "
+        "between its versions, so the run stays with the arm statement it guards; "
+        "it returns no row content and only decides whether that statement is issued"
     ),
     "retrieval/summaries.py:session_rows": (
         "the statement fetch_session_summaries hands the class index, for a graph's "
         "candidates or the scan: its WHERE is the `where_sql` built there (run included)"
     ),
     # Point reads by memory identity, not a search window.
-    "fetch_current_state_observation": "single-attribute current-state read over a named key set",
     "read_row_tags": "re-reads pooled / served keys for their `tags` — include_tags and the hard tag belt; serves no new row",
     "_chunk_parent_pred": "builds the chunk leg's parent semi-join predicate — narrows the leg that already carries `c.run_id`; serves no row itself",
     "retrieval/chunks.py:parents": "the tag filter's parent read inside _chunk_parent_pred: its WHERE joins the bounds `read_bounds` built there (run included)",
@@ -79,6 +81,11 @@ ALLOW: dict[str, str] = {
     "_parent_date_join": (
         "the chunk leg's parent-date join, one row per parent key: its WHERE takes the "
         "terms _parent_reach builds, which join the bounds `read_bounds` builds (run included)"
+    ),
+    "_chunk_session_date_join": (
+        "the digest that dates a chunk's session, joined by session id onto chunks the "
+        "leg already scoped (run included), inside the read's agent and user; a digest "
+        "dates its session under any run, and the join serves no row itself"
     ),
     "_neighbour_parent_keys": "the parent keys of the neighbour windows for _parent_date_join: a superset of keys joined by key onto chunks the leg already scoped; serves no row itself",
     "_key_stats": "the key-match idf weights: key and stem counts over the namespace's keys, no rows read out (as _probe_key_reuse)",

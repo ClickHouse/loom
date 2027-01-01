@@ -642,7 +642,8 @@ class ModeMove(BaseModel):
     # cost_high, and capped_by_terms or capped_by_capability when a ceiling cut the move.
     reasons: list[str] = Field(default_factory=list)
     # The figures the advice read, by name, such as live_calls_per_day or sync_cost_usd;
-    # null for anyone but a namespace admin.
+    # null for anyone but a namespace admin, and where the card's counts are withheld
+    # (`counts_withheld`).
     signals: dict[str, float] | None = None
     # Whether the caller holds the namespace's admin grant, the check knowledge.source.update
     # makes.
@@ -688,10 +689,13 @@ class CatalogCard(BaseModel):
     # were not counted, and where they are withheld (`counts_withheld`).
     documents: int | None = None
     # True where your labels may hide a document of the namespace, or could not be read,
-    # for a source assigned to a worker subject with namespace access, whose copies and
-    # spend are counted whole, a hidden one's included: `documents`, each item's
-    # `documents`, `oldest_at` and `newest_at`, and `cost_30d` are null. Left out when
-    # false.
+    # for a source whose copies live in the namespace, which are counted whole, a hidden
+    # one's included, and the request fills a part that reads such a figure (`items` or
+    # `mode_advice`, both filled by default, `progress`, or `cost_30d` to a namespace
+    # admin): `documents`, each item's `documents`, `oldest_at` and `newest_at`, and
+    # `cost_30d` are null, `progress` names no figure, as knowledge.source.list answers,
+    # and `mode_advice` carries no `signals` and no move that reads the spend or the reads
+    # of the copies. Left out when false.
     counts_withheld: bool = False
     # The tag prefixes the source's copies carry, the facets a search filters on, such as
     # created: and author:; [] for a worker source.
@@ -744,8 +748,8 @@ class CatalogCard(BaseModel):
     # answer.
     rate: KnowledgeSourceRate | None = None
     # The source's spend over the last 30 days, to a namespace admin; null for anyone
-    # else, when `fields` leaves `cost_30d` out, when the ledger did not answer, or with
-    # `counts_withheld`.
+    # else, when `fields` leaves `cost_30d` out, when the ledger did not answer, or where
+    # the card's counts are withheld (`counts_withheld`): it books every copy's writes.
     cost_30d: CostView | None = None
     # A live source's operations and schema cards; null for every other card.
     live: LiveCardView | None = None

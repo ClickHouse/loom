@@ -346,8 +346,9 @@ type Alternate struct {
 
 // AnalysisColumn is a model used by Loom operations.
 type AnalysisColumn struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Counts *bool  `json:"counts,omitempty"`
 }
 
 // AnchorOut is a model used by Loom operations.
@@ -9549,6 +9550,7 @@ type DocSetReport struct {
 	Form        *string             `json:"form,omitempty"`
 	Truncated   *bool               `json:"truncated,omitempty"`
 	Cut         Optional[DocSetCut] `json:"cut,omitempty"`
+	Tested      *bool               `json:"tested,omitempty"`
 	ResolveMs   *int64              `json:"resolve_ms,omitempty"`
 }
 
@@ -15766,7 +15768,6 @@ type KnowledgeSourceMiningView struct {
 	PendingNotice      Optional[KnowledgeSourceMiningNotice] `json:"pending_notice,omitempty"`
 	NotMined           *string                               `json:"not_mined,omitempty"`
 	Rolling            *bool                                 `json:"rolling,omitempty"`
-	CountsWithheld     *bool                                 `json:"counts_withheld,omitempty"`
 }
 
 // KnowledgeSourceMissingScope is a model used by Loom operations.

@@ -80,7 +80,7 @@ def _views(
             mail,
             waiting or {},
             windows={s.name: rolling.rolling_of(s) for s, _ in sources} | (windows or {}),
-            withheld=(),
+            uncounted=frozenset(),
             op="knowledge.source.list",
         )
     )

@@ -389,10 +389,6 @@ export interface CatalogCard {
   tags: string[];
   date_kind: string;
   documents: number | null;
-  /** `documents`, the items' counts and dates, and `cost_30d` are withheld (null): some of
-   *  the source's copies may be hidden from the caller. Absent when not, and from an older
-   *  server. */
-  counts_withheld?: boolean;
   facet_prefixes: string[];
   mode: ModeView | null;
   quality_tier: string | null;
@@ -427,6 +423,15 @@ export interface CatalogCard {
   progress?: KnowledgeSourceProgress | null;
   /** The header of a card an earlier page served, carrying this page's items of it. */
   continued?: boolean;
+  /** Set, for a source whose copies live in the namespace, where the server withheld the
+   *  copies the card and its items counted, and the spend booked for them, from a caller
+   *  whose labels may hide a document of the namespace, or could not be read:
+   *  `documents`, `cost_30d`, each item's `documents`, `oldest_at` and `newest_at` read
+   *  null, `progress` names no figure, and `mode_advice` holds no `signals` and no
+   *  `demote_live` move. Set only when the request fills a part that reads such a figure
+   *  (`items` or `mode_advice`, both filled by default, `progress`, or `cost_30d` to a
+   *  namespace admin); absent otherwise. */
+  counts_withheld?: boolean;
 }
 
 export interface PushedSet {

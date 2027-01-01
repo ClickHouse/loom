@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, ClassVar
 
 from server.clients._http import get_model_client as _http_client
 from server.clients._http_errors import raise_for_status_with_detail as _raise_for_status
 from server.clients._retry import unavailable_after_retries
 from server.core.provider_keys import provider_key
+from server.core.token_counter import estimated_tokens
 from server.embedding import routed
 from server.embedding._cache import cached_embed, last_tier
 from server.embedding._provider import (
+    Cl100kCount,
     EmbedderInputTooLarge,
     MalformedEmbedding,
     check_size,
-    count_tokens,
     filled,
     fit_query,
     refuse_too_long,
@@ -32,7 +34,7 @@ __all__ = ["EmbedderInputTooLarge", "OpenAIEmbedder"]
 # OpenAI's documented input cap for text-embedding-3-*. Tokens, not chars.
 _MAX_INPUT_TOKENS = 8191
 _OPENAI_BATCH_LIMIT = 2000  # not a setting: OpenAI refuses a request of more than 2,048 inputs
-# Counted by `check_size`'s bound, never by the estimate: a request over it is refused whole.
+# Counted with cl100k (`check_size`): a request over it is refused whole.
 _MAX_REQUEST_TOKENS = 300_000  # not a setting: OpenAI refuses a request of more tokens
 _HEALTH = "openai:embeddings"
 
@@ -75,7 +77,7 @@ def _requests(
     return requests
 
 
-class OpenAIEmbedder:
+class OpenAIEmbedder(Cl100kCount):
     # The module that reports this client's usage (usage meter).
     usage_reporter: ClassVar[str] = "server.embedding.openai"
     # A route's answers are kept as the endpoint sends them (`routed`).
@@ -115,9 +117,6 @@ class OpenAIEmbedder:
         # `agent_events.upstream_cost_usd` disagree. Safe on a shared instance:
         # nothing awaits between the fetch setting it and `embed` reading it.
         self._last_billed_tokens = 0
-
-    def count_tokens(self, text: str) -> int:
-        return count_tokens(text)
 
     def _pinned_width(self) -> int | None:
         """The width the request asks for; ada-002 takes no `dimensions`."""
@@ -184,7 +183,7 @@ class OpenAIEmbedder:
             # The estimate only prices the cache saving; nothing was billed.
             _emb.record_usage(
                 billed_tokens=0 if was_hit else self._last_billed_tokens,
-                cached_tokens=self.count_tokens(text) if was_hit else 0,
+                cached_tokens=estimated_tokens(text) if was_hit else 0,
                 cache_hits=1 if was_hit else 0,
                 cache_misses=0 if was_hit else 1,
                 called_provider=not was_hit,
@@ -200,7 +199,7 @@ class OpenAIEmbedder:
                 results, billed, hits = await self._embed_many_raw(texts, model)
             _emb.record_usage(
                 billed_tokens=billed,
-                cached_tokens=sum(self.count_tokens(t) for t in hits),
+                cached_tokens=sum(map(estimated_tokens, hits)),
                 cache_hits=len(hits),
                 cache_misses=len(texts) - len(hits),
                 batch_size=len(texts),
@@ -221,7 +220,8 @@ class OpenAIEmbedder:
         async def deployment(sent: list[str]) -> list[list[float]]:
             nonlocal billed
             got: list[list[float]] = []
-            for batch in _requests(list(enumerate(sent)), self):
+            # Exact counts of a batch would hold the event loop.
+            for batch in await asyncio.to_thread(_requests, list(enumerate(sent)), self):
                 part = [t for _, t in batch]
                 try:
                     with unavailable_after_retries("openai", self.model_name), recording(_HEALTH):

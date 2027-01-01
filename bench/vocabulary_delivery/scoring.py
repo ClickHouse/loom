@@ -4,8 +4,8 @@ the agent, and the gates over a run. No I/O: `arms.py` and `live.py` fill the re
 
 Budgets are counted as the server counts them (`vocabulary_render.shown_tokens`: a
 quarter of the length once `<` and `>` are escaped), so a gate reads the same number the
-pack trimmed to. The `tokens` metric is the model's count (`count_tokens`: o200k when
-tiktoken is installed).
+pack trimmed to. The `tokens` metric is the model's count (`count_tokens`: o200k where
+tiktoken loads it).
 """
 
 from __future__ import annotations
