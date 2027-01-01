@@ -10292,8 +10292,8 @@ SELECT
     memory_key,
     memory_id,
     memory_type,
-    if((redacted_at IS NULL) AND (NOT ever_high), if(length(toString(value_json)) > 2, toString(value_json), value), NULL) AS value,
-    multiIf(redacted_at IS NOT NULL, 'redacted', ever_high, 'sensitive', '') AS value_withheld,
+    if((redacted_at IS NULL) AND (NOT ever_high) AND (version > anonymized_through), if(length(toString(value_json)) > 2, toString(value_json), value), NULL) AS value,
+    multiIf((redacted_at IS NOT NULL) OR (version <= anonymized_through), 'redacted', ever_high, 'sensitive', '') AS value_withheld,
     version,
     status,
     confidence,
@@ -10302,7 +10302,7 @@ SELECT
     sensitivity,
     source_class,
     actor,
-    if((redacted_at IS NULL) AND (NOT ever_high), content_sha256, NULL) AS content_sha256,
+    if((redacted_at IS NULL) AND (NOT ever_high) AND (version > anonymized_through), content_sha256, NULL) AS content_sha256,
     created_at,
     updated_at,
     tombstoned_at
@@ -10311,7 +10311,8 @@ FROM
     SELECT
         *,
         max(sensitivity = 'high') OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS ever_high,
-        argMax(tombstoned_at IS NOT NULL, version) OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS head_deleted
+        argMax(tombstoned_at IS NOT NULL, version) OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS head_deleted,
+        maxIf(version, startsWith(redaction_reason, 'expired:anonymize')) OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS anonymized_through
     FROM loom.memory_versions
     FINAL
     WHERE (((org, namespace) IN (
