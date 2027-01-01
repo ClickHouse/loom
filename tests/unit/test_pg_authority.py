@@ -10797,6 +10797,7 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
             user_id=user,
             write_scope=EVERYWHERE_KEY,
             deadline=1234.5,
+            label=_READS_N,
         )
         assert out is not None
         return [str(r["memory_key"]) for r in out[1]]
@@ -10838,6 +10839,7 @@ async def test_absorb_leaves_out_a_commit_to_the_key_a_move_renames(
             user_id="-",
             write_scope=EVERYWHERE_KEY,
             deadline=1234.5,
+            label=_READS_N,
         )
         assert out is not None
         return [str(r["memory_key"]) for r in out[1]]
@@ -10920,6 +10922,7 @@ async def _absorb_gap(deadline: float) -> Any:
         user_id="-",
         write_scope=EVERYWHERE_KEY,
         deadline=deadline,
+        label=_READS_N,
     )
 
 

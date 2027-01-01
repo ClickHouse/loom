@@ -100,21 +100,31 @@ def _peer(row: dict[str, Any]) -> dict[str, Any]:
     return {**peer_row(row), "dist": 0.1}
 
 
+def _peer_key(peer: dict[str, Any]) -> tuple[str, str]:
+    """A peer's name and key: a kept version under the shadow and the target row it keeps
+    share the key."""
+    return str(peer["namespace"]), str(peer["memory_key"])
+
+
 async def _set(
     monkeypatch: pytest.MonkeyPatch,
     gap: list[dict[str, Any]] | None,
     *,
     peers: Sequence[dict[str, Any]] = (),
     label_set_id: int = 0,
-) -> tuple[str, list[str], list[str] | None]:
+    policy_moved: bool = False,
+) -> tuple[str, list[str], list[tuple[str, str]] | None]:
     """What a semantic `memory.set`'s commit does when `gap` was committed since its
-    verdict's generations (None: nothing was, they did not move): its outcome, the steps it
-    took and the keys of the peers its next verdict is reached on (None: read anew)."""
+    verdict's generations (None: nothing was, they did not move), or first a policy
+    generation moved (`policy_moved`): its outcome, the steps it took and the names and keys
+    of the peers its next verdict is reached on (None: read anew)."""
     seen: list[str] = []
     moved = {s: 12 for s in {("o", str(r["namespace"])) for r in gap or ()}}
 
     async def commit(_rows: Any, *, admission: Any, **_k: Any) -> str:
         seen.append("commit")
+        if policy_moved and seen.count("commit") == 1:
+            raise pg_memory.AdmissionMoved({("o", "*"): 1})
         if gap is not None and not admission.gap_check(gap):
             raise pg_memory.AdmissionMoved(moved)
         return "committed"
@@ -150,7 +160,9 @@ async def _set(
         outcome = await set_commit.commit_set_rows(w, [row], 0, semantic=True)
     except set_commit.VerdictStale:
         outcome = "sent back to its verdict"
-    keys = None if w.peer_rows is None else sorted(str(p["memory_key"]) for p in w.peer_rows)
+    except pg_memory.HeadMoved:
+        outcome = "restarted from its guards"
+    keys = None if w.peer_rows is None else sorted(map(_peer_key, w.peer_rows))
     return outcome, seen, keys
 
 
@@ -201,7 +213,7 @@ async def test_a_hidden_shadow_revision_beside_a_readable_one_costs_a_labelled_s
     assert hidden == (
         "sent back to its verdict",
         ["commit", f"gap of {NS}", f"gap of {SHADOW}", "measure near"],
-        ["near"],
+        [(NS, "near")],
     )
 
 
@@ -298,12 +310,12 @@ async def test_a_version_under_the_other_name_of_a_peers_memory_is_no_change_to_
     is not judged beside: the peer under the target is unchanged."""
     _reads(monkeypatch, holds=True, sets=(OWN_SET, OTHER_SET))
     shared = _rev("deploy_day", vector=FAR)
-    kept = {**_rev("deploy_day", namespace=SHADOW, label_set_id=OTHER_SET, vector=FAR)}
+    kept = _rev("deploy_day", namespace=SHADOW, label_set_id=OTHER_SET, vector=FAR)
     kept["memory_id"] = shared["memory_id"]
     peers = [_peer(shared)]
     hidden = await _set(monkeypatch, [kept], peers=peers, label_set_id=OWN_SET)
     assert hidden == await _set(monkeypatch, None, peers=peers, label_set_id=OWN_SET)
-    assert hidden == ("committed", ["commit"], ["deploy_day"])
+    assert hidden == ("committed", ["commit"], [(NS, "deploy_day")])
 
 
 async def test_a_change_to_a_target_peer_keeps_the_kept_version_peer_under_the_shadow(
@@ -323,7 +335,7 @@ async def test_a_change_to_a_target_peer_keeps_the_kept_version_peer_under_the_s
     assert out == (
         "sent back to its verdict",
         ["commit", f"gap of {NS}", f"gap of {SHADOW}"],
-        ["deploy_day"],
+        [(SHADOW, "deploy_day")],
     )
 
 
@@ -351,23 +363,30 @@ async def test_a_readable_gap_revision_near_a_set_still_sends_it_back(
     next verdict: the gap check sends the write back and `absorb` adds it to its peers."""
     _reads(monkeypatch, holds=False)
     out = await _set(monkeypatch, [_rev("near", removed=removed)])
-    assert out == ("sent back to its verdict", ["commit", f"gap of {NS}", "measure near"], ["near"])
+    assert out == (
+        "sent back to its verdict",
+        ["commit", f"gap of {NS}", "measure near"],
+        [(NS, "near")],
+    )
 
 
 # --- memory.bulk_set ------------------------------------------------------------------
 
 
 async def _batch(
-    monkeypatch: pytest.MonkeyPatch, gap: list[dict[str, Any]] | None
+    monkeypatch: pytest.MonkeyPatch, gap: list[dict[str, Any]] | None, *, policy_moved: bool = False
 ) -> tuple[str, list[str]]:
     """What a batch's commit does when `gap` was committed since its verdicts' generations
-    (None: nothing was): its outcome and the steps it took."""
+    (None: nothing was), or first a policy generation moved (`policy_moved`): its outcome
+    and the steps it took."""
     from server.memory.app import bulk_set
 
     seen: list[str] = []
 
     async def commit(_rows: Any, *, admission: Any, **_k: Any) -> Any:
         seen.append("commit")
+        if policy_moved and seen.count("commit") == 1:
+            raise pg_memory.AdmissionMoved({("o", "*"): 1})
         moved = gap is not None and admission.generations[("o", NS)] != 12
         if moved and not admission.gap_check(gap):
             raise pg_memory.AdmissionMoved({("o", NS): 12})
@@ -400,6 +419,8 @@ async def _batch(
         await bulk_set._commit_batch(state, {}, [entry])
     except pg_memory.AdmissionMoved:
         return "started over", seen
+    except pg_memory.HeadMoved:
+        return "restarted from its guards", seen
     return "committed", seen
 
 
@@ -422,4 +443,23 @@ async def test_a_readable_gap_revision_near_an_entry_still_starts_the_batch_over
     assert await _batch(monkeypatch, [_rev("near", removed=STANDING)]) == (
         "started over",
         ["commit", f"gap of {NS}", "measure near"],
+    )
+
+
+async def test_a_policy_move_at_commit_restarts_a_set_and_a_batch_before_any_gap_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a policy generation that moved since the capture (a blacklist or access
+    change) reaches `absorb` or `gap_is_clear`, which read the gap of a namespace alone and
+    would judge the write again at the policy it was checked under: both callers restart
+    the write from its guards first (`restart_on_policy`), with no gap read."""
+    _reads(monkeypatch, holds=False)
+    assert await _set(monkeypatch, None, policy_moved=True) == (
+        "restarted from its guards",
+        ["commit"],
+        [],
+    )
+    assert await _batch(monkeypatch, None, policy_moved=True) == (
+        "restarted from its guards",
+        ["commit"],
     )

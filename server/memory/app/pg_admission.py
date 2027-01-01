@@ -469,21 +469,21 @@ async def absorb(
     user_id: str,
     write_scope: tuple[str, ...],
     deadline: float,
-    label_set_id: int = 0,
+    label: label_scope.LabelScope,
 ) -> tuple[dict[tuple[str, str], int], list[dict[str, Any]]] | None:
     """The generations and peer rows a `memory.set` verdict is reached again at: each key
     the gap committed replaces what `peers` held for it, and joins them when it is a peer
-    (same type, another key, not the key a move renames, kept by the label scope its
-    peers are read under, `peer_scope` of the write's label set `label_set_id`, and within
-    `max_distance` on the stored copy). The gap of every namespace the verdict was reached
-    at is read, of one that did not move over an empty range, so the statements sent do
-    not depend on which of them a commit moved. A labelled write's derived shadow is judged
-    and not absorbed: a revision there that changes one of the peers, or that could be a
-    peer, sends the write to read its peers anew, and a revision the scope leaves out
-    changes nothing. None when the write must read its peers anew: for such a shadow
-    revision, a long gap, or a peer dropped from a full list (a farther row may take its
-    place). A key to measure whose vectors are neither staged nor published at the write's
-    admission `deadline` raises ProjectionBehindError (`_measure`)."""
+    (same type, another key, not the key a move renames, kept by `label`, the scope its
+    peers are read under (`peer_scope`, `conflicts.admits_peer`), and within `max_distance`
+    on the stored copy). The gap of every namespace the verdict was reached at is read, of
+    one that did not move over an empty range, so the statements sent do not depend on which
+    of them a commit moved. A labelled write's derived shadow is judged and not absorbed: a
+    revision there that changes one of the peers, or that could be a peer, sends the write
+    to read its peers anew, and a revision the scope leaves out changes nothing. None when
+    the write must read its peers anew: for such a shadow revision, a long gap, or a peer
+    dropped from a full list (a farther row may take its place). A key to measure whose
+    vectors are neither staged nor published at the write's admission `deadline` raises
+    ProjectionBehindError (`_measure`)."""
     from server.memory.app.conflicts import (
         _own_keys,
         admits_peer,
@@ -502,7 +502,6 @@ async def absorb(
             if gap is None:
                 return None
             gaps[ns] = gap
-    label = await peer_scope(org, namespace, label_set_id)
 
     def may_join(r: dict[str, Any]) -> bool:
         return (
@@ -516,7 +515,7 @@ async def absorb(
     for ns, (_, elsewhere) in gaps.items():
         if ns != namespace and (
             any(_named_key(r) in read for r in elsewhere)
-            or any(map(may_join, _newest_by_key(elsewhere, key_in_namespace).values()))
+            or any(map(may_join, _newest_by_key(elsewhere, _named_key).values()))
         ):
             return None
     through, rows = gaps[namespace]

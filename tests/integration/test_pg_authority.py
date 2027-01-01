@@ -4855,6 +4855,7 @@ async def test_a_gap_row_another_process_left_unpublished_is_measured_on_its_sta
                     user_id="-",
                     write_scope=EVERYWHERE_KEY,
                     deadline=deadline,
+                    label=LabelScope(targets=(ns,)),
                 )
                 assert out is not None
                 assert [r["memory_key"] for r in out[1]] == ["near"]
@@ -4955,6 +4956,7 @@ async def test_a_restored_key_is_no_peer_on_the_vector_of_the_text_it_replaced(
                     user_id="-",
                     write_scope=EVERYWHERE_KEY,
                     deadline=deadline,
+                    label=LabelScope(targets=(ns,)),
                 )
                 assert absorbed == ({**captured, **moved}, [])
                 entry = pg_admission.BatchEntry(
