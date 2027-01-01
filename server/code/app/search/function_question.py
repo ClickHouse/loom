@@ -227,6 +227,39 @@ def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool
     )
 
 
+def _owns_call(
+    query: str, unit: CodeUnit, parts: list[tuple[str, ...]], symbols: list[str]
+) -> bool:
+    """A shared suffix does not make two modules or receivers interchangeable."""
+    symbol = unnumbered(unit.symbol)
+    name = bare_name(symbol)
+    method = symbol.count("::") > 1 or (pathless(unit.path) and "::" in symbol)
+    if not re.search(rf"(?:\.|::|->)\s*{re.escape(name)}\s*\(", query):
+        return not method
+    call = _QUALIFIED_CALL.search(query)
+    if not call or call[1] != name:
+        return False
+    written = call[0].removesuffix("(").rstrip()
+    path = tuple(re.split(r"::|\.", written))
+    if path not in parts:
+        return False
+    if tuple(re.split(r"::|\.", symbol))[-len(path) :] == path:
+        return True
+    # A Python package can expose a private implementation or add a
+    # package prefix to a module at the source root.
+    module = symbol.partition("::")[0].removeprefix("src.")
+    package, _, leaf = module.rpartition(".")
+    return (
+        not method
+        and unit.path.endswith(".py")
+        and "::" not in written
+        and len(path) >= 3
+        and all(p.islower() for p in path[:-1])
+        and (module == path[-2] or (leaf.startswith("_") and package == ".".join(path[:-2])))
+        and path[-2] not in {bare_name(s).casefold() for s in symbols}
+    )
+
+
 def called_body(query: str, units: list[CodeUnit]) -> int | None:
     """Keep the one called function on a tight page, with its actual owner visible."""
     if "```" in query or "~~~" in query:
@@ -265,24 +298,11 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
     leaves = set(_LEAF.findall(query)) - {name}
     if not leaves.isdisjoint(map(bare_name, symbols)):
         return None
-    if not targets[name] and re.search(rf"(?:\.|::|->)\s*{re.escape(name)}\s*\(", query):
-        # Allow a Python re-export spelled as package.module.function().
-        # A lone or implicit receiver cannot establish that relationship.
-        if not unit.path.endswith(".py") or not any(
-            len(path) >= 3
-            and path[-1] == name
-            and all(p.islower() for p in path[:-1])
-            and ".".join(path) + "(" in query
-            and path[-2] not in {bare_name(s).casefold() for s in symbols}
-            for path in parts
-        ):
-            return None
-    # A public function can be re-exported. A method with a different
-    # receiver cannot stand in for a member of the requested class.
     if (
         unit.kind != "function"
         or not unit.body
         or called_names(query) != {name}
+        or not _owns_call(query, unit, parts, symbols)
         # A name can occur in its own qualifier, as in parse.parse().
         or len(re.findall(rf"\b{re.escape(name)}\b(?!\s*(?:\.|::|->)\s*\w)", query)) != 1
         or unit.body.startswith(continuation_prefixes())
@@ -294,12 +314,6 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         or asks_for_named_callers(query, name)
     ):
         return None
-    if unit.symbol.count("::") > 1 or (pathless(unit.path) and "::" in unit.symbol):
-        exact = named_targets(
-            query, symbols, require_all_within=settings.code_search_places_query_max_words
-        )
-        if symbols[index] not in exact.get(name, set()):
-            return None
     return index if _call_context(query, units, qualified=bool(targets[name])) else None
 
 

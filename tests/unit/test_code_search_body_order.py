@@ -159,6 +159,14 @@ def test_a_matching_method_suffix_cannot_change_the_written_owner() -> None:
     assert called_body("What does foo.bar.Runner.compile(x) do?", rows) is None
 
 
+@pytest.mark.parametrize("prefix", ["alpha.", "this.", "self.", "Queue::", "obj->"])
+def test_a_partial_module_suffix_cannot_displace_another_result(prefix: str) -> None:
+    rows = [_body("alpha.ops::build"), _body("beta.ops::compose", path="beta/ops.ts")]
+    assert called_body(f"What does {prefix}ops.compose(x) return?", rows) is None
+    assert called_body("What does beta.ops.compose(x) return?", rows) == 1
+    assert called_body("What does compose(x) return?", rows) == 1
+
+
 @pytest.mark.parametrize("path", ["spec/ops_spec.rb", "src/OpsTests.cs"])
 def test_an_explicit_request_for_tests_keeps_their_source(path: str) -> None:
     rows = [_body("suite::setup", path=path), _body("ops::compose")]
@@ -294,6 +302,7 @@ def test_a_long_argument_list_cannot_hide_a_second_named_target() -> None:
 def test_a_package_can_reexport_a_function_from_a_private_module() -> None:
     rows = [_body("src.util::build"), _body("src.util._impl::compose", path="src/util/_impl.py")]
     assert called_body("What does util.ops.compose(x) return?", rows) == 1
+    assert called_body("What does unrelated.ops.compose(x) return?", rows) is None
     assert called_body("What does self.compose(x) return?", rows) is None
     assert called_body("What does self.ops.compose(x) return?", rows) is None
     assert called_body("What does queue.compose(x) return?", rows) is None
