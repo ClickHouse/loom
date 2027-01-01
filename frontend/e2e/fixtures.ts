@@ -201,7 +201,7 @@ function walk(seed: string): TraverseFixture {
 export const NAMESPACE = "bench";
 
 // An org admin's own token of the org, which the gate admits past its claim there
-// (`reads_org`).
+// (`reads_org`) and which holds the org-wide view (`org_reach`).
 const WHOAMI = {
   authenticated: true,
   subject: "e2e@example.com",
@@ -209,6 +209,7 @@ const WHOAMI = {
   namespaces: [NAMESPACE],
   roles: ["ORG_ADMIN"],
   reads_org: true,
+  org_reach: true,
   is_service_account: false,
 };
 
@@ -1766,10 +1767,18 @@ export async function routeArchiveImports(page: Page, cases: string[]): Promise<
 }
 
 /** A token with the flat VIEWER role and no admin claim. */
-const WHOAMI_VIEWER = { ...WHOAMI, roles: ["VIEWER"], reads_org: false };
+const WHOAMI_VIEWER = { ...WHOAMI, roles: ["VIEWER"], reads_org: false, org_reach: false };
 /** The org admin's sign-in as the deployment's platform admin too, which opens the
  *  deployment's own views beside the org's. */
 const WHOAMI_PLATFORM_ADMIN = { ...WHOAMI, roles: ["ORG_ADMIN", "PLATFORM_ADMIN"] };
+/** A sign-in LOOM_PLATFORM_ADMINS names, with no org admin row: the person's member role
+ *  beside the operations role (`login.platform_roles`), which reads no org whole. */
+const WHOAMI_PLATFORM_ADMIN_ALONE = {
+  ...WHOAMI,
+  roles: ["WRITER", "PLATFORM_ADMIN"],
+  reads_org: false,
+  org_reach: false,
+};
 
 // ---- Patterns mode: the tracker plane's answers for the bound namespace — the binding,
 // the board and gaps, a cell's area plan, the record of 97288 (caused by PR 90220, fixed
@@ -2150,6 +2159,9 @@ export interface InstallOptions {
   /** Sign in as an org admin of the org who is also the deployment's platform admin, for
    *  the deployment's views (default: an org admin alone). */
   platformAdmin?: boolean;
+  /** Sign in as the deployment's platform admin who administers no org: a sign-in
+   *  LOOM_PLATFORM_ADMINS names, holding no org admin row. */
+  platformAdminAlone?: boolean;
   /** Answer `org.public_grants` as off (default: on). */
   publicGrantsOff?: boolean;
   /** The token's `namespaces` claim (default: `[NAMESPACE]`). */
@@ -2308,7 +2320,13 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     if (ns !== null) localStorage.setItem("loom_namespace_v1", ns);
   }, saved);
   const who = {
-    ...(options.viewer ? WHOAMI_VIEWER : options.platformAdmin ? WHOAMI_PLATFORM_ADMIN : WHOAMI),
+    ...(options.viewer
+      ? WHOAMI_VIEWER
+      : options.platformAdmin
+        ? WHOAMI_PLATFORM_ADMIN
+        : options.platformAdminAlone
+          ? WHOAMI_PLATFORM_ADMIN_ALONE
+          : WHOAMI),
     ...(options.claims ? { namespaces: options.claims } : {}),
   };
   await page.route("**/v1/**", async (route) => {

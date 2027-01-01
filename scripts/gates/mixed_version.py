@@ -464,8 +464,9 @@ Then it writes from each build and reads from the other, and checks:
 - a chat source whose private channels' copies their members read answers
   `knowledge.source.list` and `inspect` to the namespace's admin on N-1 within what N
   answers the same caller, channel by channel and field by field, while N shows that admin
-  the channel by name, and neither build shows a viewer the channel or
-  its id (skipped where N-1 reads no private channel);
+  the channel by name. Neither build shows a viewer the channel or its id. Both builds
+  refuse both reads to a platform admin without a namespace role (skipped where N-1
+  reads no private channel);
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
 - a revoke dry run sent to each build is refused with a 422 `UNKNOWN_ARGUMENT` or
@@ -8233,12 +8234,9 @@ class Scenario:
 
     def private_channels_across(self) -> None:
         """A chat source whose private channels' copies their members read, with one
-        channel and no copy, as `knowledge.source.list` and `inspect` answer it. N-1's
-        answer to the namespace's admin is within N's to the same caller, channel by
-        channel and field by field, and item by item; N shows the admin
-        the channel by name, so the comparison is not empty; and neither build shows a
-        viewer the channel or its id: a fleet mid-upgrade never shows a caller more of a
-        private channel than N does (skipped where N-1 reads no private channel)."""
+        channel and no copy. A namespace admin sees the channel on N, and at most
+        the same fields on N-1. A viewer sees no channel id. Both builds refuse
+        list and inspect to a platform operator without a namespace grant."""
         from server.core.naming import new_mirror_name
         from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
         from server.knowledge.store import mirrors as mirrors_store
@@ -8265,6 +8263,7 @@ class Scenario:
         mirror, rows = new_mirror_name(), StoreRows(self.ch_port)
         entry = {"name": "gate-plans", "status": "ok", "private": "1"}
         tokens = {
+            "platform admin": mint(self.org, "*", role="platform_admin"),
             "namespace admin": mint(self.org, scope["namespace"], subject="sa:mixed-admin"),
             "viewer": mint(self.org, scope["namespace"], "viewer", "sa:mixed-viewer"),
         }
@@ -8301,7 +8300,8 @@ class Scenario:
                     ch=rows,
                 )
             )
-            old, new = shown("N-1", "namespace admin"), shown("N", "namespace admin")
+            old = shown("N-1", "namespace admin")
+            new = shown("N", "namespace admin")
             self.check(
                 all(within(o, n) for o, n in zip(old, new, strict=True)),
                 "N-1 shows the namespace admin no more of a private channel than N does",
@@ -8315,6 +8315,15 @@ class Scenario:
                     channel not in json.dumps(shown(label, "viewer")),
                     f"{label} shows a viewer no private channel and no id of one",
                 )
+                for op, body in (
+                    ("knowledge.source.list", scope),
+                    ("knowledge.source.inspect", {**scope, "name": name}),
+                ):
+                    status, answer = self.post_as(label, op, body, tokens["platform admin"])
+                    self.check(
+                        status == 403 and channel not in json.dumps(answer),
+                        f"{label} refuses {op} to a platform admin with no namespace role",
+                    )
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers list and inspect of a source of private channels")
@@ -8530,11 +8539,33 @@ class Scenario:
             "the entry N let the document out of stays active and holds its address no more",
         )
 
+    def lists_collection(self, build: str, namespace: str, token: str) -> bool:
+        """Whether `build` lists the collection `namespace` to the caller of `token` within
+        `GRANT_WAIT_S`. A build that did not make the collection reads the collection tree
+        and the grant maps it keeps until its next poll of the grant watermark, and until
+        then answers for the collection as for one that does not exist. The gate's org
+        holds a few collections, all on the first page."""
+        deadline = time.monotonic() + GRANT_WAIT_S
+        while True:
+            try:
+                page = self.call(build, "collection.list", {"org": self.org}, token)
+            except AssertionError as e:
+                print(f"  {e}")
+                page = {}
+            if namespace in {entry.get("namespace") for entry in page.get("collections") or []}:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(1)
+
     def removal_lapse_across(self) -> None:
         """A bot's row N writes into the place `t` from the collection `n`, which everyone
         in the org reads, carries a removal of `n`. Both builds serve it to a reader of `t`
-        alone; once N revokes `everyone` on `n`, each withholds it from that reader within
-        `GRANT_WAIT_S` and still serves it to a reader of `n`."""
+        alone. N-1 is asked once it lists `n` to a reader whose only grant there is the
+        one to everyone: it judges the removal by the collection tree and the grants to
+        everyone it keeps until its next watermark poll, and before that would withhold
+        the row. Once N revokes `everyone` on `n`, each withholds it from that reader
+        within `GRANT_WAIT_S` and still serves it to a reader of `n`."""
         tag = uuid.uuid4().hex[:6]
         n, t, key = f"col-mixed-lapse-{tag}", f"mixed-lapse-{tag}", "lapse_plan"
         owner_subject = f"gate-owner-{tag}"
@@ -8542,6 +8573,7 @@ class Scenario:
         writer = mint(self.org, t, role="writer", subject=f"gate-bot-{tag}", also=(n,))
         lacking = mint(self.org, t, role="viewer", subject=f"gate-reader-{tag}")
         holding = mint(self.org, t, role="viewer", subject=owner_subject, also=(n,))
+        member = mint(self.org, n, role="viewer", subject=f"gate-member-{tag}")
         at = {"org": self.org, "namespace": t, "agent": "bot"}
         text = "The lighthouse keeper logs the tide twice a day."
         everyone = {"org": self.org, "namespace": n, "subject": "everyone"}
@@ -8567,6 +8599,10 @@ class Scenario:
             stored.startswith(f"{n}#") and stored.endswith(":everyone") and "," not in stored,
             f"N stores the row with a removal of the collection ({stored!r})",
         )
+        listed = self.lists_collection("N-1", n, member)
+        self.check(listed, "N-1 lists the collection to a reader through the grant to everyone")
+        if not listed:
+            return
 
         def served(label: str, token: str) -> bool | None:
             """Whether the build lists the row to `token`; None when it does not answer."""
@@ -8606,15 +8642,18 @@ class Scenario:
         turned on first (rule 1079). A base build without its write path refuses it as a
         grant to the reserved subject, 422 `public_reserved`, and its dry run with a
         422, and writes no grant; one that answers the dry run itself is printed, not
-        judged. While a base build without the audience gate serves, N refuses the dry
-        run 503 `rollout_incomplete` with a 30-second retry: that build would serve a
-        child of a collection granted to `public` under it. Beside a base build that
-        carries the gate, N grants `p` after its dry run, and a read for the audience
-        `public` on the base build serves `p` within `GRANT_WAIT_S` and never its child
-        `c`. The base build answers every reader of `p` the dry run's record as stored,
-        so its `audit.list` of it holds no place and no count the caller's reach, read
-        scope or removal entries decide, and not the hash N answered, which covers the
-        removal entries of the caller's places (rule 867 of
+        judged. The base build is asked once it lists `p` to its creator: it keeps the
+        org's collection tree and grant maps until its next watermark poll or their TTL,
+        and before that refuses the grant 403 as for a collection that does not exist.
+        While a base build without the audience gate serves, N refuses the dry run 503
+        `rollout_incomplete` with a 30-second retry: that build would serve a child of a
+        collection granted to `public` under it. Beside a base build that carries the
+        gate, N grants `p` after its dry run, and a read for the audience `public` on the
+        base build serves `p` within `GRANT_WAIT_S` and never its child `c`. The base
+        build answers every reader of `p` the dry run's record as stored, so its
+        `audit.list` of it holds no place and no count the caller's reach, read scope or
+        removal entries decide, and not the hash N answered, which covers the removal
+        entries of the caller's places (rule 867 of
         `docs/architecture/rolling-upgrades.md`)."""
         tag = uuid.uuid4().hex[:6]
         p, c = f"col-mixed-public-{tag}", f"col-mixed-public-{tag}-child"
@@ -8658,6 +8697,10 @@ class Scenario:
                 "N turns public grants on and makes a collection and its child, each with a "
                 "document",
             )
+            return
+        listed = self.lists_collection("N-1", p, owner)
+        self.check(listed, "N-1 lists the collection N made to its creator")
+        if not listed:
             return
         status, answer = post("N-1", "grants.create", grant)
         if status == 200 and answer.get("granted") is False:

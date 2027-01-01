@@ -186,8 +186,10 @@ async def test_two_rows_of_one_key_each_serve_the_passage_of_their_own_row(monke
     assert [x.content_excerpt for x in hits] == ["bob's turn", "alice's turn", "fact k"]
     sql, params = ch.sql[0]
     assert params["rows"] == [("a", user, "-", "k") for user in ("alice", "bob", "carol")]
-    # The primary key selects the links of those rows' memories; the join names each.
-    assert "AND (memory_key, memory_id) IN (" in sql and ") AS named\n" in sql
+    # The latest row of each key and turn of those rows' keys is picked, the links of their
+    # memories kept, and each named.
+    assert "WHERE NOT tombstoned AND has(read_memories, (memory_key, link_memory))" in sql
+    assert "ARRAY JOIN arrayFilter(" in sql
 
 
 @pytest.mark.asyncio
@@ -385,7 +387,7 @@ async def test_probation_holds_a_records_unclassed_passage_of_an_external_memory
     assert record.content_excerpt == "Call the desk."
     assert is_probationary(record) is held
     links_sql, _ = ch.sql[0]
-    assert "named.held AS memory_held" in links_sql
+    assert "named.4 AS memory_held" in links_sql
 
 
 @pytest.mark.asyncio

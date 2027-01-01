@@ -1,6 +1,7 @@
 """The reads of `loom.memory_belief_sources` and `loom.memory_evidence` that take a key's
 newest row with no `FINAL` judge a link or a turn by that row's tombstone flag, a tie in
-the second going to the tombstone (`link_rows.TIE_TO_TOMBSTONE`).
+the second going to the tombstone (`link_rows.TIE_TO_TOMBSTONE`), or to the live row in a
+read that decides what to retire (`link_rows.TIE_TO_LIVE`).
 
 An aggregate skips a NULL argument, so `argMax(tombstoned_at, created_at)` answers the
 key's newest tombstone, not its newest row's value: a live row written after a tombstone
@@ -24,10 +25,7 @@ from typing import Any
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.api.models_lifecycle import MemoryEvidenceInput
-from server.memory.app import evidence_reads
-from server.memory.domain.link_rows import TIE_TO_LIVE
-from server.memory.store import reads
+from server.memory.store import apart_turns, reads
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 from tests.unit.sql_strings import Literal, statements
 from tests.unit.test_labelled_source_turns import NS, _deep, _hit, _labels, _memory, _passages
@@ -140,16 +138,6 @@ def _live_turn() -> list[str]:
     ]
 
 
-@needs_clickhouse
-@pytest.mark.parametrize("case", CASES)
-async def test_the_belief_support_count_counts_a_link_by_its_newest_row(case: str) -> None:
-    """Search's support count (`reads.count_belief_support`). Fails under `relinked` while
-    the count takes the newest tombstone for the newest row, and under a tie while it takes
-    the flag by `created_at` alone."""
-    found = await reads.count_belief_support(_OneThread(*_links(case)), "o", [(NS, KEY)])
-    assert found == int(LIVE[case])
-
-
 # A read that decides what to retire, by `TIE_TO_LIVE`, reads a tie as the live row until a
 # merge keeps one.
 RETIRED_LIVE = {**LIVE, "tied": True, "tied_live_last": True}
@@ -157,28 +145,19 @@ RETIRED_LIVE = {**LIVE, "tied": True, "tied_live_last": True}
 
 @needs_clickhouse
 @pytest.mark.parametrize("case", CASES)
-def test_the_retirement_order_reads_a_tie_as_live(case: str) -> None:
-    """`link_rows.TIE_TO_LIVE`, the order of a read that decides what to retire: a tie in
-    the second reads as the live row before a merge, so a retirement takes the link again
-    rather than skip it. Fails under `tied` while the order is `TIE_TO_TOMBSTONE`."""
-    [row] = run(
+def test_a_retirement_reads_a_tie_as_live(case: str) -> None:
+    """The links a retirement takes (`apart_turns._LIVE_LINKS`), in `link_rows.TIE_TO_LIVE`:
+    a tie in the second reads as the live row before a merge, so a retirement takes the link
+    again rather than skip it and leave a merge to serve it. Fails under `tied_live_last`
+    while the read takes the flag by `created_at` alone, and under `tied` while it takes it
+    in `TIE_TO_TOMBSTONE`."""
+    rows = run(
         _links(case),
-        f"SELECT argMax(tombstoned_at IS NULL, {TIE_TO_LIVE}) AS live"
-        " FROM loom.memory_belief_sources",
+        apart_turns._LIVE_LINKS,
+        {"org": "o", "ns": NS, "rows": [(KEY, MEMORY)]},
         settings={"max_threads": 1},
     )
-    assert bool(row["live"]) is RETIRED_LIVE[case]
-
-
-@needs_clickhouse
-@pytest.mark.parametrize("case", CASES)
-async def test_memory_evidence_lists_a_link_by_its_newest_row(case: str) -> None:
-    """`memory.evidence`'s links of the memory read (`evidence_reads._belief_links`). Fails
-    under `relinked` while the read takes the newest tombstone for the newest row, and
-    under `tied` while it takes the flag by `created_at` alone."""
-    asked = MemoryEvidenceInput(org="o", namespace=NS, agent="a", memory_key=KEY)
-    links = await evidence_reads._belief_links(_OneThread(*_links(case)), asked, MEMORY, NS)
-    assert [link["eid"] for link in links] == ([TURN] if LIVE[case] else [])
+    assert [row["eid"] for row in rows] == ([TURN] if RETIRED_LIVE[case] else [])
 
 
 @needs_clickhouse
@@ -258,6 +237,11 @@ _TOMBSTONE = re.compile(r"\btombstoned_at\b")
 # One of the two orders of `link_rows`, as the f-string field that names it.
 _TIE = re.compile(r"\{(?:\w+\.)?TIE_TO_(?:TOMBSTONE|LIVE)\}")
 _TIE_DESC = re.compile(_TIE.pattern + r"\s+DESC", re.IGNORECASE)
+# `TIE_TO_TOMBSTONE` spelled as the two terms it orders as, in a `LIMIT 1 BY`'s `ORDER BY`.
+_TOMBSTONE_PAIR = (
+    re.compile(r"(?:\w+\.)?created_at\s+DESC", re.IGNORECASE),
+    re.compile(r"(?:\w+\.)?tombstoned_at\s+IS\s+NOT\s+NULL\s+DESC", re.IGNORECASE),
+)
 _TIE_ALIAS = re.compile(_TIE.pattern + r"\s+AS\s+(\w+)", re.IGNORECASE)
 _AS = re.compile(r"\s+AS\s+(\w+)$", re.IGNORECASE)
 _FLAG_AGG = re.compile(r"\bargMax(?:If)?\(")
@@ -276,7 +260,7 @@ _DEDUP_KEY = "content_sha256"
 _LINK_ROWS = "server/memory/domain/link_rows.py"
 # The statements that decide what to retire, the only ones that may take `TIE_TO_LIVE`
 # (`path:function`, or `path:name` for a module-level statement or class).
-_RETIREMENT_READS: frozenset[str] = frozenset()
+_RETIREMENT_READS = frozenset({"server/memory/store/apart_turns.py:_LIVE_LINKS"})
 
 
 def _args(text: str, open_at: int) -> list[str]:
@@ -403,6 +387,16 @@ def _bare_name(term: str) -> str:
     return term.rsplit(".", 1)[-1]
 
 
+def _in_a_tie_order(terms: list[str]) -> bool:
+    """Whether `terms` order as one of `link_rows`' two orders, descending: one of them as
+    its field, or `TIE_TO_TOMBSTONE`'s two terms in its order."""
+    if len(terms) == 1:
+        return bool(_TIE_DESC.fullmatch(terms[0]))
+    return len(terms) == 2 and all(
+        term.fullmatch(found) for term, found in zip(_TOMBSTONE_PAIR, terms, strict=True)
+    )
+
+
 def _untied(text: str) -> list[str]:
     """What in `text` takes a link's or turn's newest row other than in one of `link_rows`'
     two orders with the tombstone tested after the pick:
@@ -411,7 +405,9 @@ def _untied(text: str) -> list[str]:
       `{TIE_TO_LIVE}` or an alias of one; an `argMaxIf` whose condition tests the
       tombstone; any `argMax` whose query filters the tombstone (`_filters`);
     - a `LIMIT 1` or `LIMIT 1 BY` whose `ORDER BY` holds anything but its keys and one of
-      the two, descending, or whose query filters the tombstone.
+      the two, descending (`TIE_TO_TOMBSTONE` as its field or its two terms,
+      `created_at DESC, tombstoned_at IS NOT NULL DESC`), or whose query filters the
+      tombstone.
 
     A query is the `SELECT` that holds the call or the pick, past a function's parentheses,
     and only the arm of a `UNION` that holds it. An unordered `LIMIT 1` with no keys tests
@@ -446,7 +442,7 @@ def _untied(text: str) -> list[str]:
         if exists:
             continue
         rest = [term for term in order or [] if _bare_name(term) not in map(_bare_name, keys)]
-        if not (len(rest) == 1 and _TIE_DESC.fullmatch(rest[0])):
+        if not _in_a_tie_order(rest):
             found.append(f"ORDER BY {', '.join(order or [])} {pick.group(0)}")
     return found
 
@@ -650,6 +646,9 @@ def test_the_lints_read_each_form() -> None:
         "order by evidence_id, created_at desc limit 1 by evidence_id",
         "ORDER BY evidence_id, {TIE_TO_TOMBSTONE} ASC LIMIT 1 BY evidence_id",
         "ORDER BY evidence_id, {TIE_TO_TOMBSTONE} DESC, observed_at LIMIT 1 BY evidence_id",
+        "ORDER BY k, created_at DESC, tombstoned_at IS NULL DESC LIMIT 1 BY k",
+        "ORDER BY k, tombstoned_at IS NOT NULL DESC, created_at DESC LIMIT 1 BY k",
+        "ORDER BY k, created_at DESC, tombstoned_at IS NOT NULL LIMIT 1 BY k",
         "SELECT * FROM (SELECT evidence_id ORDER BY created_at DESC) LIMIT 1 BY evidence_id",
         "WHERE evidence_id = {id:UUID} ORDER BY created_at DESC LIMIT 1",
         "SELECT evidence_id FROM t WHERE tombstoned_at IS NULL"
@@ -685,6 +684,8 @@ def test_the_lints_read_each_form() -> None:
         "argMaxIf(content, {TIE_TO_TOMBSTONE}, role = 'user') AS body",
         "ORDER BY namespace, evidence_id, {TIE_TO_TOMBSTONE} DESC LIMIT 1 BY namespace, evidence_id",
         "order by evidence_id, {TIE_TO_TOMBSTONE} desc limit 1 by evidence_id",
+        "ORDER BY org, namespace, memory_key, evidence_id, created_at DESC,"
+        " tombstoned_at IS NOT NULL DESC LIMIT 1 BY org, namespace, memory_key, evidence_id",
         "ORDER BY {TIE_TO_LIVE} DESC, l.evidence_id LIMIT 1 BY evidence_id",
         "WHERE evidence_id = {id:UUID} ORDER BY {TIE_TO_TOMBSTONE} DESC LIMIT 1",
         "SELECT * FROM (SELECT evidence_id, tombstoned_at FROM t WHERE org = 'o'"

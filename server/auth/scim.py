@@ -271,7 +271,8 @@ async def any_deactivated(emails: list[str], *, org: str) -> bool:
                     )
                 found = row is not None
         except Exception as e:  # a read that failed or ran out of time: retryable
-            raise login.SignInUnavailable from e
+            why = f"the deactivation read failed ({type(e).__name__})"
+            raise login.SignInUnavailable(why) from e
         if found:
             return True
     return False

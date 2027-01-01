@@ -75,11 +75,12 @@ def statements_by_call(
     ch_client: Any, op: str, request_ids: Sequence[str]
 ) -> dict[str, list[Statement]]:
     """The finished statements each call ran, by request id. A step's name or a statement
-    digest may follow the tag, so the request id is its second word."""
+    digest may follow the tag, so the request id is its second word and the steps start
+    at its fourth, after the call tag."""
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     rows = ch_client.query(
         "SELECT splitByChar(' ', log_comment)[2] AS request_id, query_kind, tables, query,"
-        " query_duration_ms, arraySlice(splitByChar(' ', log_comment), 3) AS steps"
+        " query_duration_ms, arraySlice(splitByChar(' ', log_comment), 4) AS steps"
         " FROM system.query_log"
         " WHERE event_date >= yesterday() AND type = 'QueryFinish'"
         " AND startsWith(log_comment, {prefix:String})",

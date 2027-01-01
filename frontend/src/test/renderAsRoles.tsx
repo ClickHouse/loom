@@ -34,8 +34,9 @@ export function roleState(role: TestRole): { whoami: WhoAmI; myNamespaces: MyNam
       subject: `${role}@example.com`,
       org: "dev",
       roles: claim ? [role] : ["USER"],
-      // whoami's `reads_org`: an org admin's own reach.
+      // whoami's `reads_org` and `org_reach`: an org admin's own reach.
       reads_org: role === "org_admin",
+      org_reach: role === "org_admin",
     },
     myNamespaces: [grant(claim ? "viewer" : role)],
   };

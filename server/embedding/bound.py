@@ -1,6 +1,8 @@
 """The bounded embed of a search: every embed a memory search or its trace makes, the query
 and rewrite embeds of a knowledge search and the query embed of `loom_search`'s catalogue
-section; and the cut of a search's query that every leg embedding it makes first."""
+section; and the cut of a search's query that every leg embedding it makes first. Each
+names the namespaces its search reads with the vector, which decide whether an org's
+embedding route carries the query (`embedding_route.reading`)."""
 
 from __future__ import annotations
 
@@ -13,16 +15,19 @@ from server.core.ch import QueryVector
 from server.core.errors import EmbedTimeoutError
 from server.embedding._cache import consume_exception
 from server.embedding.embedder import Embedder
+from server.llm import embedding_route
+from server.llm.embedding_route import Reads
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 
 async def bounded_embed(
-    embedder: Embedder, text: str, actual_work: dict[str, Any] | None = None
+    embedder: Embedder, text: str, actual_work: dict[str, Any] | None = None, *, reads: Reads
 ) -> QueryVector:
-    """The vector of `text` within `memory_search_embed_bound_s` per attempt. A
-    `QueryVector`, so the statements that bind it share one parameter text.
+    """The vector of `text` within `memory_search_embed_bound_s` per attempt, for a search
+    reading `reads` with it. A `QueryVector`, so the statements that bind it share one
+    parameter text.
 
     The provider client allows 20 s per request and three retries, which is right for a
     write and wrong for a read the agent is waiting on (a single slow embed can take nearly
@@ -32,6 +37,13 @@ async def bounded_embed(
     waiting, and a side leg drops. A bound of 0 keeps the unbounded call.
 
     The text is cut as a search's query first (`fit_search_query`), inside the bound."""
+    with embedding_route.reading(reads):
+        return await _bounded(embedder, text, actual_work)
+
+
+async def _bounded(
+    embedder: Embedder, text: str, actual_work: dict[str, Any] | None
+) -> QueryVector:
     bound = float(settings.memory_search_embed_bound_s)
     if bound <= 0:
         return QueryVector(await _search_vector(embedder, text))

@@ -184,11 +184,11 @@ async def test_a_tags_only_change_since_the_decision_answers_409(
         await _apply(memory_id)
     revise = ae.revise_fetched_row
 
-    async def raced(input: MemoryUpdateByIdInput, existing: Any, *, op: str) -> Any:
+    async def raced(input: MemoryUpdateByIdInput, existing: Any, *, op: str, labelled: bool) -> Any:
         await update_mod.handle_memory_update_by_id(
             MemoryUpdateByIdInput(org=ORG, memory_id=memory_id, tags=[*existing.tags, "urgent"])
         )
-        return await revise(input, existing, op=op)
+        return await revise(input, existing, op=op, labelled=labelled)
 
     monkeypatch.setattr(ae, "revise_fetched_row", raced)
     written = len(store.versions) + 1  # the raced revision
@@ -207,11 +207,11 @@ async def test_the_409_of_a_change_since_the_decision_carries_no_hash_of_a_high_
     memory_id = await _seed(SCOPED, sensitivity=sensitivity)
     revise = ae.revise_fetched_row
 
-    async def raced(input: MemoryUpdateByIdInput, existing: Any, *, op: str) -> Any:
+    async def raced(input: MemoryUpdateByIdInput, existing: Any, *, op: str, labelled: bool) -> Any:
         await update_mod.handle_memory_update_by_id(
             MemoryUpdateByIdInput(org=ORG, memory_id=memory_id, tags=[*existing.tags, "urgent"])
         )
-        return await revise(input, existing, op=op)
+        return await revise(input, existing, op=op, labelled=labelled)
 
     monkeypatch.setattr(ae, "revise_fetched_row", raced)
     with pytest.raises(PreconditionFailedError) as e:

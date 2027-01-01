@@ -70,19 +70,19 @@ flowchart LR
   already used answers `COLLECTION_NAME_TAKEN`, saying whether a deleted collection held
   it, with a free name to use instead.
 - **Only grants open a collection**, and only one in the tree: a `col-` name that was
-  deleted, or never created, admits no one but a platform admin. A collection is known by
-  its name (`col-…`; the prefix is reserved: `namespace.register` and `namespace.restore`
-  refuse it), so `check_authorized` hands it to `server/auth/sharing.py` before any other
-  rule, with no read, but for the ops that administer access: an org admin's own token
-  passes those on a shared collection the tree holds, never on a personal one or a name in
-  no tree ([what an org admin reaches](security.md#what-an-org-admin-reaches)). A token's
-  namespace claim, an org admin role and the code-namespace rules open no collection to a
-  read or a write; a scoped or delegated token reaches one no further than its own claim
-  names it, and a delegated one no further than its creator's role there, read from the
-  creator's own grants, groups, `everyone` and `public` as the creator's own requests read
-  them ([security](security.md#tokens)). A token with an `ns_write` claim
-  writes no collection outside it (it holds `viewer` there at most), as on any namespace.
-  A platform admin passes, for operator erasure and export.
+  deleted, or never created, admits no one. A collection is known by its name (`col-…`; the
+  prefix is reserved: `namespace.register` and `namespace.restore` refuse it), so
+  `check_authorized` hands it to `server/auth/sharing.py` before any other rule, with no
+  read, but for the ops that administer access: an org admin's own token passes those on a
+  shared collection the tree holds, never on a personal one or a name in no tree
+  ([what an org admin reaches](security.md#what-an-org-admin-reaches)). A token's namespace
+  claim, an org admin role and the code-namespace rules open no collection to a read or a
+  write; a scoped or delegated token reaches one no further than its own claim names it, and
+  a delegated one no further than its creator's role there, read from the creator's own
+  grants, groups, `everyone` and `public` as the creator's own requests read them
+  ([security](security.md#tokens)). A token with an `ns_write` claim writes no collection
+  outside it (it holds `viewer` there at most), as on any namespace. `platform_admin` opens
+  none, and neither does a platform grant.
 - **Principals.** A request holds its subject, every group whose members include it, the
   agent its end-user token signs in, `everyone` and `public`. A grant names any of them: a
   login handle or email, an `sa:` service account, `user:<id>`, `group:<id>`,
@@ -411,10 +411,13 @@ Under any other audience a read also leaves out:
   names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
   namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold));
 - what the source list, a source's inspect, the catalogue and a source's update (its
-  card, its contract, its mailboxes and a chat source's channels) answer to a
-  namespace's administrators or to a platform admin alone, and the email addresses of a
-  meeting's or a chat's participants: each answers as to a reader who is no
-  administrator
+  card, its contract, its mailboxes, a chat source's channels, the team items of a
+  tracker source in the mirror, the probe of a tracker source with member access or of a
+  recording source in the mirror and the people a recording source's config names that
+  the call did not send) answer to a namespace's administrators alone, and the email
+  addresses of a meeting's or a chat's participants: each answers as to a reader who is no
+  administrator, and a refusal of the update names a chat source's channels and a mail
+  source's mailboxes only by the ids and the addresses the call sent
   ([access follows the source](document-sources.md#access-follows-the-source),
   [reads](discussion-contract.md#reads)).
 
@@ -438,8 +441,11 @@ is served (`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
 `memory.record.history`, whose records are keyed without a user: for an audience they
 serve the records, and versions, written for no one user that both the caller and the
 audience read, and refuse a query with a time field, whose past-time block counts nothing
-the audience cut. What the audience reads is read once per request from
-the cached grant maps, never per namespace. Each search leg an audience
+the audience cut. A source's check, a rotation of its credential and an add answer what a
+credential reads at the source's store, which no reader's access has judged, so under an
+audience that narrows the read each is refused 403 `audience_unsupported` before its
+handler runs (`read_scope.AUDIENCE_REFUSED_OPS`). What the audience reads is read once per
+request from the cached grant maps, never per namespace. Each search leg an audience
 cut that does not count what it cut answers `partial` with reason `audience`, so the
 answer never reads as complete. The documents leg, and the memory leg of an `all_mine`
 search, count instead: their ranked reads also rank the namespaces the audience cut,
@@ -466,32 +472,37 @@ audience in its `audience` argument, and a request that sends the header, a sess
 into a `loom_search` that names none is the caller's own, which a group, `everyone` or
 `public` audience never reads, so under such an audience the search is addressed, among
 the namespaces of its knowledge fan-out that both read, to the one named after the
-caller, else the first of them the caller reads by its own claims and grants rather than
-a platform or org admin's reach (`caller_home.first_home`), and is refused as having
-nothing to search when there is none. A `loom_fetch` of `items` that names no namespace,
-each item naming its own, is addressed to the first item's namespace both the caller and
-the audience read, asked in the gate's order, else the first item's, which the gate
-decides as any other: its refusal is the same whether or not the audience reads a
-namespace the caller does not. On the `assistant` toolset the connection sets the
-namespace, and no audience moves it. A grants-only bot's content read, which the gate
-refuses whatever it names, reads for no audience on either transport: its audience is
-not looked up, so no `audience_unresolved` tells it whether a group has a member or a
-person exists, and over MCP the audience does not address the call. The gate refuses it
-on the namespace it names or the one filled in, in the words of a namespace that does
-not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. The person erasure's
-preview and export are refused 403 `grants_only` by name instead. A token pinned
-to one user's rows is served on any content read and on the download only under
-`user:<the person it reads as>`, spelled as the request names that person (the token's
-subject, or `X-Loom-On-Behalf-Of`); any other audience is refused `audience_user_rows`
-before it is looked up, so the refusal is the same whether whom it names exists. Another
-spelling of the same person, which only the directory could tell, is refused as well. A
-pinned token that reads as no person (an end-user token, a service account's token
-pinned with `--read-user-id`, or a caller acting for a person by attribution) is refused
-under every audience. A token bound to an audience gets its `initialize` and
-`server/discover` instructions without the caller's profile, and the primer's other
-surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refuse it
-with `audience_unsupported`: the primer is the caller's own. A bot registered with
+caller, else the first of them the caller reads by its own claims and grants rather than an
+org admin's reach (`caller_home.first_home`), and is refused as having nothing to search
+when there is none. A `loom_fetch` of `items` that names no namespace, each item naming its
+own, is addressed to the first item's namespace both the caller and the audience read, asked
+in the gate's order, else the first item's, which the gate decides as any other: its refusal
+is the same whether or not the audience reads a namespace the caller does not. On the
+`assistant` toolset the connection sets the namespace, and no audience moves it. A
+grants-only bot's content read, which the gate refuses whatever it names, reads for no
+audience on either transport: its audience is not looked up, so no `audience_unresolved`
+tells it whether a group has a member or a person exists, and over MCP the audience does not
+address the call. The gate refuses it on the namespace it names or the one filled in, in the
+words of a namespace that does not exist (`AUTH_INSUFFICIENT`), never as having nothing to
+search. The person erasure's preview and export are refused 403 `grants_only` by name
+instead. A token pinned to one user's rows is served on any content read and on the download
+only under `user:<the person it reads as>`, spelled as the request names that person (the
+token's subject, or `X-Loom-On-Behalf-Of`); any other audience is refused
+`audience_user_rows` before it is looked up, so the refusal is the same whether whom it
+names exists. Another spelling of the same person, which only the directory could tell, is
+refused as well. A pinned token that reads as no person (an end-user token, a service
+account's token pinned with `--read-user-id`, or a caller acting for a person by
+attribution) is refused under every audience. A token bound to an audience gets its
+`initialize` and `server/discover` instructions without the caller's profile, and the
+primer's other surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool)
+refuse it with `audience_unsupported`: the primer is the caller's own. A bot registered with
 `require_audience` gets each of these surfaces without its profile.
+
+The stored answer of a keyed call is kept for the audience it was answered for. A call
+sent again with its idempotency key replays it while the audience is sent the same and,
+for a person, resolves to the same person and narrows the read as it did; a call that
+differs in one of them answers 409 `IDEMPOTENT_CONFLICT` and writes nothing
+([idempotency](../reference/http-api.md#idempotency)).
 
 | Refusal                         | When                                                                                                                                                       |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -634,7 +645,10 @@ hidden value:
 
 - the field's cells: its `facets` values and `facet_explain` entries, and a `metadata` or
   `properties` key of its name. A cell that holds a list reads `["masked"]` and any other
-  `masked`, so an answer keeps its shape;
+  `masked`, so an answer keeps its shape. A key that is a text of the item and no field's
+  name, the gone name a checkout line of the file hook stands under (`still_names`), is
+  read by whole words as a content field is, and an entry is left out, its line unread,
+  where that read replaces any of its key;
 - every content field of the answer (`server.operations.content`: title, description,
   content, tags, sections, spans, marks, drafts, passages, discussion names, link
   attributes) and the few id fields that spell the item's text (a speaker, a
@@ -644,24 +658,64 @@ hidden value:
   grep line cut around its match, a title a labelled list or a declassification's dry run
   cut to its answer's bound) also masks the part of a value it begins or ends with on each
   cut side, at least three characters, as the cut can split a value in two; a whole value
-  such as a title or a tag masks only whole spellings. Spellings that overlap in a text
-  read as one `masked`, as does the part masked on a cut side with a spelling it overlaps,
-  and the text is counted under the class of each that does not lie inside another. A
-  spelling that values of two classes share is counted under one of the two; in one item,
-  under the class of the value stored in that spelling rather than of a value it is a form
-  of. A person value also matches its handle, an address its key. Each spelling is looked
-  for as stored, with every run of whitespace read as one space, in that form without the
-  inline markup, the closing `#` run and the heading id a heading is cleaned of, in it
-  also without the opening `#` run or `<hN>` tags of a spelling that is a heading line, in
-  each cleaned form without any `*` or backtick, as a heading spells it, and in the form a
+  such as a title or a tag masks only whole spellings. A text that spells headings as they
+  are cleaned (a section's path and address, an outline's entry, a stale section's label
+  with the texts of its document's open drafts, the location a covering row or a line of
+  the file hook names a section by) is read without the word edge, as a cleaned heading
+  can spell a value with a letter beside it: a spelling is found wherever its characters
+  stand, the part a cut side holds included, and each word it stands in reads `masked`
+  with it. A line of the file hook is composed around its location as so read, past the
+  words that name a copied repository's file by its field, and the line is then read by
+  whole words, the words Loom adds to it and the label of each fence marker included; the
+  `<<data` or `<</data` and the code of each marker of a `data` block stand as composed,
+  and a spelling that runs across one of them reads `masked` on each side of it. The call
+  of a pointer is composed from its namespace and its address, each read by whole words,
+  and from the headings of its section path, each read as such a text, and is not read
+  again. Spellings that overlap in a text read as one `masked`, as does the part masked on
+  a cut side with a spelling it overlaps, and the text is counted under the class of each
+  that does not lie inside what another reads `masked`. A spelling that values of two
+  classes share is counted under one of the two; in one item, under the class of the value
+  stored in that spelling rather than of a value it is a form of. A person value also
+  matches its handle, an address its key. Each spelling is looked for as stored, with
+  every run of whitespace read as one space, in that form without the inline markup, the
+  closing `#` run and the heading id a heading is cleaned of, in it also without the
+  opening `#` run or `<hN>` tags of a spelling that is a heading line or the one `<hN>`
+  tag a spelling begins or ends with, in the text after the first `>` of a spelling that
+  begins inside the attributes of a tag (the text before that `>` holds `=` or a quote and
+  no `<`), in that text also without the one `<hN>` tag it begins or ends with, in each of
+  these as a heading is cleaned that closes a bracket the spelling leaves open at its
+  start, at its end or at both, in each cleaned form without any `*` or backtick and
+  without any `*`, backtick, `<` or `>`, as a heading spells it, and in the form a
   [citation check](../features/knowledge.md#checking-a-quote) compares text in, as the
-  passage around a quote spells it; a form shorter than three characters is not looked
-  for, and a text that holds a form longer than 1,024 characters reads `masked` whole. A
-  whole word is read in the text served, a heading's as it is cleaned; the passage around
-  a quote of an item that holds such a spelling is also read in the stored words it was
-  cut from, and reads `masked` whole where it does not read as those words do once masked
-  and compared, where they cannot be placed, and where they run past 16,384 characters.
-  When the item's values are more than one read takes, its texts read `masked` whole;
+  passage around a quote spells it, and in each of these with its letters composed and
+  with them decomposed (an accent joined to its letter or written after it, a Hangul
+  syllable whole or as its jamo), and as stored and in each of these forms with every
+  character drawn as nothing written as `⟨U+XXXX⟩`, as a line of the file hook writes one;
+  a form shorter than three characters is not looked for, and a text that holds a form
+  longer than 1,024 characters reads `masked` whole. A spelling stands on whole words as a
+  quote of a citation check does: where it starts or ends on a letter, a digit or an
+  underscore, the character beside it in the text is none of those, and an end on
+  punctuation or a symbol needs no word edge. A character of a script written without
+  spaces between words (Han ideographs, hiragana, katakana and its half-width forms, Thai,
+  Lao, Khmer, Myanmar) is a word by itself, so a spelling is found beside one and anywhere
+  in such text, as is the part of a value on a cut side. A combining mark, an accent or a
+  vowel sign written after its letter, belongs to the word it is written in, and so does a
+  character drawn as nothing that is written between the letters of a word: a soft hyphen,
+  a zero width joiner or non-joiner, a grapheme joiner, a Mongolian variation selector or
+  vowel separator. Where one of these stands on one side of an end of a spelling, or of
+  the part masked on a cut side, and a letter, a digit, an underscore or another of them
+  on the other, the letters, digits, underscores, marks and such characters of that word
+  read `masked` with it, in every text. Any other format character (a zero width space, a
+  word joiner, a directional mark), any other variation selector, an enclosing mark and a
+  mark of a script written without spaces between words are none of these. A whole word is
+  read in the text served, except in a text that spells cleaned headings; the passage
+  around a quote of an item that holds such a spelling is also read in the stored words it
+  was cut from, and reads `masked` whole where it does not read as those words do once
+  masked and compared, where they cannot be placed, and where they run past 16,384
+  characters. A text read by whole words that holds a spelling and, counted together, more
+  than 137,468 distinct characters of those scripts and private-use characters reads
+  `masked` whole, and when the item's values are more than one read takes, its texts read
+  `masked` whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
@@ -868,12 +922,14 @@ key holds the subject, the pinned end user and each party the call runs through
 Limits, each served as it stands:
 
 - a value the text words otherwise than the stored value, its form with single spaces, its
-  forms as a heading is cleaned and its compared form (none of these forms is looked for
-  in a live row or an entity record), a value shorter than three characters, holding a
-  line break or of the type datetime, duration or boolean (its cell is masked, its
-  spellings in text are not), a person's handle or an address's key shorter than three
-  characters (the whole value is masked in text, the handle or key alone is not), and a
-  live leg's item hit, which names no field;
+  forms as a heading is cleaned, its compared form and each of these composed and
+  decomposed, and the value and each of these forms with every character drawn as nothing
+  written as `⟨U+XXXX⟩` (none of these forms is looked for in a live row or an entity
+  record), a value shorter than three characters, holding a line break or of the type
+  datetime, duration or boolean (its cell is masked, its spellings in text are not), a
+  person's handle or an address's key shorter than three characters (the whole value is
+  masked in text, the handle or key alone is not), and a live leg's item hit, which names
+  no field;
 - an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
   spells a value;
 - the item a query names a value of: a class hides the value, not that the item
@@ -981,18 +1037,20 @@ request there, or a member's request for a higher role, with a link to the page 
 shows the namespace. The email is sent once the grant's claim is released.
 `namespaces.login_emails` finds the account an admin's grant names, by handle or by a
 verified email, and each mailbox, as the limits below fold an address, gets one email.
-On a restricted namespace the email also says that the request is approved or declined
-only from a token whose own role there is admin: the sign-in of an org admin or platform
-admin, or a token an operator mints in the admin's name. The join counts every admin by
-grant there, since each decides on such a token, and the server cannot tell which of them
-signs in as an org admin: an org sign-in connection's admin group gives that role at
-sign-in and stores it nowhere.
-The same request again, or one made with no token, tells no one. At most four mailboxes
-are asked, the first in address order (one past its limit is not replaced by the next),
-one per mail thread, so no send queues behind another of the request and one request
-spends a bounded share of the org's hourly mail; any other admin sees the request in the
-dashboard. A request that reads the mail limits answers once its emails are sent or past
-`smtp_timeout_seconds`, held to a `mail` budget of 3,000 ms.
+On a restricted namespace the email also says that the request is approved or declined only
+from a token whose own role there is admin: an org admin's sign-in, or a token an operator
+mints in the admin's name. The join counts every admin by grant there, since each decides on
+such a token, and the server cannot tell which of them signs in as an org admin: an org
+sign-in connection's admin group gives that role at sign-in and stores it nowhere. The same
+request again, or one made with no token, tells no one. At most four mailboxes are asked,
+the first in address order (one past its limit is not replaced by the next), one per mail
+thread, so no send queues behind another of the request and one request spends a bounded
+share of the org's hourly mail; any other admin sees the request in the dashboard. A request
+that reads its admins' addresses answers once its emails are sent or past
+`smtp_timeout_seconds`, held to a `mail` budget of 3,000 ms whether or not any admin holds
+one. It counts none of what finding whom to mail reads or writes, the attempts it records
+under the limits included, so its figures are the same whatever the other admins hold
+([read cost](#read-cost)).
 
 A namespace with no live admin grant (registered by a first write, which writes no grant,
 or left by an erased account's revoked grants) has no admin to decide a request. Its
@@ -1001,44 +1059,43 @@ who can already adopt it (`/v1/admin/namespace.adopt`), and a flat `admin` token
 claim covers it, which `grants.approve` admits there as it does on every namespace of
 that claim. `grants.pending_for_me` reads them in the same statement as the requests in
 the namespaces the caller administers, one pass over the org's grants that counts each
-namespace's live admins, when the caller holds `admin` or above (an org admin, a platform
-admin) on a token with no per-namespace roles. The list names every request on such a
-namespace that its reader can decide, so the one who can approve it is told it exists.
-The statement leaves out the namespaces whose directory row is inactive or missing and,
-for a claim that names namespaces, those it does not name, except where a platform admin's
-own authority reaches past the claim (a `write_namespaces` claim still holds it); the
-handler then keeps a request only where the gate admits the caller at admin, the same
-check `grants.approve` makes, once per namespace. So every row listed is one its reader
-can decide, and these rows say `has_admin: false`. The requests in the namespaces the
-caller's subject administers pass the same check, since a token can hold less than its
-subject: a delegated token holds no more than its creator holds now, so a service
-account's token is not shown a request where the account is an admin and its creator is
-not, and a token with a role map holds no more than the map names, so for it the
-statement reads only the namespaces its map names at admin. A grant of the subject never
-stands in for the gate. An org admin's own token of the org passes that check on every
-namespace of it but a personal collection, since it administers access there
-(`authz._administers_access`). For anyone else, on a restricted namespace the gate also
-needs the token's own role at admin, beside the direct admin grant and the name in its
-claim, so the request is listed to the sign-in of a platform admin who administers the
-namespace, or to a token an operator mints at `admin` there in the name of an admin of
-the namespace (`loom mint-token`), and not to the `writer` sign-in of a person who is no
-org admin, which `grants.approve` refuses there too. Every delegated token (one with a
-creator: a token a person makes with `loom token create`, the dashboard or
-`admin/token.mint`, and a bot's token under a consent or a group consent) counts at most
-`writer` as its own role on a restricted namespace (`authz.restricted_own_role`),
-whatever its claim or the bot's roles say, so it never lists or decides those requests. A
-namespace whose settings carry a default label, which the gate refuses to a request that
-does not hold the label ([labels](labels.md#reading-a-labelled-namespace)), has its
-requests listed only to a token that holds it. Rows the gate refuses are skipped by
-reading further windows of at least 500 rows, at most four a poll; behind a longer run of
-refused rows, older requests are not listed until that run shrinks, while one more read
-past the cap takes the older requests in the caller's own namespaces and lists those the
-gate admits. On a namespace with no admin, the gate keeps out another org's admins, and a
-restricted namespace from everyone but an org admin of its org, who administers access
-there and may know its name. So a request on a restricted namespace with no admin waits
-on the org's admins as any other does. No one is emailed about a request on a namespace
-with no admin: `org_admin` is a token role with no account behind it, and a platform
-admin runs the deployment for every org.
+namespace's live admins, when the caller's token holds `admin` or above as a tenant role (a
+flat `admin` token, an org admin's) and no per-namespace roles; `platform_admin` does not
+count. The list names every request on such a namespace that its reader can decide, so the
+one who can approve it is told it exists. The statement leaves out the namespaces whose
+directory row is inactive or missing and, for a claim that names namespaces, those it does
+not name, except where an org admin's own token of the org reaches past the claim
+(`authz.org_reach`; a `write_namespaces` claim still holds it); the handler then keeps a
+request only where the gate admits the caller at admin, the same check `grants.approve`
+makes, once per namespace. So every row listed is one its reader can decide, and these rows
+say `has_admin: false`. The requests in the namespaces the caller's subject administers pass
+the same check, since a token can hold less than its subject: a delegated token holds no
+more than its creator holds now, so a service account's token is not shown a request where
+the account is an admin and its creator is not, and a token with a role map holds no more
+than the map names, so for it the statement reads only the namespaces its map names at
+admin. A grant of the subject never stands in for the gate. An org admin's own token of the
+org passes that check on every namespace of it but a personal collection, since it
+administers access there (`authz._administers_access`). For anyone else, on a restricted
+namespace the gate also needs the token's own role at admin, beside the direct admin grant
+and the name in its claim, so the request is listed to a token an operator mints at `admin`
+there in the name of an admin of the namespace (`loom mint-token`), and not to the `writer`
+sign-in of a person who is no org admin, a platform admin's sign-in included, which
+`grants.approve` refuses there too. Every delegated token (one with a creator: a token a
+person makes with `loom token create`, the dashboard or `admin/token.mint`, and a bot's
+token under a consent or a group consent) counts at most `writer` as its own role on a
+restricted namespace (`authz.restricted_own_role`), whatever its claim or the bot's roles
+say, so it never lists or decides those requests. A namespace whose settings carry a default
+label, which the gate refuses to a request that does not hold the label
+([labels](labels.md#reading-a-labelled-namespace)), has its requests listed only to a token
+that holds it. Rows the gate refuses are skipped by reading further windows of at least 500
+rows, at most four a poll; behind a longer run of refused rows, older requests are not
+listed until that run shrinks, while one more read past the cap takes the older requests in
+the caller's own namespaces and lists those the gate admits. On a namespace with no admin,
+the gate keeps out another org's admins, and a restricted namespace from everyone but an org
+admin of its org, who administers access there and may know its name. So a request on a
+restricted namespace with no admin waits on the org's admins as any other does. No one is
+emailed about a request on a namespace with no admin: `org_admin` is a token role with no
+account behind it, and a platform admin runs the deployment for every org.
 
 A link that admits a sign-up goes to whatever address its admin typed, and a password
 account's address is whatever its sign-up typed, unchecked, so the limits below, not
@@ -1125,11 +1182,15 @@ sent beside it must be the same (`INVITE_EMAIL_MISMATCH`), and one an account of
 holds already is refused (`EMAIL_IN_USE`). The request spends the link under its lease
 first, alone, so one link makes one account; then it makes the account under the sign-up's
 claims, and then grants the role as `grants.accept_invite` does and writes that op's audit
-row. A refused account (a name or an email in use) opens the link again. A failed grant
-whose role stands anyway (a lost reply) answers `invite_accepted: true` and leaves the link
-used; any other failed grant opens the link again, and the account, made already, is
-answered with its token and `invite_accepted: false`: the dashboard keeps the link in the
-address, for the account to accept. Without `invite`, sign-up keeps its settings.
+row. A refused account (a name or an email in use) opens the link again. The answer's
+`invite_accepted` says whether the server saw the account hold at least the invitation's
+role. A failed grant whose role the server then reads back (a lost reply) answers `true` and
+leaves the link used. Any other failed grant answers the account, made already, with its
+token and `invite_accepted: false`, and opens the link again for the account to accept
+signed in, unless the link was closed meanwhile (a cancel, or an erasure that took its maker
+off). If that reopen fails too the link stays used, and the account's accept answers the
+role if the grant had landed, else that the link is used. On `false` the dashboard keeps the
+link in the address. Without `invite`, sign-up keeps its settings.
 
 A password account's email is never verified, which is why an email reaches one only
 through an invitation: the link went to that address, and opening it proves the reader
@@ -1178,8 +1239,8 @@ admits the namespace without that grant, since elsewhere the gate decides the ne
 the same map. With auth off, which runs no gate, both do.
 
 A collection's name, not a lookup, decides that it is one, so a namespace that already
-used the `col-` prefix admits only a platform admin after the upgrade; the server logs the
-active ones at boot.
+used the `col-` prefix admits no one after the upgrade; the server logs the active ones at
+boot.
 
 A revoke of `everyone` or `public`, and a move out from under a parent granted to everyone,
 also narrow what other places serve: rows written into them from this collection carry a
@@ -1243,6 +1304,124 @@ this granule size. Under the Postgres authority it reads the subject's rows alon
 head's `(lower(subject), org)` index. There a group change re-reads, per principal that
 asks, the groups listing that principal, on the member rows' `(org, member)` index, in
 place of the org's groups, and the tree comes from its head.
+
+So what a grant map or an org value reads depends on other principals' rows, and whether a
+request reads it at all on their changes since the last read. Other reads of the access
+path, and of whose an address is, do too:
+
+- the gate's read of one namespace's grants (`authz.read_grant_role`), for a check that
+  holds no known grant there: a delegated token's creator, a flat token on a namespace
+  it holds no grant on, a service account that inherits. It takes in every principal's
+  grants there, and under ClickHouse-only the rest of their granules;
+- the subject reads of `server.auth.aliases` (`aliases._rows`, `aliases._tie_rows` and
+  `aliases.account_handles`), every read in `server.auth.alias_rows` and the account check
+  of `aliases.held_by_loom_principal` with its namespaces, whatever reads them: the
+  spellings the gate ties to a subject, the login handle an address folds onto, the
+  spellings a join, an inheriting service account's creator or a revocation reaches, the
+  alias holders a grant listing folds, the alias claim check, the accounts that hold a
+  user's spellings, and whether an account holds an address a namespace admin's export of
+  a person names, among others. Under ClickHouse-only a read of the accounts or aliases at
+  an address reads every account of the org, or every alias, and a read of one person's
+  aliases the rest of their granules. A read that checks a verified email
+  (`VERIFIED_EMAIL_SQL`) also reads the org's SSO links, with the rest of their granules:
+  `loom.sso_links` sorts by `email` first, so these reads take the org's links from its
+  `by_org` projection, sorted by `(org, namespace, email)` (`grant_sql.org_links_sql`);
+- the statement that folds each spelling granted on a namespace, or asked about, onto its
+  person (`_PERSON_OF` in `server.identity.store.grants`): the page of `grants.list`, a
+  namespace's member count and the read of `grants.resolve`. Under ClickHouse-only it
+  reads every account of the org and the org's SSO links beside the namespace's grants,
+  so the request counts none of it, the grant rows included; under the Postgres authority
+  the read of the spellings' accounts (`grants._person_of`) is private and the grant rows
+  stay counted;
+- a reader's contact rows (`reader_identity.resolve_reader` and `resolve_readers`), for a
+  connected account, a consent, a source registration, an access explanation, an item
+  check and a mirrored read, among others. Under ClickHouse-only they read every account
+  of the org and the org's SSO links;
+- the mail guard's person stores (`mail_guard.facts_for`), which a mail source's
+  assignment, its preview and a `knowledge.source.update` with mail fields read: each
+  holds other people's addresses;
+- three other reads that check a verified email. Under ClickHouse-only each reads every
+  account of the org and the org's SSO links, so the request counts none of it, the
+  org's own rows included. They are the addresses an admin mail goes to
+  (`namespaces.login_emails`): the admins a `namespace.join` request mails (none of them
+  the caller), the admins a source's removal mails, or the caller's own address for an org
+  deletion's receipt. Under the Postgres authority that read is private too, since for a
+  join or a source's removal it reads other admins' addresses. Under ClickHouse-only, the
+  contact rows of `admin.users` (`admin_users._contacts`); under the Postgres authority
+  they read within the org, with the links by key, and stay counted. And the principal
+  check's statement for an org-wide `person.export`, whether an address names a Loom
+  principal of the org (`aliases.held_by_loom_principal` without namespaces), which also
+  reads the org's whole ledger on a false answer; its head reads stay counted under the
+  Postgres authority;
+- under ClickHouse-only, `person.remove`'s read of the links of the account it releases
+  (`sso_links.forget_account`), from the org's SSO links, and the reads before a
+  link write (`sso_links._write`): the email's newest version and, with a journal store,
+  the written links' stored rows, read by key, each of which takes in the rest of the
+  email's granule, other orgs' links. The writes stay counted, and so does the release
+  under the Postgres authority;
+- the mail limits' counts (`Attempts.counts_apart` in `server.auth.attempts`) before an
+  invitation, a notice, a join request, a source removal's notice or an org deletion's
+  receipt is emailed: the attempts of the org, of the sender and of the mailbox, and under
+  the Postgres authority a take of new-key admissions. They read the attempts of every
+  request that mailed the org or the mailbox, other orgs' included. The attempts an
+  invitation, a notice or a receipt records are the caller's own and stay counted. A join
+  request and a source's removal mail other admins, so all of their search for whom to
+  mail is private, the addresses, the limits and the attempts recorded under them
+  (`invites.tell_admins`, `admin_mail.tell_source_admins`);
+- under ClickHouse-only, every read of a bot's row or a subject's revocations by key, and
+  the read of the bots that name a namespace, whatever request makes them: a release, an
+  audience admission's or a cell admin bot's check of a bot, a run's reads, a bot's save,
+  a consent, a token's minting, among others. The gate's own bot check already reads
+  through the grant cache, whose loads are private work. `loom.revoked_tokens` sorts by
+  `jti` alone and `loom.machine_identities` by `name` alone, so a read of a subject's
+  revocation or its newest version (`revocation.stored`, `revocation._next_version`), of
+  whether it is revoked for good (`revocation.revoked_outright`), of a subject's
+  revocations (`revocation._read_revocations`, behind `cutoffs`, `subjects_revoked` and
+  `scim_revocations`), or of a bot's row or newest version (`machines._stored`, behind
+  `machines.get`, and `machines._save`) takes in the rest of its granule, other orgs'
+  rows, and the read of the bots that name a namespace (`machines.naming`) takes in every
+  org's bots. Ending a bot's tokens, recording a subject's cutoff and dropping a released
+  namespace from its bots count their writes alone. Under the Postgres authority each
+  stays counted: it is one statement whatever other orgs hold;
+- the router index's reads of who still holds an address once an account or grant write took
+  it off (`identity_index.named` and `identity_index.granted`), for a claim release, a
+  namespace delete, a deactivation, a relink, an unlink and an email grant's revoke. They
+  run only on a cell, under the Postgres authority: the account read takes in other active
+  accounts of the org, and the grant read the org's grants whose subject is past ASCII and
+  holds an ASCII '@';
+- the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
+  namespace of the org, and the registry snapshots the Postgres authority keeps of an
+  org's kinds and classification (`registry_snapshots.OrgSnapshots`), filled as the
+  process caches of [query attribution](clickhouse.md#query-attribution) are;
+- under ClickHouse-only, the read of the namespaces a flat or delegated token's grants
+  name, which scans the org's grants as a grant map does.
+
+Each is the private work of the request that starts it (`ch.uncounted_in_request`): it
+counts in no `ch` or `pg` part of `Server-Timing` and in no `out_ch_*` or `out_pg_*` figure
+of the request's ledger row, and its statements carry the first word of the query tag in
+`log_comment`, the op or a tag the read sets itself, with no request id. A request that
+joins the read or is served the cached value counts nothing either. The request's `app` and
+`handler` times include the wait, and a failure reaches the request as it does outside
+private work. An org-wide scope's restricted verdicts take the caller's grant map, read
+once, and when the map is read, read no namespace's grants. A worker pass or a CLI
+run counts what it reads and waits for; a grant-cache read-ahead runs with no work bag
+bound, so nothing counts it.
+
+So the wait of a read of an org's SSO links grows with that org's links alone. Under
+ClickHouse-only `loom.sso_links` sorts by `(email, org, namespace)`, and a FINAL read takes
+no projection, so the org-scoped reads read the `by_org` projection (migration
+`545_sso_links_by_org.sql`) and keep each account's newest link themselves: the row of the
+highest version, and on a version tie an unlink while the two rows are in separate parts; a
+merge keeps the row written last, as FINAL answers. A sign-in's read of an email's unlinked
+accounts reads the email's links on the table's own key. Under the Postgres authority the
+links' primary key is `(org, namespace, email)`, so a read within an org already stays in
+it. Measured on clickhouse-local over 4,000,000 links of 36,010 orgs, merged to one part
+(p50 of 3):
+
+| The org's links read | Org of 100 links: rows read | p50   | Org of 40,000 links: rows read | p50   |
+| -------------------- | --------------------------- | ----- | ------------------------------ | ----- |
+| FINAL, by the table  | 4,000,000                   | 32 ms | 4,000,000                      | 62 ms |
+| `by_org`, folded     | 8,192                       | 6 ms  | 49,152                         | 46 ms |
 
 ## Erasure
 

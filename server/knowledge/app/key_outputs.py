@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from server.core.ch import query_step_tag
+from server.core.ch import query_tag, uncounted_in_request
 from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.app import item_links_write, source_profile
 from server.knowledge.domain import extraction, hidden_text, item_keys, reference_rules
@@ -337,12 +337,13 @@ async def _declaring(org: str) -> _Declaring:
     """The org's sources whose live profiles declare a key kind
     (`source_rules.declared_key_kinds`), kept 60 s. A profile applied on this replica
     drops the org's entry (`forget_declared`), and another replica reads a new key kind
-    within 60 s. A failed read raises and keeps nothing."""
+    within 60 s. A failed read raises and keeps nothing. The read is of every source of
+    the org, so it is the request's private work (`ch.uncounted_in_request`)."""
     found = _DECLARED.get(org, MISS)
     if found is not MISS:
         return found
     generation, started = _DECLARED.generation, time.monotonic()
-    with query_step_tag("knowledge.source.key_kinds"):
+    with uncounted_in_request(), query_tag("knowledge.source.key_kinds"):
         rows = await source_rules.declared_key_kinds(org)
     found = {(ns, name): (source_id, frozenset(kinds)) for ns, name, source_id, kinds in rows}
     _DECLARED.put(org, found, generation=generation, started=started)

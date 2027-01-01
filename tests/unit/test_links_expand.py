@@ -23,7 +23,7 @@ from server.core import diagnostics, request_work
 from server.core.ch import current_query_tag, query_tag
 from server.core.errors import PastTimeUnsupportedError, ValidationError
 from server.core.field_classes import EVERY, MASKED, Declaration
-from server.core.label_scope import LabelScope
+from server.core.label_scope import ItemRef, LabelScope
 from server.core.read_envelope import (
     Coverage,
     LegCoverage,
@@ -48,6 +48,7 @@ from server.knowledge.domain.findings import finding_address
 from server.knowledge.domain.item_links import LINEAGE_ASSERTER, LogicalLink, merge_forms
 from server.knowledge.domain.kinds.github_boards import BoardId, board_address
 from server.memory.api.models_loom_search import SearchInput
+from server.memory.app.decision_ends import DecisionEnd
 from server.memory.app.loom_search import handler
 from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -881,6 +882,41 @@ async def test_an_expansion_notes_the_labelled_rows_it_serves_on_the_run_s_recor
     assert "pub" in served.namespaces
 
 
+# A per-item decision of `pub`, stored in its mirror, and the item of the mirror it governs
+# from, whose list admits the reader.
+PER_ITEM_MIRROR = "acl-00112233445566778899aabb"
+GOVERNING = "chat://acme/general/1700000000.000100#source-1"
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_an_expansion_notes_the_item_a_per_item_decision_it_serves_governs_from(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when an expansion that serves a link to a per-item decision does not note the
+    item the decision governs from as an item read: the check that admitted the decision
+    notes nothing, so the answer's own note is the only one, and without it a write drawn
+    from the answer reaches people the item's list does not admit."""
+    stored = addresses.decision_address(PER_ITEM_MIRROR, "db-choice")
+    shown = addresses.decision_address("pub", "db-choice")
+    world.per_item[stored] = DecisionEnd(
+        PER_ITEM_MIRROR,
+        "Use the column store",
+        "derived",
+        shown="pub",
+        shown_address=shown,
+        access="per_item",
+        item=GOVERNING,
+    )
+    world.link(P, P, stored)
+
+    with request_work.collect_served() as served:
+        linked = await _linked(monkeypatch, op)
+
+    assert [i["node"]["address"] for i in linked] == [shown]
+    assert served.items == {ItemRef(PER_ITEM_MIRROR, GOVERNING)}
+    assert "pub" in served.namespaces
+
+
 # --- a field class hidden from the request ------------------------------------------------
 
 CLASSED = [Declaration("pub", "customer", "customer_id", "facet:plans/customer")]
@@ -1598,6 +1634,12 @@ def _looked_up(world: LinkWorld, read: str) -> list[tuple[str, list[str]]]:
     return sorted((ns, sorted(uris)) for ns, uris in reads)
 
 
+def _owners_first(world: LinkWorld, read: str) -> tuple[str, list[str]]:
+    """The first head read of the links `read` read, past the head of the item read."""
+    ns, uris = (world.head_reads if read == "one document" else world.head_reads[1:])[0]
+    return ns, sorted(uris)
+
+
 @pytest.mark.parametrize("read", [*GRAPH_READS, "expansion"])
 async def test_an_edge_is_masked_by_the_item_a_namespace_asserting_its_link_stores_at_the_address_read(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
@@ -1608,10 +1650,12 @@ async def test_an_edge_is_masked_by_the_item_a_namespace_asserting_its_link_stor
     beside the item read and its asserting item, and its note reads `masked` in the place
     of that value, counted once each, on a fetch of one document, of several items and on
     a search hit, with one values read that names `team`'s five items. The one page of
-    links reads each namespace's heads once: `pub`'s of the four other ends, and `team`'s
-    of the four and of `Q`, and the alias read is made once for the page, not once a
-    link. Fails when an edge records, at the address its link is read from, the item read
-    alone, or when the item there is looked up once for each link."""
+    links reads `team`'s heads of the four asserting items, then, once their check kept
+    the rows, `pub`'s of the four other ends and `team`'s of `Q`, and the alias read is
+    made once for the page, not once a link. Fails when an edge records, at the address
+    its link is read from, the item read alone, when the item there is looked up once for
+    each link, or when an end or the item at the address read is looked up before the
+    check of the items asserting its link."""
     classed = _held_in_both(world, monkeypatch)
     others = [P, R, S, T]
     for uri in others:
@@ -1634,7 +1678,12 @@ async def test_an_edge_is_masked_by_the_item_a_namespace_asserting_its_link_stor
     assert [sorted(items) for items, _, _ in classed.reads] == [in_team]
     surface = "search" if read == "expansion" else "fetch"
     assert classed.counted == [("customer_id", surface, 4)]
-    assert _looked_up(world, read) == [("pub", sorted(others)), ("team", sorted([*others, Q]))]
+    assert _looked_up(world, read) == [
+        ("pub", sorted(others)),
+        ("team", sorted(others)),
+        ("team", [Q]),
+    ]
+    assert _owners_first(world, read) == ("team", sorted(others))
     assert len(world.pages) == 1 and len(alias_reads) == 1
     if read != "expansion":
         at_q = [(("pub", Q), ("team", uri), ("team", Q)) for uri in sorted(others)]
@@ -1846,26 +1895,27 @@ async def test_an_edge_records_at_the_address_read_only_an_item_the_reader_may_r
     change: Any,
     recorded: tuple[tuple[str, str], ...],
 ) -> None:
-    """The item an asserting namespace stores at the address read is recorded as the
-    links read resolved it, and the one values read names the items recorded that are
-    stored where the class is hidden. `team`'s `Q` withheld from the reader or never
-    stored, and the copy of `drive/notes` the plan does not admit or search and listing
-    do not show, are not recorded, and neither is `team`'s `Q` where the item of `team`
-    that asserts the link is withheld: only the namespace of an asserting item the reader
-    may read is looked in. An alias of `Q` names a place only in such a namespace, and
-    only where the reader may read the item that asserts the alias: the item it names is
-    not recorded where a withheld item of `team` asserts it, nor where it is `pub`'s,
-    which asserts no row of the link. A deleted `Q` of `team`, an ordinary namespace, is
-    recorded, as a deleted other end is, and also where it asserts the link: its rows are
-    dropped, so it is not among the asserting items the edge lists. A link from `Q` to an
-    entity, whose other end is no item, records `team`'s `Q` when `team`'s `P` asserts
-    it, with one head read, `team`'s, of the two; asserted by the item read alone, it
-    records that item, with one head read, `pub`'s, of `Q`, and no values read. Fails
-    when a place is taken from a link's row, the namespace of its asserting item with the
-    address read, without the read's check of the head stored there and of the asserting
-    item, when an alias names a place without either condition, when a deleted item that
-    asserts the link is left out of the places, or when a place is looked for only where
-    the other end is an item."""
+    """The item an asserting namespace stores at the address read is recorded as the links
+    read resolved it, and the one values read names the items recorded that are stored
+    where the class is hidden. `team`'s `Q` withheld from the reader or never stored, and
+    the copy of `drive/notes` the plan does not admit or search and listing do not show,
+    are not recorded, and neither is `team`'s `Q` where the item of `team` that asserts
+    the link is withheld: only the namespace of an asserting item the reader may read is
+    looked in. An alias of `Q` names a place only in such a namespace, and only where the
+    reader may read the item that asserts the alias: the item it names is not recorded
+    where a withheld item of `team` asserts it, nor where it is `pub`'s, which asserts no
+    row of the link, and in neither case is its head read. A deleted `Q` of `team`, an
+    ordinary namespace, is recorded, as a deleted other end is, and also where it asserts
+    the link: its rows are dropped, so it is not among the asserting items the edge
+    lists. A link from `Q` to an entity, whose other end is no item, records `team`'s `Q`
+    when `team`'s `P` asserts it, with two head reads, `team`'s, of `P` and then, once
+    its check kept the row, of `Q`; asserted by the item read alone, it records that
+    item, with one head read, `pub`'s, of `Q`, and no values read. Fails when a place is
+    taken from a link's row, the namespace of its asserting item with the address read,
+    without the read's check of the head stored there and of the asserting item, when an
+    alias names a place without either condition or the item it names is read all the
+    same, when a deleted item that asserts the link is left out of the places, or when a
+    place is looked for only where the other end is an item."""
     owner, source, target, ns = link
     if ns == MIRROR:
         classed = _own_beside_a_copy(world, monkeypatch)
@@ -1879,10 +1929,15 @@ async def test_an_edge_records_at_the_address_read_only_an_item_the_reader_may_r
     graph = await _graph_of(read, world, recorded[0][1], ns=recorded[0][0])
 
     assert [e._masked_under for e in graph.edges] == [recorded]
+    assert not any("docs/q-new.md" in uris for _, uris in world.head_reads)
     hiding = sorted(at for at in recorded if at[0] != "pub")
     assert [sorted(items) for items, _, _ in classed.reads] == ([hiding] if hiding else [])
     if target == BILLING:
-        assert _looked_up(world, read) == ([("team", [P, Q])] if hiding else [("pub", [Q])])
+        assert _looked_up(world, read) == (
+            [("team", [P]), ("team", [Q])] if hiding else [("pub", [Q])]
+        )
+        if hiding:
+            assert _owners_first(world, read) == ("team", [P])
 
 
 def test_what_an_address_names_keeps_the_places_each_link_recorded() -> None:

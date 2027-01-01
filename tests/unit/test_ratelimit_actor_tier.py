@@ -6,7 +6,7 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core.ratelimit import DEFAULT_LIMITS, Limit, Limiter, actor_fraction
+from server.core.ratelimit import DEFAULT_LIMITS, Limit, Limiter, actor_fraction, bucket_actor
 from server.operations.base import Role
 
 
@@ -152,3 +152,19 @@ def test_viewer_list_limit_is_capped_and_writer_is_not(monkeypatch):
     # No token (auth off): no cap.
     monkeypatch.setattr(settings, "memory_list_viewer_limit", 100)
     assert _cap_viewer_list_limit(inp).limit == 1000
+
+
+# --- the actor whose bucket a call draws -------------------------------------
+
+
+def test_bucket_actor_is_a_delegation_tokens_bot_else_the_subject_in_the_org():
+    """Fails when a delegation token's actor is the person it reads as, an operator in
+    another org is not `platform:<subject>` there, or a member or an operator at home is
+    not its subject."""
+    person = dict(subject="kim@example.com", is_service_account=False)
+    operator = _auth(org="ops", roles=(Role.PLATFORM_ADMIN,), **person)
+    assert bucket_actor(_auth(act="sa:bot", **person), "acme") == "sa:bot"
+    assert bucket_actor(operator, "acme") == "platform:kim@example.com"
+    assert bucket_actor(operator, "ops") == "kim@example.com"
+    assert bucket_actor(_auth(**person), "acme") == "kim@example.com"
+    assert bucket_actor(None, "acme") is None

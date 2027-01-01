@@ -38,6 +38,8 @@ from server.core.errors import (
     ErasureUnfinished,
     GovernanceOutboxUnavailable,
     HoldsUnreadableError,
+    MoveHoldsWriters,
+    NamespaceRestoring,
     caller_text,
 )
 from server.core.governance_fields import FiledOn
@@ -49,7 +51,7 @@ from server.erasure.api.erasure import (
     _ErasureStepResult,
 )
 from server.erasure.app import backends as erasure_backends
-from server.erasure.app import import_guard, label_reach, owner_notices, speaker_saga
+from server.erasure.app import count_state, import_guard, label_reach, owner_notices, speaker_saga
 from server.erasure.app.backends import ErasureBackendError, ExternalEraseBackend, StubBackend
 from server.erasure.app.saga_steps import (
     DOCUMENT_PEOPLE_STEP,
@@ -134,19 +136,31 @@ def _gives_back_attempt(e: BaseException) -> bool:
     while the erasure's ledger row is open every intake send of its scope refuses at its
     policy read, so no new one appears. Nor does a step that could not read the legal
     holds of its scope (`HoldsUnreadableError`): an outage never abandons a deletion. Nor
-    does a user saga's hypothesis status step that waits for another unfinished erasure
+    does a step refused while a namespace is being restored (`NamespaceRestoring`): a
+    restore ends, or waits for an operator, so it never abandons a deletion. Nor does a user
+    saga's hypothesis status step that waits for another unfinished erasure
     (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. Nor
     does a step whose write another unfinished erasure holds back (`ErasureUnfinished`, a
     speaker rewrite in a namespace under erasure): no namespace, list or session step
     writes through a held path, so that erasure ends. A step whose rows still wait for
     mutations on their table once its wait ran out (`MutationsAhead`) counts: such a
-    mutation may keep failing, and other writers' may never leave the table idle."""
+    mutation may keep failing, and other writers' may never leave the table idle. A
+    person erasure's step whose removal found a document written after the removal read
+    it (`SpeakerDocumentsWrittenSince`), or a head ClickHouse does not hold
+    (`SpeakerHeadsUnpublished`), counts: the next attempt reads the address again, a
+    writer may write it at every attempt, and only a reconcile ends the second.
+    A content page whose writers a move holds (`MoveHoldsWriters`) does not count: the
+    move's leases go back at its flip or as it fails, or expire with its process, and a
+    split holds them for its range's `term_df` recount, up to an hour, longer than the
+    attempts last."""
     cause = getattr(e, "cause", None)
     if isinstance(cause, StepClaimBusy) and cause.by_erasure:
         return True
     if isinstance(cause, (WaitsForErasure, ErasureUnfinished)):
         return True
     if isinstance(e, HoldsUnreadableError) or isinstance(cause, HoldsUnreadableError):
+        return True
+    if isinstance(cause, (NamespaceRestoring, MoveHoldsWriters)):
         return True
     if isinstance(cause, CleanupProgressed):
         return True
@@ -983,6 +997,11 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     except GovernanceOutboxUnavailable as e:
         return await _receipt_refused(run, e)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
+    # The count state the request recorded, read again now its steps ran and stamped with
+    # this completion: what decides which counts each reader is told.
+    row["detail"] = await count_state.recorded_again(
+        row["detail"], input.org, input.scope_type, input.scope_value, completed_at=completed_at
+    )
     # Before the completed row: a read or the write of the waiting rows that fails here
     # leaves this erasure open, and its next run ends the waits. After that row no run
     # would.
@@ -1173,9 +1192,11 @@ async def _audit_completed(
     census: dict[str, int] | None,
     reach: Sequence[receipts.CopyReached] | None,
 ) -> None:
-    """The durable receipt is safe for the namespace administrator who reads it. The
-    census is in it already, so of the stores reached it adds only those that are no
-    census key: the noncurrent versions, the process caches and the mirrors."""
+    """The durable receipt: written whole (`receipts.audit_subject`) and cut for each
+    caller who reads it (`failure_reason.caller_audit_subject`), since its counts take rows
+    not every reader is served. The census is in it already, so of the stores reached it
+    adds only those that are no census key: the noncurrent versions, the process caches
+    and the mirrors."""
     extra = [
         receipts.reach_entry(r)
         for r in reach or ()
@@ -1194,7 +1215,7 @@ async def _audit_completed(
                 "scope_value": shown_scope(input.scope_type, input.scope_value),
                 "requester": input.requester,
                 "steps": [s.model_dump() for s in steps],
-                # Counts only: a copy of the receipt that outlives the ledger row.
+                # The copy of the receipt's counts that outlives the ledger row.
                 "census": census,
                 "reach_extra": extra,
             },
@@ -1591,7 +1612,7 @@ async def _saga_namespace(
     await _step(
         "verify.residue",
         _marked,
-        lambda o, ns: _step_verify_residue(o, "namespace", ns, verify),
+        lambda o, ns: _step_verify_residue(o, "namespace", ns, verify, row),
     )
     return results
 

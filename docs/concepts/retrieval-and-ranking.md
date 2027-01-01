@@ -70,7 +70,13 @@ tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 
 **The key axis** is on per namespace when its keys are reused (`LOOM_MEMORY_SEARCH_KEY_AXIS=auto`,
 threshold `LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_REUSE_SHARE`): reading two vector columns
-costs roughly twice the bytes, and it only helps where keys carry meaning.
+costs roughly twice the bytes, and it only helps where keys carry meaning. The share counts
+every live row of the namespace, so it decides only for a caller who reads all of them. A
+caller bound to its own user or session, a request made for an audience, or a caller whose
+labels hide rows of the namespace ranks by the value distance alone.
+`retrieval_work.key_axis` names the decision the search took, `off` when any of the
+namespaces it searched ranked without the axis; it does not cover the `taken_up_results`
+([the key-axis probe](../architecture/labels.md#the-key-axis-probe)).
 
 **Rows a pack never ranks.** The search `context.pack` runs for its memories reads only
 rows with no `repo:` tag or with one of the request's repositories (`X-Loom-Repo-Ids`):
@@ -351,9 +357,10 @@ keyword matches, then `memory.search` hits with their `score_components`.
   are invisible until `loom reembed` regenerates them.
 - Only the first part of a long value is embedded; the chunk leg is what finds a
   passage further in. A value that is really a document belongs in knowledge.
-- The abstain gate reads the rank-1 row. Under `rrf` a lexical-only match can hold rank 1
-  while a better cosine sits at rank 2; `LOOM_MEMORY_SEARCH_ABSTAIN_TOP_SIM_SCOPE=window`
-  reads the best cosine in the window instead.
+- The abstain gate reads the first cosine in fused order. It skips record scores,
+  computed and derived results, and rows placed first by a tier.
+  `LOOM_MEMORY_SEARCH_ABSTAIN_TOP_SIM_SCOPE=window` uses the highest cosine among
+  the returned rows. When none has a cosine, both modes use the first row's score.
 - Calibration derives gates from small built-in probe corpora. A corpus unlike them
   (code, a single narrow domain) may want a per-namespace calibration.
 

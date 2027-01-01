@@ -891,12 +891,15 @@ field (`labels: []` for content from outside Loom), which such a replica names i
 replica of a release whose bulk writes compute no label answers `enforced` too and
 stores their entries unlabelled: during an upgrade from it, send a label field on each
 entry, so the client raises its not-applied error with the entries stored. The option
-guards only those ops, the writes that compute a label: every other write of content,
-such as `knowledge.add`, `memory.update` and `memory.update_by_id`, is stored unlabelled
-whatever the option, so a bot writes derived
-content through them. [Run reads](../features/runs.md#labelling-a-write-from-its-run) has
-the full rules, and [labels](../architecture/labels.md#storing-a-labelled-write) how the
-row is stored.
+guards only those ops. `memory.update`, `memory.update_by_id`, `memory.amend` and a
+`memory.move` with a `value`, `tags` or `entities` are sent whatever the option, and store
+the writer's label joined with their row's, refused where it would change who reads the
+row; `memory.update` and `memory.update_by_id` store a revision of a row every reader of
+its namespace reads as `memory.set` stores it when that label is narrower
+([revisions](../architecture/labels.md#revisions)). Every other write of content, such as
+`knowledge.add`, is stored unlabelled whatever the option.
+[Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and
+[labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
 
 ### Bulk writes
 
@@ -928,14 +931,19 @@ its token recorded a read, and is stored unlabelled with the declaration `implic
 which its audit row records. Once the worker's run or token read a namespace, that read
 labels the upload, and an upload whose label names a namespace is refused (422
 `label_too_wide` with `cause: source_copy`, or `derived_from_mirror` on a mirrored
-source): a copy is stored in the source's namespace, never apart. An upload is labelled
-only where its copy is about to be written: one answered `unchanged` or `over_cap` reads
-no run record, and one whose write is then refused (`over_budget`, a required suite)
-counts no declaration. A table or push source assigned with `derived` (a flag on its
-card, set by `knowledge.source.worker_assign` or `--derived true` in the CLI) carries
-content built from Loom reads: each of its uploads sends `labels` (`[]` for one from
-outside Loom) or `derived_from_run`, and one that sends neither is refused 422
-`derivation_required` with `cause: derived_source`, while the turn goes on.
+source): a copy is stored in the source's namespace, never apart. A copy carries no item
+either, so on any source an upload is refused 422 `derived_from_mirror` when its writer
+read restricted documents, each served through its own access list, in its run, the run
+it cites, or within `LOOM_LABELS_TOKEN_RUN_WINDOW_S` under its token or writer identity:
+write content drawn from such documents with `knowledge.upsert`, which serves it only to
+the readers they admit. An upload is labelled only where its copy is about to be written:
+one answered `unchanged` or `over_cap` reads no run record, and one whose write is then
+refused (`over_budget`, a required suite) counts no declaration. A table or push source
+assigned with `derived` (a flag on its card, set by `knowledge.source.worker_assign` or
+`--derived true` in the CLI) carries content built from Loom reads: each of its uploads
+sends `labels` (`[]` for one from outside Loom) or `derived_from_run`, and one that sends
+neither is refused 422 `derivation_required` with `cause: derived_source`, while the turn
+goes on.
 
 ## 5. Read mirrored documents
 

@@ -38,7 +38,7 @@ import {
   type SourceCaller,
 } from "../../lib/knowledgeSources";
 import { cascadeLine } from "../../lib/deletedDocuments";
-import { waitingDeletions } from "../../lib/legalHolds";
+import { WAITING_WITHHELD, waitingDeletions } from "../../lib/legalHolds";
 import { documentRulesNewestFirst, documentRuleWhen, rulesInOrder } from "../../lib/sourceRules";
 import { useStore } from "../../lib/state";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
@@ -202,7 +202,11 @@ export function Access({
                 {detail.documents_on_hold === 1 ? "is" : "are"} preserved
               </div>
             ) : null}
-            {waiting.total ? (
+            {detail.hold_counts_withheld ? (
+              // Deferred deletions count every document's records, read or not: a withheld
+              // count is never shown as none.
+              <div>{WAITING_WITHHELD}</div>
+            ) : waiting.total ? (
               <div>
                 {waiting.total.toLocaleString()} {waiting.total === 1 ? "deletion waits" : "deletions wait"} on legal
                 holds ({waiting.byCause}){" "}
@@ -327,16 +331,23 @@ export function Access({
                 className="mt-1 max-h-64 overflow-y-auto divide-y divide-border"
                 rowClassName="flex items-center gap-2 py-1.5 text-xs"
               >
-                {(e) => (
-                  <>
-                    <span className="min-w-0 flex-1">
-                      <span className="block break-words">{e.title || e.document_id}</span>
-                      {e.title && <span className="block break-all font-mono text-text-muted">{e.document_id}</span>}
-                    </span>
-                    <Badge text={RESTORABLE_CHIP} state="neutral" size="sm" />
-                    {letInButton(e.source_uri, e.title || e.document_id)}
-                  </>
-                )}
+                {(e) => {
+                  // A labelled copy's entry keeps its address alone, with no title or
+                  // upstream id: the row and its Let back in name the address.
+                  const shown = e.title || e.document_id || e.source_uri;
+                  return (
+                    <>
+                      <span className="min-w-0 flex-1">
+                        <span className={`block ${shown === e.source_uri ? "break-all font-mono" : "break-words"}`}>
+                          {shown}
+                        </span>
+                        {e.title && <span className="block break-all font-mono text-text-muted">{e.document_id}</span>}
+                      </span>
+                      <Badge text={RESTORABLE_CHIP} state="neutral" size="sm" />
+                      {letInButton(e.source_uri, shown)}
+                    </>
+                  );
+                }}
               </CutList>
             )
           )}

@@ -1352,6 +1352,25 @@ def test_windows_stops_both_children_while_readiness_still_fails(
     assert not any((data / f"lite.{suffix}").exists() for suffix in ("pid", "json", "stop"))
 
 
+def test_lite_supplies_icu_data_only_to_its_children(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import importlib.metadata
+
+    def installed(package: str) -> SimpleNamespace:
+        assert package == "clickhouse-loom-lite"
+        return SimpleNamespace(locate_file=tmp_path.joinpath)
+
+    settings = Settings(_env_file=None)
+    monkeypatch.setattr(importlib.metadata, "distribution", installed)
+    monkeypatch.delenv("ICU_DATA", raising=False)
+    env = lite._server_env(settings, tmp_path)
+    assert env["ICU_DATA"] == str(tmp_path / "loom_lite_icu")
+    assert "ICU_DATA" not in os.environ
+    monkeypatch.setenv("ICU_DATA", str(tmp_path / "custom"))
+    assert lite._server_env(settings, tmp_path)["ICU_DATA"] == str(tmp_path / "custom")
+
+
 def test_windows_serving_and_restore_share_utf8_migrations(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

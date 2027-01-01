@@ -43,7 +43,7 @@ import {
 import { breakerLine } from "../../lib/liveSources";
 import { refusedField } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { hasOrgAdminClaim } from "../../lib/role";
+import { orgWideAdmin } from "../../lib/namespaceUpdate";
 import { progressWords } from "../../lib/sourceColumns";
 import {
   breakerCell,
@@ -142,10 +142,10 @@ interface LiveRow {
 /**
  * Health → Sources: every source's state, last sync, first complete listing, listing
  * progress, success age against its bound, rate, failed items and last probe, with the
- * totals of the caller's scope, and each live source's breaker and outcomes. An org admin
- * reads the org's pages (`knowledge.source.list_org`), which a State filter narrows; a
- * namespace admin, or an org admin the server refuses, reads each namespace they
- * administer. Both refresh every 30 s while the tab is shown.
+ * totals of the caller's scope, and each live source's breaker and outcomes. An org admin on
+ * its own token of the org reads the org's pages (`knowledge.source.list_org`, which checks
+ * `authz.org_reach`), which a State filter narrows; anyone else, or one the server refuses,
+ * reads each namespace they administer. Both refresh every 30 s while the tab is shown.
  */
 export function HealthSources() {
   const { org } = useIdentity();
@@ -156,7 +156,9 @@ export function HealthSources() {
 function OrgHealth({ org }: { org: string }) {
   const whoami = useStore((s) => s.whoami);
   const [refused, setRefused] = useState(false);
-  const orgWide = hasOrgAdminClaim(whoami) && !refused;
+  // The 403 fallback stays for a refusal whoami could not foresee, such as a role removed
+  // since it was read.
+  const orgWide = orgWideAdmin(whoami, org) && !refused;
   const onRefused = useCallback(() => setRefused(true), []);
   return orgWide ? <OrgSources org={org} onRefused={onRefused} /> : <NamespaceSources org={org} />;
 }

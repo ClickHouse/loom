@@ -27,7 +27,7 @@ from server.core.datetimes import parse_iso_aware
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import source_passes as passes
-from server.knowledge.domain.kinds.gdrive import corpora
+from server.knowledge.domain.kinds.gdrive import corpora, in_named_drive
 from server.knowledge.domain.sources import KnowledgeSource, home, include_in, json_object
 from server.knowledge.store import sources as store
 from server.settings import settings
@@ -367,10 +367,8 @@ async def _read(
             continue
         feed.read_on[corpus] = page.token
         for change in page.changes:
-            f = change.get("file")
-            if not corpus and isinstance(f, dict) and str(f.get("driveId") or "") in drives:
-                continue
-            feed.note(change, listing)
+            if not in_named_drive(corpus, change, drives):
+                feed.note(change, listing)
 
 
 async def _folders_moved(

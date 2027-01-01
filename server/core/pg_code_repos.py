@@ -301,6 +301,23 @@ async def registered_namespaces(org: str) -> frozenset[str]:
     return frozenset(str(r["namespace"]) for r in rows)
 
 
+async def registered_namespaces_of(orgs: Sequence[str]) -> dict[str, frozenset[str]]:
+    """`registered_namespaces` of each of `orgs`, in one statement."""
+    await _copied()
+    storable = [org for org in orgs if not pg.unstorable(org)]
+    if not storable:
+        return {}
+    rows = await pg.fetch(
+        "SELECT org, namespace FROM loom.code_repos"
+        " WHERE org = ANY($1::text[]) AND active AND row_kind <> 'access'",
+        storable,
+    )
+    found: dict[str, set[str]] = {}
+    for r in rows:
+        found.setdefault(str(r["org"]), set()).add(str(r["namespace"]))
+    return {org: frozenset(names) for org, names in found.items()}
+
+
 async def restricted(org: str) -> set[tuple[str, str]]:
     """The (org, namespace) of every row classified restricted, of `org` or of every org
     for '*': the head, so a restriction committed and not yet delivered counts."""

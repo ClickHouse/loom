@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from server.core import ch
+from server.core import ch, label_scope
 from server.identity.app import invites, mail
 from server.identity.app.namespace_membership import list_namespace_admins
 from server.identity.store import namespaces as namespaces_repo
@@ -33,10 +33,17 @@ async def tell_source_admins(
     mail limits counted against the caller (`invites.admins_to_mail`), that the `documents`
     copies of `source` the removal found are removed for good for `reason`: `held` of them
     once a legal hold is released, `pending` still being removed. A removal that found none
-    emails nobody, and `withheld` (a mirror's) words the counts as its documents. A server
-    that sends no mail, a call with no token to count the limits against, and any failed
-    read or send email nobody and raise nothing."""
-    if documents <= 0:
+    emails nobody, and `withheld` (a mirror's) words the counts as its documents. In an org
+    that may hold a row not every reader of the namespace reads
+    (`label_scope.may_hold_labelled_rows`), the counts are those of copies some admin may
+    not be served, and a sent email cannot be cut for each: it is worded as its documents
+    and goes out whatever the removal found. A server that sends no mail, a call with no
+    token to count the limits against, and any failed read or send email nobody and raise
+    nothing. As for a join's request (`invites.tell_admins`), the request counts none of
+    what finding whom to mail reads or writes: the admins' addresses and the limits' state
+    are theirs and other requests'."""
+    labelled = await label_scope.may_hold_labelled_rows(org)
+    if documents <= 0 and not labelled:
         return
     maker = invites.mail_maker(org)
     if not maker or not mail.can_send():
@@ -48,13 +55,14 @@ async def tell_source_admins(
         return
     shape = current_budget_shape()
     try:
-        admitted = await invites.admins_to_mail(org, maker, admins, what="privacy removal mail")
+        with ch.uncounted_in_request():
+            admitted = await invites.admins_to_mail(org, maker, admins, what="privacy removal mail")
     finally:
-        # The limits note a join request's `mail` shape; the removal's own shape prices
+        # The search notes a join request's `mail` shape; the removal's own shape prices
         # this request, its admins' notice included.
         note_budget_shape(shape)
     url = mail.sources_panel_url(namespace)
-    counts = None if withheld else mail.RemovalCounts(documents, held, pending)
+    counts = None if withheld or labelled else mail.RemovalCounts(documents, held, pending)
     # A failed send is logged in `_deliver`.
     await asyncio.gather(
         *(

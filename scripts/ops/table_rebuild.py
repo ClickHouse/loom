@@ -137,10 +137,17 @@ two tables alone, an org deletion and a `code_*` namespace purge both, so
 before its exchange, before each copy and after its last read the rollback
 checks that each delete or update `system.mutations` lists on one table ran
 on the other too, and that none still runs on the new layout. An erasure
-saga's tag is compared without the digest it takes on each table, so one
-saga's delete on both reads as one and a later erasure of the same rows as
-another; a delete outside a saga, as an org deletion's, carries a tag of its
-own on each table and is named to run on the other. It reads every one on
+saga's tag is compared without the hex after the saga, so one saga's
+delete or update is one statement to these checks and to the swap's, on
+both tables or sent to one of them more than once: a refusal or a stop
+counts it as one and its `next:` line names it once for a table, as the
+last listed of its mutations reads, and it is done once each of its
+mutations is. The checks read a statement as listed, less the hex after the
+saga in its tag and nothing else: a value it binds counts as written, so a
+delete or update of the saga that binds another value is another statement, and
+so are a later erasure of the same rows and an update sent again that sets
+another time; a delete outside a saga, as an org deletion's, carries a tag of
+its own on each table and is named to run on the other. It reads every one on
 the new layout, and on the old table those since the new layout's metadata
 time: its creation, from which step 5 stops the swap for a mutation the twin
 did not see, or a later `ALTER` of it, which leaves a delete on the old table
@@ -331,9 +338,11 @@ def newer_sql(live: str, copy: str, key: list[str], version: str, count: bool = 
 
 _LIGHTWEIGHT_DELETE = "UPDATE _row_exists = 0 WHERE "
 # The tag an erasure step adds to its WHERE to find its own mutation again
-# (`server/erasure/store/mutations.py`): `erasure:<saga>:<digest>`, the digest its own on
-# each table, or `erasure:<uuid>` outside a saga.
-_ERASURE_DIGEST = re.compile(r"'erasure:([^':]+):[0-9a-f]+'")
+# (`server/erasure/store/mutations.py`), as `system.mutations` lists it: the pair
+# `('erasure:<saga>:<hex>' = 'erasure:<saga>:<hex>')`, where the hex after the saga can
+# differ on each table and at each send. Outside a saga the tag is `erasure:<uuid>`, which
+# this does not read. A value a statement binds is a literal of its own, never this pair.
+_ERASURE_TAG = re.compile(r"\('(erasure:[^':]+):([0-9a-f]+)' = '\1:\2'\)")
 _KEEP = re.compile(r"\bfinished_mutations_to_keep\s*=\s*(\d+)")
 # What a next step that names a delete says of running it again.
 _AGAIN = (
@@ -413,10 +422,12 @@ def mutation_body(command: str) -> str:
 
 
 def mutation_key(body: str) -> str:
-    """`body` as the two tables are compared by: an erasure saga's tag without the digest
-    it takes on each table, so one saga's delete on both reads as one, and a later erasure
-    of the same rows, under its own saga, as another. Pure."""
-    return _ERASURE_DIGEST.sub(r"'erasure:\1'", body)
+    """`body` as the two tables are compared by: an erasure saga's tag without the hex
+    after the saga, which can differ on each table and at each send, so one saga's delete
+    on both reads as one, and a later erasure of the same rows, under its own saga, as
+    another. Only the tag's pair is read without its hex: every value the statement binds
+    stays as listed. Pure."""
+    return _ERASURE_TAG.sub(r"('\1' = '\1')", body)
 
 
 def copy_back(
@@ -507,7 +518,8 @@ class Rebuild:
         self.cut = False  # `copy_refusal` refused over a listing that may be cut
         self.left_to_hand: set[str] = set()  # the deletes logged as left to the check by hand
         self.steps_done = False  # this run ran the steps after a swap, reading the old table
-        # The old table's deletes unfinished when the steps after the swap began.
+        # The keys (`mutation_key`) of the old table's deletes unfinished when the steps after
+        # the swap began.
         self.unfinished: set[str] = set()
         self.checked = False  # this run made the check after a swap (`missed_at_exchange`)
         # What a run that finds the table swapped leaves to check or run by hand, the run again
@@ -634,9 +646,11 @@ class Rebuild:
         return bool(self.mutations(started) or self.patch_parts() - patches)
 
     def data_mutations(self, name: str, after: Any = None) -> list[tuple[str, str, bool]]:
-        """(body, key, done) of each mutation of `loom.<name>` that deletes or updates rows
-        (`mutation_body`, `mutation_key`), oldest first: every one, or with `after` those
-        created since."""
+        """(body, key, done) of each statement `loom.<name>` took: its mutations that delete or
+        update rows (`mutation_body`), every one or with `after` those created since, taken
+        together where `mutation_key` gives them one key, as the sends of one saga's
+        statement. A statement carries the text of its last listed mutation, stands where
+        its first is listed, oldest first, and is done once each of them is."""
         cond, params = "", {"t": name}
         if after is not None:
             cond = f" AND create_time >= {_from(after)}"
@@ -646,9 +660,12 @@ class Rebuild:
             f"AND table = {{t:String}}{cond} ORDER BY create_time",
             **params,
         )
-        return [
-            (b, mutation_key(b), bool(done)) for c, done in rows if (b := mutation_body(str(c)))
-        ]
+        listed: dict[str, tuple[str, bool]] = {}
+        for command, done in rows:
+            if body := mutation_body(str(command)):
+                key = mutation_key(body)
+                listed[key] = (body, bool(done) and listed.get(key, (body, True))[1])
+        return [(body, key, done) for key, (body, done) in listed.items()]
 
     def checked_to(self) -> UtcTime | None:
         """Until when the check by hand `--history-checked` vouches for covers each delete:
@@ -833,15 +850,15 @@ class Rebuild:
             )
             return cut
         new_k, old_k = {k for _, k, _ in on_new}, {k for _, k, _ in on_old}
-        to_old = list(dict.fromkeys(b for b, k, _ in on_new if k not in old_k))
-        to_new = list(dict.fromkeys(b for b, k, _ in on_old if k not in new_k))
+        to_old = [b for b, k, _ in on_new if k not in old_k]
+        to_new = [b for b, k, _ in on_old if k not in new_k]
         # Past the check by hand, where the other's listing may be cut (`since_checked`).
         unsure_old, unsure_new = [], []
         if old_cut:
             unsure_old, to_old = self.since_checked(new, to_old), []
         if new_cut:
             unsure_new, to_new = self.since_checked(old, to_new), []
-        running = list(dict.fromkeys(b for b, _, done in on_new if not done))
+        running = [b for b, _, done in on_new if not done]
         updated = patches is not None and bool(self.patch_parts(old) - patches)
         db = tr.statement_db()
         why, run = [], []
@@ -1268,28 +1285,29 @@ class Rebuild:
         table's listing whole checks it again after reading it: a cut since stops the run, with
         that check by hand in place of the one on a condition (`swapped_before`)."""
         live = self.data_mutations(self.t)
-        meanwhile = []
+        took: list[tuple[str, str, bool]] = []
         if live_all:
-            meanwhile = [b for b, _, _ in live]
+            took = live
         elif live_since is not None:
-            meanwhile = [b for b, _, _ in self.data_mutations(self.t, live_since)]
+            took = self.data_mutations(self.t, live_since)
+        meanwhile = [b for b, _, _ in took]
         # A finished mutation drops out only once the table lists as many as it keeps: below
         # that after the reads, each listing read was whole.
         cut = self.new_layout_cut(self.t)
-        keys = {k for _, k, _ in live}
-        # Each statement and whether the old table finished it: mutations finish in order, so
-        # the last of one run twice says whether its rows are still there.
-        lacking = {b: done for b, k, done in self.data_mutations(self.pre, since) if k not in keys}
+        # Of both reads: the live table may take a statement between them.
+        keys = {k for _, k, _ in [*live, *took]}
+        # Each statement the live table lacks, and whether the old table finished it.
+        lacking = [m for m in self.data_mutations(self.pre, since) if m[1] not in keys]
         old_cut = self.old_table_cut(self.pre, since) if recheck_old else ""
         brought = bool(self.steps) and self.steps_done
         missed = [
             b
-            for b, done in lacking.items()
-            if not cut or (brought and (not done or b in self.unfinished))
+            for b, k, done in lacking
+            if not cut or (brought and (not done or k in self.unfinished))
         ]
-        run = list(dict.fromkeys([*missed, *meanwhile]))
+        run = [*missed, *meanwhile]
         # Only the query log says whether the live table took one its listing dropped.
-        unsure = [b for b in lacking if b not in run]
+        unsure = [b for b, _, _ in lacking if b not in run]
         # The live table's own come from its listing, which a cut leaves short.
         late = cut if (live_all or live_since is not None) and not named_cut else ""
         updated_live = live_patches is not None and bool(self.patch_parts(self.t) - live_patches)
@@ -1490,7 +1508,7 @@ class Rebuild:
         deletes it has not finished: the steps bring back those rows, even if a delete
         finishes while they run (its merges stop at the exchange, unless that stop failed)."""
         if self.steps:
-            self.unfinished = {b for b, _, done in self.data_mutations(self.pre) if not done}
+            self.unfinished = {k for _, k, done in self.data_mutations(self.pre) if not done}
         self.run_steps(self.pre)
         self.steps_done = True
 

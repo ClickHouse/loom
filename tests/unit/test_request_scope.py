@@ -756,7 +756,7 @@ async def test_boot_installs_the_loader(monkeypatch: pytest.MonkeyPatch) -> None
     _removals(monkeypatch, LAPSED)
     _reach(monkeypatch, {})
     namespace_labels.install(bot_of=run_reads.bot_family)
-    assert label_scope.installed() and label_scope.readiness_check().ok
+    assert label_scope.scoped() and label_scope.readiness_check().ok
     params: dict[str, Any] = {}
     sql = await label_scope.where(params, org=ORG, targets=["t"])
     assert "hasAny(reach_removed" in sql and params["ls_u0"] == [LAPSED.entry]

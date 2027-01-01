@@ -38,6 +38,7 @@ from server.core import (
     pg,
     pg_instances,
     pg_mirrors,
+    rmt_carry,
 )
 from server.core import ch as ch_core
 from server.core.cell_ch import Refusal, Refused
@@ -109,6 +110,8 @@ def cell_clickhouse_databases() -> Iterator[tuple[str, str]]:
     created: list[str] = []
     admin = ch_client_from_env(database="")
     error: BaseException | None = None
+    # Keep the previous store's watcher from acknowledging carries in the new one.
+    rmt_carry.reset_for_tests()
     try:
         for name in names:
             admin.command(f"CREATE DATABASE {name}")
@@ -135,6 +138,7 @@ def cell_clickhouse_databases() -> Iterator[tuple[str, str]]:
     except BaseException as caught:  # noqa: BLE001 — exact owned cleanup retains the first failure.
         error = caught
     finally:
+        rmt_carry.reset_for_tests()
         if admin is None:
             try:
                 admin = ch_client_from_env(database="")

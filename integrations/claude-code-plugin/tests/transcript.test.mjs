@@ -165,6 +165,33 @@ async function until(pred, ms = 8000) {
   return false;
 }
 
+test("a Stop removes inline data before sending the turn and keeps the text after it", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-conv-inline-"));
+  try {
+    const transcript = path.join(dir, "t.jsonl");
+    const content = `look ![](data:image/png;base64,${"A".repeat(40000)}) DATA:;BASE64,YQ==. YQ== ${fakeToken()}`;
+    fs.writeFileSync(transcript, JSON.stringify({ type: "user", uuid: "u1", message: { content } }) + "\n");
+    await withLoom(async (url, appended) => {
+      const env = hostEnv({
+        PATH: process.env.PATH,
+        HOME: dir,
+        TMPDIR: dir,
+        LOOM_BASE_URL: url,
+        LOOM_API_KEY: fakeToken(),
+      });
+      env.LOOM_CONV_SETTLE_MS = "0";
+      await stop(env, { session_id: "conv-inline", transcript_path: transcript, cwd: dir });
+      assert.ok(await until(() => appended.length === 1));
+      assert.equal(
+        JSON.parse(appended.bodies[0]).content,
+        "look ![](data:image/png;base64,[elided]) DATA:;BASE64,[elided]. YQ== [redacted]",
+      );
+    });
+  } finally {
+    removeTmp(dir);
+  }
+});
+
 test("a Stop with more than fifty new turns sends fifty and leaves the rest for the next Stop", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-conv-cursor-"));
   const transcript = path.join(dir, "t.jsonl");
