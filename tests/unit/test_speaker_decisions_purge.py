@@ -31,7 +31,14 @@ class Store:
         self.mutations_running = 0  # reads of system.mutations still answering one
 
     async def purge_decisions(self, org: str, keys: list[Any], **kw: Any) -> int:
-        assert kw == {"cause": "erasure", "pass_id": "e1", "vectors": "now", "saga": "e1"}
+        assert kw == {
+            "cause": "erasure",
+            "pass_id": "e1",
+            "vectors": "now",
+            "saga": "e1",
+            "held_at": None,
+            "held_there": None,
+        }
         self.calls.append(list(keys))
         for k in keys:
             self.left[k] -= 1
@@ -110,3 +117,27 @@ async def test_the_purge_writes_as_the_speaker_erasure(
     monkeypatch.setattr(decision_purge, "purge_decisions", purge_as)
     await speaker_decisions.purge("o", [_A], erasure_id="e1")
     assert actors == [SPEAKER_ERASURE_ACTOR]
+
+
+async def test_a_purge_over_held_heads_leaves_a_key_written_since(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`purge_held` hands each call the head versions its caller judged under each name, a
+    key with none left out of that name's map, and leaves out a key the purge answers was
+    written since, purging the rest."""
+    calls: list[tuple[list[Any], Any, Any]] = []
+
+    async def purge_decisions(org: str, keys: list[Any], **kw: Any) -> int:
+        calls.append((list(keys), kw["held_at"], kw["held_there"]))
+        if _B in keys:
+            raise decision_purge.HeadsMoved([_B[4]])
+        return len(keys)
+
+    monkeypatch.setattr(decision_purge, "purge_decisions", purge_decisions)
+    held = {_A: (5, 9), _B: (None, 4)}
+    left, moved = await speaker_decisions.purge_held("o", [_B, _A], held, erasure_id="e1")
+    assert (left, moved) == ([], [_B])
+    assert calls == [
+        ([_A, _B], {"decision:a": 5}, {"decision:a": 9, "decision:b": 4}),
+        ([_A], {"decision:a": 5}, {"decision:a": 9}),
+    ]

@@ -1737,9 +1737,12 @@ leave every read. A speaker erasure that completed on a build whose judge read t
 namespace's row alone left such keys in the shadow: their edges serve, their texts may
 quote the person, and the rewrite kept the documents. The recovery worker judges each such
 erasure's decisions in the shadow again once, while its records last, purging under the
-erasure's cause what the erasure would have purged and leaving a row written or restored
-since it completed ([speaker erasure](speaker-erasure.md#decisions-version-by-version);
-[rolling upgrades](rolling-upgrades.md), rule 1443).
+erasure's cause what the erasure would have purged over the head versions it judged. A
+row a person wrote or restored since the erasure completed stays, with only its earlier
+quoting versions written before the completion scrubbed, and so does a key written again
+between two judgements ([speaker
+erasure](speaker-erasure.md#decisions-version-by-version); [rolling
+upgrades](rolling-upgrades.md), rule 1443).
 
 ### Restore
 

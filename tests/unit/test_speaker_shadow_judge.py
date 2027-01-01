@@ -11,19 +11,27 @@ only once its document leaves every read. The judgement here reads the documents
 erasure's preview record listed, the runs it recorded of the person's words in them, and
 the edges citing them.
 
-A defect these fail on: a recovery pass that leaves such a decision; a judgement that
-purges one written or restored since the erasure completed, one that quotes another
-person, another writer's, or one stored under the namespace's name; one that marks the
-erasure while a purge waits, or loses the key whose purge a run left unconfirmed; one
-that purges a decision outside the erasure's reach rather than record it; one that
-judges an erasure again once it is marked; a listing that answers an erasure marked,
-unfinished, superseded, of another scope or past its days.
+A defect these fail on: a recovery pass that leaves such a decision, or writes no audit row
+of what it did; a judgement that purges one a person wrote or restored since the erasure
+completed, or scrubs a version they wrote; one that leaves one only a tag, a label or the
+extractor wrote since, or keeps its earlier quoting versions unscrubbed; one that purges a
+key written again between two judgements; one that purges one that quotes another person,
+another writer's, or one stored under the namespace's name; one that marks the erasure
+while a purge waits, or loses the key whose purge a run left unconfirmed; one that purges
+a decision outside the erasure's reach rather than record it; one that judges an erasure
+again once it is marked; a walk that misses a mirror's pages or a quote shorter than a run;
+a pass that one erasure's failure stops, or that judges under Postgres an erasure its
+ledger does not hold completed; a listing that answers an erasure marked, unfinished,
+superseded, of another scope, past its days or outside the ids it is handed, or that puts
+one whose judgement began before one no judgement began.
 """
 
 from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -32,23 +40,36 @@ from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.core.naming import shadow_of
 from server.erasure.app import speaker_saga
+from server.erasure.app.saga import RECOVERY_WORKER_ACTOR
+from server.erasure.domain.failure_reason import (
+    CUT_EVENTS,
+    SHADOW_JUDGED_EVENT,
+    caller_audit_subject,
+)
 from server.erasure.store import ledger as erasure_ledger
-from server.erasure.store import speaker_items
+from server.erasure.store import pg_ledger, speaker_items
 from server.erasure.workers import recovery
 from server.memory.app.speaker_decisions import FoundDecision
-from server.memory.domain.lineage import RESTORED, LineageEdge
+from server.memory.domain.lineage import LineageEdge, Quote
 from server.memory.store import decision_sources
+from server.observability import audit
+from server.settings import settings
+from server.workers import pass_context
 from tests.unit import speaker_world as sw
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 URI = "zoom://acme/meetings/planning"
 SHADOW = shadow_of(sw.NS)
+MIRROR = "acl-0123456789abcdef0123abcd"
 # When the erasure completed, after it was requested (`sw.WHEN`).
 COMPLETED_S = int(datetime(2026, 10, 3, 9, 0, tzinfo=UTC).timestamp())
 COMPLETED_NS = COMPLETED_S * 10**9
 BEFORE_NS = COMPLETED_NS - 3600 * 10**9
+# The version of the move's tombstone each decision leaves under the namespace's name.
+TOMBSTONE = 5
 
 
 @asynccontextmanager
@@ -56,16 +77,30 @@ async def _claim(org: str, erasure_id: str) -> AsyncIterator[None]:
     yield
 
 
-def _world(monkeypatch: pytest.MonkeyPatch) -> sw.World:
+@dataclasses.dataclass
+class _Shadow(sw.World):
+    """The world, with the audit rows written: (event type, keywords)."""
+
+    audits: list[tuple[str, dict[str, Any]]] = dataclasses.field(default_factory=list)
+
+
+def _world(monkeypatch: pytest.MonkeyPatch) -> _Shadow:
     """After the erasure: the preview record of the planning meeting copied under the
     erasure's id (Ana's turn and the runs of her words), its head rewritten to Ben's turn
     alone. The edges keep the quotes mined from revision 2 (`below_head`)."""
-    w = sw.World().install(monkeypatch)
+    w = _Shadow()
+    w.install(monkeypatch)
     said = sw.meeting(URI, [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)])
     w.copied_preview(said)
     w.below_head(said)
     w.add(sw.meeting(URI, [("Ben Ode", sw.DEMO)], (sw.BEN,), revision=3))
     monkeypatch.setattr(speaker_saga, "saga_claim", _claim)
+
+    async def emit_strict(event_type: str, **kw: Any) -> None:
+        w.audits.append((event_type, kw))
+
+    monkeypatch.setattr(audit, "emit_strict", emit_strict)
+    monkeypatch.setattr(recovery, "_shadow_listing_at", 0.0)
     return w
 
 
@@ -81,24 +116,24 @@ def _mined(
     writer: tuple[str, str, str] | None = None,
 ) -> FoundDecision:
     """A decision mined from turn `turn` of revision 2 of the meeting, whose one version
-    states `text`, stored in `ns`'s derived shadow (`stored` names another place) by a
-    write at `written`; `writer` another writer's (agent, user, session)."""
+    states `text`, stored in `ns`'s derived shadow (`stored` names another place), its
+    head there at `written`; `writer` another writer's (agent, user, session)."""
     f = sw.decision(key, URI, ns=ns)
     if writer is not None:
         f = dataclasses.replace(f, key=(ns, *writer, key))
     w.mined.setdefault((sw.NS, URI), []).append((f, 2, turn))
     w.decision_stored[f.key] = (shadow_of(ns) if stored is None else stored, 7)
     w.decision_versions[f.key] = [sw.version("r1", text, current=True)]
-    w.decision_written[f.key] = written
+    w.decision_heads[f.key] = (TOMBSTONE, written)
     return f
 
 
-def _row() -> dict[str, Any]:
+def _row(eid: str = sw.ERASURE_ID, **request: Any) -> dict[str, Any]:
     """The erasure's completed ledger row, as the listing answers it."""
     return {
         "org": sw.ORG,
-        "eid": sw.ERASURE_ID,
-        "scope_value": sw.stored(sw.request(preview_id=sw.PREVIEW_ID)),
+        "eid": eid,
+        "scope_value": sw.stored(sw.request(preview_id=sw.PREVIEW_ID, **request)),
         "requested_at": sw.WHEN,
         "actor": "human:ada",
         "reference": "T-1",
@@ -111,27 +146,33 @@ def _purged(w: sw.World) -> list[Any]:
     return [k for keys in w.purged_keys for k in keys]
 
 
-def _marked(w: sw.World) -> bool:
-    return (sw.ERASURE_ID, speaker_items.SHADOW_JUDGED, "", "") in w.item_store
+def _marked(w: sw.World, eid: str = sw.ERASURE_ID) -> bool:
+    return (eid, speaker_items.SHADOW_JUDGED, "", "") in w.item_store
 
 
-async def _judge(w: sw.World) -> bool:
-    return await speaker_saga.judge_shadow(sw.ORG, sw.ERASURE_ID, _row(), COMPLETED_S)
+def _verdict(w: sw.World, f: FoundDecision) -> dict[str, Any]:
+    return w.recorded(speaker_items.SHADOW_JUDGED)[speaker_items.key_text(f.key)]
 
 
-async def test_a_recovery_pass_purges_a_quoting_decision_the_erasure_left_in_the_shadow(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The erasure completed; the decision quoting Ana's turn sits in the shadow with its
-    edges serving. A recovery pass purges it under the erasure, records it, and marks the
-    erasure, so the next pass judges it no more."""
-    w = _world(monkeypatch)
-    f = _mined(w, "d1", 1, sw.SHIP)
-    listed: list[str] = []
+def _counts(w: _Shadow) -> list[tuple[int, int, int]]:
+    """The counts of each `erasure.shadow_judged` row written: purged, kept, outside."""
+    return [
+        (
+            kw["subject"]["decisions_purged"],
+            kw["subject"]["decisions_kept"],
+            kw["subject"]["decisions_outside"],
+        )
+        for event, kw in w.audits
+        if event == "erasure.shadow_judged"
+    ]
 
-    async def unjudged(kind: str, days: int, limit: int, **_kw: Any) -> list[dict[str, Any]]:
-        listed.append(kind)
-        return [] if (sw.ERASURE_ID, kind, "", "") in w.item_store else [_row()]
+
+async def _judge(w: sw.World, row: dict[str, Any] | None = None) -> bool:
+    return await speaker_saga.judge_shadow(sw.ORG, sw.ERASURE_ID, row or _row())
+
+
+def _quiet_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A recovery pass with no saga to resume or abandon and no tail but the judgement."""
 
     async def none(**_kw: Any) -> list[Any]:
         return []
@@ -141,45 +182,120 @@ async def test_a_recovery_pass_purges_a_quoting_decision_the_erasure_left_in_the
 
     monkeypatch.setattr(erasure_ledger, "list_stuck_in_progress", none)
     monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", none)
-    monkeypatch.setattr(erasure_ledger, "unjudged_speaker_erasures", unjudged, raising=False)
     monkeypatch.setattr(
         recovery, "record_pass", lambda name: contextlib.nullcontext(SimpleNamespace())
     )
     for part in ("_keep_pg_ledger", "_publish_saga_states", "_settle_owner_notices"):
         monkeypatch.setattr(recovery, part, nothing)
+
+
+async def test_a_recovery_pass_purges_a_quoting_decision_the_erasure_left_in_the_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The erasure completed; the decision quoting Ana sits in the shadow with its edges
+    serving. A recovery pass purges it under the erasure, records it, writes the worker's
+    hash-only audit row with its counts, and marks the erasure, so the next pass lists it
+    no more; a listing that finds none holds the next one back."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP)
+    listed: list[tuple[str, str, int, Any]] = []
+
+    async def unjudged(
+        kind: str, attempt: str, days: int, limit: int, *, held: Any = None
+    ) -> list[dict[str, Any]]:
+        listed.append((kind, attempt, limit, held))
+        return [] if _marked(w) else [_row()]
+
+    monkeypatch.setattr(erasure_ledger, "unjudged_speaker_erasures", unjudged)
+    _quiet_pass(monkeypatch)
     first = await recovery.run_pass()
     assert _purged(w) == [f.key]
     assert w.decisions() == {f.key} and _marked(w)
     assert first.shadow_judged == 1
+    [(event, kw)] = w.audits
+    assert (event, kw["org"], kw["namespace"], kw["actor"], kw["request_id"]) == (
+        "erasure.shadow_judged",
+        sw.ORG,
+        "-",
+        RECOVERY_WORKER_ACTOR,
+        sw.ERASURE_ID,
+    )
+    assert kw["subject"] == {
+        "erasure_id": sw.ERASURE_ID,
+        "scope_type": "speaker",
+        "decisions_purged": 1,
+        "decisions_kept": 0,
+        "decisions_outside": 0,
+    }
     second = await recovery.run_pass()
-    assert _purged(w) == [f.key] and second.shadow_judged == 0
-    assert listed == [speaker_items.SHADOW_JUDGED] * 2
+    third = await recovery.run_pass()
+    assert _purged(w) == [f.key] and second.shadow_judged == third.shadow_judged == 0
+    kind, attempt = speaker_items.SHADOW_JUDGED, speaker_items.SHADOW_ATTEMPT
+    assert listed == [(kind, attempt, recovery.SHADOW_ERASURES, None)] * 2
+    assert len(w.audits) == 1
 
 
-@pytest.mark.parametrize("since", ["written", "restored"])
-async def test_a_decision_written_or_restored_since_the_erasure_completed_is_left(
-    monkeypatch: pytest.MonkeyPatch, since: str
+async def test_a_decision_only_a_tag_or_the_extractor_wrote_since_the_completion_is_judged(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A write since the completion (a person's edit, or a restore, whose `kept` edge
-    records it) stores the row at a later version: the erasure never saw that row, and
-    its writer did not ask for this. A row written at the completion's second goes."""
+    """A tag, label, pin or confirm write, or the extractor's, moves the row's version
+    past the completion with no person standing behind its words: the decision quoting
+    Ana is purged all the same, over the head versions the judgement read."""
     w = _world(monkeypatch)
-    at = _mined(w, "d0", 1, sw.SHIP, written=COMPLETED_NS)
-    later = _mined(w, "d1", 1, sw.SHIP, written=COMPLETED_NS + 1)
-    if since == "restored":
-        world_edges = decision_sources.edges_of_documents
+    f = _mined(w, "d1", 1, sw.SHIP, written=COMPLETED_NS + 5)
+    assert await _judge(w)
+    assert _purged(w) == [f.key] and _marked(w)
+    assert _verdict(w, f) == {"purge": True, "at": TOMBSTONE, "there": COMPLETED_NS + 5, "rev": 1}
 
-        async def edges(*a: Any, **kw: Any) -> list[LineageEdge]:
-            return [
-                dataclasses.replace(e, state="kept", kept_by=RESTORED) if e.key == later.key else e
-                for e in await world_edges(*a, **kw)
-            ]
 
-        monkeypatch.setattr(decision_sources, "edges_of_documents", edges)
+@pytest.mark.parametrize("current", ["edited", "restored"])
+async def test_a_decision_a_person_wrote_since_the_completion_is_kept_its_earlier_versions_scrubbed(
+    monkeypatch: pytest.MonkeyPatch, current: str
+) -> None:
+    """A person's write since the completion (an edit, or a restore of the quoting text)
+    is theirs: the decision is kept whatever it quotes, and of its earlier versions that
+    quote Ana only the one written before the completion is scrubbed, not the one the
+    person wrote after it. A person's write at the completion's own instant is the
+    erasure's to judge: that decision, quoting Ana, goes."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP, written=COMPLETED_NS + 5)
+    text = "Ship it later" if current == "edited" else sw.SHIP
+    w.decision_versions[f.key] = [
+        sw.version("r0", sw.SHIP, memory_versions=(BEFORE_NS,)),
+        sw.version("r1", sw.SHIP, memory_versions=(COMPLETED_NS + 3,)),
+        sw.version("r2", text, current=True, memory_versions=(COMPLETED_NS + 5,)),
+    ]
+    w.people_written[f.key] = COMPLETED_NS + 5
+    at = _mined(w, "d0", 1, sw.SHIP)
+    w.people_written[at.key] = COMPLETED_NS
     assert await _judge(w)
     assert _purged(w) == [at.key] and w.decisions() == {at.key}
-    assert speaker_items.key_text(later.key) not in w.recorded(speaker_items.SHADOW_JUDGED)
-    assert _marked(w)
+    assert w.kept_changes == [
+        ("restamp", f.key, (["r0"], [])),
+        ("scrub", f.key, {"r0": [BEFORE_NS]}),
+    ]
+    assert _verdict(w, f)["purge"] is False
+    assert _marked(w) and _counts(w) == [(1, 1, 0)]
+
+
+@pytest.mark.parametrize("written", [BEFORE_NS, COMPLETED_NS + 7])
+async def test_a_kept_decisions_earlier_quoting_version_is_scrubbed(
+    monkeypatch: pytest.MonkeyPatch, written: int
+) -> None:
+    """A decision whose earlier version quotes Ana and whose current one does not is
+    kept, as the erasure keeps one, its earlier version scrubbed: also when the extractor
+    derived the key again since the completion."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP, written=written)
+    w.decision_versions[f.key] = [
+        sw.version("r0", sw.SHIP, memory_versions=(3,)),
+        sw.version("r1", "Ship it later", current=True, memory_versions=(written,)),
+    ]
+    assert await _judge(w)
+    assert _purged(w) == [] and w.decisions() == set()
+    assert w.kept_changes == [("restamp", f.key, (["r0"], [])), ("scrub", f.key, {"r0": [3]})]
+    assert speaker_items.key_text(f.key) in w.recorded(speaker_items.DECISION_KEPT)
+    assert _counts(w) == [(0, 1, 0)]
 
 
 @pytest.mark.parametrize("whose", ["another-persons-words", "another-writer", "name-here"])
@@ -205,37 +321,47 @@ async def test_a_decision_the_erasure_does_not_own_stays(
     assert (speaker_items.key_text(other.key) in judged) is (whose != "name-here")
 
 
-async def test_a_kept_decisions_earlier_quoting_version_is_scrubbed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A decision whose earlier version quotes Ana and whose current one does not is
-    kept, as the erasure keeps one, its earlier version scrubbed."""
-    w = _world(monkeypatch)
-    f = _mined(w, "d1", 1, sw.SHIP)
-    w.decision_versions[f.key] = [
-        sw.version("r0", sw.SHIP, memory_versions=(3,)),
-        sw.version("r1", "Ship it later", current=True),
-    ]
-    assert await _judge(w)
-    assert _purged(w) == [] and w.decisions() == set()
-    assert w.kept_changes == [("restamp", f.key, (["r0"], [])), ("scrub", f.key, {"r0": [3]})]
-    assert speaker_items.key_text(f.key) in w.recorded(speaker_items.DECISION_KEPT)
-
-
 async def test_a_purge_left_unconfirmed_holds_the_mark_and_goes_at_the_next_judgement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A purge that leaves its key unconfirmed has taken the decision's heads, so no read
-    finds it again: the erasure stays unmarked, and the next judgement purges the key by
-    its record."""
+    finds it again: the erasure stays unmarked with its attempt recorded, and the next
+    judgement purges the key by its record."""
     w = _world(monkeypatch)
     f = _mined(w, "d1", 1, sw.SHIP)
     w.unconfirmed = {f.key}
     assert not await _judge(w)
-    assert _purged(w) == [f.key] and not _marked(w)
+    assert _purged(w) == [f.key] and not _marked(w) and w.audits == []
+    attempt = (sw.ERASURE_ID, speaker_items.SHADOW_JUDGED, "", speaker_items.SHADOW_ATTEMPT)
+    assert attempt in w.item_store
     w.unconfirmed = set()
     assert await _judge(w)
     assert _purged(w) == [f.key, f.key] and _marked(w)
+    assert _counts(w) == [(1, 0, 0)]
+
+
+async def test_a_key_written_again_between_two_judgements_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One judgement purges d1 and leaves d2's purge unconfirmed, so the erasure stays
+    unmarked. A write then stores d1 again: the next judgement purges d2 by its record and
+    leaves d1, whose head stands at a version it never judged, and records it so; the one
+    after marks the erasure, d1 counted as kept."""
+    w = _world(monkeypatch)
+    d1 = _mined(w, "d1", 1, sw.SHIP)
+    d2 = _mined(w, "d2", 1, sw.SHIP)
+    w.unconfirmed = {d2.key}
+    assert not await _judge(w)
+    assert w.purged_keys == [[d1.key, d2.key]] and not _marked(w)
+    w.unconfirmed = set()
+    w.decision_heads[d1.key] = (TOMBSTONE, COMPLETED_NS + 9)
+    assert not await _judge(w)
+    assert w.purged_keys == [[d1.key, d2.key], [d2.key]] and not _marked(w)
+    assert _verdict(w, d1) == {"moved": True, "rev": 2}
+    assert await _judge(w)
+    assert w.purged_keys == [[d1.key, d2.key], [d2.key], [d2.key]] and _marked(w)
+    assert w.decision_heads[d1.key] == (TOMBSTONE, COMPLETED_NS + 9)
+    assert _counts(w) == [(1, 1, 0)]
 
 
 async def test_a_decision_outside_the_reach_is_recorded_for_a_later_confirmation(
@@ -256,6 +382,8 @@ async def test_a_decision_outside_the_reach_is_recorded_for_a_later_confirmation
         7,
     )
     assert speaker_items.key_of(row.row_key) == (shadow_of("sales"), *f.key[1:])
+    assert _verdict(w, f) == {"outside": True, "rev": 1}
+    assert _counts(w) == [(0, 0, 1)]
 
 
 async def test_a_marked_erasure_is_not_judged_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -267,6 +395,126 @@ async def test_a_marked_erasure_is_not_judged_again(monkeypatch: pytest.MonkeyPa
     reads = len(w.calls)
     assert await _judge(w)
     assert _purged(w) == [] and w.calls[reads:] == ["record"]
+    assert w.audits == []
+
+
+async def test_a_mirrors_record_is_walked_a_page_of_runs_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mirror the request includes has no list of documents, only the runs of the
+    person's copies there: the walk reads them RUNS_PAGE at a time and reads the edges of
+    each page's documents in the mirror."""
+    w = _world(monkeypatch)
+    monkeypatch.setattr(speaker_items, "RUNS_PAGE", 1)
+    runs = speaker_items.dumps({"runs": ["h"]})
+    for uri in ("drive://a", "drive://b"):
+        w.item_store[(sw.ERASURE_ID, speaker_items.PREVIEW_RUNS, MIRROR, uri)] = runs
+    assert await _judge(w, _row(mirrors={MIRROR: "include"}))
+    assert [c for c in w.calls if c.startswith("edges:")] == [
+        f"edges:{sw.NS}:{URI}",
+        f"edges:{MIRROR}:drive://a",
+        f"edges:{MIRROR}:drive://b",
+    ]
+    pages = [r for r in w.item_reads if r[:2] == (speaker_items.PREVIEW_RUNS, MIRROR)]
+    assert pages and all(limit == 1 for _k, _n, limit in pages)
+
+
+async def test_a_quote_shorter_than_a_run_said_under_her_label_is_judged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision whose edge quotes Ana, by her label, in fewer words than a run holds is
+    judged by the whole quote's keyed hash: its version stating those words goes."""
+    w = _world(monkeypatch)
+    short = "We ship the export"
+    f = _mined(w, "d1", 1, short)
+    world_edges = decision_sources.edges_of_documents
+
+    async def edges(*a: Any, **kw: Any) -> list[LineageEdge]:
+        quote = Quote(short, None, "Ana Ruiz", None, None, None, "")
+        return [dataclasses.replace(e, quotes=(quote,)) for e in await world_edges(*a, **kw)]
+
+    monkeypatch.setattr(decision_sources, "edges_of_documents", edges)
+    assert await _judge(w)
+    assert _purged(w) == [f.key] and _marked(w)
+
+
+async def test_one_erasures_failure_leaves_it_unmarked_while_the_pass_judges_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first erasure listed cannot be judged (its stored scope does not parse): the
+    pass notes the failure, leaves it unmarked for a later pass, and judges the next."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP)
+    bad = {**_row("00000000-0000-0000-0000-000000000009"), "scope_value": "{"}
+    failures: list[str] = []
+
+    async def unjudged(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+        return [bad, _row()]
+
+    monkeypatch.setattr(erasure_ledger, "unjudged_speaker_erasures", unjudged)
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": failures.append(what))
+    result = recovery.RecoveryResult()
+    await recovery._judge_shadows(result)
+    assert result.shadow_judged == 1 and failures == ["erasure.shadow_judge"]
+    assert _purged(w) == [f.key] and _marked(w) and not _marked(w, str(bad["eid"]))
+
+
+@pytest.mark.parametrize("held", [False, True])
+async def test_under_postgres_only_an_erasure_its_ledger_holds_completed_is_judged(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """Under the Postgres authority a judgement's items go with the erasure's row there:
+    the listing is handed the ids that ledger holds completed and unmarked within its
+    days, so an erasure only ClickHouse holds completed is not judged."""
+    asked: list[tuple[int, str]] = []
+    handed: list[Any] = []
+    judged: list[str] = []
+
+    async def completed(days: int, kind: str) -> list[str]:
+        asked.append((days, kind))
+        return [sw.ERASURE_ID] if held else []
+
+    async def unjudged(*_a: Any, held: Any = None, **_kw: Any) -> list[dict[str, Any]]:
+        handed.append(held)
+        return [r for r in [_row()] if held is None or r["eid"] in held]
+
+    async def judge(org: str, erasure_id: str, row: Any) -> bool:
+        judged.append(erasure_id)
+        return True
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_ledger, "completed_speaker_ids", completed)
+    monkeypatch.setattr(erasure_ledger, "unjudged_speaker_erasures", unjudged)
+    monkeypatch.setattr(speaker_saga, "judge_shadow", judge)
+    monkeypatch.setattr(recovery, "_shadow_listing_at", 0.0)
+    monkeypatch.setattr(pass_context, "time_left", lambda: math.inf)
+    await recovery._judge_shadows(recovery.RecoveryResult())
+    assert asked == [(settings.erasure_ledger_days, speaker_items.SHADOW_JUDGED)]
+    assert handed == [[sw.ERASURE_ID] if held else []]
+    assert judged == ([sw.ERASURE_ID] if held else [])
+
+
+def test_the_audit_rows_counts_are_served_only_to_a_caller_who_reads_counts() -> None:
+    """The worker's row counts decisions of namespaces not every reader is served: a caller
+    who does not read counts is served its erasure id and scope type, and that the counts
+    are withheld."""
+    stored = {
+        "erasure_id": sw.ERASURE_ID,
+        "scope_type": "speaker",
+        "decisions_purged": 2,
+        "decisions_kept": 1,
+        "decisions_outside": 1,
+    }
+    subject = json.dumps(stored)
+    whole = caller_audit_subject(SHADOW_JUDGED_EVENT, subject, org=sw.ORG, reads_counts=True)
+    cut = caller_audit_subject(SHADOW_JUDGED_EVENT, subject, org=sw.ORG)
+    assert json.loads(whole) == stored
+    assert json.loads(cut) == {
+        "erasure_id": sw.ERASURE_ID,
+        "scope_type": "speaker",
+        "counts_withheld": True,
+    }
+    assert SHADOW_JUDGED_EVENT in CUT_EVENTS
 
 
 def _request(
@@ -287,12 +535,12 @@ def _request(
     )
 
 
-def _item(eid: str, namespace: str = "", key: str = "") -> str:
+def _item(eid: str, namespace: str = "", key: str = "", *, version: int = 1) -> str:
     at = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     return (
         "INSERT INTO loom.speaker_erasure_items (org, erasure_id, kind, namespace, key, value,"
         f" requested_at, version) VALUES ('{sw.ORG}', '{eid}', 'shadow_judged', '{namespace}',"
-        f" '{key}', '', '{at:%Y-%m-%d %H:%M:%S}', 1)"
+        f" '{key}', '', '{at:%Y-%m-%d %H:%M:%S}', {version})"
     )
 
 
@@ -301,33 +549,47 @@ def _eid(n: int) -> str:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-async def test_the_listing_answers_the_completed_unmarked_speaker_erasures_oldest_first() -> None:
+async def test_the_listing_answers_the_completed_unmarked_speaker_erasures_unbegun_first() -> None:
     """Listed, with when it completed: an unmarked completed speaker erasure, one whose
-    judged keys are recorded but not its mark, and another org's, oldest request first.
-    Not listed: a marked one, an unfinished one, one whose later version runs again,
-    another scope's, and one requested before the days asked."""
+    judged keys are recorded but not its mark, and another org's; those no judgement began
+    first, oldest request first, then those begun, the earliest begun first. Not listed: a
+    marked one, an unfinished one, one whose later version runs again, another scope's,
+    one requested before the days asked, and, handed ids, one not among them."""
+    attempt = speaker_items.SHADOW_ATTEMPT
     ch = LocalCH(
         ddl("erasure_requests"),
         ddl("speaker_erasure_items"),
         _request(_eid(1)),
+        _item(_eid(1), "", attempt, version=20),
         _request(_eid(2)),
         _item(_eid(2), sw.NS, "a key it judged"),
         _request(_eid(3), org="other", days_ago=3),
+        _request(_eid(7), days_ago=1),
+        _item(_eid(7), "", attempt, version=10),
         _request(_eid(4)),
         _item(_eid(4)),
+        _item(_eid(4), "", attempt, version=5),
         _request(_eid(5), status="in_progress"),
         _request(_eid(6)),
         _request(_eid(6), status="in_progress", version=2),
         _request(_eid(8), scope_type="user"),
         _request(_eid(9), days_ago=40),
     )
-    listed = await erasure_ledger.unjudged_speaker_erasures("shadow_judged", 30, 20, ch=ch)
+    kind = speaker_items.SHADOW_JUDGED
+    listed = await erasure_ledger.unjudged_speaker_erasures(kind, attempt, 30, 20, ch=ch)
     assert [(r["org"], r["eid"]) for r in listed] == [
         ("other", _eid(3)),
-        (sw.ORG, _eid(1)),
         (sw.ORG, _eid(2)),
+        (sw.ORG, _eid(7)),
+        (sw.ORG, _eid(1)),
     ]
     requested = datetime.fromisoformat(str(listed[0]["requested_at"])).replace(tzinfo=UTC)
     assert int(listed[0]["completed_s"]) == requested.timestamp() + 3600
-    wider = await erasure_ledger.unjudged_speaker_erasures("shadow_judged", 89, 1, ch=ch)
+    wider = await erasure_ledger.unjudged_speaker_erasures(kind, attempt, 89, 1, ch=ch)
     assert [r["eid"] for r in wider] == [_eid(9)]
+    held = [_eid(1), _eid(4), _eid(5), _eid(9)]
+    only = await erasure_ledger.unjudged_speaker_erasures(kind, attempt, 30, 20, held=held, ch=ch)
+    assert [r["eid"] for r in only] == [_eid(1)]
+    assert (
+        await erasure_ledger.unjudged_speaker_erasures(kind, attempt, 30, 20, held=[], ch=ch) == []
+    )

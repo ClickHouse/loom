@@ -2863,11 +2863,15 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # erasure's ledger row, decision items and decisions step's start.
     await decision_sources.erasure_purges_audited("acme", "team", ["m1"], 0, ch=c)
     await decision_sources.written_by_people("acme", "team", ["k1"], ch=c)
+    await decision_sources.written_by_people("acme", "team", ["k1"], since=7, ch=c)
     await ledger.speaker_erasures("acme", ch=c)
     await ledger.decisions_started("acme", ["00000000-0000-0000-0000-0000000000e1"], ch=c)
     # The completed speaker erasures whose decisions in the derived shadow the recovery
     # worker judges again, and purges what that judgement finds.
-    await ledger.unjudged_speaker_erasures("shadow_judged", 89, 20, ch=c)
+    await ledger.unjudged_speaker_erasures("shadow_judged", "attempt", 89, 20, ch=c)
+    await ledger.unjudged_speaker_erasures(
+        "shadow_judged", "attempt", 89, 20, held=["00000000-0000-0000-0000-0000000000e1"], ch=c
+    )
     await speaker_items.recorded_decisions(
         "acme", ["00000000-0000-0000-0000-0000000000e1"], "team", ["[]"], ch=c
     )

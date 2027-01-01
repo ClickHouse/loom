@@ -11,6 +11,7 @@ marked `failed` permanently and an audit row is emitted for ops review.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypedDict
@@ -34,9 +35,15 @@ log = logging.getLogger(__name__)
 # The pass deadline: one speaker saga's run (`speaker_saga.SPEAKER_RUN_S`, 600 s) and its
 # terminal rows fit, resumed rows run one after another, so no two copies of one run.
 MAX_PASS_SECONDS = 900  # not a setting: sized to fit speaker_saga.SPEAKER_RUN_S, as above
-# not a setting: completed speaker erasures a pass judges their decisions in the derived
-# shadow of, oldest request first (`_judge_shadows`)
+# not a setting: how many completed speaker erasures whose decisions in the derived shadow
+# a pass judges again (`_judge_shadows`)
 SHADOW_ERASURES = 20
+# not a setting: how long a process lists no such erasure again once a listing found none.
+# Cost only: this build marks the erasures it completes, so only an earlier build's are
+# listed, and a restart lists at its first pass.
+SHADOW_IDLE_S = 3600.0
+# When this process next lists them (`time.monotonic()`).
+_shadow_listing_at = 0.0
 
 
 @dataclass(frozen=True)
@@ -202,13 +209,16 @@ async def _settle_owner_notices(result: RecoveryResult) -> None:
 
 
 async def _judge_shadows(result: RecoveryResult) -> None:
-    """Each completed speaker erasure whose items are held and whose decisions stored in a
-    derived shadow no pass judged yet, judged again once (`speaker_saga.judge_shadow`),
-    oldest request first, at most SHADOW_ERASURES a pass and while the pass has time: a
-    build whose finder read the namespace's name alone left them. Under the Postgres
-    authority only one its ledger also holds completed, within its days, since its items
-    go with its row there. One erasure's failure leaves it to the next pass, and one that
-    keeps failing holds its place until its ledger row leaves the window."""
+    """Completed speaker erasures no judgement marked, their decisions stored in a derived
+    shadow judged again once (`speaker_saga.judge_shadow`), at most SHADOW_ERASURES a pass
+    and while the pass has time: a build whose judge read the namespace's name alone left
+    them. Those no judgement began come first, then by the last one begun, so one that
+    keeps failing never holds back the rest. Under the Postgres authority only those its
+    ledger holds completed within its days, and its items hold unmarked, are listed, since
+    a judgement writes items that go with its row there. One erasure's failure leaves it
+    to the next pass. A listing that finds none stops this process listing for
+    SHADOW_IDLE_S."""
+    global _shadow_listing_at
     from server.core import pg
     from server.erasure.app import speaker_saga
     from server.erasure.app.saga_steps import PASS_MARGIN_S
@@ -217,31 +227,32 @@ async def _judge_shadows(result: RecoveryResult) -> None:
     from server.erasure.store import pg_ledger, speaker_items
     from server.settings import settings
 
-    if pass_context.time_left() <= PASS_MARGIN_S:
+    if time.monotonic() < _shadow_listing_at or pass_context.time_left() <= PASS_MARGIN_S:
         return
     days = settings.erasure_ledger_days if pg.enabled() else LIVE_LEDGER_DAYS
     try:
+        held = None
+        if pg.enabled():
+            held = await pg_ledger.completed_speaker_ids(days, speaker_items.SHADOW_JUDGED)
         rows = await erasure_ledger.unjudged_speaker_erasures(
-            speaker_items.SHADOW_JUDGED, days, SHADOW_ERASURES
+            speaker_items.SHADOW_JUDGED,
+            speaker_items.SHADOW_ATTEMPT,
+            days,
+            SHADOW_ERASURES,
+            held=held,
         )
     except Exception as e:  # noqa: BLE001 — the sagas' recovery above must not fail on it
         log.warning("erasure_recovery: completed speaker erasures unread: %s", error_summary(e))
         pass_context.note_failure(e, "erasure.shadow_judge")
         return
-    held: dict[str, set[str]] = {}
+    if not rows:
+        _shadow_listing_at = time.monotonic() + SHADOW_IDLE_S
     for row in rows:
         if pass_context.time_left() <= PASS_MARGIN_S:
             return
-        org, erasure_id = str(row["org"]), str(row["eid"])
+        erasure_id = str(row["eid"])
         try:
-            if pg.enabled():
-                if org not in held:
-                    found = await pg_ledger.speaker_erasures(org)
-                    held[org] = {str(r["eid"]) for r in found if r["done"]}
-                if erasure_id not in held[org]:
-                    continue
-            at = int(row["completed_s"])
-            if await speaker_saga.judge_shadow(org, erasure_id, row, at):
+            if await speaker_saga.judge_shadow(str(row["org"]), erasure_id, row):
                 result.shadow_judged += 1
         except Exception as e:  # noqa: BLE001 — one erasure's judgement never stops the rest
             log.warning(

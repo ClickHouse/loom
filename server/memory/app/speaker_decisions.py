@@ -446,7 +446,14 @@ PURGE_SETTLE_S: Final = 30.0  # not a setting: the caller's next call purges the
 PURGE_POLL_S: Final = 0.5  # not a setting: the wait between two reads of the mutations
 
 
-async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list[MemoryKey]:
+async def purge(
+    org: str,
+    keys: Sequence[MemoryKey],
+    *,
+    erasure_id: str,
+    held_at: Mapping[str, int] | None = None,
+    held_there: Mapping[str, int] | None = None,
+) -> list[MemoryKey]:
     """Every version and copy of these decisions, frozen ones included, in batches; the
     vectors are rebuilt at the next hourly audit. `purge_decisions` takes its own fence,
     so the caller holds none. Keys a call leaves unconfirmed (a mutation still running, a
@@ -454,7 +461,9 @@ async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list
     run no mutation, for up to `PURGE_SETTLE_S`. Idempotent. Answers the keys still
     unconfirmed: their heads are gone, so no read finds them again, and the caller keeps
     them for its next call. The lineage link erase and the holders' sets the purge sends
-    are the speaker erasure's (`SPEAKER_ERASURE_ACTOR`)."""
+    are the speaker erasure's (`SPEAKER_ERASURE_ACTOR`). `held_at`, `held_there`: the head
+    versions its caller judged, under the namespace's name and its other name, of keys of
+    one namespace (`purge_decisions`); HeadsMoved names the keys written since."""
     left = sorted(set(keys))
     deadline = time.monotonic() + PURGE_SETTLE_S
     while left:
@@ -468,6 +477,8 @@ async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list
                     pass_id=erasure_id,
                     vectors="now",
                     saga=erasure_id,
+                    held_at=held_at,
+                    held_there=held_there,
                 )
         if done >= len(left):
             return []
@@ -475,6 +486,65 @@ async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list
         if not left or not await _settled(deadline):
             break
     return left
+
+
+# A key's head versions as a judgement read them: under the namespace's name and under
+# its other name, None where it had none.
+HeldAt = tuple[int | None, int | None]
+
+
+async def head_versions(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, HeldAt]:
+    """key -> the version of its newest row under the namespace's name and under its other
+    name, tombstones and a move's tombstone included, None for none: what a purge over the
+    heads a judgement read checks (`purge_held`). Two row reads, decision statements."""
+    idents = [(org, *k) for k in keys]
+    with decision_reads():
+        here = await memory_rows_by_identity_keys(idents, sequential=True, include_tombstoned=True)
+    there = await decision_purge.rows_under_other_name(idents)
+
+    def version(row: MemoryRow | None) -> int | None:
+        return None if row is None else int(row.version)
+
+    return {
+        k: (version(here.get(i)), version(there.get(i))) for k, i in zip(keys, idents, strict=True)
+    }
+
+
+async def written_since(org: str, keys: Collection[MemoryKey], since: int) -> set[MemoryKey]:
+    """The extractor's decisions of `keys` whose history in the derived shadow holds a
+    version a person wrote above `since` (`store.written_by_people`): one an erasure's
+    later judgement keeps as theirs. One history read a namespace, decision statements."""
+    out: set[MemoryKey] = set()
+    for namespace, page in sorted(by_namespace(set(keys)).items()):
+        mine = [k for k in page if purgeable(k)]
+        found = await store.written_by_people(org, namespace, [k[4] for k in mine], since=since)
+        out |= {k for k in mine if k[4] in found}
+    return out
+
+
+async def purge_held(
+    org: str, keys: Sequence[MemoryKey], held: Mapping[MemoryKey, HeldAt], *, erasure_id: str
+) -> tuple[list[MemoryKey], list[MemoryKey]]:
+    """`purge` over the heads a judgement read (`held`, from `head_versions`), a namespace
+    at a time: a key whose head under either name stands at another version, or stands
+    where the judgement read none, was written since, and is left out. Answers the keys
+    still unconfirmed and those left out."""
+    left: list[MemoryKey] = []
+    moved: list[MemoryKey] = []
+    for _ns, page in sorted(by_namespace(set(keys)).items()):
+        todo = sorted(page)
+        while todo:
+            at = {k[4]: v for k in todo if (v := held[k][0]) is not None}
+            there = {k[4]: v for k in todo if (v := held[k][1]) is not None}
+            try:
+                left += await purge(org, todo, erasure_id=erasure_id, held_at=at, held_there=there)
+            except decision_purge.HeadsMoved as e:
+                since = [k for k in todo if k[4] in e.keys]
+                moved += since
+                todo = [k for k in todo if k not in since]
+                continue
+            break
+    return left, moved
 
 
 async def _unconfirmed(org: str, keys: Sequence[MemoryKey]) -> list[MemoryKey]:

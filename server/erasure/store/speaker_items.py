@@ -48,9 +48,12 @@ DECISION_KEPT = "decision_kept"
 # receipt counts (`decision_outside`), and the decision items above.
 OUTSIDE = "decision_outside"
 # A completed saga's decisions in the derived shadow judged again once
-# (`speaker_saga.judge_shadow`): each decision key that judgement recorded for the purge or
-# the keep, and, with namespace and key '', the mark that it is done.
+# (`speaker_saga.judge_shadow`): each decision key that judgement judged, with its verdict
+# and the head versions it read; with namespace '' and key '', the mark that the saga's
+# decisions there are judged, which this build's `speaker.decisions` writes too; and with
+# namespace '' and key SHADOW_ATTEMPT, the last judgement begun, by the item's version.
 SHADOW_JUDGED = "shadow_judged"
+SHADOW_ATTEMPT = "attempt"
 KINDS = (
     "document",
     "deleted",
@@ -866,6 +869,7 @@ __all__ = [
     "PREVIEW_ROWS",
     "PREVIEW_RUNS",
     "RUNS_PAGE",
+    "SHADOW_ATTEMPT",
     "SHADOW_JUDGED",
     "TABLE",
     "WRITE_PAGE",

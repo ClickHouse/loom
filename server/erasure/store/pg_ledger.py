@@ -445,6 +445,25 @@ async def speaker_erasures(org: str) -> list[Any]:
     )
 
 
+async def completed_speaker_ids(days: int, mark_kind: str) -> list[str]:
+    """The ids of the speaker erasures of every org this ledger holds completed, requested
+    within the last `days`, whose items here hold no `mark_kind` item with namespace and
+    key '': those whose decisions in the derived shadow a judgement may still write items
+    for, as its copy of the items goes with its row (`ledger.unjudged_speaker_erasures`'s
+    `held`). Items are written here first, so a mark here is a mark."""
+    rows = await pg.fetch(
+        "SELECT l.id::text AS eid FROM loom.erasure_ledger l "
+        "WHERE l.scope_type = 'speaker' AND l.completed_at IS NOT NULL "
+        "AND l.requested_at > now() - make_interval(days => $1) "
+        "AND NOT EXISTS (SELECT 1 FROM loom.speaker_erasure_items i "
+        "WHERE i.org = l.org AND i.erasure_id = l.id AND i.kind = $2 "
+        "AND i.namespace = '' AND i.key = '')",
+        days,
+        mark_kind,
+    )
+    return [str(r["eid"]) for r in rows]
+
+
 async def open_namespace_scopes_on(conn: Any, org: str, namespace: str, limit: int) -> list[Any]:
     """Up to `limit` of the org's unfinished erasures, on the caller's transaction, whose
     scope is not a user's, a session's or a speaker's (none deletes a collection-owned row:

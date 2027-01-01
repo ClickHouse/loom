@@ -71,6 +71,7 @@ from server.erasure.app import hold_waits, speaker_entries, speaker_outside
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.added_rows import ADDED_PART
+from server.erasure.domain.failure_reason import SHADOW_JUDGED_EVENT
 from server.erasure.domain.keep_out import KEEP_OUT_UIDS_MIGRATION
 from server.erasure.domain.person_hash import (
     hash_prefix,
@@ -1798,11 +1799,15 @@ async def _judge_page(
     pkeys: frozenset[str],
     *,
     include_naming: bool,
+    bounded: Mapping[MemoryKey, int] | None = None,
 ) -> tuple[list[MemoryKey], list[Kept]]:
     """Recorded decisions of `ns` judged over their versions, each with the versions any
     page recorded quoting the person, a naming one deleted only with `include_naming`: one
     to delete recorded for the purge, and one kept recorded with what keeping it changes,
     added to what an earlier run recorded for it (a judgement never drops a recorded item).
+    A key of `bounded` (a decision a person wrote since the erasure completed, with that
+    completion's version) is kept whatever it quotes, scrubbing only the versions whose
+    memory versions all precede that bound.
     A purged one whose stored records hold the person's keys is also recorded with their
     clear: its purge takes the extractor's rows alone, and another writer's records and row
     at its key keep the keys until cleared. Answers the keys to purge and the changes to
@@ -1822,8 +1827,12 @@ async def _judge_page(
     judged = await speaker_decisions.judge_keys(
         run.org, found, quoted_of, person_keys=pkeys, needles=run.person.needles, apart=True
     )
+    bounded = bounded or {}
+    judged = {k: _scrub_before(j, bounded[k]) if k in bounded else j for k, j in judged.items()}
     purge = {
-        k for k, j in judged.items() if j.purged(include_naming) and speaker_decisions.purgeable(k)
+        k
+        for k, j in judged.items()
+        if k not in bounded and j.purged(include_naming) and speaker_decisions.purgeable(k)
     }
     changes = {
         k: Judged(j.judgement, clear=True) if k in purge else j
@@ -1840,6 +1849,12 @@ async def _judge_page(
         ]
     )
     return sorted(purge), [c.written(purged=c.key in purge) for c in added]
+
+
+def _scrub_before(j: Judged, bound: int) -> Judged:
+    """`j` with only the scrubbed versions whose memory versions all precede `bound`."""
+    scrub = {rid: ms for rid, ms in j.scrub.items() if all(m <= bound for m in ms)}
+    return replace(j, scrub=scrub)
 
 
 _KeptPage = tuple[str, list[Kept], list[Kept]]
@@ -1924,7 +1939,9 @@ async def step_decisions(run: SpeakerRun) -> int:
     from its items. A scope a build before PERSON_DECISION_MIGRATION stored holds no
     upstream id's person key, and none can be computed after its preview: its run fails
     `preview_stale` before it reads anything, unless `replay_steps` started it, whose
-    erasure judged its decisions on that build."""
+    erasure judged its decisions on that build. A run that judges anew ends by marking the
+    erasure's decisions in the derived shadow judged (`SHADOW_JUDGED`), which this build's
+    judge reads."""
     if run.scope.person_keys is None and not run.restored:
         raise PreconditionFailedError(_CONFIRMED_ON_EARLIER_BUILD, reason="preview_stale")
     pkeys = await run.person_keys()
@@ -1976,6 +1993,9 @@ async def step_decisions(run: SpeakerRun) -> int:
         # Also on a rerun the census reopens; `speaker.purge_versions` counts again, with
         # the kept decisions the rewrite step adds.
         await _decision_counts(run, purged, removed)
+        # This build's judge reads a decision stored in the derived shadow, so the recovery
+        # worker need not judge them again (`judge_shadow`); a replay judges nothing anew.
+        await run.record([(SHADOW_JUDGED, "", "", "")])
     speaker_outside.note_reached(run, namespaces)
     await run.save()
     await _mark_pg_step(run, "speaker.decisions")
@@ -4058,81 +4078,141 @@ async def document_residue(
 # A completed erasure's decisions in the derived shadow
 # ============================================================
 
+# not a setting: how many keys of one namespace a judgement of a completed erasure's
+# decisions in the derived shadow settles at once (`_settle_shadow`)
+SHADOW_BATCH = DECISION_BATCH
 
-async def judge_shadow(org: str, erasure_id: str, row: Mapping[str, Any], completed_s: int) -> bool:
+
+async def judge_shadow(org: str, erasure_id: str, row: Mapping[str, Any]) -> bool:
     """A completed speaker erasure's decisions stored in a derived shadow, judged again
     once with what its items recorded: a build whose finder read a decision's row under
     the namespace's name alone never found one a labelled write moved into the shadow,
     whose edges still serve and whose texts may still quote the person. Under the saga's
-    claim, each page of the documents the preview record listed in each scope namespace,
-    and of the person's copies it matched in each mirror the request includes
-    (`_shadow_page`), then the keys that recorded settled (`_settle_shadow`), then the
-    mark (`SHADOW_JUDGED`, namespace and key '') once nothing is left. `row`: its ledger
-    row; `completed_s`: when it completed (Unix seconds). Answers whether it is marked;
-    False while a purge waits. The receipt stays as the saga wrote it."""
+    claim, the attempt recorded, then each page of the documents the preview record listed
+    in each scope namespace, and of the person's copies it matched in each mirror the
+    request includes (`_shadow_page`), then the keys judged settled (`_settle_shadow`),
+    then, once nothing is left, the `erasure.shadow_judged` audit row with its counts and
+    the mark (`SHADOW_JUDGED`, namespace and key ''). `row`: its ledger row, with when it
+    completed (`completed_s`). Answers whether it is marked; False while a purge waits or
+    a key was written since its judgement. The receipt stays as the saga wrote it."""
+    from server.erasure.app.saga import RECOVERY_WORKER_ACTOR  # it imports this module
+
+    completed_ns = int(row["completed_s"]) * 10**9
     mark: Item = (SHADOW_JUDGED, "", "", "")
     async with saga_claim(org, erasure_id):
         run = await start_run(org, erasure_id, str(row["scope_value"]), row)
-        if await run.values(SHADOW_JUDGED, "", [""]):
+        with decision_reads():
+            marked = await run.values(SHADOW_JUDGED, "", [""])
+        if marked:
             # Written again: the listing reads ClickHouse, whose copy an insert that failed
             # after Postgres's missed.
             await run.record([mark])
             return True
+        await run.record([(SHADOW_JUDGED, "", speaker_items.SHADOW_ATTEMPT, "")])
         for ns in run.namespaces:
             # A mirror's record holds the runs of the person's copies there, and no list.
             mirror = run.mirror(ns)
             kind = speaker_items.PREVIEW_RUNS if mirror else speaker_items.PREVIEW_DOC
-            limit = speaker_items.RUNS_PAGE if mirror else 0
-            async for items in run.recorded(kind, ns, limit=limit):
+            pages = run.recorded(kind, ns, limit=speaker_items.RUNS_PAGE if mirror else 0)
+            while True:
+                with decision_reads():
+                    items = await anext(pages, None)
+                if items is None:
+                    break
                 pass_context.check_stop()
                 uris = [uri for _kind, _ns, uri, _value in items]
-                await _shadow_page(run, ns, uris, completed_s * 10**9)
-        if not await _settle_shadow(run):
+                await _shadow_page(run, ns, uris, completed_ns)
+        counts = await _settle_shadow(run)
+        if counts is None:
             return False
+        await audit.emit_strict(
+            SHADOW_JUDGED_EVENT,
+            org=org,
+            namespace="-",
+            actor=RECOVERY_WORKER_ACTOR,
+            subject={"erasure_id": erasure_id, "scope_type": "speaker", **counts},
+            request_id=erasure_id,
+        )
         await run.record([mark])
         return True
 
 
 async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_ns: int) -> None:
     """The decisions mined from `uris` of `ns` whose served row is stored in the derived
-    shadow and was written at or before `completed_ns` (the erasure's completion, on the
-    writer's clock), each judged by what the erasure recorded of the person's words in
-    its erased sources (`speaker_outside.judge_cited`, as a decision of the preview
-    record): the keyed runs of those words there, and the whole quotes of its edges said
-    there under a label the request removes, as `_below_the_head` judges a turn below a
-    head. Each in the reach is recorded as `SHADOW_JUDGED`, then as found (or, with no
-    record version and quoting the person, for the purge), and judged as
-    `speaker.decisions` judges a found one (`_judge_page`); one outside it that quotes or
-    names the person is recorded for a later confirmation. One edge read, one row read
-    (two for the decisions stored apart), then their sources' runs and the judgement's
-    reads: decision statements, whose answer the erasure purges."""
+    shadow, each judged by what the erasure recorded of the person's words in its erased
+    sources (`speaker_outside.judge_cited`, as a decision of the preview record): the keyed
+    runs of those words there, and the whole quotes of its edges said there under a label
+    the request removes, as `_below_the_head` judges a turn below a head. Each in the
+    reach is recorded as found (or, with no record version and quoting the person, for
+    the purge) and judged as `speaker.decisions` judges a found one (`_judge_page`), one a
+    person wrote since the erasure completed (`completed_ns`, the writer's clock) kept
+    with only its earlier quoting versions scrubbed; then recorded as `SHADOW_JUDGED` with
+    its verdict and the head versions read before the judgement, which its purge checks.
+    One outside it that quotes or names the person is recorded for a later confirmation,
+    and as `SHADOW_JUDGED` with no verdict. One edge read, one row read (two for the
+    decisions stored apart), two head reads, one history read, then their sources' runs
+    and the judgement's reads: decision statements, whose answer the erasure purges."""
     with decision_reads():
         by_key: dict[MemoryKey, list[LineageEdge]] = defaultdict(list)
         for e in await speaker_decisions.served_edges(run.org, ns, uris):
             by_key[e.key].append(e)
         rows = await speaker_decisions.stored_rows(run.org, list(by_key)) if by_key else {}
-        apart = sorted(
-            k for k, r in rows.items() if r.namespace != k[0] and int(r.version) <= completed_ns
-        )
+        apart = sorted(k for k, r in rows.items() if r.namespace != k[0])
         if not apart:
             return
+        held = await speaker_decisions.head_versions(run.org, apart)
+        written = await speaker_decisions.written_since(run.org, apart, completed_ns)
         runs = Runs(run)
         await runs.load((ns, e.source_uri) for k in apart for e in by_key[k])
-        cited: dict[MemoryKey, tuple[list[Source], frozenset[str]]] = {}
-        for k in apart:
-            if erased := runs.erased({(ns, e.source_uri) for e in by_key[k]}):
-                cited[k] = (erased, runs.of(erased) | _said_quotes(run, runs, ns, by_key[k]))
-        items = await speaker_outside.judge_cited(run, cited, lambda: Runs(run)) if cited else []
-        judged = {
-            key_of(key) for kind, _n, key, _v in items if kind in (DECISION_FOUND, "decision")
-        }
-        await run.record([(SHADOW_JUDGED, k[0], key_text(k), "") for k in sorted(judged)])
-        await run.record(items)
-        found = [key_of(key) for kind, _n, key, _v in items if kind == DECISION_FOUND]
-        pkeys = await run.person_keys()
-        include_naming = run.scope.include_naming_decisions
-        for of, page in sorted(speaker_decisions.by_namespace(found).items()):
-            await _judge_page(run, of, page, pkeys, include_naming=include_naming)
+    cited: dict[MemoryKey, tuple[list[Source], frozenset[str]]] = {}
+    for k in apart:
+        if erased := runs.erased({(ns, e.source_uri) for e in by_key[k]}):
+            cited[k] = (erased, runs.of(erased) | _said_quotes(run, runs, ns, by_key[k]))
+    if not cited:
+        return
+    items, outside = await speaker_outside.judge_cited(run, cited, lambda: Runs(run))
+    # A decision a person wrote since the completion is theirs: kept whatever it quotes.
+    items = [i for i in items if i[0] != "decision" or key_of(i[2]) not in written]
+    await run.record(items)
+    purge = {key_of(key) for kind, _n, key, _v in items if kind == "decision"}
+    found = [key_of(key) for kind, _n, key, _v in items if kind == DECISION_FOUND]
+    pkeys = await run.person_keys()
+    include_naming = run.scope.include_naming_decisions
+    for of, page in sorted(speaker_decisions.by_namespace(found).items()):
+        bounded = {k: completed_ns for k in page if k in written}
+        gone, _kept = await _judge_page(
+            run, of, page, pkeys, include_naming=include_naming, bounded=bounded
+        )
+        purge.update(gone)
+    verdicts = {k: {"purge": k in purge, "at": held[k][0], "there": held[k][1]} for k in found}
+    verdicts |= {k: {"purge": True, "at": held[k][0], "there": held[k][1]} for k in purge}
+    verdicts |= {k: {"outside": True} for k in outside}
+    await _record_verdicts(run, verdicts)
+
+
+async def _record_verdicts(run: SpeakerRun, verdicts: Mapping[MemoryKey, dict[str, Any]]) -> None:
+    """Each key's verdict recorded as `SHADOW_JUDGED`, one revision above the one recorded
+    before, so the latest judgement of a key is the one its settlement reads."""
+    for of, page in sorted(speaker_decisions.by_namespace(verdicts).items()):
+        texts = [key_text(k) for k in page]
+        with decision_reads():
+            before = await run.values(SHADOW_JUDGED, of, texts)
+        await run.record(
+            [
+                (
+                    SHADOW_JUDGED,
+                    of,
+                    key_text(k),
+                    speaker_items.dumps(
+                        {
+                            **verdicts[k],
+                            "rev": int(loads(before.get(key_text(k))).get("rev") or 0) + 1,
+                        }
+                    ),
+                )
+                for k in page
+            ]
+        )
 
 
 def _said_quotes(
@@ -4150,45 +4230,79 @@ def _said_quotes(
     return sm.quote_hashes(run.org, said)
 
 
-async def _settle_shadow(run: SpeakerRun) -> bool:
-    """The keys recorded as `SHADOW_JUDGED` settled as `speaker.decisions` settles its
-    own, DECISION_BATCH at a time: those recorded for the purge purged with every version
-    and copy under both names, then each kept one's recorded changes written and a purged
-    one's people clear once its purge is confirmed (`_keep`), then the cached answers of
-    their namespaces dropped. Answers False while a purge waits: its heads are gone, so
-    only the record finds the key again, at the next judgement."""
+async def _settle_shadow(run: SpeakerRun) -> dict[str, int] | None:
+    """The keys judged as `SHADOW_JUDGED` settled as `speaker.decisions` settles its own,
+    SHADOW_BATCH at a time, by each key's latest verdict: one to purge purged with every
+    version and copy under both names over the head versions its judgement read
+    (`speaker_decisions.purge_held`), so a key written since is left and recorded as such;
+    then each kept one's recorded changes written, and a purged one's people clear once
+    its purge is confirmed (`_keep`); then the cached answers of their namespaces dropped.
+    Answers the counts of the keys purged, kept and recorded outside the reach, or None
+    while a purge waits (its heads are gone, so only the record finds the key again) or a
+    key was written since its judgement, which the next walk judges again."""
     pkeys = await run.person_keys()
-    left: set[MemoryKey] = set()
+    counts = Counter({"decisions_purged": 0, "decisions_kept": 0, "decisions_outside": 0})
+    left = False
     changed: set[str] = set()
+    pages = run.recorded(SHADOW_JUDGED, None, limit=SHADOW_BATCH)
     try:
-        async for rows in run.recorded(SHADOW_JUDGED, None, limit=DECISION_BATCH):
-            keys = [key_of(key) for _kind, _ns, key, _value in rows if key]
-            for ns, page in sorted(speaker_decisions.by_namespace(keys).items()):
-                texts = [key_text(k) for k in page]
-                purged = await run.values("decision", ns, texts)
-                kept = await run.values(DECISION_KEPT, ns, texts)
-                gone = [k for k in page if key_text(k) in purged]
-                if gone or kept:
-                    changed.add(ns)
-                waiting: set[MemoryKey] = set()
-                if gone:
-                    erasure_id = run.erasure_id
-                    waiting = set(
-                        await speaker_decisions.purge(run.org, gone, erasure_id=erasure_id)
-                    )
-                left |= waiting
-                for k in page:
-                    if (value := kept.get(key_text(k))) is None or k in waiting:
-                        continue
-                    item = kept_of(k, value).written(purged=key_text(k) in purged)
-                    if item.scrub or item.proposals or item.clear:
-                        await _keep(run.org, run.actor, item, pkeys)
+        while True:
+            with decision_reads():
+                rows = await anext(pages, None)
+            if rows is None:
+                break
+            judged = {key_of(key): loads(value) for _k, of, key, value in rows if of}
+            for of, page in sorted(speaker_decisions.by_namespace(judged).items()):
+                verdicts = {k: judged[k] for k in page}
+                settled = await _settle_page(run, of, verdicts, pkeys, changed)
+                left |= settled is None
+                counts.update(settled or {})
     finally:
         # Also when a keep raises: the purges and keeps before it changed rows a cached
         # answer may quote.
         if changed:
             await drop_answer_caches(run.org, changed)
-    return not left
+    return None if left else dict(counts)
+
+
+async def _settle_page(
+    run: SpeakerRun,
+    ns: str,
+    verdicts: Mapping[MemoryKey, dict[str, Any]],
+    pkeys: frozenset[str],
+    changed: set[str],
+) -> Counter[str] | None:
+    """One namespace's page of `_settle_shadow`: its counts, a key written since its
+    judgement counted as kept, or None while a key of it waits. `changed` gains `ns` once
+    a purge or a keep may have changed its rows."""
+    counts: Counter[str] = Counter()
+    reached = {k: v for k, v in verdicts.items() if not v.get("outside")}
+    mine = {k: v for k, v in reached.items() if not v.get("moved")}
+    counts["decisions_outside"] = len(verdicts) - len(reached)
+    gone = [k for k, v in mine.items() if v.get("purge")]
+    with decision_reads():
+        kept = await run.values(DECISION_KEPT, ns, [key_text(k) for k in mine])
+    if gone or kept:
+        changed.add(ns)
+    waiting: list[MemoryKey] = []
+    moved: list[MemoryKey] = []
+    if gone:
+        held = {k: (mine[k].get("at"), mine[k].get("there")) for k in gone}
+        waiting, moved = await speaker_decisions.purge_held(
+            run.org, gone, held, erasure_id=run.erasure_id
+        )
+        await _record_verdicts(run, {k: {"moved": True} for k in moved})
+    for k in mine:
+        if k in waiting or k in moved or (value := kept.get(key_text(k))) is None:
+            continue
+        item = kept_of(k, value).written(purged=k in gone)
+        if item.scrub or item.proposals or item.clear:
+            await _keep(run.org, run.actor, item, pkeys)
+    if waiting or moved:
+        return None
+    counts["decisions_purged"] = len(gone)
+    counts["decisions_kept"] = len(reached) - len(gone)
+    return counts
 
 
 # ============================================================

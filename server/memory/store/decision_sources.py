@@ -1908,13 +1908,19 @@ async def erasure_purges_audited(
 
 
 async def written_by_people(
-    org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    keys: Collection[str],
+    *,
+    since: int = 0,
+    ch: _CHClient | None = None,
 ) -> set[str]:
     """The keys of `keys` whose history under `namespace`'s derived shadow holds a version
-    of the extractor's row that neither the extractor (`EXTRACTOR_ACTORS`) nor a worker
-    wrote: a person's, or a program's on a person's token, such as a restore, whose record
-    on the key's edges an erasure's purge deleted. What it answers decides what the lineage
-    worker purges, so it is a decision read."""
+    of the extractor's row, numbered above `since`, that neither the extractor
+    (`EXTRACTOR_ACTORS`) nor a worker wrote: a person's, or a program's on a person's
+    token, such as a restore, whose record on the key's edges an erasure's purge deleted.
+    What it answers decides what the lineage worker and a person erasure's judgement
+    purge, so it is a decision read."""
     if not keys:
         return set()
     with decision_reads():
@@ -1922,13 +1928,14 @@ async def written_by_people(
             ch or _default_client(),
             f"""SELECT DISTINCT memory_key FROM loom.memory_versions
             WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND {EXTRACTOR_ROWS_SQL}
-              AND memory_key IN {{keys:Array(String)}}
+              AND memory_key IN {{keys:Array(String)}} AND version > {{since:UInt64}}
               AND actor NOT IN {{extractor:Array(String)}} AND NOT startsWith(actor, 'worker:')""",
             {
                 "org": org,
                 "shadow": shadow_of(namespace),
                 "extractor": sorted(EXTRACTOR_ACTORS),
                 "keys": sorted(set(keys)),
+                "since": since,
             },
             "keys",
         )

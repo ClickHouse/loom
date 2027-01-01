@@ -381,6 +381,13 @@ audit tail leaves the counts out for every caller, auth off included, since the 
 leaves the server. Rows an older build wrote are cut the same way. `caller_audit_subject`
 in the same module makes this cut.
 
+The recovery worker's `erasure.shadow_judged` row, filed under `-` with a completed
+person erasure's id once it judged that erasure's decisions in a derived shadow again
+([speaker erasure](../../architecture/speaker-erasure.md#decisions-version-by-version)),
+is stored with the counts of the decisions it purged, kept and recorded outside the
+erasure's reach, and returned without them, with `counts_withheld: true`, by the same
+rule. A reader from whom an org-wide read hides a namespace is not served the row.
+
 A source purge's receipt, the `knowledge.source.copies_purged` row a revoked or removed
 source's purge files, is stored whole and cut by the same rule for a caller with a
 principal, a namespace admin included, whatever the source: its `removed`, `purged` and

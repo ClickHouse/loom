@@ -570,6 +570,7 @@ async def test_a_failed_abandonment_write_does_not_stop_the_next_sagas_recovery(
     monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", none_exhausted)
     monkeypatch.setattr(erasure_ledger, "saga_states", none_exhausted)
     monkeypatch.setattr(erasure_ledger, "completed_detail_with", no_notice_waits)
+    monkeypatch.setattr(erasure_ledger, "unjudged_speaker_erasures", no_notice_waits)
     monkeypatch.setattr(h, "run_saga", fake_run_saga)
     monkeypatch.setattr(h, "checkpoint", failing_checkpoint)
     monkeypatch.setattr(w.audit, "emit", fake_emit)

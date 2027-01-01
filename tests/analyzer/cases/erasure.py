@@ -471,8 +471,11 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_ledger.speaker_erasures(ORG, ch=ch)
     await erasure_ledger.decisions_started(ORG, [_ID], ch=ch)
     # The completed speaker erasures whose decisions in the derived shadow the recovery
-    # worker has not judged again yet.
-    await erasure_ledger.unjudged_speaker_erasures("shadow_judged", 89, 20, ch=ch)
+    # worker has not judged again yet, of every org and of the ids Postgres holds.
+    await erasure_ledger.unjudged_speaker_erasures("shadow_judged", "attempt", 89, 20, ch=ch)
+    await erasure_ledger.unjudged_speaker_erasures(
+        "shadow_judged", "attempt", 89, 20, held=[_ID], ch=ch
+    )
     await erasure_ledger.list_stuck_in_progress(
         stale_threshold_seconds=300, max_attempts=5, batch_size=10, ch=ch
     )

@@ -246,6 +246,8 @@ async def purge_decisions(
     saga: str = "",
     kept_there: str = "",
     restored: bool = False,
+    held_at: Mapping[str, int] | None = None,
+    held_there: Mapping[str, int] | None = None,
 ) -> int:
     """Remove these extractor decisions with every version, under every `memory_id` the
     key ever held, and every derived copy. Another identity's key raises ValueError.
@@ -263,7 +265,11 @@ async def purge_decisions(
     written to `kept_by` of the `deleted` edges the confirm writes, so the lineage worker's
     residue pass keeps the row while it is served and takes it once the person deletes or
     rejects it (`decision_residue`). That pass judges any other kept row from the row at
-    each turn, and purges it once nothing freezes it."""
+    each turn, and purges it once nothing freezes it. `held_at` and `held_there`: the
+    version of each key's head under the namespace's name and under its other name as the
+    caller read and judged them, a key with none left out; a group deletes only while each
+    head still stands at that version or is gone, else HeadsMoved names the keys written
+    since (`purge_keys`)."""
     confirmed = await purge_keys(
         org,
         keys,
@@ -276,6 +282,8 @@ async def purge_decisions(
         saga=saga,
         both_names=not kept_there,
         kept_by=RESTORED if kept_there and restored else "",
+        held_at=held_at,
+        held_there=held_there,
     )
     return len(confirmed)
 
@@ -477,6 +485,7 @@ async def purge_keys(
     with_ids: Mapping[str, Collection[str]] | None = None,
     both_names: bool = False,
     kept_by: str = "",
+    held_there: Mapping[str, int] | None = None,
 ) -> list[MemoryKey]:
     """`purge_decisions` for the keys of `identity`: a key of another identity raises
     ValueError. `lineage` (the extractor's decisions, which alone have lineage edges and
@@ -502,9 +511,11 @@ async def purge_keys(
     (`_purge_other_name`), and is confirmed only once neither name holds any; a decision
     move's purge leaves them, since its copy takes the rows under the namespace's name
     alone, and so does the purge of the records a user erasure finds under the name that
-    holds each. `kept_by`: why a person or a process stands behind each key's row under
-    its other name, which a purge without `both_names` leaves: written to `kept_by` of
-    the `deleted` edges the confirm writes ('' for none). Such a purge under an erasure
+    holds each. `held_there`: with `both_names`, each key's head version under its other
+    name as its caller read it, which the steps there check as `held_at`'s. `kept_by`: why
+    a person or a process stands behind each key's row under its other name, which a purge
+    without `both_names` leaves: written to `kept_by` of the `deleted` edges the confirm
+    writes ('' for none). Such a purge under an erasure
     cause writes its keys' edges `deleted` too, for the lineage worker's residue pass to
     find the rows left there, where one that took both names deletes every edge of its
     keys. Answers the keys confirmed."""
@@ -543,6 +554,7 @@ async def purge_keys(
                         due_by=due_by,
                         saga=saga,
                         tag=tag,
+                        held_at=held_there,
                     )
                 if done and lineage:
                     done = await decision_lineage_links.erase_purged(

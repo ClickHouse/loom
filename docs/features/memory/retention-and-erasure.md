@@ -216,9 +216,14 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   write stored in the namespace's derived shadow, which kept quoting the person. The
   `erasure_recovery` worker judges each completed person erasure's decisions there once
   more, by the words of the person its preview recorded, and purges or scrubs them as
-  the erasure would have; a decision written or restored since the erasure completed,
-  and one that quotes someone else, stays. An erasure whose records have expired (about
-  90 days after its request) is not judged again
+  the erasure would have. A decision a person wrote or restored since the erasure
+  completed stays, with only its earlier versions that quote the person scrubbed; one
+  that quotes someone else stays; one written again between two judgements stays. The
+  worker files an `erasure.shadow_judged` audit row with the erasure's id and how many
+  decisions it purged, kept and recorded outside the erasure's reach. An erasure whose
+  records have expired (about 90 days after its request) is not judged again, and
+  neither is a decision whose Postgres head came back with a restore of Postgres to a
+  point between the erasure's completion and its judgement
   ([decisions version by version](../../architecture/speaker-erasure.md#decisions-version-by-version)).
 - When a provider's terms end a source's text, the rows of any writer at a key declared
   `derived_from` such a decision, written since it was mined, are first taken out of

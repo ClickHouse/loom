@@ -113,7 +113,15 @@ _REASON_FIELDS = {"erasure.failed": "error", "erasure.abandoned": "last_error"}
 # The audit events whose subject carries counts of rows not every reader is served: a
 # completed saga's steps' rows, census and stores reached, a failed or abandoned one's
 # residue, and a source purge's receipt, which counts the source's copies at every home.
-_COUNTED_EVENTS = frozenset({"erasure.completed", *_REASON_FIELDS, removals.COPIES_PURGED})
+# The recovery worker's row of a completed speaker erasure whose decisions in the derived
+# shadow it judged again (`speaker_saga.judge_shadow`), filed under `-` with the erasure's
+# id: how many it purged, kept and recorded outside the reach, counts of rows not every
+# reader is served, and nothing else of them.
+SHADOW_JUDGED_EVENT: Final = "erasure.shadow_judged"
+SHADOW_JUDGED_COUNTS: Final = ("decisions_purged", "decisions_kept", "decisions_outside")
+_COUNTED_EVENTS = frozenset(
+    {"erasure.completed", *_REASON_FIELDS, removals.COPIES_PURGED, SHADOW_JUDGED_EVENT}
+)
 # The audit events whose subject `caller_audit_subject` may answer otherwise than as
 # stored, beside the labels and cited documents it takes off any subject: every other
 # event's subject is served byte for byte, so its stored length is what a reader is served
@@ -201,7 +209,8 @@ def caller_audit_subject(
     saga's subject names no scope, so a caller with a principal reads it without them
     whatever the scope. A source purge's receipt (`knowledge.source.copies_purged`) keeps
     its counts and the holds that defer its copies only for a caller who `reads_counts`
-    too, and is cut for any other (`removals.uncounted_receipt`).
+    too, and is cut for any other (`removals.uncounted_receipt`), and so does the recovery
+    worker's `erasure.shadow_judged` row (`SHADOW_JUDGED_COUNTS`).
 
     A hold op's `knowledge.legal_hold.place`, `update` and `release` subjects record their
     counts whole, over every document they cover, whoever sent the op. They keep the
@@ -253,6 +262,11 @@ def _counted_subject(
 
     if event_type == removals.COPIES_PURGED:
         return parsed if reads_counts else removals.uncounted_receipt(parsed)
+    if event_type == SHADOW_JUDGED_EVENT:
+        if reads_counts:
+            return parsed
+        kept = {k: v for k, v in parsed.items() if k not in SHADOW_JUDGED_COUNTS}
+        return {**kept, "counts_withheld": True}
     if event_type == "erasure.completed":
         scope_type = str(parsed.get("scope_type") or "")
         withheld = receipts.counts_withheld(scope_type, caller=not reads_counts)
@@ -366,6 +380,8 @@ __all__ = [
     "LAST_REASON_SEP",
     "NONCURRENT_UNEXPIRED_REASON",
     "REPLAY_PENDING_REASON",
+    "SHADOW_JUDGED_COUNTS",
+    "SHADOW_JUDGED_EVENT",
     "SPEAKER_HANDED_OFF",
     "UNSHOWN_REASON",
     "caller_audit_subject",

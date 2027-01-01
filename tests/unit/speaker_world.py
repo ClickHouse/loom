@@ -416,9 +416,13 @@ class World:
     # decision a labelled write stored in the derived shadow, whose texts and versions only
     # a read with `apart` reaches; any other is stored under its own namespace with none
     decision_stored: dict[MemoryKey, tuple[str, int]] = field(default_factory=dict)
-    # key -> the version of a decision's served row (the writer's clock, nanoseconds); 1
-    # for one not named
-    decision_written: dict[MemoryKey, int] = field(default_factory=dict)
+    # key -> the versions of a decision's head under its namespace's name and under its
+    # other name (the writer's clock, nanoseconds), None where it has none; (None, None)
+    # for one not named. A purge takes both, and one handed the versions its caller read
+    # refuses a key whose head stands at another (`decision_purge.HeadsMoved`).
+    decision_heads: dict[MemoryKey, tuple[int | None, int | None]] = field(default_factory=dict)
+    # key -> the newest version a person wrote of a decision in the derived shadow
+    people_written: dict[MemoryKey, int] = field(default_factory=dict)
     # key -> its judgement over its versions; otherwise judged over `decision_versions`,
     # else as its pages found it, else as a decision with no record version (a read that
     # does not reach a decision stored in the shadow judges it as its pages found it)
@@ -1081,9 +1085,27 @@ class World:
                         out[(uri, rev)] = d.turn_map
             return out
 
-        async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list[MemoryKey]:
+        def moved(k: MemoryKey, held: Sequence[Mapping[str, int] | None]) -> bool:
+            heads = w.decision_heads.get(k, (None, None))
+            return any(
+                at is not None and h is not None and h.get(k[4]) != at
+                for at, h in zip(heads, held, strict=True)
+            )
+
+        async def purge(
+            org: str,
+            keys: Sequence[MemoryKey],
+            *,
+            erasure_id: str,
+            held_at: Mapping[str, int] | None = None,
+            held_there: Mapping[str, int] | None = None,
+        ) -> list[MemoryKey]:
             w.calls.append("purge_decisions")
+            if since := sorted(k[4] for k in keys if moved(k, (held_at, held_there))):
+                raise decision_purge.HeadsMoved(since)
             w.purged_keys.append(list(keys))
+            for k in keys:
+                w.decision_heads.pop(k, None)
             # Every head goes, confirmed or not, so no later find_decisions finds one.
             for uri, found in w.quoting.items():
                 w.quoting[uri] = [f for f in found if f.key not in keys]
@@ -1100,11 +1122,21 @@ class World:
                 k: SimpleNamespace(
                     namespace=w.decision_stored.get(k, (k[0], 0))[0],
                     label_set_id=w.decision_stored.get(k, (k[0], 0))[1],
-                    version=w.decision_written.get(k, 1),
                 )
                 for k in keys
                 if k in w.decision_texts or w.decision_versions.get(k)
             }
+
+        async def head_versions(
+            org: str, keys: Sequence[MemoryKey]
+        ) -> dict[MemoryKey, tuple[int | None, int | None]]:
+            w.calls.append("head_versions")
+            return {k: w.decision_heads.get(k, (None, None)) for k in keys}
+
+        async def written_since(
+            org: str, keys: Collection[MemoryKey], since: int
+        ) -> set[MemoryKey]:
+            return {k for k in keys if w.people_written.get(k, 0) > since}
 
         def texts(keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
             return {k: list(w.decision_texts[k]) for k in keys if k in w.decision_texts}
@@ -1363,6 +1395,8 @@ class World:
         monkeypatch.setattr(speaker_decisions, "texts_of", texts_of)
         monkeypatch.setattr(speaker_decisions, "every_text_of", every_text_of)
         monkeypatch.setattr(speaker_decisions, "stored_rows", decision_rows)
+        monkeypatch.setattr(speaker_decisions, "head_versions", head_versions)
+        monkeypatch.setattr(speaker_decisions, "written_since", written_since)
         monkeypatch.setattr(outside_rows, "record", record_outside)
         monkeypatch.setattr(outside_rows, "for_person", for_person)
         monkeypatch.setattr(outside_rows, "mark_removed", mark_removed)

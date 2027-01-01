@@ -3973,6 +3973,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     # cause, and the keys a person wrote a version of there.
     await store.erasure_purges_audited(ORG, NS, ["m1"], 1_700_000_000_000_000_000, ch=ch)
     await store.written_by_people(ORG, NS, ["k1"], ch=ch)
+    await store.written_by_people(ORG, NS, ["k1"], since=1_700_000_000_000_000_000, ch=ch)
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await store.document_fingerprints(ORG, [NS, "docs"], ch=ch)
     await store.candidates(ORG, NS, [NS], 2001, rotation=7, ch=ch)
