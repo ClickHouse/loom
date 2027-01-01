@@ -4717,10 +4717,11 @@ class KnowledgeSettings(BaseModel):
     # Statements a content restore runs at once across its namespaces, and term ranges a
     # split's or a cutover's recount reads at once. In a restore, a namespace's steps hold
     # one slot, and during its term_df recount each of its term ranges holds one instead. At
-    # most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. The
-    # restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones
-    # its recount takes about 5 hours and slows the shard's other writes
-    # (docs/architecture/content-shards.md#restore).
+    # most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. A restore
+    # brings back at most LOOM_PG_POOL_MAX_SIZE namespaces at once, each holding one pooled
+    # Postgres connection at a time. The restore's times assume writer replicas of 2 × 32
+    # vCPU for the run: on unscaled ones its recount takes about 5 hours and slows the
+    # shard's other writes (docs/architecture/content-shards.md#restore).
     knowledge_content_recount_now_concurrency: int = Field(default=8, ge=1, le=64)
     # Seconds one recount pass may run. A step's statements get half of what is left after
     # the settle wait, and a term read in slices is read within one step: at about 2M

@@ -4,11 +4,12 @@ rows a read of the retiring copy stored, in this process over HTTP (`per_item_wo
 Bot w's two rows of `eng~derived` carry `P`, a copy in `eng`'s mirror whose list names x
 and l. The survivor `central` in `hub`, which x reads and l does not, holds a copy of the
 same item under the same list. Both registrations hold their own credential of one tracker
-workspace. The dry run counts no row as left unserved: each carries an item the survivor
-holds. The confirm retires `eng`'s registration and stores the rows' label again with the
-survivor's copy in place of `P`, so the rows read for x, who reads `hub` and is on its
-list, and no more for l, who does not read `hub`. The cases read the stored rows from
-ClickHouse, so they skip under the Postgres authority, as `served` does.
+workspace. The dry run answers the org admin no count of the rows a retirement leaves
+unserved: such rows sit in any namespace's shadow under labels each item's list decides,
+and the org holds one. The confirm retires `eng`'s registration and stores the rows' label
+again with the survivor's copy in place of `P`, so the rows read for x, who reads `hub`
+and is on its list, and no more for l, who does not read `hub`. The cases read the stored
+rows from ClickHouse, so they skip under the Postgres authority, as `served` does.
 """
 
 from __future__ import annotations
@@ -90,9 +91,9 @@ async def test_a_consolidation_repoints_the_label_of_the_rows_a_retiring_copy_st
     per_item: PerItemWorld,  # noqa: F811
     mint_test_token: Any,
 ) -> None:
-    """Fails when the dry run counts the rows carrying a shared item as left unserved, when
-    the confirm leaves them carrying the retiring copy, or when the rows then read for a
-    reader of the retiring copy who does not read the survivor's namespace."""
+    """Fails when the confirm leaves the rows carrying a shared item carrying the retiring
+    copy, or when the rows then read for a reader of the retiring copy who does not read
+    the survivor's namespace."""
     w = per_item
     central = await _mirrored_copy.install(
         w.org,
@@ -120,7 +121,7 @@ async def test_a_consolidation_repoints_the_label_of_the_rows_a_retiring_copy_st
     dry = await w.ok("oa", OP, body)
     [retiring] = dry["retiring"]
     assert (retiring["items"], retiring["shared"], retiring["only_here"]) == (2, 1, 1)
-    assert (retiring["labelled_rows"], retiring["outcome"]) == (0, "retire")
+    assert (retiring["labelled_rows"], retiring["outcome"]) == (None, "retire")
     assert {"l", "r"} <= set(dry["losing_reach"]), dry["losing_reach"]
 
     sent = {**body, "dry_run": False, "preview_sha256": dry["preview_sha256"]}

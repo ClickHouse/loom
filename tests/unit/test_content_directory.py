@@ -24,12 +24,15 @@ from typing import Any
 import pytest
 
 from server.core import (
+    ch,
     ch_errors,
     content_directory,
     content_load,
     content_placement,
     grant_cache,
     naming,
+    pg,
+    pg_generations,
 )
 from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import (
@@ -47,6 +50,10 @@ from server.core.schema import content_migrate
 from server.erasure.store import org_scope
 from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
 from server.knowledge.app import content_cutover
+from server.knowledge.domain import content_cutover as cc
+from server.knowledge.domain.content_seal import DIRECT
+from server.knowledge.store import content_cutover as cutover_store
+from server.knowledge.store import document_text, source_keys
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -126,8 +133,8 @@ class _Directory:
 @pytest.fixture
 def directory(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Directory]:
     found = _Directory()
-    monkeypatch.setattr(content_directory.pg, "fetch", found.fetch)
-    monkeypatch.setattr(content_directory.pg_generations, "current", found.current)
+    monkeypatch.setattr(pg, "fetch", found.fetch)
+    monkeypatch.setattr(pg_generations, "current", found.current)
     monkeypatch.setattr(settings, "acl_watermark_poll_seconds", 5.0)
     monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 10.0)
     grant_cache.clear()
@@ -530,7 +537,7 @@ def no_shard_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     async def refused(*args: Any) -> Any:
         raise AssertionError("the shard choice reached a content shard")
 
-    monkeypatch.setattr(content_directory.ch, "content_shard_client", refused)
+    monkeypatch.setattr(ch, "content_shard_client", refused)
 
 
 @pytest.fixture
@@ -984,7 +991,7 @@ def endpoints(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, str, str]
             0, time.monotonic(), {s.shard: s for s in SHARDS}, {"w1": SPLIT}
         )
 
-    monkeypatch.setattr(content_directory.ch, "content_shard_client", shard_client)
+    monkeypatch.setattr(ch, "content_shard_client", shard_client)
     monkeypatch.setattr(content_directory, "registry", registry)
     return sent
 
@@ -1212,9 +1219,9 @@ def test_a_cutover_mismatch_names_its_namespace_as_a_restores_refusal_does(
     assert str(refused.value) == f"{named}: no-cut is no cut of a model"
 
 
-def _head(uri: str) -> content_cutover.store.PageHead:
+def _head(uri: str) -> cutover_store.PageHead:
     """A live head at its first version, with no chunks, as the cutover pages it."""
-    return content_cutover.store.PageHead(uri, 1, 1, False, datetime(2026, 3, 4), None, {}, False)
+    return cutover_store.PageHead(uri, 1, 1, False, datetime(2026, 3, 4), None, {}, False)
 
 
 @_EACH_NAME
@@ -1224,19 +1231,19 @@ async def test_a_cutover_that_left_heads_out_names_their_namespace(
     """Fails when the mismatch that ends a copy which left heads out, their chunks not
     holding their text, counts and lists them without the namespace that holds them."""
 
-    async def sources(_org: str, _namespace: str) -> content_cutover.cc.Sources:
-        return content_cutover.cc.Sources()
+    async def sources(_org: str, _namespace: str) -> cc.Sources:
+        return cc.Sources()
 
     async def head_page(
         _org: str, _namespace: str, after: str, _limit: int
-    ) -> list[content_cutover.store.PageHead]:
+    ) -> list[cutover_store.PageHead]:
         return [] if after else [_head("doc://a")]
 
     async def copy_page(*_: Any) -> list[str]:
         return ["doc://a"]
 
-    monkeypatch.setattr(content_cutover.store, "sources", sources)
-    monkeypatch.setattr(content_cutover.store, "head_page", head_page)
+    monkeypatch.setattr(cutover_store, "sources", sources)
+    monkeypatch.setattr(cutover_store, "head_page", head_page)
     monkeypatch.setattr(content_cutover, "_copy_page", copy_page)
     with pytest.raises(content_cutover.CutoverMismatch) as refused:
         await content_cutover._copy_documents(
@@ -1266,23 +1273,22 @@ async def test_a_cutover_with_no_sealing_key_for_a_source_names_the_namespace(
         yield object()
 
     # Main holds no text, chunk or vector of the document, and its source has no key.
-    monkeypatch.setattr(content_cutover.document_text, "text_at", nothing)
-    monkeypatch.setattr(content_cutover.store, "chunks", nothing)
-    monkeypatch.setattr(content_cutover.store, "vectors", nothing)
-    monkeypatch.setattr(content_cutover.pg, "transaction", transaction)
-    monkeypatch.setattr(content_cutover.source_keys, "writer_keys", nothing)
+    monkeypatch.setattr(document_text, "text_at", nothing)
+    monkeypatch.setattr(cutover_store, "chunks", nothing)
+    monkeypatch.setattr(cutover_store, "vectors", nothing)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(source_keys, "writer_keys", nothing)
     with pytest.raises(content_cutover.CutoverMismatch) as refused:
         await content_cutover._copy_page(
             object(),  # type: ignore[arg-type]
             _entry(org, models=("prefix:4:served",)),
             [_head("doc://a")],
-            content_cutover.cc.Sources(),
+            cc.Sources(),
             content_cutover._Groups(),
             content_cutover.Expected(),
         )
     # A document that names no source is sealed under the direct writes' source.
-    direct = content_cutover.content_seal.DIRECT
-    assert str(refused.value) == f"{named}: no sealing key for source {direct}"
+    assert str(refused.value) == f"{named}: no sealing key for source {DIRECT}"
 
 
 @_EACH_NAME
@@ -1305,7 +1311,7 @@ async def test_a_cutover_that_does_not_verify_names_the_namespace(
         assert (org_id, ns_id) == (7, 11)
         return held
 
-    monkeypatch.setattr(content_cutover.store, "counts", counts)
+    monkeypatch.setattr(cutover_store, "counts", counts)
     with pytest.raises(content_cutover.CutoverMismatch) as refused:
         await content_cutover.verify(
             object(),  # type: ignore[arg-type]

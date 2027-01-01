@@ -1743,6 +1743,10 @@ def test_behavior_help_and_plugin_listings_show_how_to_request_source() -> None:
         tool = listed_tools("coding", profile)["loom_code_search"]
         assert purpose in tool["description"]
         assert "Omit `bodies` for matching lines" in tool["description"]
+        assert "`coding` may default to source" in tool["description"]
+        assert "MCP defaults to places" not in tool["inputSchema"]["properties"]["bodies"].get(
+            "description", ""
+        )
         assert {"query", "bodies", "token_budget"} <= tool["inputSchema"]["properties"].keys()
 
 

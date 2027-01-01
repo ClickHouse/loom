@@ -2,7 +2,8 @@
 fetches or gcs for good: with both of the mirror's host locks held, its fetch removes a
 git lock older than the fetch timeout, and each fetch or gc job inherits the lock its
 caller holds. A younger lock, one a live fetch or gc may hold, and anything outside the
-mirror stay."""
+mirror stay. The `.keep` a stopped fetch left beside its pack goes the same way, and the
+next gc merges the pack."""
 
 from __future__ import annotations
 
@@ -10,7 +11,10 @@ import asyncio
 import fcntl
 import logging
 import os
+import re
+import signal
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +24,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.app.index import gitrepo, mirror_locks, mirrors, pass_fetch, sandbox
+from server.code.app.index.compiler_tier import SHARED_PACK_KEEP
 from server.code.app.index.mirror_locks import fetch_lock, fetch_lock_path, gc_lock_path
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.index import tier_health
@@ -70,24 +75,62 @@ def world(tmp_path: Path) -> _World:
     return _World(tmp_path, src, mirror, cfg, main, head)
 
 
+def _aged(path: Path, *, stale: bool = True) -> Path:
+    """`path` made older than the fetch timeout, or a minute younger."""
+    bound = float(settings.code_git_fetch_timeout_s)
+    at = time.time() - (bound + 1 if stale else bound - 60)
+    os.utime(path, (at, at), follow_symlinks=False)
+    return path
+
+
 def _lock(path: Path, *, stale: bool = True) -> Path:
     """An empty git lock file at `path`, as a fetch stopped before writing it leaves:
     older than the fetch timeout, or a minute younger."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("")
-    bound = float(settings.code_git_fetch_timeout_s)
-    at = time.time() - (bound + 1 if stale else bound - 60)
-    os.utime(path, (at, at))
-    return path
+    return _aged(path, stale=stale)
 
 
-def _ref(world: _World, ref: str) -> str:
+def _keep(path: Path, text: str = "fetch-pack 7 on h\n", *, stale: bool = True) -> Path:
+    """A pack `.keep` at `path` reading `text`: by default, what git's fetch writes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return _aged(path, stale=stale)
+
+
+def _killed_fetch(git_dir: Path, remote: Path, ref: str) -> Path:
+    """The pack `.keep` a fetch of `ref` into `git_dir`, killed before it moved the ref,
+    left. Git stores what a fetch receives as a pack kept by `fetch-pack <pid> on <host>`
+    and removes the `.keep` once the refs moved; a `reference-transaction` hook (git 2.28
+    on) kills the fetch there."""
+    before = _rev(git_dir, ref)
+    with tempfile.TemporaryDirectory() as hooks:
+        hook = Path(hooks, "reference-transaction")
+        hook.write_text("#!/bin/sh\nread line\nkill -9 $PPID\n")
+        hook.chmod(0o755)
+        done = subprocess.run(
+            ["git", "--git-dir", str(git_dir), "-c", "fetch.unpackLimit=1",
+             "-c", f"core.hooksPath={hooks}", "fetch", "-q", str(remote), f"+{ref}:{ref}"],
+            capture_output=True,
+        )  # fmt: skip
+    assert done.returncode == -signal.SIGKILL, done.stderr
+    assert _rev(git_dir, ref) == before
+    (keep,) = (git_dir / "objects" / "pack").glob("pack-*.keep")
+    assert re.fullmatch(rb"fetch-pack \d+ on [^\n]+\n", keep.read_bytes())
+    return keep
+
+
+def _rev(git_dir: Path, ref: str) -> str:
     out = subprocess.run(
-        ["git", "--git-dir", world.git_dir, "rev-parse", "--verify", "-q", ref],
+        ["git", "--git-dir", str(git_dir), "rev-parse", "--verify", "-q", ref],
         capture_output=True,
         text=True,
     )
     return out.stdout.strip()
+
+
+def _ref(world: _World, ref: str) -> str:
+    return _rev(world.mirror, ref)
 
 
 def _held(path: str) -> int:
@@ -174,30 +217,32 @@ async def test_a_lock_younger_than_the_fetch_timeout_stays_and_the_fetch_records
 @pytest.mark.asyncio
 async def test_while_a_gc_runs_nothing_is_judged_and_the_fetch_runs(world: _World) -> None:
     other = _lock(world.mirror / "refs" / "heads" / "other.lock")
+    keep = _keep(world.mirror / "objects" / "pack" / "pack-a.keep")
     gc = _held(gc_lock_path(world.git_dir))
     try:
         async with fetch_lock(world.git_dir):
             await gitrepo.fetch(world.git_dir, str(world.src), "main")
     finally:
         os.close(gc)
-    assert other.exists() and _ref(world, "refs/heads/main") == world.main
+    assert other.exists() and keep.exists() and _ref(world, "refs/heads/main") == world.main
 
 
 @pytest.mark.asyncio
 async def test_a_lock_the_host_cannot_remove_stays_and_the_round_goes_on(
     world: _World, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A read-only mount or a directory without write access refuses the unlink: the
-    lock is logged and left, the fetch fails on it as before, and the round still
-    sweeps."""
+    """A read-only mount or a directory without write access refuses the unlink: the lock
+    and the fetch's `.keep` are logged and left, the fetch fails on the lock as before, and
+    the round still sweeps."""
     _host(monkeypatch, world)
     sweep = AsyncMock()
     monkeypatch.setattr(mirrors, "sweep", sweep)
     lock = _lock(world.mirror / PR_HEAD_LOCK)
+    keep = _keep(world.mirror / "objects" / "pack" / "pack-a.keep")
     unlink = os.unlink
 
     def refused(path: Any, *, dir_fd: int | None = None) -> None:
-        if dir_fd is not None and str(path).endswith(".lock"):
+        if dir_fd is not None and str(path).endswith((".lock", ".keep")):
             raise PermissionError(13, "Permission denied")
         unlink(path, dir_fd=dir_fd)
 
@@ -206,6 +251,8 @@ async def test_a_lock_the_host_cannot_remove_stays_and_the_round_goes_on(
     await mirrors.host_round()
     assert lock.exists() and not _ref(world, f"refs/pull/{PR}/head")
     assert any(f"git lock {lock} not removed" in m for m in caplog.messages)
+    assert keep.exists()
+    assert any(f"pack keep {keep} of fetch-pack 7 on h not removed" in m for m in caplog.messages)
     sweep.assert_awaited_once()
 
 
@@ -331,6 +378,105 @@ async def test_only_the_mirrors_own_git_locks_go(world: _World, tmp_path: Path) 
     assert [p for p in removed if p.exists()] == []
 
 
+@pytest.mark.asyncio
+async def test_only_a_stale_fetch_keep_of_the_mirrors_own_packs_goes(
+    world: _World, tmp_path: Path
+) -> None:
+    """Loom's shared-pack `.keep`, an operator's, a push's and anything else that is not
+    git's fetch text stay, as do a link and a directory in a `.keep`'s place."""
+    packs = world.mirror / "objects" / "pack"
+    outside = _keep(tmp_path / "outside.keep")
+    os.symlink(outside, packs / "pack-link.keep")
+    (packs / "pack-dir.keep").mkdir()
+    kept = [
+        _keep(packs / "pack-shared.keep", SHARED_PACK_KEEP),
+        _keep(packs / "pack-empty.keep", ""),
+        _keep(packs / "pack-push.keep", "receive-pack 7 on h\n"),
+        _keep(packs / "pack-more.keep", "fetch-pack 7 on h\nmore\n"),
+        _keep(packs / "pack-nopid.keep", "fetch-pack x on h\n"),
+        _keep(packs / "other.keep"),  # not a pack's
+        _keep(world.mirror / "objects" / "pack-a.keep"),  # not in objects/pack
+        _keep(tmp_path / "o__s.git" / "objects" / "pack" / "pack-a.keep"),  # a sibling mirror's
+        _aged(packs / "pack-link.keep"),
+        _aged(packs / "pack-dir.keep"),
+        outside,
+    ]
+    removed = [
+        _keep(packs / "pack-a.keep"),
+        _keep(packs / "pack-b.keep", "fetch-pack 7 on h"),  # no newline
+        _keep(packs / "pack-c.keep", "fetch-pack 123 on build-7.local\n"),
+    ]
+    async with fetch_lock(world.git_dir):
+        pass
+    assert [p for p in kept if not p.exists()] == []
+    assert [p for p in removed if p.exists()] == []
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_keep_through_a_linked_pack_directory_stays(
+    world: _World, tmp_path: Path
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    keep = _keep(elsewhere / "pack-a.keep")
+    packs = world.mirror / "objects" / "pack"
+    packs.rmdir()
+    os.symlink(elsewhere, packs)
+    async with fetch_lock(world.git_dir):
+        pass
+    assert keep.exists()
+
+
+# ---------------------------------------------------------------------------
+# The pack a stopped fetch kept
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_pack_a_stopped_fetch_kept_is_unkept_and_the_next_gc_merges_it(
+    world: _World, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fetch killed after it stored its pack and before it moved the refs left the pack
+    kept by git's `fetch-pack <pid> on <host>` `.keep`, with its ref locks: no gc ever
+    merged that pack. The round's fetch removes the `.keep` with the locks, the fetch points
+    main into the pack without downloading it again, and the gc merges it."""
+    _host(monkeypatch, world)
+    monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 1)
+    monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 0)
+    keep = _killed_fetch(world.mirror, world.src, "refs/heads/main")
+    for path in [keep, *world.mirror.rglob("*.lock")]:
+        _aged(path)
+    fetch = keep.read_text().strip()
+    pack = keep.with_suffix(".pack")
+    low_priority_git = mirrors._low_priority_git
+    codes: list[int] = []
+
+    async def gc(git_dir: str, *args: str, hold: Any = ()) -> int:
+        codes.append(await low_priority_git(git_dir, *args, hold=hold))
+        return codes[-1]
+
+    monkeypatch.setattr(mirrors, "_low_priority_git", gc)
+    caplog.set_level(logging.WARNING, logger="loom.code_index.git_locks")
+    await mirrors.host_round()
+    assert list((world.mirror / "objects" / "pack").glob("*.keep")) == []
+    assert _ref(world, "refs/heads/main") == world.main
+    assert codes == [0] and not pack.exists()
+    git(world.mirror, "fsck", "--connectivity-only")  # raises on a missing object
+    (message,) = [m for m in caplog.messages if str(keep) in m]
+    bound = float(settings.code_git_fetch_timeout_s)
+    assert f"removed pack keep {keep} of {fetch} (" in message
+    assert f"past the {bound:.0f} s bound" in message and "pack stays for the next gc" in message
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_keep_younger_than_the_fetch_timeout_stays_with_its_pack(
+    world: _World,
+) -> None:
+    keep = _aged(_killed_fetch(world.mirror, world.src, "refs/heads/main"), stale=False)
+    async with fetch_lock(world.git_dir):
+        pass
+    assert keep.exists() and keep.with_suffix(".pack").exists()
+
+
 # ---------------------------------------------------------------------------
 # The mirror gc
 # ---------------------------------------------------------------------------
@@ -371,7 +517,8 @@ async def test_the_judge_reads_the_fetch_timeout_when_it_runs(
     """The bound is the live LOOM_CODE_GIT_FETCH_TIMEOUT_S, which every fetch runs
     under: a lock past a shorter one goes."""
     lock = _lock(world.mirror / PR_HEAD_LOCK, stale=False)
+    keep = _keep(world.mirror / "objects" / "pack" / "pack-a.keep", stale=False)
     monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 60.0)
     async with fetch_lock(world.git_dir):
         pass
-    assert not lock.exists()
+    assert not lock.exists() and not keep.exists()
