@@ -1359,7 +1359,7 @@ CALLER_ROLES = {
     ("server/erasure/app/content_compaction.py", "_bounds"): "writer",
     ("server/erasure/app/content_compaction.py", "rewrite_shard"): "writer",
     ("server/erasure/app/content_retired_purge.py", "purge_shard"): "writer",
-    ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
+    ("server/erasure/app/org_delete_content.py", "_keep_ids"): "writer",
     ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
     ("server/knowledge/app/content_capacity.py", "_namespace_chunks"): "writer",
