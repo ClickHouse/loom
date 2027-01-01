@@ -402,7 +402,9 @@ async def host_round() -> None:
 @contextlib.asynccontextmanager
 async def _host_lock(path: str) -> AsyncIterator[int | None]:
     """A non-blocking whole-file lock: its descriptor when this process holds it."""
-    fd = await asyncio.to_thread(try_lock, path)
+    # On the loop, as lock_file opens: a try in a thread a cancellation abandons would leak
+    # its fd, and with it the lock, until the process exits.
+    fd = try_lock(path)
     try:
         yield fd
     finally:

@@ -2250,7 +2250,7 @@ def test_scip_full_notes_which_rule_skipped_an_entry(
     monkeypatch.setattr(code_index, "CodeRepo", _Store)
     monkeypatch.setattr(code_scip, "_scip_full_paths", lambda _args, _cfg: paths)
     monkeypatch.setattr(code_scip, "_note", lambda **counters: noted.append(counters))
-    args = argparse.Namespace(apply_delta="")
+    args = argparse.Namespace(apply_delta="", checkout="/checkout")
     assert asyncio.run(code_scip._scip_full_locked(args, "acme", "code-widgets", signed_in)) == 0
     assert noted == [{"skipped": "path_entry", "reason": local_paths.SINGLE_USER_SKIP}]
     network = repo_config(
