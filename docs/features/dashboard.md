@@ -3696,8 +3696,11 @@ shows the same namespace.
   reason. Guardrails, Health, Holds and erasures, the Audit log, Settings and Usage keep
   what they show of the org and say why their namespace's parts are empty: Holds and
   erasures opens, and only its Legal holds tab says so. For an org admin, Health's projection
-  failures and Usage's breakdown by namespace then cover the org's namespaces they can
-  read, with each row's namespace named, and Retry says it reaches across the org.
+  failures then cover the org's namespaces they can read, with each row's namespace named,
+  and Retry says it reaches across the org. For an org admin of the org on its own token or
+  a flat `*` claim, the Audit log lists the org's events and Usage's breakdown by namespace
+  covers the org's namespaces; anyone else's Audit log events and Usage **Spend** tab read
+  nothing and say so.
 - **When the membership read fails**, a link to the saved pick still opens, since the server
   answers its reads, and any other link opens a page that says its access could not be
   checked, with Retry and a way to continue in the default namespace. A URL without
@@ -3888,11 +3891,14 @@ of the last three is shown as a chip that removes it; the term's chip reads
 the window is unavailable and the page sends none. The text field filters
 only the events already loaded, as its placeholder says, and the count then reads "3 of
 50 loaded events match". The window and the three chips are in the address (`period`,
-`actor`, `event`, `term`). An org admin, who reads the whole org, sees a **Namespace** column. A
-row's details show the request id with **Copy** and, for a row of the picked namespace,
-**What this request served**, which opens the request's panel on the Runs page. When the
-server reports audit rows it could not write, a notice above the list says "This log may
-be incomplete."
+`actor`, `event`, `term`). An org admin of the org on its own token or a flat `*` claim
+reads the org's events, with a **Namespace** column, as `audit.list` reads the whole org
+for it ([reading the trail](observability/audit.md#reading-the-trail)). Anyone else, a
+platform admin in an org it opened included, reads the picked namespace's, and with no
+namespace picked the page reads nothing and says so. A row's details show the request id
+with **Copy** and, for a row of the picked namespace, **What this request served**, which
+opens the request's panel on the Runs page. When the server reports audit rows it could
+not write, a notice above the list says "This log may be incomplete."
 ([limits and failure modes](observability/audit.md#limits-and-failure-modes)). A page that
 lists no row while older ones remain, as when its rows name labelled rows the reader does
 not read, says that no event is loaded yet, never that there are none, above **Load more**.

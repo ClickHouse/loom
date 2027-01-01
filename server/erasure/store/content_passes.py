@@ -30,6 +30,7 @@ from server.knowledge.domain.content_batch import RESTORES_RUN, RESTORING
 from server.knowledge.domain.content_metering import STORED_BYTES, marker
 from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.knowledge.domain.org_lists import SummedVersion
+from server.settings import settings
 
 # The `pass_marks` passes: the masking pass's watermark, a slice's training mark (written by
 # its training), and the compaction pass's two watermarks: erased versions past `compaction`
@@ -622,6 +623,20 @@ class Masked:
 async def masked_tables(c: ch.ContentShardClient) -> list[Masked]:
     rows = await c.query_all(_MASKED_TABLES)
     return [Masked(str(r["table"]), bool(r["masked"]), bool(r["patched"])) for r in rows]
+
+
+# One row from each replica of the service that answers: one that does not is skipped.
+_REPLICAS: Final = (
+    "/* content:compaction_replicas */ SELECT count() AS n "
+    "FROM clusterAllReplicas({cluster:String}, system.one) SETTINGS skip_unavailable_shards = 1"
+)
+
+
+async def replicas_answering(c: ch.ContentShardClient) -> int:
+    """How many replicas of the service behind `c`, those of the cluster `ch_cluster`
+    names, answer now. A cluster the service does not know, or none set, fails the read."""
+    row = await c.query_one(_REPLICAS, {"cluster": settings.ch_cluster})
+    return int((row or {}).get("n") or 0)
 
 
 async def patched_parts(c: ch.ContentShardClient, table: str) -> list[str]:

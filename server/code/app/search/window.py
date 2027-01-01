@@ -9,6 +9,7 @@ from server.code.api.models_search import CodeDeliveredRange
 from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
 from server.code.app.search import delivery
+from server.code.app.search.called_helpers import place_called
 from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
@@ -190,7 +191,10 @@ async def _focus_window(
             )
         ):
             ranked = await place_python_behavior(repo, org, ns, st, ranked, query, duplicates)
-        return place_forwarded(st, ranked, query)
+        ranked = place_forwarded(st, ranked, query)
+        if duplicates is None:
+            return ranked
+        return await place_called(repo, org, ns, st, ranked, query)
     result, work = st.result, st.work
     # Explicit session context only breaks ties in a plain relevance ranking.
     # Never move a picked unit, named definition, history anchor or exact lookup.
