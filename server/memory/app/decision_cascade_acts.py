@@ -864,12 +864,13 @@ def _texts(plan: VersionPlan, versions: Sequence[VersionRead]) -> tuple[set[str]
     return goes, stays
 
 
-def _own_forms(row: MemoryRow, versions: Sequence[VersionRead]) -> set[str]:
-    """The content hashes of the text `row` states, in each stage form of a version that
-    states it (`VersionRead.statement_hashes`): a person stands behind those words in
-    either form. Its own hash alone for a text no version states."""
+def _own_forms(row: MemoryRow, statements: Iterable[Collection[str]]) -> set[str]:
+    """The content hashes of the text `row` states, in each stage form of a statement that
+    holds it (each of `statements` is one version's forms, `VersionRead.statement_hashes`):
+    a person stands behind those words in either form. Its own hash alone for a text no
+    version states."""
     sha = row_content_sha256(row)
-    return {sha, *(h for v in versions if sha in v.statement_hashes for h in v.statement_hashes)}
+    return {sha, *(h for forms in statements if sha in forms for h in forms)}
 
 
 async def _redact_kept_there(
@@ -877,23 +878,34 @@ async def _redact_kept_there(
     memory_key: str,
     row: MemoryRow,
     versions: Sequence[VersionRead],
-    plan: VersionPlan | None,
+    plan: VersionPlan,
     *,
     behind: bool,
 ) -> bool:
-    """A privacy removal's redaction of the history of a row a person or a process keeps
+    """A privacy plan's redaction of the history of a row a person or a process keeps
     under the key's other name (the served row beside the head, or the head stored
     apart): the memory versions there that state a text `plan` takes go, and the row's
     own text in each stage form (`_own_forms`) is kept with the texts of the versions that
-    stay, so its live version is never among them. `plan` None: a delete takes the whole
-    decision, so every form of every version is taken, and the text of every memory
-    version that held one. Answers whether the redaction waits (`_redact_there`)."""
-    if plan is None:
-        goes, stays = {h for v in versions for h in v.statement_hashes}, set[str]()
-        scrubbed: Collection[int] = sorted({n for v in versions for n in v.memory_versions})
-    else:
-        (goes, stays), scrubbed = _texts(plan, versions), plan.scrub
-    keeping = stays | _own_forms(row, versions)
+    stay, so its live version is never among them. Answers whether the redaction waits
+    (`_redact_kept`)."""
+    goes, stays = _texts(plan, versions)
+    keeping = stays | _own_forms(row, [v.statement_hashes for v in versions])
+    return await _redact_kept(batch, memory_key, goes, keeping, plan.scrub, behind=behind)
+
+
+async def _redact_kept(
+    batch: Batch,
+    memory_key: str,
+    goes: Collection[str],
+    keeping: Collection[str],
+    scrubbed: Collection[int],
+    *,
+    behind: bool,
+) -> bool:
+    """The memory versions under the key's other name that state one of the texts `goes`
+    or that of one of the memory versions `scrubbed` under the namespace's name, and none
+    of `keeping`, read (`decision_purge.stating_under_other_name`) and redacted. Answers
+    whether the redaction waits (`_redact_there`)."""
     found = await decision_purge.stating_under_other_name(
         batch.org, batch.key(memory_key), goes, scrubbed=scrubbed, keeping=keeping
     )
@@ -1768,25 +1780,22 @@ async def act_deletes(
 async def _redact_kept_whole(batch: Batch, memory_key: str) -> bool:
     """The redaction, before a delete purges the namespace's name alone, of the history
     of the row beside the head a person or a process keeps (`_keeps_beside`): the delete
-    takes the whole decision, so every version's text leaves that row's history there,
-    and the row's own text stays (`_redact_kept_there`). Answers whether the purge may
-    run: False while a version is left there, or when the read or the redaction failed,
-    so the key keeps its mark and a later pass redacts and purges it."""
-    row = batch.beside.get(memory_key)
-    if row is None:
-        return True
+    takes the whole decision, so the text of each of its records, in either stage form,
+    and of each of its memory versions under the namespace's name leaves that row's
+    history there, read from what only the purge deletes (`decision_purge.stated_by_key`),
+    and the row's own text stays in either form (`_own_forms`). Answers whether the purge
+    may run: False while a version is left there, or when a read or the redaction failed,
+    so the key keeps its mark and a later pass redacts and purges it. A version the
+    redaction refuses as the row's live head, which only a head written there since the
+    read can be, ends the wait, as in a plan's redaction (`_redact_there`)."""
+    row = batch.beside[memory_key]
     try:
-        with own_write_reads():
-            read = await decision_versions_read.versions(
-                batch.org,
-                batch.namespace,
-                [memory_key],
-                with_proposals=True,
-                with_edges=False,
-                writer=EXTRACTOR_WRITER,
-            )
-        versions = read.get(batch.key(memory_key), [])
-        return not await _redact_kept_there(batch, memory_key, row, versions, None, behind=False)
+        stated = await decision_purge.stated_by_key(batch.org, batch.key(memory_key))
+        goes = {h for forms in stated.statements for h in forms}
+        keeping = _own_forms(row, stated.statements)
+        return not await _redact_kept(
+            batch, memory_key, goes, keeping, stated.versions, behind=False
+        )
     except Exception as e:  # noqa: BLE001 — one key's failure must not stop the batch's purge
         log.warning(
             "decision_cascade: redaction of %s under the other name failed: %s", memory_key, e

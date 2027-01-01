@@ -108,8 +108,9 @@ def _edge(uri: str, memory_id: str = M2, **over: Any) -> LineageEdge:
 
 class _Store:
     """The edge writes and the tombstone, recorded; `short` makes the next edge write
-    answer one edge fewer than it was given. The decision's versions read as none, so a
-    delete under a row kept beside the head redacts nothing there."""
+    answer one edge fewer than it was given. The decision stated nothing under the
+    namespace's name (`stated_by_key`), so a delete under a row kept beside the head redacts
+    nothing there."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[tuple[str, Any]] = []
@@ -153,8 +154,8 @@ class _Store:
         async def unmarked(org: str, ns: str, key: str, edges: Any) -> bool:
             return True
 
-        async def versions(org: str, ns: str, keys: Any, **kw: Any) -> dict[Any, Any]:
-            return {}
+        async def stated(org: str, key: Any) -> decision_purge.Stated:
+            return decision_purge.Stated([], [])
 
         @contextlib.asynccontextmanager
         async def lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator[None]:
@@ -166,7 +167,7 @@ class _Store:
         monkeypatch.setattr(acts.store, "drop_edges", drop_edges)
         monkeypatch.setattr(acts.store, "edges_of_decisions", edges_of_decisions)
         monkeypatch.setattr(acts.decision_current, "unmark_source_gone", unmarked)
-        monkeypatch.setattr(acts.decision_versions_read, "versions", versions)
+        monkeypatch.setattr(acts.decision_purge, "stated_by_key", stated)
         monkeypatch.setattr(acts, "review_lease", lease)
         monkeypatch.setattr(handlers, "_write_tombstone_row", tombstone)
         monkeypatch.setattr(handlers, "_retire_derived", retire_derived)
