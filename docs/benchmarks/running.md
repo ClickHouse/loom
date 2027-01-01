@@ -2856,6 +2856,31 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   once its metric log no longer holds the load's start, is left out, so the judge fails it
   as not measured. The judge adds the model's other cost lines and needs the total at or
   below 300,000 dollars a PB-month and the scanned bytes a chunk within 10% of the model's.
+- The restore gate needs a restored service serving within 4 hours (`serving_s`). Its
+  `pooled` figures are one pooled shard's restore, run as the [restore
+  runbook](../operations/backup-and-recovery.md#under-the-postgres-authority) says: a full
+  shard's rows in namespaces of 10^6 chunks each, on writer replicas of 2 × 32 vCPU, with
+  `knowledge_content_recount_now_concurrency` at 8 and
+  `knowledge_content_recount_range_postings` at 10^7, so each namespace holds 8 term ranges
+  where the default gives it 2. A restore brings namespaces back one after another, each
+  reading only its own ranges at once, so a shard of one large namespace recounts faster.
+  The figures record how the run was set up: the shard's chunks (`chunks`), its namespaces
+  (`namespaces`) and the two settings' values (`range_postings`, `concurrency`). A run with
+  fewer than 10^9 chunks, or with other namespaces or settings, fails the check that the
+  shard was restored as the runbook says. They record how it went: the shard's seconds from
+  its restore's start to its serving again (`serving_s`), its `term_df` recount's seconds
+  (`recount_s`), its word postings (`recount_postings`), the vCPU the recount ran on in all
+  (`recount_vcpu`) and one range statement's postings a second over the threads it ran on
+  (`recount_thread_postings_per_s`). The pooled shard must serve within the 4 hours. The
+  check names its recount's rate beside the rate its word postings need in what its other
+  steps, `serving_s` less `recount_s`, leave of the 4 hours, and the vCPU in all the needed
+  rate takes at that rate a thread. A late shard's remedy names what overran. It is more
+  ranges at once when the vCPU the recount ran on give the needed rate, and writer replicas
+  of the vCPU it takes when those are 64 or fewer, the runbook's 2 × 32. Both name a lower
+  `knowledge_content_recount_range_postings`, so each namespace holds more ranges, and
+  `knowledge_content_recount_now_concurrency` at least as many. Otherwise, no recount on the
+  recovery compute makes up for the time, and the remedy names the shard's other steps: its
+  copy and each namespace's own. A run not set up as the runbook says gets no remedy.
 
 #### Rung H3
 
@@ -2906,11 +2931,17 @@ The judge holds rung `H3` to these lines:
   corpus's at every checkpoint both of rung `H1`'s runs measured. A lighter table, or no
   checkpoint both runs measured, fails the rung. The rig's checks and the slope check are
   recorded with their verdicts.
-- `moves`: a namespace's writes wait at most 5 minutes across its move; a move, then its
-  target lost before its next backup and restored, loses no acknowledged document; an org
-  move across the authority switch, with a shard restore, a masking pass under a hold and a
-  write burst, loses no acknowledged document and keeps every held version; a per-org
-  restore asked during a move's step-9 window waits it out.
+- `moves`: a whole namespace's writes wait at most 5 minutes across its move
+  (`write_pause_s`), and a split's moved buckets' writes at most an hour (`split_pause_s`),
+  a pause that holds the split's `term_df` recount, whose rate is recorded
+  (`split_recount_postings_per_s`); every user erasure of the moved buckets' documents asked
+  during a split's pause has finished once the erasure recovery worker's stale threshold,
+  300 s, and one of its passes (`erasure_recovery_interval_seconds`) have gone by after the
+  split's flip, none abandoned or still running (`split_erasures_unfinished` counts them
+  then); a move, then its target lost before its next backup and restored, loses no
+  acknowledged document; an org move across the authority switch, with a shard restore, a
+  masking pass under a hold and a write burst, loses no acknowledged document and keeps
+  every held version; a per-org restore asked during a move's step-9 window waits it out.
 - `org_deletion`: the times from the request to the commit that deletes the org's keys, to
   the shard step's done and to the last object deleted are recorded. No search of the org
   serves a hit after the key commit, and every dedicated replica's cache is empty when the

@@ -202,6 +202,7 @@ def passing_results() -> dict[str, Any]:
             "acknowledged_lost": 0,
             "erased_back": 0,
             "replica_serving_s": 300.0,
+            "pooled": dict(POOLED),
         },
         "backup": {
             "hours": 20.0,
@@ -211,6 +212,9 @@ def passing_results() -> dict[str, Any]:
         },
         "moves": {
             "write_pause_s": 120.0,
+            "split_pause_s": 2400.0,
+            "split_recount_postings_per_s": 1.6e7,
+            "split_erasures_unfinished": 0,
             "target_lost": {"acknowledged_lost": 0},
             "org_move": {"acknowledged_lost": 0, "held_versions_lost": 0},
             "restore_waited": True,
@@ -236,6 +240,23 @@ def passing_results() -> dict[str, Any]:
     }
 
 
+# The pooled shard's restore, run as the runbook says: its 3 h less its recount's 4,800 s
+# leave 8,400 s of the 4 h, in which its 7.4e10 word postings need 8,809,524 a second, 36
+# vCPU at 250,000 a thread.
+POOLED = {
+    "chunks": 1e9,
+    "namespaces": 1000,
+    "range_postings": 1e7,
+    "concurrency": 8,
+    "serving_s": 3 * 3600.0,
+    "recount_s": 4800.0,
+    "recount_postings": 7.4e10,
+    "recount_vcpu": 64,
+    "recount_thread_postings_per_s": 2.5e5,
+}
+POOLED_RUN = "a pooled shard restored as the runbook says"
+POOLED_SERVING = "a full pooled shard serving again"
+SHARD_TARGET = "content_shard_target_bytes falls until the restore fits"
 CHECKPOINTS = (1e5, 1e6)  # the H1 checkpoints both sources' bytes are measured at
 
 
@@ -1336,8 +1357,195 @@ def test_restore_records_the_whole_orgs_cold_answers_and_judges_the_others() -> 
     assert checks["org cold after the restore"].verdict == "recorded"
     del results["restore"]["replica_serving_s"]
     found = _line("restore", results)
-    assert found.then == "content_shard_target_bytes falls until the restore fits"
+    assert found.then == SHARD_TARGET
     assert {c.name: c for c in found.checks}["a lost replica serving"].detail == "not measured"
+
+
+def _pooled(results: dict[str, Any], recount_s: float, **figures: float) -> None:
+    """The pooled shard's recount taking `recount_s`, its other steps kept at 6,000 s."""
+    results["restore"]["pooled"] |= {"serving_s": 6000.0 + recount_s, "recount_s": recount_s}
+    results["restore"]["pooled"] |= figures
+
+
+def _pooled_checks(results: dict[str, Any]) -> dict[str, gates.Check]:
+    found = _line("restore", results)
+    return {c.name: c for c in found.checks if c.name in (POOLED_RUN, POOLED_SERVING)}
+
+
+@pytest.mark.parametrize(
+    ("recount_s", "verdict", "then"),
+    [
+        (8404.0, "fail", f"more of the recount's ranges at once: {gates.RANGE_LEVERS}"),
+        (8399.0, "pass", ""),
+    ],
+)
+def test_restore_judges_the_pooled_shard_serving_with_the_rate_its_recount_needed(
+    recount_s, verdict, then
+) -> None:
+    results = passing_results()
+    _pooled(results, recount_s)
+
+    found = _line("restore", results)
+
+    check = {c.name: c for c in found.checks}[POOLED_SERVING]
+    assert (check.verdict, found.verdict) == (verdict, verdict)
+    assert found.then == (f"{then}; {SHARD_TARGET}" if then else "")
+    assert check.detail == (
+        f"{6000.0 + recount_s:,.1f} s against 14,400.0 s; its recount "
+        f"{7.4e10 / recount_s:,.0f} postings a second against 8,809,524 needed: its "
+        "74,000,000,000 postings in the 8,400 s its other steps leave; at 250,000 postings a "
+        "second a thread that takes 36 vCPU in all, and the recount ran on 64"
+    )
+
+
+def test_a_pooled_shard_serving_at_the_bound_passes() -> None:
+    """Judged on its `serving_s`, not on rates that floats round apart at the bound."""
+    results = passing_results()
+    results["restore"]["pooled"] |= {"serving_s": 14_400.0, "recount_s": 4_800.3}
+
+    assert _pooled_checks(results)[POOLED_SERVING].verdict == "pass"
+
+
+def test_a_recount_short_of_vcpu_fails_with_the_vcpu_its_rate_needs_and_the_ranges() -> None:
+    """A recount on 16 vCPU at 4e6 a second: the needed rate takes 36 vCPU in all, and as
+    many ranges at once as they run, which a pooled shard's namespaces may not hold."""
+    results = passing_results()
+    _pooled(results, 18_500.0, recount_vcpu=16)
+
+    found = _line("restore", results)
+
+    assert found.then == (
+        "writer replicas of 36 vCPU in all for the recount, with enough of its ranges at once "
+        f"to use them: {gates.RANGE_LEVERS}; {SHARD_TARGET}"
+    )
+    assert gates.RANGE_LEVERS.startswith("a lower knowledge_content_recount_range_postings")
+
+
+def test_a_pooled_shard_late_past_its_recount_names_its_other_steps() -> None:
+    """A recount at 1.6e7 a second on 2 x 32 vCPU, the runbook's rate, with the other steps
+    taking 14,000 s: serving in time would take 740 vCPU, past the recovery compute, so the
+    remedy names the other steps, not the recount."""
+    results = passing_results()
+    results["restore"]["pooled"] |= {"serving_s": 18_625.0, "recount_s": 4_625.0}
+
+    found = _line("restore", results)
+
+    assert {c.name: c for c in found.checks}[POOLED_SERVING].detail == (
+        "18,625.0 s against 14,400.0 s; its recount 16,000,000 postings a second against "
+        "185,000,000 needed: its 74,000,000,000 postings in the 400 s its other steps leave; "
+        "at 250,000 postings a second a thread that takes 740 vCPU in all, and the recount ran "
+        "on 64"
+    )
+    assert found.then == (
+        "find which of the pooled shard's other steps run long, 14,000 s of 14,400 s: "
+        f"{gates.POOLED_STEPS}; {SHARD_TARGET}"
+    )
+
+
+def test_the_pooled_shard_is_judged_on_its_own_restore() -> None:
+    """Its other steps are its own, each of its namespaces' among them, whichever of the
+    service's shards served last."""
+    results = passing_results()
+    results["restore"]["serving_s"] = 4800.0
+    _pooled(results, 8404.0)
+
+    assert _pooled_checks(results)[POOLED_SERVING].verdict == "fail"
+
+
+def test_a_pooled_shard_whose_other_steps_take_the_bound_names_them() -> None:
+    results = passing_results()
+    results["restore"]["pooled"] |= {"serving_s": 18_000.0, "recount_s": 3_600.0}
+
+    found = _line("restore", results)
+
+    check = {c.name: c for c in found.checks}[POOLED_SERVING]
+    assert check.verdict == "fail"
+    assert check.detail == (
+        "18,000.0 s against 14,400.0 s; its recount 20,555,556 postings a second on 64 vCPU, "
+        "but its other steps take 14,400 s"
+    )
+    assert found.then == (
+        "find which of the pooled shard's other steps run long, 14,400 s of 14,400 s: "
+        f"{gates.POOLED_STEPS}; {SHARD_TARGET}"
+    )
+
+
+def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures() -> None:
+    check = _pooled_checks(passing_results())[POOLED_RUN]
+
+    assert check == gates.Check(
+        POOLED_RUN,
+        "pass",
+        "1,000,000,000 chunks in 1,000 namespaces, ranges of 10,000,000 postings, 8 at once",
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "figures"),
+    [
+        (
+            {"namespaces": 1},
+            "1,000,000,000 chunks in 1 namespaces, ranges of 10,000,000 postings, 8 at once",
+        ),
+        (
+            {"range_postings": 5e7},
+            "1,000,000,000 chunks in 1,000 namespaces, ranges of 50,000,000 postings, 8 at once",
+        ),
+        (
+            {"concurrency": 1},
+            "1,000,000,000 chunks in 1,000 namespaces, ranges of 10,000,000 postings, 1 at once",
+        ),
+        (
+            {"chunks": 5e8},
+            "500,000,000 chunks in 1,000 namespaces, ranges of 10,000,000 postings, 8 at once",
+        ),
+    ],
+)
+def test_a_pooled_shard_run_another_way_fails_and_gives_no_remedy(change, figures) -> None:
+    """H2's one-namespace shard, the default ranges, one range at a time or half a shard:
+    the layout, not the runbook's procedure, would decide the verdict. A late shard's
+    remedy is left out, since it was not measured as the runbook says."""
+    results = passing_results()
+    _pooled(results, 8404.0, **change)
+
+    found = _line("restore", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert checks[POOLED_RUN] == gates.Check(
+        POOLED_RUN,
+        "fail",
+        f"{figures}, where the runbook says 1,000,000,000 or more chunks in 1,000 namespaces, "
+        "ranges of 10,000,000 postings, 8 at once",
+    )
+    assert checks[POOLED_SERVING].verdict == "fail"
+    assert found.then == SHARD_TARGET
+
+
+@pytest.mark.parametrize(
+    ("key", "check"),
+    [(k, POOLED_SERVING) for k in gates.POOLED_FIGURES]
+    + [(k, POOLED_RUN) for k in ("chunks", *gates.POOLED_RUN)],
+)
+def test_the_pooled_shard_needs_each_figure_measured(key, check) -> None:
+    results = passing_results()
+    del results["restore"]["pooled"][key]
+
+    found = _line("restore", results)
+
+    assert {c.name: c.detail for c in found.checks if c.detail == "not measured"} == {
+        check: "not measured"
+    }
+    assert found.verdict == "fail"
+
+
+def test_the_pooled_shard_missing_fails_both_its_checks_as_not_measured() -> None:
+    results = passing_results()
+    del results["restore"]["pooled"]
+
+    assert {n: c.detail for n, c in _pooled_checks(results).items()} == {
+        POOLED_RUN: "not measured",
+        POOLED_SERVING: "not measured",
+    }
 
 
 @pytest.mark.parametrize(
@@ -2172,23 +2380,46 @@ def test_model_reads_its_file() -> None:
 
 
 # --- rung H3 ------------------------------------------------------------------------------
+MOVE_REMEDIES = (
+    "another delta pass before the leases; "
+    "the source copy is kept until the target's next verified backup"
+)
+
+
 @pytest.mark.parametrize(
-    ("change", "check"),
+    ("change", "check", "then"),
     [
-        ({"write_pause_s": 301.0}, "write pause"),
-        ({"target_lost": {"acknowledged_lost": 2}}, "a move, then its target lost and restored"),
+        ({"write_pause_s": 301.0}, "a whole namespace's write pause", MOVE_REMEDIES),
+        (
+            {"split_pause_s": 3601.0},
+            "a split's write pause",
+            "the split's target given writer replicas of 2 x 32 vCPU before its step 4, and "
+            "its move run with knowledge_content_recount_now_concurrency at 8",
+        ),
+        (
+            {"split_erasures_unfinished": 1},
+            "erasures during a split's pause left unfinished",
+            "find why an erasure during the split's pause did not finish",
+        ),
+        (
+            {"target_lost": {"acknowledged_lost": 2}},
+            "a move, then its target lost and restored",
+            MOVE_REMEDIES,
+        ),
         (
             {"org_move": {"acknowledged_lost": 1, "held_versions_lost": 0}},
             "an org move across the authority switch",
+            MOVE_REMEDIES,
         ),
         (
             {"org_move": {"acknowledged_lost": 0, "held_versions_lost": 3}},
             "held versions after the org move",
+            MOVE_REMEDIES,
         ),
-        ({"restore_waited": False}, "a per-org restore during step 9 waits it out"),
+        ({"restore_waited": False}, "a per-org restore during step 9 waits it out", MOVE_REMEDIES),
     ],
 )
-def test_moves_fail_each_check_off_its_line(change, check) -> None:
+def test_moves_fail_each_check_off_its_line_with_its_own_remedy(change, check, then) -> None:
     results = passing_results()
     results["moves"] = {**results["moves"], **change}
 
@@ -2196,9 +2427,20 @@ def test_moves_fail_each_check_off_its_line(change, check) -> None:
 
     assert found.verdict == "fail"
     assert [c.name for c in found.checks if c.verdict == "fail"] == [check]
-    assert found.then == (
-        "another delta pass before the leases; "
-        "the source copy is kept until the target's next verified backup"
+    assert found.then == then
+
+
+def test_moves_judge_a_splits_pause_against_its_own_bound() -> None:
+    results = passing_results()
+    results["moves"]["split_pause_s"] = 3599.0
+
+    found = _line("moves", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert found.verdict == "pass"
+    assert checks["a split's write pause"].detail == "3,599.0 s against 3,600.0 s"
+    assert checks["a split's recount rate"] == gates.Check(
+        "a split's recount rate", "recorded", "16,000,000 postings a second"
     )
 
 
@@ -2209,6 +2451,9 @@ def test_moves_need_each_case_measured() -> None:
     found = _line("moves", results)
 
     assert [c.name for c in found.checks if c.detail == "not measured"] == [
+        "a split's write pause",
+        "a split's recount rate",
+        "erasures during a split's pause left unfinished",
         "a move, then its target lost and restored",
         "an org move across the authority switch",
         "held versions after the org move",
