@@ -9668,17 +9668,17 @@ rows (`loom.memory_evidence`) carry no label column, so in a derived shadow the 
 them through the rows it takes, before it takes them, in one statement
 (`steps_labels.reached_turns`): the turns that the links of a memory key it takes name
 (`loom.memory_belief_sources`, by every memory id the key's versions hold in its
-namespace, the taken ids), and those that a reached raw-turn chunk copies
-(`loom.memory_chunk_sources`, under the chunk's agent) whose evidence row the chunk's user
-holds. So the turn of another capture that chunked the same text under another user or
-agent stays; two captures of one user and agent in a session that chunk the same text
-share a chunk row, and a reached one names the turns of both. A capture links the facts it
-stores in the target to the turns it stores apart as well, so under an org-wide plan the
-links of a key of the target that the plan takes name turns too. Those links tell nothing
-of a turn's label, which is that of its capture's rows in the shadow, so a plan that
-admits some of the shadow's label sets leaves a turn that only the target's keys it takes
-link, and so does a plan that admits none of the shadow's rows, which reads none of its
-turns.
+namespace, the taken ids, each link in any version, a retired one too), and those that a
+reached raw-turn chunk copies (`loom.memory_chunk_sources`, under the chunk's agent) whose
+evidence row the chunk's user holds. So the turn of another capture that chunked the same
+text under another user or agent stays; two captures of one user and agent in a session
+that chunk the same text share a chunk row, and a reached one names the turns of both. A
+capture links the facts it stores in the target to the turns it stores apart as well, so
+under an org-wide plan the links of a key of the target that the plan takes name turns
+too. Those links tell nothing of a turn's label, which is that of its capture's rows in
+the shadow, so a plan that admits some of the shadow's label sets leaves a turn that only
+the target's keys it takes link, and so does a plan that admits none of the shadow's rows,
+which reads none of its turns.
 
 A named turn stays while a row the step leaves names it, so the step takes no turn that a
 memory that stays may cite. The step tells a memory by its namespace and id: a person's
@@ -9686,25 +9686,30 @@ kept version in the shadow and the shared row in its target can hold one id, and
 keeps only the turns its own links name. A restore of a namespace into itself under
 another agent (`rebind_agent`) keeps each memory's id under that agent's key beside the
 first, in the target and in its shadow, and a link names no agent, so a memory that a key
-the step takes holds stays while a key the step leaves holds it too: the step checks the
-memory ids of each turn it would take against the memories that stay, as it checks those a
-held link names. A row the step leaves is a link of the shadow or its target by a memory
-that is not a taken one: a fact of the same capture whose label settled otherwise, a key
-whose newest version the plan leaves, a memory of the target, or a memory whose copy has
-not reached ClickHouse, which under the Postgres authority is published after the commit.
-The taken ids count the keys of the target that the plan takes, since the step reads a
-shadow's turns before it deletes a row of the shadow or its target. It is a raw-turn chunk
-the step leaves, under the turn's own user and agent: one neither reached and admitted nor
-a dependent the step takes with its key, which it does only for a key that also holds a
-version the plan does not take, such as a chunk of a set the plan leaves. And it is a link
-held for retry (`projection_failures.held_link_turns`), every active failure of the
-evidence links of the shadow and of its target read before the links are: one of the
-target's own rows, whose retry links whatever row each of its keys then holds, and one of
-rows stored apart that names a memory that stays, whose retry links that memory. A memory
-stays while the authority holds it, a tombstoned one too, and the step does not take it:
-under the ClickHouse authority a row of `loom.memory` in its namespace under a key the
-step does not take (`steps_labels.staying_ids`), under the Postgres authority a head. One
-the authority no longer holds is gone, and the retry gives it up.
+the step takes holds stays while a key the step leaves holds it too: under the ClickHouse
+authority the step reads, once for each namespace whose ids the turns it would take carry,
+the taken ids that a row of `loom.memory` under a key it leaves holds
+(`steps_labels.shared_ids`), and keeps a turn a live link of such a memory names. A link
+keeps a turn only while its newest version is live: a write that stores a memory's id
+under a label that reads its links wider than the label their turns were read under
+retires them (`apart_turns.retire_links_of`), and no reader follows a retired link, so it
+keeps no turn. A row the step leaves is a live link of the shadow or its target by a
+memory that is not a taken one: a fact of the same capture whose label settled otherwise,
+a key whose newest version the plan leaves, a memory of the target, or a memory whose copy
+has not reached ClickHouse, which under the Postgres authority is published after the
+commit. The taken ids count the keys of the target that the plan takes, since the step
+reads a shadow's turns before it deletes a row of the shadow or its target. It is a
+raw-turn chunk the step leaves, under the turn's own user and agent: one neither reached
+and admitted nor a dependent the step takes with its key, which it does only for a key
+that also holds a version the plan does not take, such as a chunk of a set the plan
+leaves. And it is a link held for retry (`projection_failures.held_link_turns`), every
+active failure of the evidence links of the shadow and of its target read before the links
+are: one of the target's own rows, whose retry links whatever row each of its keys then
+holds, and one of rows stored apart that names a memory that stays, whose retry links that
+memory. A memory stays while the authority holds it, a tombstoned one too, and the step
+does not take it: under the ClickHouse authority a row of `loom.memory` in its namespace
+under a key the step does not take (`steps_labels.staying_ids`), under the Postgres
+authority a head. One the authority no longer holds is gone, and the retry gives it up.
 
 Under the Postgres authority a memory stays while it has a head, whatever its ClickHouse
 copy says. The step deletes the heads of every namespace of the plan before it reads any

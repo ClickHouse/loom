@@ -342,9 +342,9 @@ def _key_versions(where: str, hit: str) -> str:
     )
 
 
-# The reach of a derived shadow's target in a plan: its label set ids, its removal entries
-# and the set ids the plan admits there (None: every one).
-TargetReach = tuple[Sequence[int], Sequence[str], Sequence[int] | None]
+# The reach of a namespace in a plan, a derived shadow or its target: its label set ids, its
+# removal entries and the set ids the plan admits there (None: every one).
+Reach = tuple[Sequence[int], Sequence[str], Sequence[int] | None]
 
 
 def _taken_keys(ns: str, hit: str) -> str:
@@ -407,20 +407,33 @@ def _taken_ids(hit: str, target_hit: str | None) -> str:
     return f"{ids} UNION ALL {pairs.format(_taken_keys(f'{{{TARGET}ns:String}}', target_hit))}"
 
 
-def _staying_ids(hit: str) -> str:
-    """Those of the memory ids `{ids}` that a row of `loom.memory` in the namespace `{ns}`
-    holds, a tombstoned one too, under a key the step does not take there (`_taken_keys`).
-    By key, not by id: a restore of a namespace into itself under another agent
-    (`rebind_agent`) keeps each memory's id under that agent's key, so an id a key the
-    step takes holds stays while a key it leaves holds it too. Read with no `FINAL`: a
+def _left_keys(ids: str, hit: str) -> str:
+    """Those of the memory ids `ids` (a term) that a row of `loom.memory` in the namespace
+    `{ns}` holds, a tombstoned one too, under a key the step does not take there
+    (`_taken_keys`). By key, not by id: a restore of a namespace into itself under another
+    agent (`rebind_agent`) keeps each memory's id under that agent's key, so an id a key
+    the step takes holds stays while a key it leaves holds it too. Read with no `FINAL`: a
     version a merge would fold only keeps a turn the longer."""
     keys = _taken_keys("{ns:String}", hit)
     return (
         "SELECT DISTINCT toString(memory_id) AS id FROM loom.memory"
-        f" WHERE org = {{org:String}} AND {NS_EQ} AND memory_id IN {{ids:Array(UUID)}}"
+        f" WHERE org = {{org:String}} AND {NS_EQ} AND memory_id IN {ids}"
         " AND (agent, user_id, session_id, memory_key) NOT IN"
         f" (SELECT agent, user_id, session_id, memory_key FROM ({keys}))"
     )
+
+
+def _staying_ids(hit: str) -> str:
+    """Those of the memory ids `{ids}`, bound, that a key the step leaves holds
+    (`_left_keys`)."""
+    return _left_keys("{ids:Array(UUID)}", hit)
+
+
+def _shared_ids(hit: str) -> str:
+    """Those of the memory ids the keys the step takes hold (`_taken_keys`) that a key it
+    leaves holds too (`_left_keys`), bound to nothing: one read of the namespace, whatever
+    the number of the taken keys."""
+    return _left_keys(f"(SELECT arrayJoin(ids) FROM ({_taken_keys('{ns:String}', hit)}))", hit)
 
 
 def _left_turns(at: str, hit: str, taken_keys: str, named_ids: str) -> str:
@@ -477,28 +490,31 @@ def _target_key_turns(at: str, target_hit: str) -> str:
 
 def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
     """The turns of the derived shadow `{ns}` the step takes, each with the session and the
-    user of a row that names it and the (namespace, memory id) of each memory whose link
-    names it.
+    user of a row that names it and the (namespace, memory id) of each memory whose live
+    link names it.
 
     A turn is named by the links of a memory key whose newest version is a hit (`hit`),
-    which `erase_reached` takes, through every memory id its versions hold, by a raw-turn
-    chunk that is a hit (`_chunk_turns`), and under an `org_wide` plan, which admits every
-    reached row, by the links of a key of the target the plan's pass there takes
-    (`_target_key_turns`). Those links name no label of the turn, which is its
-    capture's shadow label, so a plan that admits some sets of the shadow reads none of
-    them, and the turns only they name stay. A named turn stays while another row
-    names it: a link of the shadow or its target (`{target_ns}`) by a memory the step does
-    not take in the link's namespace (`_taken_ids`, with the target's keys that the plan's
-    pass there takes, `target_hit`, None when the plan does not reach the target), such as
-    a memory of another label, a key whose newest version stays, the shared row beside a
-    person's kept version the step takes, which can hold its memory id, or a memory whose
-    copy has not reached ClickHouse; or a chunk the step leaves under its own user and
-    agent. A chunk the step leaves is neither a hit nor a dependent the step takes with
-    its key, which it takes only with a key that also holds a version that is no hit
-    (`_whole_keys`). The links of the named turns and their chunk sources are read by an
-    `IN` subquery over them, whatever their number (`_left_turns`). A memory id of a key
-    the step takes can be held by a key it leaves too, which the caller tells from the
-    ids each turn carries (`staying_ids`)."""
+    which `erase_reached` takes, through every memory id its versions hold, each link in any
+    version, a retired one too, by a raw-turn chunk that is a hit (`_chunk_turns`), and
+    under an `org_wide` plan, which admits every reached row, by the links of a key of the
+    target the plan's pass there takes (`_target_key_turns`). Those links name no label of
+    the turn, which is its capture's shadow label, so a plan that admits some sets of the
+    shadow reads none of them, and the turns only they name stay. A named turn stays while
+    another row names it: a live link of the shadow or its target (`{target_ns}`), one whose
+    newest version is no tombstone, by a memory the step does not take in the link's
+    namespace (`_taken_ids`, with the target's keys that the plan's pass there takes,
+    `target_hit`, None when the plan does not reach the target), such as a memory of another
+    label, a key whose newest version stays, the shared row beside a person's kept version
+    the step takes, which can hold its memory id, or a memory whose copy has not reached
+    ClickHouse; or a chunk the step leaves under its own user and agent. A chunk the step
+    leaves is neither a hit nor a dependent the step takes with its key, which it takes only
+    with a key that also holds a version that is no hit (`_whole_keys`). The links of the
+    named turns and their chunk sources are read by an `IN` subquery over them, whatever
+    their number (`_left_turns`). A retired link keeps no turn: a write that stores a
+    memory's id under a label that reads its links wider than the label their turns were
+    read under tombstones them (`apart_turns.retire_links_of`), and no reader follows them.
+    A memory id of a key the step takes can be held by a key it leaves too, which the caller
+    tells from the ids each turn carries (`shared_ids`)."""
     at = f"org = {{org:String}} AND {NS_EQ}"
     taken_keys = _taken_keys("{ns:String}", hit)
     taken = (
@@ -520,12 +536,19 @@ def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
     if org_wide and target_hit is not None:
         named += f" UNION ALL {_target_key_turns(at, target_hit)}"
     named_ids = f"SELECT evidence_id FROM ({named})"
+    # Each link of a named turn whose newest version is live, as `apart_turns._LIVE_LINKS`
+    # reads it: `argMax` over the tombstone itself would skip its NULL.
+    live = f"""
+        SELECT namespace, memory_id, evidence_id FROM loom.memory_belief_sources
+        WHERE org = {{org:String}} AND namespace IN ({{ns:String}}, {{{TARGET}ns:String}})
+          AND evidence_id IN ({named_ids})
+        GROUP BY namespace, memory_key, memory_id, evidence_id
+        HAVING argMax(tombstoned_at IS NULL, created_at)
+    """
     linked = f"""
         SELECT evidence_id, groupUniqArray((toString(namespace), toString(memory_id))) AS ids,
             max((namespace, memory_id) NOT IN ({_taken_ids(hit, target_hit)})) AS kept
-        FROM loom.memory_belief_sources
-        WHERE org = {{org:String}} AND namespace IN ({{ns:String}}, {{{TARGET}ns:String}})
-          AND evidence_id IN ({named_ids})
+        FROM ({live})
         GROUP BY evidence_id
     """
     return f"""
@@ -540,8 +563,8 @@ def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
 
 class NamedTurn(NamedTuple):
     """A turn the step takes: the (session, user) of every row that names it, and the
-    (namespace, memory id) of each memory whose link names it, each one a key the step
-    takes holds."""
+    (namespace, memory id) of each memory whose live link names it, each one a key the
+    step takes holds."""
 
     rows: set[tuple[str, str]]
     ids: set[tuple[str, str]]
@@ -553,7 +576,7 @@ def _turn_params(
     sets: Sequence[int],
     entries: Sequence[str],
     admitted: Sequence[int] | None,
-    target: TargetReach | None,
+    target: Reach | None,
 ) -> tuple[dict[str, Any], str, str | None]:
     """The parameters of a read of the shadow `namespace`'s turns, its `hit` and its
     target's (None when the plan does not reach the target)."""
@@ -575,7 +598,7 @@ async def reached_turns(
     entries: Sequence[str],
     admitted: Sequence[int] | None,
     *,
-    target: TargetReach | None,
+    target: Reach | None,
     ch: _CHClient | None = None,
 ) -> dict[str, NamedTurn]:
     """In the derived shadow `namespace`, the turns a capture stored apart that the step
@@ -609,11 +632,10 @@ async def staying_ids(
     ids: Iterable[str],
     ch: _CHClient | None = None,
 ) -> frozenset[str]:
-    """Those of the memory `ids` (UUIDs, as `projection_failures.held_link_turns` and
-    `reached_turns` give them) that stay in `namespace`, a derived shadow or its target,
-    the reach `sets`, `entries` and `admitted` its own, under the ClickHouse authority:
-    held by a row of `loom.memory` there, a tombstoned one too, as a Postgres head holds
-    one (`derived_erasure.live_ids`), under a key the step does not take (`_staying_ids`),
+    """Those of the memory `ids` (UUIDs, as `projection_failures.held_link_turns` gives
+    them) that stay in the derived shadow `namespace` under the ClickHouse authority: held
+    by a row of `loom.memory` there, a tombstoned one too, as a Postgres head holds one
+    (`derived_erasure.live_ids`), under a key the step does not take (`_staying_ids`),
     read as `reached_turns` reads them, a chunk of ids a statement. An id no row holds is
     gone."""
     asked = sorted(set(ids))
@@ -628,6 +650,28 @@ async def staying_ids(
             rows = await client.query_all(sql, {**params, "ids": part})
         out.update(str(r["id"]) for r in rows)
     return frozenset(out)
+
+
+async def shared_ids(
+    org: str,
+    namespace: str,
+    sets: Sequence[int],
+    entries: Sequence[str],
+    admitted: Sequence[int] | None,
+    *,
+    ch: _CHClient | None = None,
+) -> frozenset[str]:
+    """In `namespace`, a derived shadow or its target, with its own reach `sets`, `entries`
+    and `admitted` in the plan, the memory ids that the keys the step takes there hold and
+    that a row of `loom.memory` under a key it leaves holds too, a tombstoned one included
+    (`_shared_ids`), under the ClickHouse authority: so a memory that a key the step takes
+    holds still cites the turns its live links name while another key holds it, as a
+    restore of a namespace into itself under another agent leaves it. One statement,
+    sequentially consistent, whatever the number of the taken keys."""
+    params, hit, _target_hit = _turn_params(org, namespace, sets, entries, admitted, None)
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(_shared_ids(hit), params)
+    return frozenset(str(r["id"]) for r in rows)
 
 
 # The columns of a thread's newest version its blank version keeps: all but the title

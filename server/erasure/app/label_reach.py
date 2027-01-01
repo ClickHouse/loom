@@ -37,6 +37,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Collection,
     Iterable,
     Iterator,
     Mapping,
@@ -242,7 +243,7 @@ async def _by_plan(
 
 def _target_reach(
     passes: Sequence[tuple[str, labels.Reached, list[int] | None]], n: str
-) -> steps_labels.TargetReach | None:
+) -> steps_labels.Reach | None:
     """The reach in `passes` of the target of the derived shadow `n`, with the set ids the
     plan admits there; None for a target the plan does not reach."""
     target = target_of(n)
@@ -304,7 +305,7 @@ async def _turns(
     r: labels.Reached,
     admitted: Sequence[int] | None,
     *,
-    target: steps_labels.TargetReach | None,
+    target: steps_labels.Reach | None,
     apply: bool,
 ) -> dict[str, int]:
     """table -> the rows of the turns a capture stored apart in the derived shadow `n` that
@@ -334,28 +335,27 @@ async def _turns(
 async def _kept(
     org: str,
     n: str,
-    reach: Mapping[str, steps_labels.TargetReach],
+    reach: Mapping[str, steps_labels.Reach],
     *,
     named: Mapping[str, steps_labels.NamedTurn],
     held: Mapping[str, frozenset[str] | None],
 ) -> set[str]:
     """Those of the turns the step would take in the derived shadow `n` (`named`) that a
-    memory that stays still cites: one whose link names it, which a key the step takes
-    holds, and one a link held for retry names (`held`): one of the target's own rows
-    (None), whose retry links whatever row each of its keys then holds, and one of rows
-    stored apart that names a memory of the shadow that stays, which its retry links. A
-    memory stays while the authority holds it, a tombstoned one too, and the step does not
-    take it; one the authority no longer holds is gone, and its retry gives it up. Under
-    the Postgres authority, whose heads are the memories, that is a head left after the
-    step's delete of the heads of every namespace, whatever its ClickHouse copy says
+    memory that stays still cites: one whose live link names it, which a key the step
+    takes holds, and one a link held for retry names (`held`): one of the target's own
+    rows (None), whose retry links whatever row each of its keys then holds, and one of
+    rows stored apart that names a memory of the shadow that stays, which its retry links.
+    A memory stays while the authority holds it, a tombstoned one too, and the step does
+    not take it; one the authority no longer holds is gone, and its retry gives it up.
+    Under the Postgres authority, whose heads are the memories, that is a head left after
+    the step's delete of the heads of every namespace, whatever its ClickHouse copy says
     (`derived_erasure.live_ids`): so a turn a link of such a memory names stays too, one
     whose copy reads as a version the step takes included. Without it, a row of
-    `loom.memory` under a key the step does not take (`steps_labels.staying_ids`), in
-    each namespace of `reach` (the shadow and, when the plan reaches it, its target, each
-    with its reach in the plan). Either way a memory that a key the step takes holds stays
-    while a key it leaves holds it too, as a restore of a namespace into itself under
-    another agent leaves it. A memory is its namespace and id, since a person's kept
-    version in the shadow and the shared row beside it in the target can hold one id."""
+    `loom.memory` under a key the step does not take (`_staying`). Either way a memory
+    that a key the step takes holds stays while a key it leaves holds it too, as a restore
+    of a namespace into itself under another agent leaves it. A memory is its namespace
+    and id, since a person's kept version in the shadow and the shared row beside it in
+    the target can hold one id."""
     from server.memory.app import derived_erasure  # it imports the saga's steps
 
     kept = {eid for eid in named if eid in held and held[eid] is None}
@@ -364,17 +364,38 @@ async def _kept(
         if names := held.get(eid):  # the ids of rows stored apart, in the shadow
             asked[eid] = frozenset((n, mid) for mid in names)
     wanted: set[tuple[str, str]] = set().union(*asked.values())
-    wanted.update(*(turn.ids for turn in named.values()))
     if pg.enabled():
+        wanted.update(*(turn.ids for turn in named.values()))
         staying = await derived_erasure.live_ids(org, wanted)
     else:
-        staying = frozenset()
-        for ns, (sets, entries, admitted) in reach.items():
-            ids = {mid for at, mid in wanted if at == ns}
-            stay = await steps_labels.staying_ids(org, ns, sets, entries, admitted, ids=ids)
-            staying |= {(ns, mid) for mid in stay}
+        staying = await _staying(org, n, reach, named, {mid for _, mid in wanted})
     kept.update(eid for eid, turn in named.items() if turn.ids & staying)
     return kept | {eid for eid, names in asked.items() if names & staying}
+
+
+async def _staying(
+    org: str,
+    n: str,
+    reach: Mapping[str, steps_labels.Reach],
+    named: Mapping[str, steps_labels.NamedTurn],
+    held_ids: Collection[str],
+) -> frozenset[tuple[str, str]]:
+    """Under the ClickHouse authority, the memories (namespace, id) that stay of those the
+    turns `named` carry and of the ids `held_ids` the held failures of rows stored apart in
+    the shadow `n` name: of the first, those a key the step leaves holds too, one read of
+    each namespace of `reach` (the shadow and, when the plan reaches it, its target, each
+    with its own reach) whose ids a turn carries (`steps_labels.shared_ids`); of the
+    second, those a key the step leaves holds, a slice of ids a read
+    (`steps_labels.staying_ids`)."""
+    linking = {ns for turn in named.values() for ns, _ in turn.ids}
+    staying: set[tuple[str, str]] = set()
+    for ns, (sets, entries, admitted) in reach.items():
+        if ns in linking:
+            shared = await steps_labels.shared_ids(org, ns, sets, entries, admitted)
+            staying |= {(ns, mid) for mid in shared}
+    sets, entries, admitted = reach[n]
+    stay = await steps_labels.staying_ids(org, n, sets, entries, admitted, ids=held_ids)
+    return frozenset(staying | {(n, mid) for mid in stay})
 
 
 async def _erase_episodes(

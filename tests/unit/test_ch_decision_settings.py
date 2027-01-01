@@ -706,14 +706,23 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
     assert any("loom.org_admins" in sql for sql, _ in client.sent)
 
 
-# A turn a capture stored apart that a label erasure's step finds in a derived shadow, and
-# the raw-turn chunk that copies it: the turn's delete reads the failed links held for
-# retry, the memory the one held names, which does not stay, the chunks and the counts of
-# both deletes.
+# A turn a capture stored apart that a label erasure's step finds in a derived shadow, which
+# a taken memory's live link names, and the raw-turn chunk that copies it: the turn's delete
+# reads the failed links held for retry, the memories a key the step leaves holds too, the
+# memory the one held names, neither of which stays, the chunks and the counts of both
+# deletes.
 _TURN = "00000000-0000-4000-8000-000000000002"
 _HELD_MEMORY = "00000000-0000-4000-8000-000000000003"
+_LINKED_MEMORY = "00000000-0000-4000-8000-000000000004"
 _TURN_ANSWERS: Final = {
-    "l.ids AS ids": [{"eid": _TURN, "session_id": "s1", "user_id": "p1", "ids": []}],
+    "l.ids AS ids": [
+        {
+            "eid": _TURN,
+            "session_id": "s1",
+            "user_id": "p1",
+            "ids": [("team~derived", _LINKED_MEMORY)],
+        }
+    ],
     "FROM loom.memory_projection_failures": [
         {"eid": _TURN, "projection": "memory_belief_sources_apart", "ids": [_HELD_MEMORY]}
     ],
@@ -732,10 +741,12 @@ _TURN_ANSWERS: Final = {
 
 
 def _took_the_turn(client: _SettingsRecorder, read: list[str]) -> None:
-    """The funnel read the held links, the memory they name and the chunks of the turn,
-    and counted both."""
+    """The funnel read the held links, the memories a key the step leaves holds too, the
+    memory the held links name and the chunks of the turn, and counted both."""
     assert any("FROM loom.memory_projection_failures" in sql for sql in read)
-    assert any("toString(memory_id) AS id FROM" in sql for sql in read)
+    stays = [sql for sql in read if "toString(memory_id) AS id FROM" in sql]
+    assert any("{ids:Array(UUID)}" in sql for sql in stays)
+    assert any("{ids:Array(UUID)}" not in sql for sql in stays)
     assert any("toString(c.evidence_id) AS eid" in sql for sql in read)
     for table in ("loom.memory_chunks", "loom.memory_evidence"):
         assert any(sql.startswith(f"SELECT count() AS n FROM {table} ") for sql, _ in client.sent)

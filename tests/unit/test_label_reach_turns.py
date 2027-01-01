@@ -2,10 +2,10 @@
 takes (`label_reach`, `steps_labels.reached_turns`), on clickhouse-local over the production
 tables: the evidence rows of a derived shadow that the links of a memory key the step takes,
 in the shadow or in its target, name, or that a raw-turn chunk it reaches copies under its
-own user and agent, with the chunks that copy them, unless another row names them: a link of
-a memory the erasure does not take, in the shadow or in its target, a chunk the step leaves
-under the turn's own user and agent, or an evidence link held for retry of a memory that
-stays. Under the Postgres authority a memory whose head stays keeps the turns it links,
+own user and agent, with the chunks that copy them, unless another row names them: a live
+link of a memory the erasure does not take, in the shadow or in its target, a chunk the step
+leaves under the turn's own user and agent, or an evidence link held for retry of a memory
+that stays. Under the Postgres authority a memory whose head stays keeps the turns it links,
 whatever its ClickHouse copy says. Its census counts those still stored, as the step reads
 them.
 
@@ -23,14 +23,16 @@ reads no label of it; one that judges a memory by its id alone, so the shared ro
 person's kept version, which holds the kept version's id, keeps a turn only the kept version
 links, or loses one it links itself; one that judges a memory by the key the step takes, so
 a turn that a link, or one held for retry, of a memory another agent's key it leaves holds
-too, in the shadow or in its target, names goes; under the Postgres authority, one that
-takes a turn a key whose head a revision moved off the reach links, or that reads the turns
-before the heads of every namespace went; a step that takes the facts before the turns, or
-the reached chunks before the turns, so a rerun no longer finds them, or the turns before
-the chunks that copy them, whose user a person erasure reads from the turn; one that binds
-every session of the turns to one parameter; a census that misses a turn beside a reached
-fact stored after the step; a step or census that, under a profile that joins with nulls,
-misses a turn only a reached chunk names.
+too, in the shadow or in its target, names goes, or that reads those ids one slice at a
+time; one that lets a retired link keep a turn, or takes one a link written again since
+keeps; under the Postgres authority, one that takes a turn a key whose head a revision moved
+off the reach links, or that reads the turns before the heads of every namespace went; a
+step that takes the facts before the turns, or the reached chunks before the turns, so a
+rerun no longer finds them, or the turns before the chunks that copy them, whose user a
+person erasure reads from the turn; one that binds every session of the turns to one
+parameter; a census that misses a turn beside a reached fact stored after the step; a step
+or census that, under a profile that joins with nulls, misses a turn only a reached chunk
+names.
 """
 
 from __future__ import annotations
@@ -514,11 +516,12 @@ async def test_a_memory_a_key_the_erasure_leaves_holds_too_keeps_its_turns(
     ch: KeptCH, *, held: bool
 ) -> None:
     """A restore of the namespace into itself under agent b wrote k1 again under b's key,
-    with memory 1, its id, and a later write of b moved that key to set 8, which the
-    erasure leaves. The erasure takes a's key k1, but memory 1 stays under b's: turn 1,
-    which only k1's link names (a link carries no agent), stays, and so does turn 10, which
-    only k4 links, while a link of memory 1 to it waits for its retry. The census counts
-    neither."""
+    with memory 1, its id, and a later write of b moved that key to set 8, which leaves out
+    the erased name and admits no reader set 7 does not, so memory 1's links stand (a write
+    that reads them wider retires them). The erasure takes a's key k1, but memory 1 stays
+    under b's: turn 1, which only k1's link names (a link carries no agent), stays, and so
+    does turn 10, which only k4 links, while a link of memory 1 to it waits for its retry.
+    The census counts neither."""
     await ch.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
         f" memory_id, version, label_set_id) VALUES ('o', '{SHADOW}', 'b', 'p1', 's1', 'k1',"
@@ -560,12 +563,54 @@ async def test_a_target_memory_a_key_the_erasure_leaves_holds_too_keeps_its_turn
     _reach(monkeypatch, {SHADOW: Reached((REACHED,), ()), TARGET: Reached((), (entry,))})
     row = _row("org")
     assert (await _residue(row))["label_reached:loom.memory_evidence"] == 3
+    query_all = ch.query_all
+    shared: list[str] = []
+
+    async def counted(sql: str, params: Any = None, **kw: Any) -> Any:
+        if "AS id FROM loom.memory" in sql and "{ids:" not in sql:
+            shared.append(str(params["ns"]))
+        return await query_all(sql, params, **kw)
+
+    monkeypatch.setattr(ch, "query_all", counted)
     await _step(row)
+    # One read of the ids a key the step leaves holds too for each namespace the turns'
+    # ids name, with no id bound, however many keys the step takes.
+    assert sorted(shared) == [TARGET, SHADOW]
     turns, _chunks = await _left(ch)
     assert turns == _KEPT
     assert await ch.query_all(
         f"SELECT 1 FROM loom.memory WHERE namespace = '{TARGET}' AND agent = 'b'"
     )
+    assert await _residue(row) == {}
+
+
+@pytest.mark.parametrize("linked_again", [False, True], ids=["retired", "linked_again"])
+async def test_a_retired_link_keeps_no_turn(ch: KeptCH, *, linked_again: bool) -> None:
+    """k2, of set 8, which the erasure leaves, linked turn 5, which a reached chunk copies,
+    until a write stored memory 2 under a label that reads its links wider and retired
+    that link (a tombstone above it, `apart_turns.retire_links_of`): no reader follows it,
+    so turn 5 goes with the chunk, and the census counts it. A capture that linked the turn
+    again since keeps it."""
+    versions = [("2026-01-01 00:00:00", None), ("2026-01-01 00:00:01", "2026-01-01 00:00:01")]
+    if linked_again:
+        versions.append(("2026-01-01 00:00:02", None))
+    for created, tombstoned in versions:
+        # One insert a version, so none collapses into another on insert.
+        await ch.execute(
+            "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id,"
+            f" evidence_id, created_at, tombstoned_at) VALUES ('o', '{SHADOW}', 'k2',"
+            f" '{_id(2)}', '{_id(5)}', '{created}',"
+            f" {'NULL' if tombstoned is None else repr(tombstoned)})"
+        )
+    row = _row("org")
+    counted = (await _residue(row))["label_reached:loom.memory_evidence"]
+    assert counted == (2 if linked_again else 3)
+    await _step(row)
+    turns, chunks = await _left(ch)
+    assert turns == sorted(
+        [*_KEPT, *([(SHADOW, 5)] if linked_again else [])], key=lambda t: (t[1], t[0])
+    )
+    assert chunks == [2, 3]
     assert await _residue(row) == {}
 
 
