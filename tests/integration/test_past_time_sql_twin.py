@@ -383,7 +383,9 @@ async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch
         excluded_types=("episodic",),
     )
     label = label_scope.every_row("twin")
-    as_of = as_of_set(search, version + 999, scope=WHOLE_NAMESPACE, label=label, **_fence())
+    as_of = as_of_set(
+        search, version + 999, world=None, scope=WHOLE_NAMESPACE, label=label, **_fence()
+    )
     for _ in range(5):
         before = held()
         rows = await store_client.query_all(as_of.by_version(), as_of.params)

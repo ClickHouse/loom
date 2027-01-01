@@ -204,13 +204,13 @@ async def _read_back(org: str, namespace: str, docs: Planned) -> None:
     """Every document of `docs` reads back as its text, and every chunk's window as its
     chunk's text."""
     at = _at(docs)
-    read = await shard_segments.segments_at(org, namespace, at)
+    read = await shard_segments.versions_at(org, namespace, at)
     assert read.keys() == docs.keys()
     for uri, (text, chunks) in docs.items():
-        assert sg.join(read[uri]) == text, uri
-        windows = [sg.window_text(read[uri], i) for i in range(len(chunks))]
+        assert sg.join(read[uri].segments) == text, uri
+        windows = [sg.window_text(read[uri].segments, i) for i in range(len(chunks))]
         assert windows == [c.text for c in chunks], uri
-    texts = await shard_segments.text_at(org, namespace, at)
+    texts = await shard_segments.text_at(org, namespace, at, columns=("content",))
     assert {u: t["content"] for u, t in texts.items()} == {u: t for u, (t, _) in docs.items()}
 
 
@@ -218,7 +218,7 @@ async def _statements(
     org: str,
     namespace: str,
     at: dict[str, tuple[int, bool]],
-    columns: tuple[str, ...] = shard_segments.TEXT_COLUMNS,
+    columns: tuple[str, ...] = ("content", "content_preview"),
 ) -> tuple[int, int]:
     """The ClickHouse and Postgres statements a read of `columns` of `at` sends once the
     process holds the directory's rows."""
@@ -331,7 +331,10 @@ async def test_a_corpus_reads_back_from_segments_within_15_percent_of_its_text_s
     await _write(entry, cs.DIRECT, corpus)
     await _read_back(org, "papers", corpus)
 
-    read = await shard_segments.segments_at(org, "papers", _at(corpus))
+    read = {
+        u: v.segments
+        for u, v in (await shard_segments.versions_at(org, "papers", _at(corpus))).items()
+    }
     client = await content_directory.search_client(shards.pooled[0])
     stored = await client.query_all(
         "SELECT count() AS n, sum(length(enc)) AS bytes FROM segments "

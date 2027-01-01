@@ -1171,7 +1171,9 @@ class AuthSettings(BaseModel):
     identity_members_in_per_minute: Annotated[int, LIVE] = Field(default=60, ge=1, le=6000)
 
     # Removal entries of one org a read loads to decide which labelled rows to hide. Past
-    # it every row that carries a removal is hidden from every reader (fails closed).
+    # it every row that carries a removal is hidden from every reader (fails closed), and
+    # every document write and delete of the org is refused 503 until it holds fewer
+    # entries or this is raised past them.
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
     # Most rows one governance.declassify call may select; a larger selection is refused
     # 422 SCOPE_TOO_LARGE and is narrowed by run or time range.
@@ -3185,8 +3187,10 @@ class ErasureSettings(BaseModel):
     # `content_compaction_interval_hours`.
     erasure_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1)
     # Seconds one erasure step waits for its mutation (submitted with
-    # mutations_sync=0, polled in system.mutations); past it the saga fails
-    # naming the mutation.
+    # mutations_sync=0, polled in system.mutations until every replica lists it
+    # done); past it the saga fails naming the mutation. A wait inside a worker pass
+    # ends a minute before the worker pass's deadline at the latest, without counting
+    # the attempt, so in the erasure recovery worker a value over about 840 has no effect.
     erasure_mutation_wait_s: int = 3600
     # Seconds erasure waits for this replica's buffered events before deleting them;
     # a timeout leaves the saga retryable. Must be positive and finite.
@@ -4146,8 +4150,10 @@ class KnowledgeSettings(BaseModel):
     # a pass rewrites a shard's masked rows out of its parts
     # (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose
     # PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to
-    # 720 hours. Read at each look.
-    content_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=720)
+    # 720 hours. The setting takes at most 336 hours, so two intervals and two days fit in
+    # the 30-day TTL of the masking runs' keys that the daily step reads once an interval:
+    # a shard whose step one pass missed loses none. Read at each look.
+    content_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=336)
     # The PB of source whose plaintext parts the compaction pass rewrites in a day: an org
     # past it takes a bound of its PB ÷ this many days, so no org rewrites more each day.
     content_compaction_pb_a_day: Annotated[int, LIVE] = Field(default=12, ge=1, le=10_000)
@@ -4568,6 +4574,10 @@ class KnowledgeSettings(BaseModel):
     # candidates on content shards: the leg reads none of its postings, and its IDF stays
     # in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_df_share_cap: Annotated[float, LIVE] = Field(default=0.1, gt=0, le=1)
+    # Reads of the query's adjacent-term pairs one shard's candidate statement holds, fewer
+    # when its words leave less room under the parse limits; 0 reads none
+    # (docs/architecture/content-shards.md#the-lexical-leg).
+    knowledge_content_lexical_pair_reads: Annotated[int, LIVE] = Field(default=6, ge=0, le=12)
     # Key ranges of reads cut at a level one shard's candidate statement holds, whose
     # planning time grows with them: past them, cut reads of one term on the shard share a
     # range, read to their deepest cut-off, with the same candidates and more rows read; a
@@ -4679,8 +4689,8 @@ class KnowledgeSettings(BaseModel):
     # 0: no limit.
     content_org_max_bytes: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Text bytes one org's content writers may write in a UTC hour: a write that adds text
-    # is refused with QUOTA_EXCEEDED once what the org wrote in the hour and the write's own
-    # bytes pass it. 0: no limit.
+    # is refused with RATE_LIMITED, until the hour turns, once what the org wrote in the
+    # hour and the write's own bytes pass it. 0: no limit.
     content_org_max_written_bytes_per_hour: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Seconds between passes of the recount that corrects the term counts of each content
     # namespace marked after a retried or lost count write
@@ -4707,10 +4717,11 @@ class KnowledgeSettings(BaseModel):
     # Statements a content restore runs at once across its namespaces, and term ranges a
     # split's or a cutover's recount reads at once. In a restore, a namespace's steps hold
     # one slot, and during its term_df recount each of its term ranges holds one instead. At
-    # most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. The
-    # restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones
-    # its recount takes about 5 hours and slows the shard's other writes
-    # (docs/architecture/content-shards.md#restore).
+    # most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. A restore
+    # brings back at most LOOM_PG_POOL_MAX_SIZE namespaces at once, each holding one pooled
+    # Postgres connection at a time. The restore's times assume writer replicas of 2 × 32
+    # vCPU for the run: on unscaled ones its recount takes about 5 hours and slows the
+    # shard's other writes (docs/architecture/content-shards.md#restore).
     knowledge_content_recount_now_concurrency: int = Field(default=8, ge=1, le=64)
     # Seconds one recount pass may run. A step's statements get half of what is left after
     # the settle wait, and a term read in slices is read within one step: at about 2M
@@ -10202,6 +10213,11 @@ class StorageSettings(BaseModel):
     # Revisions per namespace ClickHouse may not hold yet that a memory.search scores
     # from Postgres beside its legs, in a namespace its caller's label scope reads whole;
     # a search of such a namespace with more waits for the publication of those not parked.
+    # Under a read scope narrowed to a user or a session only that user's or session's
+    # revisions count, and no more than 1000 of a kind: past 1000 owed deliveries, or
+    # markers on self-managed replicas, in the namespace, whoever's, the search waits until
+    # fewer are pending or answers 503 PROJECTION_BEHIND, and past 1000 parked deliveries
+    # it names writes_parked.
     pg_search_overlay_rows: int = Field(default=64, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
     # in another write's check without reading ClickHouse; at least 1.

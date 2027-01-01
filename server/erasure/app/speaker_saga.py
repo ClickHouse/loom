@@ -1488,9 +1488,11 @@ async def _judged_decisions(
     there), and by their turns (`theirs`) in the map of each version below a head of
     `below` (address -> its head's revision; None for an address every revision of which
     goes or has no head) that a decision cites, whether or not the head still holds them;
-    `person_keys` matches a decision's owner and decision maker. The text below a head is
-    not read: a quote names the turn it was said in. One edge read, then PAGE maps at a
-    time, all decision reads: the decisions they find go."""
+    `person_keys` matches a decision's owner and decision maker, and a decision a labelled
+    write stored in the derived shadow is found by its row there (`find_decisions`'
+    `apart`), which the purge takes under both names. The text below a head is not read:
+    a quote names the turn it was said in. One edge read, then PAGE maps at a time, all
+    decision reads: the decisions they find go."""
     runs: dict[str, set[tuple[str, ...]]] = {}
     labels: dict[str, frozenset[str]] = {}
     turn_ids: dict[tuple[str, int], frozenset[int]] = {}
@@ -1529,6 +1531,7 @@ async def _judged_decisions(
             needles=person.needles,
             person_keys=person_keys,
             edges=edges,
+            apart=True,
         )
 
 
@@ -1765,6 +1768,7 @@ async def _judged_outside(
         speaker_decisions.quoted_in(quoted),
         person_keys=pkeys,
         needles=run.person.needles,
+        apart=True,
     )
     quoting = {
         k: j.judgement in ("quoting", "scrub_only") for k, j in judged.items() if j.judgement
@@ -1815,7 +1819,7 @@ async def _judge_page(
         return {pair for key, pair in asked.items() if key in held}
 
     judged = await speaker_decisions.judge_keys(
-        run.org, found, quoted_of, person_keys=pkeys, needles=run.person.needles
+        run.org, found, quoted_of, person_keys=pkeys, needles=run.person.needles, apart=True
     )
     purge = {
         k for k, j in judged.items() if j.purged(include_naming) and speaker_decisions.purgeable(k)
@@ -3271,8 +3275,10 @@ def _titled(d: LoadedDoc, p: Plan) -> bool:
 
 async def step_verify(run: SpeakerRun, holder: dict[str, Any]) -> int:
     """The census, once every write that read the entries before `speaker.suppress`, and
-    every extraction that read a page before its rewrite, has landed."""
-    from server.erasure.app.saga_steps import ErasureResidueError  # it imports this module
+    every extraction that read a page before its rewrite, has landed, and every replica
+    has finished each mutation the saga sent (`saga_steps.every_replica_done`)."""
+    # saga_steps imports this module
+    from server.erasure.app.saga_steps import ErasureResidueError, every_replica_done
 
     suppressed = _parse_iso(run.detail.get("suppressed_at"))
     if suppressed is not None:
@@ -3280,6 +3286,7 @@ async def step_verify(run: SpeakerRun, holder: dict[str, Any]) -> int:
         if left > 0:
             await asyncio.sleep(left)
     await _wait_for_turns(run, run.detail.get(_LIMITED) or ())
+    await every_replica_done()
     per_table = await speaker_residue(run)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
@@ -3493,6 +3500,7 @@ async def _keep_quoting(
         speaker_decisions.quoted_in(quoted),
         person_keys=(),
         needles=se.person.needles,
+        apart=True,
     )
     include_naming = bool(se.include_naming_decisions)
     for k, j in sorted(judged.items()):

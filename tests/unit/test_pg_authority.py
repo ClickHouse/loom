@@ -4028,7 +4028,12 @@ async def test_a_commit_does_not_queue_for_its_refusal_locks_and_bounds_its_othe
             [row], [{}], writer="human:test", rules={}, protection=frozenset()
         )
     lock = "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
-    tried = [refusals._scope("namespace", "o", "n"), refusals._scope("user_erasure", "o", "-")]
+    # The namespace's lock under both names its keys are held under, and the user erasure's.
+    tried = [
+        refusals._scope("namespace", "o", "n"),
+        refusals._scope("namespace", "o", "n~derived"),
+        refusals._scope("user_erasure", "o", "-"),
+    ]
     assert first == [
         (refusals._TRY_SHARED, (tried,)),
         ("SET LOCAL lock_timeout = 1234", ()),

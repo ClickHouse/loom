@@ -2177,6 +2177,19 @@ oracle named a violation that names no case, leaves no case held. Beside each ca
 the time it recorded for a restarted or added replica's searches to reach the warm figures,
 where it timed one.
 
+`--target kept --results FILE` runs the `content` profile with its shards on the ClickHouse
+Cloud services a hosted rung of the content scale ladder kept, which the rung's results name
+(`scripts/gates/testsupport/fault_gate/kept.py`). The servers, their proxies and the cell's
+stores are the checkout's, as in a local run; each shard is a database of the run's own on
+the kept writer service, dropped at teardown. A server reaches the cell and the shards as
+one ClickHouse user, so the gate takes the services' user from `LOOM_CH_USER` and
+`LOOM_CH_PASSWORD` and adds it to the cell's replicas, which start with the dev user. The
+replicas log in to each other as that user too, since `loom cell attach` refuses a host
+that runs its reads as another. Cloud backs the services up, so the servers read the
+writer's backup configuration with `LOOM_CONTENT_CLOUD_API_KEY`, a key that views the
+services and their backups, and I5 and the cold-read check I4, which reads a filesystem
+cache log the services do not keep, are judged on the local run.
+
 The full timelines run each night and on dispatch. Each phase has a budget
 (`schedule.py`), which adds up to an hour on Lite and five to six hours on the others. A
 pull request that changes the gate runs `--self-check` on each profile, which plants a

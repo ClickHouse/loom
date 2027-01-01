@@ -50,6 +50,28 @@ def _search(cls: str, share: float, cache: str, layout: str = gates.LAYOUTS[0]) 
     }
 
 
+def _labelled(
+    pairs_lower: float, without_lower: float, failed: int = 0, capped: int = 240
+) -> dict[str, Any]:
+    """A labelled arm whose fused results with and without pairs, less the exact leg's,
+    have these paired lower bounds, the cap on pair reads binding on `capped` questions."""
+
+    def against(lower: float) -> dict[str, float]:
+        return {"mean": lower + 0.004, "lower": lower, "upper": lower + 0.008}
+
+    return {
+        "set": "set-a",
+        "passages": 5000,
+        "namespaces": 1,
+        "pair_reads": 16,
+        "questions": 600,
+        "failed": failed,
+        "ndcg@10": {"pairs": 0.64, "without_pairs": 0.57, "exact": 0.64},
+        "against_exact": {"pairs": against(pairs_lower), "without_pairs": against(without_lower)},
+        "capped": capped,
+    }
+
+
 def _chain(steps: Sequence[str], p99_ms: float) -> dict[str, Any]:
     return {
         "steps": [{"step": s, "p50_ms": 20.0, "p99_ms": 60.0} for s in steps],
@@ -134,9 +156,18 @@ def passing_results() -> dict[str, Any]:
             "setting": 50_000,
         },
         "lexical": {
+            "queries": 40,
             "recall": {str(s): 0.97 for s in (*gates.LEXICAL_JUDGED, *gates.LEXICAL_RECORDED)},
-            "cpu": [{"ranges": 4, "cpu_ms": 14.0}],
-            "rows_a_term": [{"parts": 3, "rows": 20_000}],
+            "recall_without_pairs": {
+                str(s): 0.9 for s in (*gates.LEXICAL_JUDGED, *gates.LEXICAL_RECORDED)
+            },
+            "cpu": [
+                {"arm": "pairs", "searches": 40, "ranges": 4.0, "cpu_ms": 14.0},
+                {"arm": "without_pairs", "searches": 40, "ranges": 3.0, "cpu_ms": 11.0},
+            ],
+            "rows_a_term": [{"parts": 3, "rows": 20_000, "words": 25}],
+            "labelled": _labelled(-0.002, -0.07),
+            "labelled_beside": _labelled(-0.004, -0.07),
         },
         "cost": {
             "components": {c: 20_000.0 for c in gates.COST_COMPONENTS},
@@ -189,6 +220,9 @@ def passing_results() -> dict[str, Any]:
         "erasure_passes": {
             "hours": [{"table": "vectors", "part_versions": 3}],
             "masking_cpu_s": 10.0,
+            "masking_s": 40.0,
+            "daily_mask_cpu_s": 50.0,
+            "daily_mask_s": 90.0,
             "patch_parts": {"written": True, "applied": True, "folded": True, "rewritten_parts": 0},
             "compacted_left": 0,
             "cache_drop_accepted": True,
@@ -244,13 +278,15 @@ def passing_results() -> dict[str, Any]:
 # The pooled shard's restore, run as the runbook says: its recount's ranges ran 38,400 s in
 # all, over its 8 slots a 4,800 s share of its 3 h, and its other steps' 6,000 s leave
 # 8,400 s of the 4 h, in which its 7.4e10 word postings need 8,809,524 a second, 36 vCPU at
-# 250,000 a thread. Its namespaces hold 7.4e6 word postings each, one range.
+# 250,000 a thread. Its namespaces hold 7.4e6 word postings each, one range, and its
+# process's Postgres pool of the default 20 keeps 8 of them under way.
 POOLED = {
     "chunks": 1e9,
     "namespaces": 10_000,
     "largest_namespace_postings": 7.4e6,
     "range_postings": 5e7,
     "concurrency": 8,
+    "pg_pool_max_size": 20,
     "serving_s": 3 * 3600.0,
     "recount_range_s": 38_400.0,
     "recount_postings": 7.4e10,
@@ -339,6 +375,11 @@ def _embedder(outcome: str, dollars: float, p99: float = 20.0) -> dict[str, Any]
     }
 
 
+def _reach() -> dict[str, Any]:
+    means = dict(zip(gates.REACH_COUNTS, (6.5, 71.0, 0.8, 1.4, 1.5), strict=True))
+    return {"rows": 100, "means": means, "per_query": {}}
+
+
 def passing_h1() -> dict[str, Any]:
     """A rung H1 whose every gate with a line on this build passes."""
     results = passing_results()
@@ -372,9 +413,9 @@ def passing_h1() -> dict[str, Any]:
         "failed_statements": 0,
     }
     results["answers"] = {
-        gates.ANSWER_DISTRACTOR: {"set-a": {"lower": -1.0, "queries": 300}},
-        "the self-hosted model": {"set-a": {"lower": 0.5, "queries": 300}},
-        "agents": {"verdict": "pass", "detail": "within noise"},
+        gates.ANSWER_DISTRACTOR: {"set-a": {"lower": -1.0, "queries": 300, "reach": _reach()}},
+        gates.ANSWER_SELF_HOSTED: {"set-a": {"lower": 0.5, "queries": 300}},
+        gates.ANSWER_AGENTS: {"verdict": "pass", "detail": "within noise"},
     }
     results["embedder"] = _embedder("pass", 0.01)
     # Both runs' spend: the real corpus's and the generator's, each a results file.
@@ -472,6 +513,7 @@ def passing_model() -> dict[str, Any]:
         "gets_a_second": 2500.0,
         "listing_rate": 40.0,
         "masking_cpu_s": 12.0,
+        "daily_mask_cpu_s": 60.0,
         "part_versions": 4,
         "merge_rates": {"vectors": 1.1e6},
         "spend": {"H1": 10_000.0, "H2": 40_000.0},
@@ -901,15 +943,201 @@ def test_exhaustive_takes_the_largest_count_that_fits() -> None:
 def test_lexical_judges_the_wide_shares_and_records_the_narrow() -> None:
     results = passing_results()
     results["lexical"]["recall"]["0.001"] = 0.5
-    results["lexical"]["cpu"] = [{"ranges": 4, "cpu_ms": 22.0}]
-    results["lexical"]["rows_a_term"] = [{"parts": 3, "rows": 50_000}]
+    results["lexical"]["cpu"][0]["cpu_ms"] = 22.0
+    results["lexical"]["rows_a_term"] = [{"parts": 3, "rows": 50_000, "words": 25}]
 
-    checks = {c.name: c for c in _line("lexical", results).checks}
+    found = _line("lexical", results)
 
+    checks = {c.name: c for c in found.checks}
     assert checks["recall at f=0.001"].verdict == "recorded"
     assert checks["recall at f=0.03"].verdict == "pass"
-    assert checks["CPU at 4 ranges"].verdict == "fail"
-    assert checks["rows a term at 3 parts"].verdict == "fail"
+    # each arm's mean CPU against the fit at its mean ranges: 2 + 3 a range
+    assert checks["CPU at 4 ranges, with pairs"] == gates.Check(
+        "CPU at 4 ranges, with pairs", "fail", "22.0 ms against 14.0"
+    )
+    assert checks["CPU at 3 ranges, without pairs"].verdict == "pass"
+    assert checks["rows a term at 3 parts"] == gates.Check(
+        "rows a term at 3 parts", "fail", "50000 against 40960"
+    )
+    assert found.then == gates.LEXICAL_MISS
+
+
+def test_the_lexical_legs_fused_result_with_pairs_is_judged_against_the_exact_legs() -> None:
+    results = passing_results()
+    name = "fused with pairs against the exact lexical leg"
+    capped = f"{name}, the pair reads capped"
+
+    # 0.012 under the exact leg's on the lower bound: past the 0.01 the rule allows
+    results["lexical"]["labelled"] = _labelled(-0.012, -0.07)
+    found = _line("lexical", results)
+    checks = {c.name: c for c in found.checks}
+    assert checks[name].verdict == "fail"
+    assert checks[name].detail == "-0.0080 [-0.0120, -0.0040] nDCG@10 over 600 questions"
+    assert checks[capped].verdict == "pass"
+    assert found.then == gates.LABELLED_MISS
+
+    # within 0.01; the fused result without pairs, far under, is recorded
+    results["lexical"]["labelled"] = _labelled(-0.008, -0.09, failed=3)
+    found = _line("lexical", results)
+    checks = {c.name: c for c in found.checks}
+    assert found.verdict == "pass"
+    assert checks[name].verdict == "pass"
+    assert checks[name].detail == "-0.0040 [-0.0080, +0.0000] nDCG@10 over 600 questions, 3 failed"
+    assert checks["fused without pairs against the exact lexical leg"].verdict == "recorded"
+    assert checks["recall without pairs at f=1"].verdict == "recorded"
+
+    # where the cap on pair reads binds, the rule is judged alike, with its count of
+    # questions the cap bound on
+    results["lexical"]["labelled_beside"] = _labelled(-0.02, -0.09)
+    found = _line("lexical", results)
+    assert {c.name: c for c in found.checks}[capped] == gates.Check(
+        capped,
+        "fail",
+        "-0.0160 [-0.0200, -0.0120] nDCG@10 over 600 questions, the cap bound on 240",
+    )
+    assert found.then == gates.LABELLED_MISS
+
+    # an arm for the cap that it bound on no question measured nothing it is for
+    results["lexical"]["labelled_beside"] = _labelled(-0.004, -0.09, capped=0)
+    found = _line("lexical", results)
+    checks = {c.name: c for c in found.checks}
+    assert checks[capped] == gates.Check(
+        capped, "fail", "not measured: the cap bound on none of 600 questions"
+    )
+    assert f"fused without pairs against the exact lexical leg{capped[len(name) :]}" not in checks
+    assert found.then == ""
+    # the first namespace alone is judged whether the cap bound or not
+    results["lexical"]["labelled"] = _labelled(-0.004, -0.09, capped=0)
+    assert {c.name: c for c in _line("lexical", results).checks}[name].verdict == "pass"
+
+
+def test_a_lexical_figure_never_measured_fails_with_no_remedy() -> None:
+    results = passing_results()
+
+    # no labelled arm: not measured, and nothing missed to remedy
+    del results["lexical"]["labelled"]
+    found = _line("lexical", results)
+    assert {c.name: c for c in found.checks}["the labelled arm"] == gates.Check(
+        "the labelled arm", "fail", "not measured"
+    )
+    assert (found.verdict, found.then) == ("fail", "")
+
+    # an arm that measured no question fails, with no remedy either
+    results["lexical"]["labelled"] = {
+        **_labelled(0.0, 0.0),
+        "questions": 0,
+        "failed": 4,
+        "against_exact": {},
+    }
+    found = _line("lexical", results)
+    assert {c.name: c for c in found.checks}["fused with pairs against the exact lexical leg"] == (
+        gates.Check(
+            "fused with pairs against the exact lexical leg",
+            "fail",
+            "no question measured, 4 failed",
+        )
+    )
+    assert found.then == ""
+
+    # no cost figure: each not measured, and the margin is not widened for it
+    results = passing_results()
+    del results["lexical"]["cpu"], results["lexical"]["rows_a_term"]
+    found = _line("lexical", results)
+    checks = {c.name: c for c in found.checks}
+    assert checks["lexical CPU"] == gates.Check("lexical CPU", "fail", "not measured")
+    assert checks["rows a term"] == gates.Check("rows a term", "fail", "not measured")
+    assert found.then == ""
+    # the CPU figures alone are judged, and the rows a term still fail as not measured
+    results["lexical"]["cpu"] = passing_results()["lexical"]["cpu"]
+    checks = {c.name: c for c in _line("lexical", results).checks}
+    assert checks["CPU at 4 ranges, with pairs"].verdict == "pass"
+    assert checks["rows a term"].detail == "not measured"
+    assert "lexical CPU" not in checks
+    del results["lexical"]["cpu"]
+    # a labelled miss beside it takes the labelled remedy alone
+    results["lexical"]["labelled"] = _labelled(-0.02, -0.09)
+    assert _line("lexical", results).then == gates.LABELLED_MISS
+
+    # a recall miss alone is answered by the leg's own remedy
+    results = passing_results()
+    results["lexical"]["recall"]["0.3"] = 0.5
+    assert _line("lexical", results).then == gates.LEXICAL_MISS
+
+
+def test_a_lexical_share_or_arm_where_too_many_failed_is_not_measured() -> None:
+    results = passing_results()
+    # past 5% of the 40 queries at a judged share; at a recorded one the count is a note
+    results["lexical"]["failed"] = {"1.0": 3, "0.3": 2, "0.01": 30}
+    # three questions measured and 597 failed: the survivors are the easy ones
+    results["lexical"]["labelled"] = {**_labelled(0.0, -0.07), "questions": 3, "failed": 597}
+    # 32 of 631 questions failed, past 5% of them
+    results["lexical"]["labelled_beside"] = _labelled(-0.004, -0.07, failed=32, capped=240)
+    results["lexical"]["labelled_beside"]["questions"] = 599
+
+    found = _line("lexical", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert checks["recall at f=1"] == gates.Check(
+        "recall at f=1", "fail", "not measured: 3 of 40 queries failed"
+    )
+    assert checks["recall at f=0.3"].verdict == "pass"
+    assert checks["recall at f=0.01"] == gates.Check(
+        "recall at f=0.01", "recorded", "0.9700, 30 queries failed"
+    )
+    name = "fused with pairs against the exact lexical leg"
+    assert checks[name] == gates.Check(name, "fail", "not measured: 597 of 600 questions failed")
+    capped = f"{name}, the pair reads capped"
+    assert checks[capped] == gates.Check(capped, "fail", "not measured: 32 of 631 questions failed")
+    # nothing measured missed, so no remedy
+    assert (found.verdict, found.then) == ("fail", "")
+    # 31 of 620 is 5%: the arm is judged
+    results["lexical"]["labelled_beside"]["failed"] = 31
+    results["lexical"]["labelled_beside"]["questions"] = 589
+    assert {c.name: c for c in _line("lexical", results).checks}[capped].verdict == "pass"
+
+
+def test_a_lexical_share_no_grant_reaches_fails_on_its_grant() -> None:
+    results = passing_results()
+    results["lexical"]["ungranted"] = ["0.001"]
+    del results["lexical"]["recall"]["0.001"], results["lexical"]["recall_without_pairs"]["0.001"]
+    results["lexical"]["failed"] = {"0.3": 2}
+
+    found = _line("lexical", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert checks["recall at f=0.001: grant"] == gates.Check(
+        "recall at f=0.001: grant", "fail", "no grant of whole groups reads f"
+    )
+    assert "recall at f=0.001" not in checks
+    assert checks["recall at f=0.3"].detail == "0.9700, 2 queries failed"
+    assert found.then == "recall at f=0.001: load more documents, so whole groups can read f"
+
+
+def test_at_rung_l_the_lexical_legs_labelled_check_is_recorded(monkeypatch) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    model = gates.Model.from_json(passing_model())
+    results = passing_results()
+    results["lexical"]["labelled"] = _labelled(-0.05, -0.09)
+
+    at = {
+        rung: {r.gate: r for r in gates.judge(gates.RUNGS[rung], results, model)}["lexical"]
+        for rung in ("L", "H2")
+    }
+
+    name = "fused with pairs against the exact lexical leg"
+    assert at["H2"].verdict == "fail"
+    assert {c.name: c for c in at["H2"].checks}[name].verdict == "fail"
+    assert at["L"].verdict == "recorded"
+    assert {c.name: c for c in at["L"].checks}[name] == gates.Check(
+        name,
+        "recorded",
+        f"{gates.LOAD}; fail: -0.0460 [-0.0500, -0.0420] nDCG@10 over 600 questions",
+    )
+    del results["lexical"]["labelled"], results["lexical"]["labelled_beside"]
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], results, model)}["lexical"]
+    checks = {c.name: c for c in found.checks}
+    for arm in ("the labelled arm", "the labelled arm, the pair reads capped"):
+        assert checks[arm] == gates.Check(arm, "recorded", f"{gates.LOAD}; not measured")
 
 
 def test_cost_fails_past_the_ceiling_and_off_the_scanned_bytes() -> None:
@@ -1398,8 +1626,9 @@ def test_restore_judges_the_pooled_shard_serving_with_the_rate_its_recount_neede
     check = {c.name: c for c in found.checks}[POOLED_SERVING]
     assert (check.verdict, found.verdict) == (verdict, verdict)
     assert found.then == (f"{then}; {SHARD_TARGET}" if then else "")
-    assert gates.RECOUNT_LEVER.startswith(
-        "a higher default knowledge_content_recount_now_concurrency"
+    assert gates.RECOUNT_LEVER == (
+        "a higher default knowledge_content_recount_now_concurrency, with pg_pool_max_size at "
+        "least as high, on the same vCPU"
     )
     assert check.detail == (
         f"{6000.0 + recount_s:,.1f} s against 14,400.0 s; its recount "
@@ -1484,12 +1713,13 @@ def test_a_pooled_shard_recount_takes_its_share_of_the_slots() -> None:
     )
 
 
-@pytest.mark.parametrize("chunks", [1e9, 1.000_04e9])
-def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures(chunks) -> None:
+@pytest.mark.parametrize(("chunks", "pg_pool"), [(1e9, 20), (1.000_04e9, 8)])
+def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures(chunks, pg_pool) -> None:
     """A full shard's chunks or more: namespaces loaded whole documents at a time end past
-    10^5 chunks, and the shard past 10^9."""
+    10^5 chunks, and the shard past 10^9. A Postgres pool of 8 still keeps the 8 namespaces
+    under way."""
     results = passing_results()
-    results["restore"]["pooled"]["chunks"] = chunks
+    results["restore"]["pooled"] |= {"chunks": chunks, "pg_pool_max_size": pg_pool}
 
     check = _pooled_checks(results)[POOLED_SETUP_CHECK]
 
@@ -1497,7 +1727,7 @@ def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures(chunks) 
         POOLED_SETUP_CHECK,
         "pass",
         f"{chunks:,.0f} chunks in 10,000 namespaces of at most 7,400,000 word postings, ranges "
-        "of 50,000,000 postings, 8 at once, on 64 vCPU",
+        f"of 50,000,000 postings, 8 at once, a Postgres pool of {pg_pool}, on 64 vCPU",
     )
 
 
@@ -1519,37 +1749,43 @@ def test_a_pooled_namespace_of_one_full_range_passes() -> None:
         (
             {"namespaces": 1, "largest_namespace_postings": 7.4e10},
             "1,000,000,000 chunks in 1 namespace of at most 74,000,000,000 word postings, "
-            "ranges of 50,000,000 postings, 8 at once, on 64 vCPU",
+            "ranges of 50,000,000 postings, 8 at once, a Postgres pool of 20, on 64 vCPU",
         ),
         (
             {"largest_namespace_postings": 7.3e10},
             "1,000,000,000 chunks in 10,000 namespaces of at most 73,000,000,000 word "
-            "postings, ranges of 50,000,000 postings, 8 at once, on 64 vCPU",
+            "postings, ranges of 50,000,000 postings, 8 at once, a Postgres pool of 20, on 64 "
+            "vCPU",
         ),
         (
             {"largest_namespace_postings": 50_000_001},
             "1,000,000,000 chunks in 10,000 namespaces of at most 50,000,001 word postings, "
-            "ranges of 50,000,000 postings, 8 at once, on 64 vCPU",
+            "ranges of 50,000,000 postings, 8 at once, a Postgres pool of 20, on 64 vCPU",
         ),
         (
             {"namespaces": 1000, "largest_namespace_postings": 7.4e7, "range_postings": 1e7},
             "1,000,000,000 chunks in 1,000 namespaces of at most 74,000,000 word postings, "
-            "ranges of 10,000,000 postings, 8 at once, on 64 vCPU",
+            "ranges of 10,000,000 postings, 8 at once, a Postgres pool of 20, on 64 vCPU",
         ),
         (
             {"concurrency": 1},
             "1,000,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, "
-            "ranges of 50,000,000 postings, 1 at once, on 64 vCPU",
+            "ranges of 50,000,000 postings, 1 at once, a Postgres pool of 20, on 64 vCPU",
+        ),
+        (
+            {"pg_pool_max_size": 7},
+            "1,000,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, "
+            "ranges of 50,000,000 postings, 8 at once, a Postgres pool of 7, on 64 vCPU",
         ),
         (
             {"recount_vcpu": 16},
             "1,000,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, "
-            "ranges of 50,000,000 postings, 8 at once, on 16 vCPU",
+            "ranges of 50,000,000 postings, 8 at once, a Postgres pool of 20, on 16 vCPU",
         ),
         (
             {"chunks": 5e8},
             "500,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, ranges "
-            "of 50,000,000 postings, 8 at once, on 64 vCPU",
+            "of 50,000,000 postings, 8 at once, a Postgres pool of 20, on 64 vCPU",
         ),
     ],
 )
@@ -1559,10 +1795,11 @@ def test_a_pooled_shard_run_another_way_fails_and_is_asked_for_again(
 ) -> None:
     """H2's one-namespace shard, one namespace of nearly all the postings beside 9,999 small
     ones, a namespace one posting past one range, 1,000 namespaces of 8 lowered ranges each,
-    one statement at a time, a recount short of the runbook's vCPU or half a shard: the
-    layout or the compute, not the runbook's procedure, would decide the verdict. Late or in
-    time, its one remedy is the run done again as the runbook says. Its recount's share is
-    still its ranges' seconds over its own concurrency."""
+    one statement at a time, a Postgres pool that brings back 7 namespaces at once, a
+    recount short of the runbook's vCPU or half a shard: the layout or the compute, not the
+    runbook's procedure, would decide the verdict. Late or in time, its one remedy is the
+    run done again as the runbook says. Its recount's share is still its ranges' seconds
+    over its own concurrency."""
     results = passing_results()
     _pooled(results, recount_s, **change)
 
@@ -1577,8 +1814,8 @@ def test_a_pooled_shard_run_another_way_fails_and_is_asked_for_again(
         POOLED_SETUP_CHECK,
         "fail",
         f"{figures}, where the runbook says 1,000,000,000 chunks or more in 10,000 namespaces "
-        "of at most 50,000,000 word postings, ranges of 50,000,000 postings, 8 at once, on 64 "
-        "vCPU or more",
+        "of at most 50,000,000 word postings, ranges of 50,000,000 postings, 8 at once, a "
+        "Postgres pool of 8 or more, on 64 vCPU or more",
     )
     assert [c.name for c in found.checks if c.verdict == "fail"] == [POOLED_SETUP_CHECK] + (
         [POOLED_SERVING] if recount_s > 8400 else []
@@ -1870,8 +2107,8 @@ def test_h1_latency_takes_a_figure_no_statement_gave_as_not_measured() -> None:
 
 def test_h1_answers_name_what_follows_each_miss() -> None:
     results = passing_h1()
-    results["answers"]["the self-hosted model"]["set-a"]["lower"] = -4.0
-    results["answers"]["agents"] = {"verdict": "fail", "detail": "two tasks lost"}
+    results["answers"][gates.ANSWER_SELF_HOSTED]["set-a"]["lower"] = -4.0
+    results["answers"][gates.ANSWER_AGENTS] = {"verdict": "fail", "detail": "two tasks lost"}
 
     found = _h1_line("answers", results)
 
@@ -1879,9 +2116,31 @@ def test_h1_answers_name_what_follows_each_miss() -> None:
         "the self-hosted model is not the default; the cutover does not merge; swap stages "
         "back to find the one that fails"
     )
-    del results["answers"]["agents"]
+    del results["answers"][gates.ANSWER_AGENTS]
     checks = {c.name: c for c in _h1_line("answers", results).checks}
     assert checks["agents' tasks"].detail == "not measured"
+
+
+def test_h1_answers_record_each_distractor_sets_reach_and_fail_without_it() -> None:
+    results = passing_h1()
+    results["answers"][gates.ANSWER_DISTRACTOR]["set-b"] = {"lower": 0.0, "queries": 300}
+
+    found = _h1_line("answers", results)
+
+    checks = {c.name: c for c in found.checks}
+    reach = checks[f"{gates.ANSWER_DISTRACTOR}: set-a, the distractors' reach"]
+    assert reach.verdict == "recorded"
+    assert reach.detail == (
+        "corpus documents 6.5 in the top 10 and 71.0 in the top 100; relevant documents "
+        "0.8 in the top 10 and 1.4 in the top 100 of 1.5"
+    )
+    # A distractor set's row without its reach fails as not measured.
+    missing = checks[f"{gates.ANSWER_DISTRACTOR}: set-b, the distractors' reach"]
+    assert (missing.verdict, missing.detail) == ("fail", "not measured")
+    assert found.verdict == "fail"
+    assert found.then == "the cutover does not merge; swap stages back to find the one that fails"
+    del results["answers"][gates.ANSWER_DISTRACTOR]["set-b"]
+    assert _h1_line("answers", results).verdict == "pass"
 
 
 @pytest.mark.parametrize(
@@ -1921,6 +2180,11 @@ def test_h1_embedder_judges_the_cost_runs_report_by_its_outcome(report, detail, 
     [
         ("hours", [{"table": "vectors", "part_versions": 5}], "part versions on vectors"),
         ("masking_cpu_s", 30.0, "masking CPU"),
+        ("masking_cpu_s", None, "masking CPU"),
+        ("daily_mask_cpu_s", 200.0, "daily posting step CPU"),
+        ("daily_mask_cpu_s", None, "daily posting step CPU"),
+        ("masking_s", None, "masking wall time"),
+        ("daily_mask_s", None, "daily posting step wall time"),
         (
             "patch_parts",
             {"written": True, "applied": True, "folded": True, "rewritten_parts": 2},
@@ -1941,6 +2205,24 @@ def test_erasure_passes_fail_each_check_past_its_line(key, value, check) -> None
     assert {c.name for c in found.checks if c.verdict == "fail"} == {check}
     stale = "a cached key that outlives its part takes the support path"
     assert (stale in found.then) == (key == "stale_cache_keys")
+
+
+def test_erasure_passes_judge_the_hourly_run_and_the_daily_posting_step_each_on_its_line() -> None:
+    results = passing_results()
+
+    found = _line("erasure_passes", results)
+
+    by = {c.name: c for c in found.checks}
+    assert by["masking CPU"].detail == "10.0 s against 12.0 s"
+    assert by["daily posting step CPU"].detail == "50.0 s against 60.0 s"
+    assert (by["masking wall time"].verdict, by["masking wall time"].detail) == (
+        "recorded",
+        "40.0 s",
+    )
+    assert by["daily posting step wall time"].detail == "90.0 s"
+    unpriced = _line("erasure_passes", results, {**passing_model(), "daily_mask_cpu_s": None})
+    daily = {c.name: c for c in unpriced.checks}
+    assert daily["daily posting step CPU"].detail == "the model gives no line"
 
 
 @pytest.mark.parametrize(

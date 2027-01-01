@@ -1178,18 +1178,23 @@ class LabelScope:
     `namespace_labels.citing`) refuses. `removals_unverified` says the removals could not
     be read (a failed read, not `label_removals_max`) or the gate check that holds a lapsed
     entry could not verify, so a row this scope hides may be one the caller reads, and a
-    citation refuses it too. `items_judged` maps a shadow to its sets that carry items
-    whose every item the loader checked, admitted or refused: a set it lacks was checked
-    by no one (a mode that checks no item, a bound, an unverified check, a set the loader
-    did not load). `withhold` maps a shadow to the label
+    citation refuses it too, and so does a document write or delete, as under
+    `summary_unread`, `shadows_unread` and `items_unchecked` (`writes.refuse_unjudged`);
+    under `items_past_bound` or a capped shadow, one judges the sets at its addresses by
+    their ids instead (`writes.judge_addresses`). `items_judged` maps a shadow to its sets
+    that carry items whose every item the loader checked, admitted or refused: a set it
+    lacks was checked by no one (a mode that checks no item, a bound, an unverified check,
+    a set the loader did not load). `withhold` maps a shadow to the label
     sets of no items its caller reads and the request's audience does not: a search whose
     answer counts reads their rows apart (`withheld_scope`) and counts them under `label`,
     and each read that takes the scope marks its count partial for the audience until one
     has (`namespace_labels._note_taken`). `uncounted` says the audience cut rows no read
     counts: those of a set that carries items, of a capped shadow, or of a shadow with more
     such sets than one term binds (`SHADOW_IDS_BOUND_MAX`), so each read that takes the
-    scope reads partial for the audience. `shadows_only` says the condition reads the
-    targets' readable shadows alone, none of a target's own rows (`withheld_scope`).
+    scope reads partial for the audience. `shadows_only` names the targets the condition
+    reads through their readable shadows alone, none of their own rows (`shadows_alone`):
+    every target for `withheld_scope`, and for a caller each target of a derived shadow a
+    read named without its target (`namespace_labels.request_scope`).
     `left_out` holds the documents, each admitted by the caller's check, of the rows the
     scope leaves out, by the key a left-out document is counted by
     (`per_item_scope.left_out_key`): the items of the `own_only` sets that a limit refuses;
@@ -1246,7 +1251,7 @@ class LabelScope:
     clamped: frozenset[str] = frozenset()
     requested: Mapping[str, tuple[RequestedRow, ...]] = field(default_factory=dict)
     withhold: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
-    shadows_only: bool = False
+    shadows_only: frozenset[str] = frozenset()
     platform_access: frozenset[tuple[str, str]] = frozenset()
     withheld: tuple[tuple[str, WithheldReason], ...] = ()
 
@@ -1255,7 +1260,7 @@ class LabelScope:
         """Whether the condition leaves out rows of the targets themselves, beyond their
         names: a read that ranks from a copy without the label columns (postings) applies
         it to the rows it ranks."""
-        return bool(self.unheld) or self.summary_unread or self.shadows_only
+        return bool(self.unheld) or self.summary_unread or bool(self.shadows_only)
 
     @property
     def plain(self) -> bool:
@@ -1271,7 +1276,7 @@ class LabelScope:
         of the targets always has rows left out: they are kept by label set (`admits`)."""
         if naming.is_shadow(target) and target not in (self.targets or ()):
             return True
-        return self.summary_unread or self.shadows_only or bool(self.unheld.get(target))
+        return self.summary_unread or target in self.shadows_only or bool(self.unheld.get(target))
 
     @property
     def reads_labels(self) -> bool:
@@ -1320,10 +1325,11 @@ class LabelScope:
         beside `own_only` sets or `per_item` sets under `own`, so readers who hold the same
         sets under `admitted` share a key. A caller that caches by the key and reads under a
         narrower `per_item` keys on that as well, and under `own` on `own_actor` too. A
-        scope that reads the shadows alone (`shadows_only`) ends in a marker, so it never
-        shares a key with the scope of the same sets that reads the targets too. It holds no
-        set, only tuples, strings, numbers, booleans and None, so its JSON is the same in
-        every process."""
+        scope that reads a target's shadow alone (`shadows_only`) ends in a marker, so it
+        never shares a key with the scope of the same sets that reads the targets too, and
+        names those targets after it unless they are all of them. It holds no set, only
+        tuples, strings, numbers, booleans and None, so its JSON is the same in every
+        process."""
         mode = request_mode() if self.per_item or self.own_only or self.requested else None
         key: tuple[Any, ...] = (
             self.targets,
@@ -1347,7 +1353,12 @@ class LabelScope:
                     for s, rows in sorted(self.requested.items())
                 ),
             )
-        return (*key, "shadows_only") if self.shadows_only else key
+        if not self.shadows_only:
+            return key
+        alone = tuple(sorted(self.shadows_only))
+        if alone == tuple(sorted(self.targets or ())):
+            return (*key, "shadows_only")
+        return (*key, "shadows_only", alone)
 
     @property
     def digest(self) -> str:
@@ -1408,7 +1419,7 @@ def keeps_every_row(scope: LabelScope, target: str, sets: Collection[int] | None
     shadow holds no live set. A row of a set no longer stored is kept from every scope, and
     this does not see it (`reads.shadow_holds_other_sets`)."""
     shadow = naming.shadow_of(target)
-    if scope.summary_unread or scope.shadows_unread or scope.shadows_only:
+    if scope.summary_unread or scope.shadows_unread or target in scope.shadows_only:
         return False
     if scope.unheld.get(target) or shadow in scope.capped or scope.per_item.get(shadow):
         return False
@@ -1426,7 +1437,7 @@ def reads_plain(scope: LabelScope, target: str) -> bool:
     figure that a plain read of one target answers from the target's name alone does so
     for each such target of a wider read too."""
     shadow = naming.shadow_of(target)
-    if scope.summary_unread or scope.shadows_only or target in scope.unheld:
+    if scope.summary_unread or target in scope.shadows_only or target in scope.unheld:
         return False
     return not any(
         shadow in held for held in (scope.shadows, scope.capped, scope.own_only, scope.requested)
@@ -1438,10 +1449,12 @@ def without_shadows(scope: LabelScope) -> LabelScope:
     return _of_set(scope, 0)
 
 
-def shadows_alone(scope: LabelScope) -> LabelScope:
-    """`scope` over its targets' readable shadows: no row of a target itself is read
-    (`LabelScope.shadows_only`)."""
-    return replace(scope, shadows_only=True)
+def shadows_alone(scope: LabelScope, targets: Iterable[str] | None = None) -> LabelScope:
+    """`scope` over the readable shadows of `targets` (None: every target): no row of one
+    of them itself is read (`LabelScope.shadows_only`). The other targets are read as
+    `scope` reads them."""
+    alone = frozenset(scope.targets or ()) if targets is None else frozenset(targets)
+    return replace(scope, shadows_only=scope.shadows_only | alone)
 
 
 def without_requested(scope: LabelScope) -> LabelScope:
@@ -1491,7 +1504,7 @@ def withheld_scope(scope: LabelScope) -> LabelScope:
         shadows=scope.withhold,
         allowed=scope.allowed,
         org=scope.org,
-        shadows_only=True,
+        shadows_only=frozenset(scope.targets or ()),
     )
 
 
@@ -1720,11 +1733,11 @@ def namespaces_sql(
     table, and on a table of a memory row's search documents (`OWN_ACTOR_KEYS`), a row of
     a set the scope reads on the reader's own rows alone (`LabelScope.own_only`), or under
     `own` of a set that carries items, is let in when the request wrote it, or wrote that
-    memory row (`_own_sql`). A scope that reads the shadows alone
-    (`LabelScope.shadows_only`) renders as `shadows_only` does."""
+    memory row (`_own_sql`). A target whose shadow alone the scope reads (`shadows_only`
+    of `LabelScope`) renders as every target does under `shadows_only`."""
     col, a = _column(column, alias)
     render = _render(scope, per_item, own_actor, table)
-    shadows_only = shadows_only or scope.shadows_only
+    alone = frozenset(scope.targets or ()) if shadows_only else scope.shadows_only
     if scope.targets is None:
         params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
         condition = f"NOT match({col}, {{{prefix}_r:String}})"
@@ -1741,13 +1754,13 @@ def namespaces_sql(
         alternatives, slot = [], 0
         for i, (entries, members) in enumerate(_groups(scope).items()):
             names = []
-            if not shadows_only:
-                if len(members) == 1:
-                    params[f"{prefix}_t{i}"] = members[0]
-                    names.append(f"{col} = {{{prefix}_t{i}:String}}")
-                else:
-                    params[f"{prefix}_g{i}"] = members
-                    names.append(f"{col} IN {{{prefix}_g{i}:Array(String)}}")
+            read = [m for m in members if m not in alone]
+            if len(read) == 1:
+                params[f"{prefix}_t{i}"] = read[0]
+                names.append(f"{col} = {{{prefix}_t{i}:String}}")
+            elif read:
+                params[f"{prefix}_g{i}"] = read
+                names.append(f"{col} IN {{{prefix}_g{i}:Array(String)}}")
             for shadow in _readable_shadows(scope, members, render.mode, render.owns, table):
                 term = (f"{prefix}_s{slot}", f"{prefix}_l{slot}")
                 own = ""
@@ -1960,12 +1973,12 @@ def key_sql(
 
 def _key_names(scope: LabelScope, own_actor: str, table: str, per_item: Rows) -> list[str]:
     """The names `key_sql` and `pg_key` bind for a scope of named targets: the targets
-    (none for a scope of the shadows alone, `LabelScope.shadows_only`) and their readable
+    (less those whose shadow alone it reads, `LabelScope.shadows_only`) and their readable
     shadows under `per_item` (`read_names`), or every target's shadow for a write's
     own-writer clause."""
     render = _render(scope, per_item, own_actor, table)
     targets = scope.targets or ()
-    names = [] if scope.shadows_only else list(targets)
+    names = [t for t in targets if t not in scope.shadows_only]
     if render.write:
         return [*names, *map(naming.shadow_of, targets)]
     shadows = _readable_shadows(scope, targets, render.mode, render.owns, table)
@@ -1993,12 +2006,12 @@ def _key_width(target: str) -> tuple[int]:
 
 def read_names(scope: LabelScope, per_item: Rows = Rows.ADMITTED, *, table: str = "") -> list[str]:
     """The namespaces a read under a scope of named targets reads rows of: the targets
-    (none for a scope of the shadows alone, `LabelScope.shadows_only`) and their readable
+    (less those whose shadow alone it reads, `LabelScope.shadows_only`) and their readable
     shadows under `per_item`, on `table` as `reads_shadows` reads them. What a statement
     beside the rows binds (their retirements), which carries no label column and so only
     narrows what the rows' condition already admits."""
     targets = scope.targets or ()
-    names = [] if scope.shadows_only else list(targets)
+    names = [t for t in targets if t not in scope.shadows_only]
     return [*names, *reads_shadows(scope, targets, per_item, table=table)]
 
 
@@ -2250,7 +2263,7 @@ def pg_namespaces(
     `label_set_id bigint` holding the id signed, `set_ids.pg_int64`): `bind` binds each
     value and returns its placeholder. A row with no removal field reads as one that
     carries none. `own_actor`, `table` and `per_item` render as `namespaces_sql` renders
-    them, and so does a scope of the shadows alone (`LabelScope.shadows_only`); a
+    them, and so does a target whose shadow alone it reads (`LabelScope.shadows_only`); a
     requested version binds its memory id as `uuid`, the column's type."""
     col, a = _column(column, alias)
     render = _render(scope, per_item, own_actor, table)
@@ -2301,7 +2314,8 @@ def pg_namespaces(
     else:
         alternatives = []
         for entries, members in _groups(scope).items():
-            names = [] if scope.shadows_only else [f"{col} = ANY({bind(members)}::text[])"]
+            read = [m for m in members if m not in scope.shadows_only]
+            names = [f"{col} = ANY({bind(read)}::text[])"] if read else []
             for shadow in _readable_shadows(scope, members, render.mode, bool(writer), table):
                 if shadow.ids:
                     names.append(f"({col} = {bind(shadow.name)}::text AND {in_sets(shadow.ids)})")
@@ -2414,8 +2428,8 @@ def admits(
     held. With `own_actor` and `table`, a target's shadow row that writer wrote is kept
     too, and `per_item` keeps the rows whose label carries items, as `namespaces_sql`
     keeps them, a row of a set read on the reader's own rows alone included, and a
-    requested row by its version (`row_version`). A scope of the shadows alone
-    (`LabelScope.shadows_only`) keeps no row of a target itself."""
+    requested row by its version (`row_version`). No row of a target whose shadow alone
+    the scope reads (`LabelScope.shadows_only`) is kept."""
     get = _getter(row)
     namespace = str(get("namespace", "") or "")
     target = naming.target_of(namespace)
@@ -2423,7 +2437,7 @@ def admits(
     if scope.targets is None:
         if naming.is_reserved_name(namespace):
             return False
-    elif scope.shadows_only and namespace in scope.targets:
+    elif namespace in scope.shadows_only:
         return False
     elif namespace not in scope.targets:
         # Past the targets only a target's shadow: any other name is its own target.
@@ -2679,7 +2693,8 @@ def judged_as(loader: Loader | None) -> Iterator[None]:
     dry run of a drafted answer, `reflection_distill`'s contrast reflection and an instance
     transfer's import are judged in the scope of no principal
     (`namespace_labels.unattended_loader`), which reads only the rows every reader of the
-    namespace reads. None binds nothing, so the block reads as any other."""
+    namespace reads, and so are the weekly reminder's counts, whose inbox's readers are not
+    known. None binds nothing, so the block reads as any other."""
     if loader is None:
         yield
         return
@@ -2745,9 +2760,12 @@ def readiness_check() -> readiness.CheckResult:
 
 
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
-    """The current request's scope over `targets` (None: every namespace of `org`); inside
-    `judged_as`, and in a `judging_peers` block inside `peers_judged_as`, the scope its
-    loader answers; the plain namespace filter when no loader is installed."""
+    """The current request's scope over `targets` (None: every namespace of `org`). For a
+    caller, the installed loader reads a derived shadow's own name among them as the scope
+    of its target, of the shadow's rows alone unless the target is named too
+    (`namespace_labels.request_scope`). Inside `judged_as`, and in a `judging_peers` block
+    inside `peers_judged_as`, the scope its loader answers; the plain namespace filter when
+    no loader is installed."""
     key = None if targets is None else tuple(sorted(set(targets)))
     if (judged := _judged.get()) is not None:
         return await judged(org, key)
@@ -2855,10 +2873,9 @@ async def where_stored(
     requested: bool = True,
 ) -> str:
     """`where` for a read of rows at the names they are stored under (`stored`), such as a
-    page's addresses: the scope of those names' targets (`naming.target_of`). A scope built
-    for a derived shadow's own name holds none of its label sets, since the loader reads
-    none for a reserved name, and admits every row of it. The stored names bind the read's
-    addresses alone."""
+    page's addresses: the scope of those names' targets (`naming.target_of`), each read
+    with its readable shadow whichever of the two names the addresses hold. The stored
+    names bind the read's addresses alone."""
     return await where(
         params,
         org=org,
@@ -3015,8 +3032,9 @@ _DOCUMENT_PART = (
 _DRAFT = (
     "an agent's held edit of a document, read through the document it is held over; each "
     "version holds the label its author's write computed in the head columns "
-    "(`HEAD_COLUMNS`), with their names and types, which its publish stores on the "
-    "document and the label upkeep counts; no read condition or erasure step reads them"
+    "(`HEAD_COLUMNS`), with their names and types, which its reads judge it by beside the "
+    "document's (`drafts.label_served`), its publish stores on the document, the label "
+    "upkeep counts and an erasure of a label namespace reaches (`steps_labels.reached_drafts`)"
 )
 _SOURCE_STATE = (
     "a source's sync state (listings, statistics, members, presenters, uploads, pushes), "

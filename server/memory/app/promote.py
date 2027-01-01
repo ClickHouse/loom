@@ -116,6 +116,7 @@ async def handle_memory_promote(
         ignored = ["approved_sha256"] if input.approved_sha256 is not None else []
         promoted_by = input.approver or "explicit"
         candidate_id = input.promoted_from_candidate_id
+    _refuse_anonymize_expiry(src)
     promotion_event = str(uuid.uuid4())
     now_naive = naive_utc_now()
     reversible_until = now_naive + timedelta(days=input.reversible_for_days)
@@ -387,6 +388,26 @@ def _refuse_unshareable(src: MemoryRow) -> None:
                     "memory.promote refuses rows labelled sensitivity='high': "
                     "shared memory carries no sensitivity label and is searchable "
                     "namespace-wide."
+                ),
+            },
+        )
+
+
+def _refuse_anonymize_expiry(src: MemoryRow) -> None:
+    """Refuse a row that carries an expiry whose action is `anonymize`: loom.shared has no
+    expiry column, so a copy could not carry it. Asked after the refusals that read
+    nothing of the shared layer, a definition's among them, and before the shared layer
+    is read or anything is embedded."""
+    from server.memory.app.expiry import effective_action
+
+    if src.expires_at is not None and effective_action(src) == "anonymize":
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "ANONYMIZE_EXPIRY_PROMOTION_REFUSED",
+                "message": (
+                    "memory.promote refuses a row whose expiry anonymizes it: shared "
+                    "memory carries no expiry."
                 ),
             },
         )

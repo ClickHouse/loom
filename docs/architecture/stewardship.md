@@ -158,7 +158,7 @@ document's head is read under the namespace alone and served only when the scope
 its own row, so a document stored in the shadow reads `missing` to a reader of its
 label, under either authority.
 
-The reminder pass has no caller and reads the plain filter, which reads no shadow, so it
+The reminder pass reads in the scope of no principal, which reads no shadow, so it
 leaves out an item whose memory or document is stored there; each pass over a namespace
 with document items sends the reads of `documents.label_split` described above, under
 either authority.
@@ -436,12 +436,18 @@ for a later pass, and the other namespaces go on.
 **What waits.** Something waits when an item under stewardship has a state other than
 `current`, or has a state and nobody to act on it: no steward that can, and no fallback
 steward that can. The counts come from the derivation `stewardship.list` serves its
-`counts.by_state` and `counts.nobody_to_act` from. The pass has no caller and reads the
-plain filter, so it counts what a reader of no label who holds every removal would be
-listed: it leaves out an item whose memory or document is stored in the namespace's
-derived shadow, which a reader of its label is listed, and counts one whose row carries
-a removal, which a caller who lacks the removal is not. A namespace whose only waiting
-item is stored in the shadow gets no reminder.
+`counts.by_state` and `counts.nobody_to_act` from. The readers of the inbox are not
+known, so the pass reads every count in the [label scope](labels.md#reading-labelled-rows)
+of no principal: the rows every reader of the namespace reads. It leaves out an item
+whose memory or document is stored in the namespace's derived shadow, which a reader of
+its label is listed, and one whose row carries a removal entry whose rule lapsed, which a
+reader the rule still admits is listed; past `label_removals_max` entries it leaves out
+every row that carries one. So no count a reader of the inbox is sent depends on a row
+that some reader's labels hide. A namespace whose only waiting items are such rows gets no
+reminder, and a pass that finds nothing else waiting cancels an open one (reason
+`nothing waits`). A turn whose removal entries cannot be read would hide every row that
+carries one, rows a reader of the inbox may read, so it ends as an unread count does:
+nothing is posted or cancelled, and a later pass reads the namespace again.
 
 Work that waits for a decision is counted beside the items, in the brief's `waiting`
 map, zeros included:
@@ -462,28 +468,34 @@ is shown and causes no post; the oldest one causes a post once it has waited the
 days a review is due in. Open marks are counted the same way: the number holds moved
 code and labelled body changes too, so the objective words it as "3 document sections to
 recheck (oldest 15 days)", and only the age of the oldest mark that alarms causes a post.
-The pass has no caller, so it counts the open marks as it reads the items: every mark
-stored under the namespace's own name, one of a document that carries a removal included,
-and none of a document stored in the derived shadow. `namespace.worklist` counts for its
-caller only the marks of the documents that caller's labels let them read.
+The pass counts the open marks in the scope it reads the items in: the marks stored under
+the namespace's own name of the documents every reader of the namespace reads, none of a
+document that carries a removal entry whose rule lapsed and none of a document stored in
+the derived shadow. `namespace.worklist` counts for its caller only the marks of the
+documents that caller's labels let them read.
 
 Three more keys come from the newest row of
 [the finding counts](curator.md#the-finding-counts) the curator's scheduled pass stored
 for the namespace:
 
-| Key                   | Counts                                                                                             | Posts a reminder | Absent when                                                                     |
-| --------------------- | -------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------- |
-| `audit_critical`      | The audit findings graded `critical` in that pass: the `criticals` of `namespace.audit`.           | At one or more.  | The audit did not run in that pass, or the row is older than two cadences.      |
-| `validate_errors`     | The rows flagged by checks of severity `error` in that pass: the `errors` of `namespace.validate`. | At one or more.  | The validation did not run in that pass, or the row is older than two cadences. |
-| `findings_not_stored` | 1 when the newest row is older than two cadences of the curator's pass, 0 beside a fresh one.      | At 1.            | No count is meant to be stored, or none ever was.                               |
+| Key                   | Counts                                                                                             | Posts a reminder | Absent when                                                                                                    |
+| --------------------- | -------------------------------------------------------------------------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------- |
+| `audit_critical`      | The audit findings graded `critical` in that pass: the `criticals` of `namespace.audit`.           | At one or more.  | The audit did not run in that pass, the row is older than two cadences, or the scope may leave a row out.      |
+| `validate_errors`     | The rows flagged by checks of severity `error` in that pass: the `errors` of `namespace.validate`. | At one or more.  | The validation did not run in that pass, the row is older than two cadences, or the scope may leave a row out. |
+| `findings_not_stored` | 1 when the newest row is older than two cadences of the curator's pass, 0 beside a fresh one.      | At 1.            | No count is meant to be stored, or none ever was.                                                              |
 
 None of the three is in the map while the curator worker is off or the namespace's
 curator mode is `off` (the table is then not read), or before the namespace's first
 pass stored a row: turning the mode on tells nobody that counts stopped. A count is
 present with 0 when its report ran and found none, and absent when it did not run, so an
-absent key never reads as zero. A warning, an info finding and a worklist kind are in
-neither number. The objective words the three as "2 critical audit findings",
-"1 validation error" and "daily findings are no longer stored".
+absent key never reads as zero. The curator's pass counted every row of the namespace,
+so while the scope may leave a row out, by a removal entry whose rule lapsed or past
+`label_removals_max` entries, neither number is read (`codes.pass_figures_served`,
+decided by the label state alone): the reminder sends no count that may hold a row some
+reader's labels hide, and `findings_not_stored` still says whether the
+counts stopped. A warning, an info finding and a worklist kind are in neither number.
+The objective words the three as "2 critical audit findings", "1 validation error" and
+"daily findings are no longer stored".
 
 One key counts the namespace's [schema checks](schema-checks.md#in-the-weekly-reminder):
 

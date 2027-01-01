@@ -611,6 +611,11 @@ SHORT_LIVED: dict[str, str] = {
         "nothing is stored to reseal, and one that does not open is refused with "
         "CURSOR_INVALID, so the listing is started again"
     ),
+    "conflicts-row-cursor": (
+        "the position inside a conflicts.list page, which only the caller holds: nothing "
+        "is stored to reseal, and one that does not open is refused with CURSOR_INVALID, "
+        "so the listing is started again"
+    ),
     "erasure-export-cursor": (
         "the position inside an erasure export's cursor, which only the caller holds: nothing "
         "is stored to reseal, and one that does not open is refused, so the export is started "

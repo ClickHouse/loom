@@ -754,6 +754,9 @@ async def _purge_derived_rows(org: str) -> str:
     # Another writer's row at note:p, as the caller keeps it: that key is not taken whole.
     kept = [(org, ns, "agent-y", "-", "-", "note:p")]
     left = set(found)
+    # Once, before the per-name purges, as the cascade runs it: what names no writer at the
+    # keys taken whole, and the suggestions of these rows.
+    await decision_purge.purge_key_derived(org, ns, sorted(left), kept=kept)
     for _ in range(60):
         purged = await decision_purge.purge_derived(
             org,

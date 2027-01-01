@@ -67,6 +67,7 @@ from server.memory.app.search.named_memories import (
     names_memory,
     terms_names,
 )
+from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.probation import turn_is_probationary
 from server.memory.domain.prompt_fence import (
     FENCE_NOTE,
@@ -306,7 +307,7 @@ def _evidence_sql(in_scope: str) -> str:
             WHERE org = {{org:String}}
               AND namespace IN {{linked:Array(String)}}
               AND (namespace, evidence_id) IN {{pairs:Array(Tuple(String, UUID))}}{in_scope}
-            ORDER BY namespace, evidence_id, created_at DESC
+            ORDER BY namespace, evidence_id, {TIE_TO_TOMBSTONE} DESC
             LIMIT 1 BY namespace, evidence_id
         )
         WHERE tombstoned_at IS NULL AND content != ''

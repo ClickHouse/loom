@@ -456,7 +456,11 @@ _COUNTS_WITHHELD = (
     "read 0, excluded_items and an inspect's time_precision_counts {}, the store check's "
     "error '', and each pending change's documents and by_type, each rule's removed, "
     "excluded and unchecked, the store check's counts and times and "
-    "sync.store_deleted_held are null; absent otherwise."
+    "sync.store_deleted_held are null. Of a source assigned to a worker subject whose copies "
+    "live in the namespace, it is true on the same terms: its sync block's turn counts and "
+    "held files read 0 or empty, its expiry and last full listing times empty, its access "
+    "counts and unread counts are left out and its progress names no figure. Absent "
+    "otherwise."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "
@@ -478,16 +482,21 @@ _DISCLOSURE = (
 ACCESS_COUNT_FIELDS = ("access_missing", "access_stale", "withheld_n1")
 _ACCESS_MISSING = (
     "Documents the source's last turn could not store for want of a usable access list "
-    "(mirrored sources); namespace admins only."
+    "(mirrored sources); namespace admins only, and none of a source assigned with "
+    "namespace access where your labels may hide a document of the namespace, or could not "
+    "be read."
 )
 _ACCESS_STALE = (
     "Copies whose access list is past the source's bound now, so no reader is shown them "
-    "(mirrored sources; 0 for a namespace source); namespace admins only, and left out when "
-    "the count could not be read."
+    "(mirrored sources; 0 for a namespace source); namespace admins only, left out when "
+    "the count could not be read and for a source assigned with namespace access where "
+    "your labels may hide a document of the namespace, or could not be read."
 )
 _WITHHELD_N1 = (
     "Documents the worker kept back in its last turn because the server stored no access "
-    "lists or took no files; namespace admins only."
+    "lists or took no files; namespace admins only, and none of a source assigned with "
+    "namespace access where your labels may hide a document of the namespace, or could not "
+    "be read."
 )
 # The fields a source read answers only to a namespace admin, dropped when None.
 _ADMIN_FIELDS = (
@@ -2035,7 +2044,11 @@ class KnowledgeSourceRevalidation(BaseModel):
 
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
-    pass over the source did."""
+    pass over the source did. Of a source assigned to a worker subject whose copies live
+    in the namespace, a caller whose labels may hide a document of the namespace, or could
+    not be read, is shown none of the last turn's counts, no held file and neither when its
+    copies were last retired for their age nor when its last full listing completed, as for
+    a source whose copies are in a mirror."""
 
     # When `knowledge.source.sync_now` or an update asked for a sync pass that has not
     # finished yet, ISO UTC; '' = none waiting. The request worker starts the sync pass of
@@ -2075,13 +2088,17 @@ class KnowledgeSourceSync(BaseModel):
     copies_expired_at: str = Field(
         default="",
         description="When the source's copies were last retired because its connection had "
-        "not been verified within the bound, ISO UTC; empty when never.",
+        "not been verified within the bound, ISO UTC; empty when never, and where the last "
+        "turn's counts are withheld (a mirrored assignment, and one whose entry says "
+        "counts_withheld), since the retirement runs only where the source holds a copy.",
     )
     last_full_at: str = Field(
         default="",
         description="When a sync pass that lists every document last completed its listing, "
-        "ISO UTC; empty when none has, and for a source assigned to a worker subject while "
-        "such a listing has started and not completed.",
+        "ISO UTC; empty when none has, for a source assigned to a worker subject while such a "
+        "listing has started and not completed or its copies were since retired for their "
+        "age, and where the last turn's counts are withheld (a mirrored assignment, and one "
+        "whose entry says counts_withheld).",
     )
     first_full_at: str = Field(
         default="",
@@ -2139,16 +2156,16 @@ class KnowledgeSourceSync(BaseModel):
         default="",
         description="Only for a source assigned to a worker subject: when its copies are "
         "deleted unless its worker verifies the connection first, ISO UTC to the second; "
-        "once it has passed, `copies_expired_at` says when the retirement was queued. "
-        "Empty for every other source.",
+        "once it has passed, `copies_expired_at`, where it is shown, says when the "
+        "retirement was queued. Empty for every other source.",
     )
     copies_withheld: int | None = Field(
         default=None,
         description="How many live copies of an assigned source are withheld now, as a "
-        "count of documents: present while `copies_withheld_at` has passed and "
-        "`copies_delete_at` has not, and 0 when the source holds no copy. None for a "
-        "source that is not withheld, for one past its deletion time, and for every other "
-        "kind of source.",
+        "count of the documents the caller's labels let it read: present while "
+        "`copies_withheld_at` has passed and `copies_delete_at` has not, and 0 when there "
+        "is none. None for a source that is not withheld, for one past its deletion time, "
+        "and for every other kind of source.",
     )
     verified_gap_seconds: int = Field(
         default=0,
@@ -2194,8 +2211,9 @@ class KnowledgeSourceSync(BaseModel):
         "worker's reader reads through changed after copies were made, so some may hold what "
         "the earlier one let leave. False once a full listing that reads through the new one "
         "completes with every document it listed sent again or already current, an absence "
-        "check that ran to its end and every copy it found absent retired, and for every "
-        "other source.",
+        "check that ran to its end and every copy it found absent retired, for every other "
+        "source, and where the last turn's counts are withheld (a mirrored assignment, and "
+        "one whose entry says counts_withheld).",
     )
     api_version_held: KnowledgeSourceApiVersionHeld | None = Field(
         default=None,
@@ -2997,8 +3015,12 @@ class KnowledgeSourceTableContract(BaseModel):
 # call (a namespace source's pause, a resume of a native source).
 _COPIES = (
     "What the call does to the source's stored copies: a worker source's `kept`, "
-    "`retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a "
-    "mirrored source Loom syncs itself (shared, connected or crawl), whose copies are "
+    "`retiring`, `expiring` or `none`, of an assigned source's copies in the namespace "
+    "judged by those the caller's labels let it read (a removal answers `retiring` and a "
+    "pause `expiring`, with no count read, where they may hide a document of the namespace "
+    "or could not be read); "
+    "`withheld_after_acl_bound` for the pause of a mirrored source "
+    "Loom syncs itself (shared, connected or crawl), whose copies are "
     "withheld once its last listing is older than knowledge_source_acl_stale_seconds; "
     "`purging` for the removal of a rolling source, whose copies the removal queued for "
     "deletion for good; '' for any other call."
@@ -3845,8 +3867,8 @@ class KnowledgeSourceCopyCounts(BaseModel):
 
     expired_sources_week: int = Field(
         default=0,
-        description="Assigned sources whose copies were retired for their age "
-        "(`sync.copies_expired_at`) within the last seven days.",
+        description="Assigned sources whose copies were retired for their age within the "
+        "last seven days, counted over those whose `sync.copies_expired_at` you are shown.",
     )
     silent_sources: int = Field(
         default=0, description="Assigned sources for which `sync.silent` holds."
@@ -5167,6 +5189,13 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         default="",
         description="With `copies` `expiring`: when the paused source's copies are deleted "
         "unless it is resumed and verified first, ISO UTC; '' otherwise.",
+    )
+    counts_withheld: bool = Field(
+        default=False,
+        description="With `copies` `expiring`: true where your labels may hide a document of "
+        "the namespace, or could not be read, so whether the paused source holds a copy you "
+        "can read was not counted; any copy it holds is withheld and deleted at the two "
+        "times. False otherwise.",
     )
     # Slack only: each channel as now stored, as the caller may see it
     # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
@@ -6621,7 +6650,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
         "reader of the namespace then reads the copies); '' for no switch.",
     )
     copies: int = Field(
-        0, description="With a switch: the source's live copies now, where they live now."
+        0,
+        description="With a switch: the source's live copies now, where they live now; in the "
+        "namespace, those the caller's labels let it read.",
     )
     access_stale: int = Field(
         0,
@@ -6727,7 +6758,13 @@ class KnowledgeSourceConsolidateInput(BaseModel):
     its permission clock has been past its bound for more than 7 days or is not known; 409
     copies_unresolved while a registration's copies cannot be found; 409
     labels_not_repointable while a labelled or kept row carries a per-item copy of an item
-    a collection-wide survivor holds."""
+    a collection-wide survivor holds. A caller whose labels may hide a copy in a namespace
+    it counts is answered no count, and its confirm is refused 422 labels_leave_rows_out.
+    While its removal entries cannot be judged (they or its label scope cannot be read, the
+    gate check of a lapsed one cannot verify, or the org holds more than
+    label_removals_max), it is answered no count and its confirm is refused 503
+    label_state_unavailable: past the bound, again until the org holds fewer entries or an
+    operator raises LOOM_LABEL_REMOVALS_MAX."""
 
     org: str = Field(..., description="The org.")
     survivor: KnowledgeSourceRegistration = Field(
@@ -6763,7 +6800,12 @@ class ConsolidateOpened(BaseModel):
 
     namespace: str = Field(description="The source's namespace: the survivor's or one under it.")
     name: str = Field(description="The source's name.")
-    items: int = Field(0, ge=0, description="Item addresses it holds a live copy of.")
+    items: int | None = Field(
+        0,
+        ge=0,
+        description="Item addresses it holds a live copy of; null where your labels may hide "
+        "a copy in its namespace.",
+    )
 
 
 class ConsolidateGrantOffer(BaseModel):
@@ -6805,32 +6847,47 @@ class ConsolidateGrantOffer(BaseModel):
 
 class ConsolidateRetiring(BaseModel):
     """One retiring registration: what it holds against the survivor and what the confirm
-    does with it."""
+    does with it. Each count is null, and the answer's `counts_withheld` true, for a caller
+    whose labels may hide a copy in a namespace the consolidation counts."""
 
     namespace: str = Field(description="The registration's namespace.")
     name: str = Field(description="The registration's name.")
-    items: int = Field(0, ge=0, description="Item addresses it holds a live copy of.")
-    shared: int = Field(0, ge=0, description="Of those, the items the survivor holds too.")
-    only_here: int = Field(0, ge=0, description="Items only this registration holds.")
+    items: int | None = Field(
+        0, ge=0, description="Item addresses it holds a live copy of; null when counts_withheld."
+    )
+    shared: int | None = Field(
+        0,
+        ge=0,
+        description="Of those, the items the survivor holds too; null when counts_withheld.",
+    )
+    only_here: int | None = Field(
+        0, ge=0, description="Items only this registration holds; null when counts_withheld."
+    )
     only_here_named: list[str] = Field(
         default_factory=list,
         max_length=CONSOLIDATE_NAMED_MAX,
         description="The addresses of items only it holds, each only where its list admits "
-        "the caller and a read serves it, at most 200; the rest are counted in `only_here`.",
+        "the caller and a read serves it, at most 200; the rest are counted in `only_here`. "
+        "Empty when counts_withheld.",
     )
-    only_here_named_truncated: bool = Field(
-        False, description="More items only it holds than `only_here_named` names."
+    only_here_named_truncated: bool | None = Field(
+        False,
+        description="More items only it holds than `only_here_named` names; null when "
+        "counts_withheld.",
     )
-    labelled_rows: int = Field(
+    labelled_rows: int | None = Field(
         0,
         ge=0,
         description="Labelled and kept rows carrying a per-item copy of an item only it "
         "holds, among the first 2,000 of its copies, at most 1,000: served to nobody after "
-        "it is retired, and listed label_item_gone.",
+        "it is retired, and listed label_item_gone. Null when counts_withheld, and for a "
+        "registration read per item in an org that may hold a labelled row: those rows sit "
+        "in any namespace, under labels each item's list decides.",
     )
-    labelled_rows_truncated: bool = Field(
+    labelled_rows_truncated: bool | None = Field(
         False,
-        description="More such rows than counted: past 1,000, or among copies not read.",
+        description="More such rows than counted: past 1,000, or among copies not read; null "
+        "where labelled_rows is.",
     )
     decisions: int = Field(
         0, ge=0, description="Served decisions mined from its copies in its namespace."
@@ -6846,10 +6903,11 @@ class ConsolidateRetiring(BaseModel):
         description="Whether `extend` can add its items to the survivor's: the survivor reads "
         "an item list that lacks an entry of its list.",
     )
-    outcome: Literal["retire", "extend", "keep"] = Field(
+    outcome: Literal["retire", "extend", "keep"] | None = Field(
         "retire",
         description="What the confirm does: retire it; extend the survivor's items and "
-        "leave it until the survivor holds them; or keep it with keep_reason.",
+        "leave it until the survivor holds them; or keep it with keep_reason. Null when "
+        "counts_withheld and extend or keep_reason is sent, which only_here decides for.",
     )
     done: bool = Field(False, description="A confirm: whether its outcome is in place.")
 
@@ -6866,8 +6924,9 @@ class KnowledgeSourceConsolidateOutput(BaseModel):
     losing_reach: list[str] = Field(
         default_factory=list,
         max_length=CONSOLIDATE_NAMED_MAX,
-        description="A dry run: people who read a copy the confirm retires, not one it keeps "
-        "or extends, through grants and would not read the survivor, each named only where "
+        description="A dry run: people who read a copy the confirm retires, or may retire "
+        "where its outcome is null, not one it keeps or extends, through grants and would not "
+        "read the survivor, each named only where "
         "you may list a grant that admits them, sorted, at most 200; `everyone` stands for "
         "the org's people when such a copy is granted to everyone, and `public` for a public "
         "grant on one.",
@@ -6891,5 +6950,14 @@ class KnowledgeSourceConsolidateOutput(BaseModel):
     preview_sha256: str = Field(
         "",
         description="A dry run: send it back to confirm. It covers the registrations, the "
-        "options and the live grants on every collection named and above, never the counts.",
+        "options and the live grants on every collection named and above, never the counts. "
+        "'' when counts_withheld.",
+    )
+    counts_withheld: bool = Field(
+        False,
+        description="True when your labels may hide a copy in a namespace the consolidation "
+        "counts, or the org's removal entries could not be read or number more than "
+        "label_removals_max: each retiring registration's counts are null and no item is "
+        "named. Only a caller whose labels hide no copy confirms it, and no caller while the "
+        "entries cannot be judged (503 label_state_unavailable).",
     )

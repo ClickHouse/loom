@@ -122,12 +122,16 @@ def shaped(payload: Any, op: str, input_obj: Any) -> Any:
 
 def shaped_measure(measure: Measure, op: str, input_obj: Any) -> Measure:
     """`measure` taken of the reply as `shaped` sends it, each fitted list measured as it
-    is sent (`list_form`); `measure` itself when the input asks no shape."""
+    is sent (`list_form`), with no floor, which `measure` names of the reply before it is
+    shaped; `measure` itself when the input asks no shape."""
     form = list_form(op, input_obj)
     if form is None:
         return measure
     return dataclasses.replace(
-        measure, whole=lambda payload: measure.whole(shaped(payload, op, input_obj)), form=form
+        measure,
+        whole=lambda payload: measure.whole(shaped(payload, op, input_obj)),
+        form=form,
+        floor=None,
     )
 
 

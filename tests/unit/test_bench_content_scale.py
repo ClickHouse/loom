@@ -2104,19 +2104,18 @@ async def test_the_statements_section_holds_the_most_statements_a_call_of_each_o
         if ch.current_query_tag():
             tags.append(("content.write", ch.current_query_tag()))
 
-    async def reads(servers: Any, tag: str) -> load.Reads:
-        return load.Reads(next(counts), 0, 0, 0, 0.0, 0)
+    async def counted(tag: str) -> int:
+        return next(counts)
 
     monkeypatch.setattr(load, "search_of", search_of)
     monkeypatch.setattr(run, "_get", get)
     monkeypatch.setattr(load, "write_batch", write_batch)
-    monkeypatch.setattr(load, "reads", reads)
     monkeypatch.setattr(run, "STATEMENT_CALLS", 2)
     layout = corpus.Layout(400)
     start = 10**6
 
     found = await run.statement_counts(
-        ingest, KEYED_SPEC, layout, start, corpus.queries(KEYED_SPEC, 3), [], 0
+        ingest, KEYED_SPEC, layout, start, corpus.queries(KEYED_SPEC, 3), [7, 9], counted
     )
 
     # Each call under a tag of its own that names its op first; the most a call sent.
@@ -2132,6 +2131,39 @@ async def test_the_statements_section_holds_the_most_statements_a_call_of_each_o
     first = run.bucket_firsts(ingest, start)
     timed = [tag for op, tag in tags if op == "content.write"]
     assert writes == [("", first), (timed[0], [first[-1] + 1]), (timed[1], [first[-1] + 2])]
+
+
+async def test_an_op_with_no_call_is_left_out_of_the_section_as_not_measured(monkeypatch) -> None:
+    ingest = SimpleNamespace(namespace=run.INGEST, writer_buckets=3)
+
+    def search_of(namespaces, text, groups, *, whole_org, early, limit=rig.TOP):
+        async def search() -> None:
+            pass
+
+        return search
+
+    async def write_batch(entry: Any, docs: Any, layout: Any, *, group_index: int) -> None:
+        pass
+
+    async def counted(tag: str) -> int:
+        return 0
+
+    monkeypatch.setattr(load, "search_of", search_of)
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    monkeypatch.setattr(run, "STATEMENT_CALLS", 2)
+    queries = corpus.queries(KEYED_SPEC, 3)
+
+    found = await run.statement_counts(
+        ingest, KEYED_SPEC, corpus.Layout(400), 10**6, queries, [], counted
+    )
+
+    # With no document to get, content.get is left out: its gate fails as not measured
+    # rather than passing at zero statements.
+    assert found == {"content.search": 0, "content.write": 0}
+    model = gates.Model(statements=dict.fromkeys(run.STATEMENT_OPS, 10))
+    judged = gates.statements({"statements": found}, model)
+    assert judged.verdict == "fail"
+    assert [c.name for c in judged.checks if c.detail == "not measured"] == ["content.get"]
 
 
 def test_each_bucket_is_given_the_first_document_it_holds_from_a_start() -> None:
@@ -2232,6 +2264,16 @@ async def test_a_resumed_load_starts_once_the_masking_pass_took_the_ended_versio
         steps.append(("pass", shards))
         return SimpleNamespace(shards=1)
 
+    async def writer_client(shard: int) -> str:
+        return f"shard-{shard}"
+
+    async def now(c: Any) -> str:
+        return f"{c} now"
+
+    async def mask_postings(c: Any, now: Any) -> int:
+        steps.append(("daily step", now, ch.current_query_tag()))
+        return 1
+
     async def loaded(*a: Any, resume: bool, **kw: Any) -> load.Loaded:
         steps.append(("load", resume))
         return load.Loaded()
@@ -2248,6 +2290,9 @@ async def test_a_resumed_load_starts_once_the_masking_pass_took_the_ended_versio
 
     monkeypatch.setattr(load, "any_ended", any_ended)
     monkeypatch.setattr(run.content_masking, "run", masking_run)
+    monkeypatch.setattr(run.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(run.content_masking, "mask_postings", mask_postings)
+    monkeypatch.setattr(run.content_passes, "now", now)
     monkeypatch.setattr(load, "load", loaded)
     monkeypatch.setattr(load, "term_statistics", term_statistics)
     monkeypatch.setattr(load, "trained", trained)
@@ -2256,8 +2301,10 @@ async def test_a_resumed_load_starts_once_the_masking_pass_took_the_ended_versio
 
     await run._loaded(args, KEYED_SPEC, 3, readable, corpus.Layout(20))
 
-    # The pass runs only on a resume that finds an ended version, and before the load.
-    masked = [("pass", [3])] if resume and ended else []
+    # The pass and its daily step, under the pass's tag, run only on a resume that finds an
+    # ended version, and before the load.
+    daily = ("daily step", "shard-3 now", load.MASKING_TAG)
+    masked = [("pass", [3]), daily] if resume and ended else []
     looked = [("ended?", 3, ["entry0", "entry1"])] if resume else []
     assert steps == [*looked, *masked, ("load", resume)]
 

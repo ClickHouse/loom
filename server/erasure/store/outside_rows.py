@@ -19,7 +19,7 @@ from typing import Any, Final
 
 from server.core.ch import decision_settings, sequential_reads
 from server.core.datetimes import naive_utc_now_ms
-from server.core.naming import mirror_name_sql
+from server.core.naming import SHADOW_SUFFIX, mirror_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import delete_scoped
 from server.erasure.store.predicates import NS_EQ, OUTSIDE_ROW_USER
@@ -38,6 +38,19 @@ _READ: Final = (
 # of its items' lists admits may see, and whose items the table does not keep. A row
 # stored in a mirror is one whatever its flag: a build before the flag records it with 0.
 _LISTABLE: Final = " AND per_item = 0 AND NOT " + mirror_name_sql()
+
+
+# A recorded row's place in what a preview lists and counts: a decision recorded under
+# the derived shadow's name has its row key without the shadow's suffix, so a decision
+# recorded before and after a labelled write moved it there is one row; any other row
+# has its own key. JSON escapes a name one character at a time and a quote inside it as
+# `\"`, so the first suffix followed by a closing quote ends the first part, and the
+# text left is the namespace's key as `speaker_items.key_text` writes it, whatever the
+# name's alphabet.
+_LISTED_KEY: Final = (
+    "if(kind = 'decision' AND JSONExtractString(row_key, 1) = concat(namespace,"
+    f" '{SHADOW_SUFFIX}'), replaceOne(row_key, '{SHADOW_SUFFIX}\", ', '\", '), row_key)"
+)
 
 
 # What every statement that matches `_found` sends: the bloom index on `person_sha256`
@@ -61,9 +74,10 @@ def _found(namespace_condition: str) -> str:
 @dataclass(frozen=True, slots=True)
 class Left:
     """A row a confirmation leaves outside its reach: where it is, its kind and basis,
-    the keyed hashes of the person's words it holds, a derived row's label set, whether it
-    is per-item (stored in a mirror, or with a label that carries items) and the mirror
-    line it counts on ('' for none)."""
+    the keyed hashes of the person's words it holds, the label set of a row stored in a
+    derived shadow (a shadow row, or a decision a labelled write stored there), whether
+    it is per-item (stored in a mirror, or with a label that carries items) and the
+    mirror line it counts on ('' for none)."""
 
     namespace: str
     row_key: str
@@ -100,13 +114,17 @@ class OutsideRow:
 @dataclass(frozen=True, slots=True)
 class Listed:
     """A recorded row as a preview lists it: once whichever erasures left it, quoting
-    when any of them found it quoting, with every label set they left it under."""
+    when any of them found it quoting, with every label set they left it under. A
+    decision is one row under either name it was recorded under: its `row_key` and label
+    sets are those of its records under the shadow's name when there are any.
+    `cursor`: its place in key order (`_LISTED_KEY`), which the next page reads past."""
 
     namespace: str
     row_key: str
     kind: str
     basis: str
     label_set_ids: tuple[int, ...] = ()
+    cursor: str = ""
 
 
 def _row(org: str, r: OutsideRow, version: int) -> dict[str, Any]:
@@ -243,15 +261,16 @@ async def counts(
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """namespace -> how many of the person's rows no confirmation judged yet it holds,
-    each row once whichever erasures left it, per-item ones left out (`_LISTABLE`): what
-    a preview lists or counts."""
+    each row once whichever erasures left it, a decision once under either name it was
+    recorded under (`_LISTED_KEY`), per-item ones left out (`_LISTABLE`): what a preview
+    lists or counts."""
     if not person_sha256 or (namespaces is not None and not namespaces):
         return {}
     params: dict[str, Any] = {"org": org, "person": sorted(person_sha256)}
     where = _found(_scope(namespaces, params)) + _LISTABLE
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
-            f"SELECT namespace, uniqExact(row_key) AS n FROM {TABLE} FINAL WHERE {where}"
+            f"SELECT namespace, uniqExact({_LISTED_KEY}) AS n FROM {TABLE} FINAL WHERE {where}"
             " GROUP BY namespace ORDER BY namespace",
             params,
             settings=dict(_EXACT_FINAL),
@@ -270,9 +289,10 @@ async def listed(
     ch: _CHClient | None = None,
 ) -> list[Listed]:
     """The person's rows of `kinds` no confirmation judged yet in `namespaces`, each once
-    with every label set it was left under, per-item ones left out (`_LISTABLE`), in key
-    order from just past `after` (the last (namespace, row key) read), at most `limit`:
-    what a preview lists."""
+    with every label set it was left under, a decision once under either name it was
+    recorded under (`Listed`), per-item ones left out (`_LISTABLE`), in key order from
+    just past `after` (the last (namespace, cursor) read), at most `limit`: what a preview
+    lists."""
     if not person_sha256 or not namespaces:
         return []
     params: dict[str, Any] = {
@@ -283,25 +303,31 @@ async def listed(
     }
     where = _found(_scope(namespaces, params)) + " AND kind IN {kinds:Array(String)}" + _LISTABLE
     if after is not None:
-        where += " AND (namespace, row_key) > ({a_ns:String}, {a_key:String})"
+        where += f" AND (namespace, {_LISTED_KEY}) > ({{a_ns:String}}, {{a_key:String}})"
         params |= {"a_ns": after[0], "a_key": after[1]}
+    # A shadow's row key sorts after the namespace's (`~` after `"`): a decision recorded
+    # under both names is shown by the shadow's, with the label sets recorded there.
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
-            "SELECT namespace, row_key, any(kind) AS row_kind,"
+            f"SELECT namespace, {_LISTED_KEY} AS listed_key, max(row_key) AS shown_key,"
+            " any(kind) AS row_kind,"
             " if(countIf(basis = 'quotes') > 0, 'quotes', 'names') AS row_basis,"
-            " arraySort(groupUniqArray(label_set_id)) AS label_set_ids"
+            " arraySort(if(shown_key != listed_key,"
+            " groupUniqArrayIf(label_set_id, row_key != listed_key),"
+            " groupUniqArray(label_set_id))) AS label_set_ids"
             f" FROM {TABLE} FINAL WHERE {where}"
-            " GROUP BY namespace, row_key ORDER BY namespace, row_key LIMIT {lim:UInt32}",
+            " GROUP BY namespace, listed_key ORDER BY namespace, listed_key LIMIT {lim:UInt32}",
             params,
             settings=dict(_EXACT_FINAL),
         )
     return [
         Listed(
             str(r["namespace"]),
-            str(r["row_key"]),
+            str(r["shown_key"]),
             str(r["row_kind"]),
             str(r["row_basis"]),
             tuple(int(i) for i in r["label_set_ids"]),
+            str(r["listed_key"]),
         )
         for r in rows
     ]

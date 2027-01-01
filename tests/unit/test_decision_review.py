@@ -1628,3 +1628,60 @@ async def test_a_moved_head_is_projected_again_from_the_records_read_with_it(
     writes = _writes(monkeypatch, HeadMoved("moved"))
     assert await dr.sync_projection(head, [], cause="t", caller="human:x") == 201
     assert ([w["actor"] for w in writes], head_set) == ([CARL, CARL], [True, False, True])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_verify_of_a_shadow_stored_decision_reads_its_head_again_as_its_caller_reads_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ana verifies a shadow-stored decision (`shadow_decision`) whose id Ben's kept version
+    also holds, at his user id, a later version under a label set Ana does not read. Both
+    reads of the head, the one that finds it and the one under the lease, go through the
+    store's read by id on clickhouse-local and the request's loader: the second names the
+    shadow the row is stored in, whose scope is the namespace's, narrowed to the shadow.
+    It finds the row Ana was served, and her confirmation is projected onto it. Fails when
+    the shadow's own name is read under a scope of its own, which keeps Ben's version,
+    answers it as the newest, and so answers the decision as missing."""
+    from server.auth import namespace_labels
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory import store as memory_repo
+    from server.memory.store import reads
+
+    head, kept = await shadow_decision(monkeypatch, tmp_path)
+    kept.create(ddl("memory"))
+    served = memory_repo.build_memory_version_row(head)
+    bens = {**served, "user_id": "ben@x", "version": 300, "label_set_id": 8}
+    bens["input_namespaces"] = ["r1#0", label_scope.kept_entry("ben@x")]
+    await kept.insert("loom.memory", [served, bens])
+    # The head as the store answers it, which the write's fence reads again.
+    at_key = (head.agent, "-", "-", head.memory_key)
+    stored = await reads.get_by_id(
+        MID, org="o", namespace=head.namespace, scope=WHOLE_NAMESPACE, ch=kept, at_key=at_key
+    )
+    assert stored is not None and stored.version == 200
+    ch = _wire(monkeypatch, stored)
+    monkeypatch.setattr(memory_repo, "get_by_id", reads.get_by_id)
+    monkeypatch.setattr(reads, "_default_client", lambda: kept)
+    asked: list[tuple[str, ...] | None] = []
+
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
+
+    async def with_shadows(org: str, scope: LabelScope) -> LabelScope:
+        # The sets of `shadow_decision`'s caller: 7 of the namespace's shadow, not 8.
+        asked.append(scope.targets)
+        shadow = shadow_of("ns")
+        if scope.targets != ("ns",):
+            return scope
+        return replace(scope, shadows={shadow: (7,)}, loaded={shadow: frozenset({7, 8})})
+
+    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    world.heads[MID] = head
+    set_current_auth(_token("ana@x"))
+    out = await _verify(if_match_sha256=SHA)
+    assert (out.found, out.changed, out.verified_by) == (True, True, ANA)
+    row = _written(ch)
+    assert (row["namespace"], row["user_id"], row["verified_by"]) == (head.namespace, "-", ANA)
+    assert asked == [("ns",)]

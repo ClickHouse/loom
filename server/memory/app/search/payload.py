@@ -45,6 +45,7 @@ from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain import recall
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, excerpt_value, query_snippet
+from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.memory_kinds import served_by_its_head, served_whole
 from server.memory.domain.probation import is_probationary, turn_is_probationary
 from server.memory.domain.provenance import strictest_of
@@ -1007,12 +1008,12 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
         SELECT namespace, toString(evidence_id) AS eid,
                argMax(content, created_at) AS body,
                argMax(source_class, created_at) AS source_class,
-               argMax(tombstoned_at, created_at) AS tomb_latest
+               argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live
         FROM loom.memory_evidence
         WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
           AND (namespace, evidence_id) IN {{pairs:Array(Tuple(String, UUID))}}{scope_sql}
         GROUP BY namespace, evidence_id
-        HAVING tomb_latest IS NULL
+        HAVING live
         """,
         {**asked, "nss": sorted({name for name, _ in pairs}), "pairs": pairs},
     )

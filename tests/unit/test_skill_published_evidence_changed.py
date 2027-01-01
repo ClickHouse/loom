@@ -29,9 +29,11 @@ from server.identity.app.skill_decide import handle_skill_decide
 from server.identity.app.skill_save import handle_skill_save
 from server.identity.domain import skill_usage as usage
 from server.memory.app import code_state, event_ref_reads, id_liveness, upstream
+from server.memory.app.code_link_reads import head_of
 from server.memory.app.code_state import CodeStateOut
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.worklist import SKILL_EVIDENCE_CHANGED, Caller
+from server.memory.store import code_links
 from server.memory.store import reads as memory_reads
 from server.memory.store import user_corrections as user_corrections_store
 from server.memory.store.rows import MemoryRow
@@ -236,11 +238,12 @@ async def test_memory_states_classifies_every_changed_condition(
     ) -> dict[upstream.RowRef, upstream.RowNotes]:
         return {ref: upstream.RowNotes("changed") for ref in refs if ref.memory_key == "k-up"}
 
-    async def fake_code(op: str, org: str, rows: Any) -> dict[str, CodeStateOut]:
-        if not any(row.namespace == NOTES and row.memory_id == m_code for row in rows):
-            return {}
+    async def fake_code(op: str, org: str, rows: Any) -> dict[Any, CodeStateOut]:
+        # by where each row is stored: the copy restored into the vault keeps the id
         return {
-            m_code: CodeStateOut("changed", "deadbeef", (), (), ()),
+            code_links.stored_at(head_of(row)): CodeStateOut("changed", "deadbeef", (), (), ())
+            for row in rows
+            if row.namespace == NOTES and row.memory_id == m_code
         }
 
     async def fake_events(org: str, rows: Any) -> list[EventFlag | None]:

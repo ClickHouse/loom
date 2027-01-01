@@ -29,7 +29,7 @@ from server.core import governance_journal, label_scope
 from server.core.ch import statement_ceilings
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_params import chunks, one_of
-from server.core.naming import every_key_name, key_names
+from server.core.naming import every_key_name, key_names, other_key_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.instruction_lines import NIL_ID
@@ -423,12 +423,6 @@ LIMIT 10000
 """
 
 
-def _other_name(namespace: str) -> str:
-    """The other name of `namespace`'s target (`naming.key_names`): its derived shadow, or
-    the target of a shadow."""
-    return next(n for n in key_names(namespace) if n != namespace)
-
-
 async def refs_for_memories(
     org: str, keys: Collection[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], list[MemoryRef]]:
@@ -459,7 +453,7 @@ async def refs_for_memories(
     out: dict[tuple[str, str], list[MemoryRef]] = {}
     for r in rows:
         namespace = str(r["namespace"])
-        key = (_other_name(namespace) if r["moved"] else namespace, str(r["memory_id"]))
+        key = (other_key_name(namespace) if r["moved"] else namespace, str(r["memory_id"]))
         state, sha8 = str(r["last_state"]), str(r["last_sha8"])
         if key not in wanted or (state == "declined" and not sha8):
             continue
