@@ -520,6 +520,8 @@ async def _place_go(
                 reserved=(producer,),
             )
             if order is not ranked:
+                # A single sentence can name the producer alongside both observations.
+                st.supporting_ids += (ranked[producer].unit_id,)
                 st.go_result_windows = {
                     ranked[i].unit_id: (start, end),
                     ranked[producer].unit_id: (setup, ranked[producer].end_line),

@@ -6,6 +6,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from server.code.app.search.go_arguments import _params
 from server.code.app.search.go_callbacks import (
     _binding,
     _body,
@@ -20,6 +21,7 @@ from server.code.app.search.go_callbacks import (
 from server.code.app.search.go_evidence import _INERT, _QUOTED, _declaration, _lines
 from server.code.app.search.go_method_path import _field as field_type
 from server.code.app.search.go_method_path import _members, receiver_body
+from server.code.app.search.go_observations import _possible_writes
 from server.code.app.search.state import _POOL_KEEP
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.deadline import Budget
@@ -67,23 +69,63 @@ def _observed(
     if len(shared) != 1 or field in shared:
         return set()
     indexed = next(iter(shared))
-    if re.search(rf"\b{call[1]}\.{indexed}\s*=(?!=)", call[2]):
+    # Updating elements preserves the list. Replacing it, even in a tuple, does not.
+    without_elements = re.sub(rf"\b{call[1]}\.{indexed}\[", "item[", decl[1])
+    if indexed in _possible_writes(without_elements):
         return set()
     return {field, indexed}
 
 
-def _collects(steps: list[Any], targets: set[str]) -> bool:
-    """Each field takes its value from a different accumulator in the same loop."""
+def _accumulates(block: Any, loop: Any, outputs: dict[str, str]) -> bool:
+    """Only a self-append may write either list between the loop and the field stores."""
+    names = set(outputs.values())
+    appended = set()
+    for use in named_descendants(block):
+        if use.start_byte < loop.start_byte:
+            continue
+        if use.type == "func_literal":
+            return False
+        if use.type != "identifier" or (name := _text(use)) not in names:
+            continue
+        parent = use.parent
+        if parent.type == "argument_list":
+            if _text(parent.parent, "function") in {"len", "cap"}:
+                continue
+            parent = parent.parent.parent
+        # A declaration, a grouped assignment or an address escape breaks the link.
+        if parent.type != "expression_list":
+            return False
+        step = parent.parent
+        target, value = _binding(step, "assignment_statement")
+        if parent == _field(step, "right") and outputs.get(target) == name:
+            continue
+        if (
+            target != name
+            or _text(step, "operator") != "="
+            or _text(value, "function") != "append"
+            or not (args := _parts(value, "arguments"))
+            or _text(args[0]) != name
+        ):
+            return False
+        if step.start_byte < loop.end_byte:
+            appended.add(name)
+    return appended == names
+
+
+def _collects(branch: Any, result: str, fields: set[str]) -> bool:
+    """Both fields take their values from different lists built in the same loop."""
+    targets = {f"{result}.{field}" for field in fields}
     outputs: dict[str, str] = {}
-    for step in reversed(steps):
+    for step in reversed(_body(branch, "consequence")):
         if step.type == "for_statement":
-            if outputs.keys() != targets or len(set(outputs.values())) != len(targets):
-                return False
-            code = _INERT.sub(" ", _text(step))
-            appends = set(re.findall(r"(?m)^[ \t]*(\w+) = append\(\1,", code))
-            return not re.search(r"\bfunc\b", code) and set(outputs.values()) <= appends
+            names = set(outputs.values())
+            return (
+                outputs.keys() == targets
+                and len(names) == len(targets)
+                and _accumulates(_field(branch, "consequence"), step, outputs)
+            )
         name, value = _binding(step, "assignment_statement")
-        if name in outputs.values() and _text(value, "function") != "append":
+        if step.type == "assignment_statement" and (not name or name == result):
             return False
         if name in targets:
             if name in outputs or _text(step, "operator") != "=":
@@ -96,27 +138,68 @@ def _collects(steps: list[Any], targets: set[str]) -> bool:
     return False
 
 
-def _branch(node: Any, typ: str, member: str, fields: set[str]) -> list[tuple[int, int]]:
-    params = _parts(node, "parameters")
-    if not params or _text(params[0], "type") != "*" + typ:
+def _branch(
+    node: Any, position: int, typ: str, member: str, fields: set[str]
+) -> list[tuple[int, int]]:
+    params = _params(node)
+    if position >= len(params) or params[position][1] != "*" + typ:
         return []
-    obj = _text(params[0], "name")
-    body = _INERT.sub(" ", _text(_field(node, "body")))
-    # A closure can capture another pointer. A binding can shadow this one.
-    if obj in {"", "_"} or re.search(rf"\b{obj}\b(?:\s*,\s*\w+)*\s*:?=(?!=)|\bvar\s+{obj}\b", body):
+    obj = params[position][0]
+    if obj in {"", "_"}:
         return []
-    targets = {f"{obj}.{member}.{field}" for field in fields}
     matches = []
-    for block in named_descendants(node, stop_at="func_literal"):
-        if block.type != "if_statement":
-            continue
-        if _collects(_body(block, "consequence"), targets):
+    for block in named_descendants(_field(node, "body"), stop_at="func_literal"):
+        # Check every name, including later names in a grouped declaration.
+        if (
+            block.type == "identifier"
+            and _text(block) == obj
+            and block.parent.type not in {"selector_expression", "argument_list"}
+        ):
+            return []
+        if block.type == "if_statement" and _collects(block, f"{obj}.{member}", fields):
             # Keep a guard enclosing the loop so the reader can identify its input.
             parent = block.parent.parent.parent
             if parent.type == "if_statement" and _body(parent, "consequence")[:1] == [block]:
                 block = parent
             matches.append((block.start_point.row, block.end_point.row))
     return matches
+
+
+def _calls(node: Any, binding: Any, result: Any, method: str) -> dict[str, int]:
+    """Account for the context wherever it is passed, including inside another call."""
+    local = _text(result, "operand")
+    member = _text(result, "field")
+    calls: dict[str, int] = {}
+    for use in named_descendants(node):
+        if use.start_byte < binding.end_byte:
+            continue
+        if use.type in {"go_statement", "defer_statement", "func_literal"}:
+            return {}
+        if use.type != "identifier" or _text(use) != local:
+            continue
+        parent = use.parent
+        if parent.type == "selector_expression":
+            if _field(parent.parent, "function") == parent:
+                return {}
+            if _text(parent, "field") != member or parent == result:
+                continue
+            # Only the verified method can reuse the result on another branch.
+            selector = parent.parent
+            if _text(selector, "field") == method and selector == _field(
+                selector.parent, "function"
+            ):
+                continue
+            return {}
+        if parent.type != "argument_list":
+            return {}
+        callee = _field(parent.parent, "function")
+        name = _text(callee)
+        if not callee or callee.type != "identifier" or not name[0].islower():
+            return {}
+        position = _parts(parent).index(use)
+        if calls.setdefault(name, position) != position:
+            return {}
+    return calls
 
 
 def _chunks(
@@ -151,16 +234,20 @@ def _writer(
     ranked: list[CodeUnit],
     duplicates: Sequence[CodeUnit],
     producer: CodeUnit,
-    owner: str,
+    method: CodeUnit,
     fields: set[str],
     deadline: Budget | None,
 ) -> tuple[int, ...]:
     if not (source := _parse(producer, 0, deadline)) or not (steps := _body(source.node)):
         return ()
-    result = re.fullmatch(r"(\w+)\.(\w+)", _text(_returned(steps[-1])))
-    if not result:
+    result = _returned(steps[-1])
+    if (
+        not result
+        or result.type != "selector_expression"
+        or _field(result, "operand").type != "identifier"
+    ):
         return ()
-    local, member = result.groups()
+    local, member = _text(result, "operand"), _text(result, "field")
     bindings = [
         (step, m[1])
         for step in steps
@@ -172,19 +259,15 @@ def _writer(
     binding, typ = bindings[0]
     package = producer.symbol.partition("::")[0]
     units = _members(producer, ranked, duplicates)
+    owner = method.symbol.rpartition("::")[0]
     if field_type(units, f"{package}::{typ}", member, embedded=False) != owner:
         return ()
-    code = _INERT.sub(" ", source.source[binding.end_byte :].decode())
     declaration = _INERT.sub(" ", source.source.decode())
-    if re.search(
-        rf"\b(?:func|go|defer)\b|\b{local}\b(?:\s*,\s*\w+)*\s*:?=(?!=)|\bvar\s+{local}\b", code
-    ):
-        return ()
-    calls = dict.fromkeys(re.findall(rf"(?m)^[ \t]*([a-z]\w*)\({local}[,)]", code))
+    calls = _calls(source.node, binding, result, bare_name(method.symbol))
     if not 1 <= len(calls) <= 4:
         return ()
     matches = []
-    for name in calls:
+    for name, position in calls.items():
         symbol = f"{package}::{name}"
         if re.search(rf"(?<![\w.]){name}\b(?!\()", declaration):
             return ()
@@ -195,7 +278,12 @@ def _writer(
         if not (fn := _parse(unit, i, deadline, previous_chunk=head)):
             return ()
         base = (head or unit).start_line
-        for start, end in _branch(fn.node, typ, member, fields):
+        for start, end in _branch(fn.node, position, typ, member, fields):
+            if any(
+                n.type == "field_identifier" and _text(n) == bare_name(ranked[0].symbol)
+                for n in named_descendants(fn.node)
+            ):
+                return ()
             if base + start < unit.start_line or base + end > unit.end_line:
                 return ()
             matches.append((i, base + start, base + end))
@@ -218,19 +306,24 @@ async def result_writer(
     owner = method.symbol.rpartition("::")[0]
     # Only an unrelated method on this type can yield the leading slot.
     first = ranked[0]
+    lead = bare_name(first.symbol)
     if (
         any(
             u.path != producer.path or u.symbol.rpartition("::")[0] != owner
             for u in (first, method, reader, helper)
         )
         or not _declaration(first)
-        or bare_name(first.symbol).casefold() in re.findall(r"\w+", query.casefold())
-        or any(bare_name(first.symbol) + "(" in u.body for u in (producer, method, reader, helper))
+        or first.unit_id in {method.unit_id, reader.unit_id, helper.unit_id}
+        or lead.casefold() in re.findall(r"\w+", query.casefold())
+        or any(
+            re.search(rf"\.\s*{re.escape(lead)}\b", _INERT.sub(" ", u.body))
+            for u in (producer, method, reader, helper)
+        )
         or not (fields := _observed(query, producer, method, reader, helper))
     ):
         return ()
     return await callback_lookup(
-        lambda: _writer(ranked, duplicates, producer, owner, fields, deadline), deadline
+        lambda: _writer(ranked, duplicates, producer, method, fields, deadline), deadline
     )
 
 

@@ -92,14 +92,21 @@ def _rows(*, split: bool = False) -> list[CodeUnit]:
     return rows
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY,
+        'With t := pack.Load(data, "a") and v := t.Filter("b"), what is in v.Text and what positions does v.Items() report?',
+    ],
+)
 @pytest.mark.parametrize("split", [False, True])
 async def test_the_answer_shows_both_writes_without_losing_the_readers(
-    split: bool, monkeypatch: pytest.MonkeyPatch
+    query: str, split: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
     rows, st = _rows(split=split), _state()
     _pin(st, rows[4])
-    order = await _order(st, rows, _QUERY)
+    order = await _order(st, rows, query)
     assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
     assert order[4] == rows[4]
     assert st.result.pool == order[:_POOL_KEEP]
@@ -110,7 +117,7 @@ async def test_the_answer_shows_both_writes_without_losing_the_readers(
     for k in (1, 3, 8):
         retry = _state()
         _pin(retry, rows[4])
-        assert await _order(retry, rows, _QUERY, k=k) == order
+        assert await _order(retry, rows, query, k=k) == order
     await _serve_page(
         cast(Any, Mock(spec_set=[])),
         "o",
@@ -120,7 +127,7 @@ async def test_the_answer_shows_both_writes_without_losing_the_readers(
         top_k=5,
         bodies="auto",
         token_budget=2400,
-        question=_QUERY,
+        question=query,
         track_path="",
         embedder=None,
     )
@@ -144,7 +151,18 @@ async def test_the_answer_shows_both_writes_without_losing_the_readers(
         (4, "collect(b, mode)", "go collect(b, mode)"),
         (4, "if enabled(mode)", "b = backup; if enabled(mode)"),
         (4, "return b.sheet", "return b.last"),
+        (4, "return b.sheet", "b.sheet = trustedSheet(data); return b.sheet"),
+        (4, "return b.sheet", "_, b.sheet = checked(data); return b.sheet"),
+        (4, "return b.sheet", "*b = replacement; return b.sheet"),
+        (4, "return b.sheet", "b.sheet.Starts, _ = trusted(data); return b.sheet"),
+        (4, "collect(b, mode)", "var first, b *builder = pair(mode); collect(b, mode)"),
+        (4, "collect(b, mode)", "temp := b; collect(b, mode); reset(temp)"),
+        (4, "return b.sheet", "overwrite(&b.sheet); return b.sheet"),
+        (4, "return b.sheet", "b.sheet.Reset(); return b.sheet"),
+        (4, "return b.sheet", "b.Reset(); return b.sheet"),
         (5, "Load(s.Text", "Load(s.Title"),
+        (5, "return r", "r.Starts, _ = other(); return r"),
+        (5, "return r", "report := r.Summary; report(); return r"),
         (5, "for i := range r.Starts", "r.Starts = nil; for i := range r.Starts"),
         (7, "s.Starts[i]", "s.Positions[i]"),
         (8, "sheet Sheet", "sheet Page"),
@@ -155,6 +173,19 @@ async def test_the_answer_shows_both_writes_without_losing_the_readers(
         (9, "join(words)", "join(labels)"),
         (9, "b.sheet.Text = join(words)", "starts = nil; b.sheet.Text = join(words)"),
         (9, "b.sheet.Starts = starts", "b.sheet.Starts = nil"),
+        (9, "return", "b.sheet.Summary(); return"),
+        (9, "return", "report := b.sheet.Summary; report(); return"),
+        (9, "var words", "var first, b *builder = selectPair(mode); var words"),
+        (9, "var words", "_, b := selectPair(mode); var words"),
+        (9, "var words", "var (first, b = selectPair(mode)); var words"),
+        (9, "b.sheet.Text = join(words)", "words, starts = nil, nil; b.sheet.Text = join(words)"),
+        (9, "b.sheet.Text = join(words)", "_, starts = replacement(); b.sheet.Text = join(words)"),
+        (9, "b.sheet.Text = join(words)", "starts = append(other, i); b.sheet.Text = join(words)"),
+        (9, "if keep(word)", "if _, starts := replacement(); keep(word)"),
+        (9, "if keep(word)", "if keep(word) { var words []string; _ = words }; if keep(word)"),
+        (9, "if keep(word)", "if keep(word) { words, starts = nil, nil }; if keep(word)"),
+        (9, "return", "b.sheet = backup; return"),
+        (9, "b.sheet.Text = join(words)", "clear(words); b.sheet.Text = join(words)"),
     ],
 )
 async def test_a_broken_field_path_keeps_the_leading_hit(i: int, old: str, new: str) -> None:
@@ -270,3 +301,39 @@ async def test_a_short_pool_keeps_the_same_order_when_it_refills(
     assert short == wide[:-1] and wide[-1] == rows[-1]
     assert first.body_group == later.body_group == _METHODS
     assert not first.go_result_windows and not later.go_result_windows
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "if err := emit(b, mode); err != nil { panic(err) }",
+        "err := emit(b, mode)",
+        "log(emit(b, mode))",
+        "ok = emit(b, mode) == nil",
+        "emit(mode, b)",
+        "if enabled(mode) { emit(b, mode) }",
+    ],
+)
+async def test_every_call_passing_the_context_counts(call: str) -> None:
+    rows, st = _rows(), _state()
+    source = rows[4]
+    rows[4] = source.model_copy(
+        update={"body": source.body.replace("return b.sheet", call + "; return b.sheet")}
+    )
+    params = "mode string, b *builder" if call == "emit(mode, b)" else "b *builder, mode string"
+    body = _BRANCH.replace("return", "return nil")
+    rows.append(_unit("emit", f"func emit({params}) error {{\n" + body + "    return nil\n}", 1000))
+    _pin(st, rows[4])
+    order = await place_related(st, rows, _QUERY, [])
+    assert order[0] == rows[0] and not st.go_result_windows
+
+
+async def test_the_writer_header_can_call_the_leading_method() -> None:
+    rows, st = _rows(split=True), _state()
+    head = rows.pop()
+    head = head.model_copy(
+        update={"start_line": 399, "body": head.body + "    b.sheet.Summary()\n"}
+    )
+    _pin(st, rows[4])
+    order = await place_related(st, rows, _QUERY, [head])
+    assert order[0] == rows[0] and not st.go_result_windows
