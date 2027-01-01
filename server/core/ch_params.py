@@ -59,7 +59,19 @@ def rendered_width(value: object) -> int:
     """The bytes `value` adds to a bound list parameter: its rendering, and the `, `
     that separates it from its neighbour. Bytes, as the field is measured: a CJK
     character is three of them."""
-    return _utf8_len(format_bind_value(value, top_level=False)) + 2
+    return _width(value) + 2
+
+
+def _width(value: object) -> int:
+    """The bytes of `value` as the driver renders it in a list (`format_bind_value`). The
+    driver writes a number as `str` does and a list or a tuple as its elements joined by `, `
+    in brackets, so those are counted without building the text: a long array of numbers
+    takes a tenth of the time."""
+    if type(value) is int or type(value) is float:
+        return len(str(value))
+    if type(value) is list or type(value) is tuple:
+        return sum(map(_width, value)) + 2 * len(value) if value else 2
+    return _utf8_len(format_bind_value(value, top_level=False))
 
 
 def url_width(value: object) -> int:

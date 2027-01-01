@@ -4,7 +4,8 @@ note is checked against the reads of items other than the one the decision is re
 through (`labels.refuse_drawn_from_other_items`) and written in place, for that item's
 readers; a correction's `dry_run` checks the review, the text and what the correction
 changes, writes nothing and is audited as a dry run, on a decision of a namespace too,
-where any per-item read still refuses the text (`labels.refuse_drawn_from_items`)."""
+where any per-item read still refuses the text (`labels.refuse_drawn_from_items`). Each
+action's audit row names the decision's key and the entry of the item it governs from."""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from server.memory.app import decision_review as dr
 from server.memory.app import labels
 from server.memory.store.records import DecisionRecord, WriterRecord
 from tests.unit.test_decision_review import MID, SHA, T0, _decision
-from tests.unit.test_decision_review_marks import RECORD, _correct, _Marks
+from tests.unit.test_decision_review_marks import RECORD, _correct, _mark, _Marks
 from tests.unit.test_decision_review_marks import m as m  # the fixture
 from tests.unit.test_decision_review_op import BEN, _review
 from tests.unit.test_decision_review_op import op as op  # the fixture
@@ -77,9 +78,9 @@ def mined(m: _Marks, text: _Text, monkeypatch: pytest.MonkeyPatch) -> _Marks:
     async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
         return (COLLECTION, MIRROR) if memory_id == MID else None
 
-    async def admitted_keys(org: str, collection: str, mirror: str, keys: Any, **kw: Any) -> Any:
+    async def admitted_item(org: str, collection: str, mirror: str, key: str) -> str:
         assert (collection, mirror) == (COLLECTION, MIRROR)
-        return set(keys)
+        return ITEM
 
     async def active_records(org: str, ns: str, keys: list[str], **kw: Any) -> list[Any]:
         assert ns == MIRROR
@@ -94,7 +95,7 @@ def mined(m: _Marks, text: _Text, monkeypatch: pytest.MonkeyPatch) -> _Marks:
         return WriterRecord(*identity, json.dumps(ITEM_RECORD), T0, "derived", "rec-1", 10)
 
     monkeypatch.setattr(dr.decision_mirror, "collection_of_id", collection_of_id)
-    monkeypatch.setattr(dr.decision_mirror, "admitted_keys", admitted_keys)
+    monkeypatch.setattr(dr.decision_mirror, "admitted_item", admitted_item)
     monkeypatch.setattr(dr, "active_decision_records", active_records)
     monkeypatch.setattr(dr, "live_writer_record", live_writer_record)
     return m
@@ -203,6 +204,47 @@ async def test_a_dry_runs_audit_row_names_it_a_dry_run(mined: _Marks, text: _Tex
     saved = (await _correct(outcome=fixed.outcome)).model_dump()
     real = dr.review_audit_subject(sent.model_copy(update={"dry_run": False}), saved)
     assert real["changed"] is True and "dry_run" not in real
+
+
+@pytest.mark.parametrize("action", ["dry_run", "correct", "reject"])
+async def test_every_actions_audit_row_names_the_decisions_key_and_item(
+    mined: _Marks, text: _Text, action: str
+) -> None:
+    """Fails when the audit row of a review of a per-item decision, other than a confirm,
+    is stored without the decision's key or the entry of the item it governs from: the row
+    names its `review_rule`, so with no entry the audit readers serve it to no caller, the
+    reviewer included, and with the entry only to a reader the item's list admits."""
+    from server.core import audit_label, request_work
+    from server.observability.audit import audit_row
+
+    outcome = "Keep the in-process cache at 80 MB"
+    fields = CorrectFields(outcome=outcome) if action != "reject" else None
+    sent = dr.DecisionReviewInput(
+        org="o",
+        namespace=COLLECTION,
+        memory_id=MID,
+        action="reject" if action == "reject" else "correct",
+        if_match_sha256=SHA,
+        fields=fields,
+        reason="Not decided here" if action == "reject" else "",
+        dry_run=action == "dry_run",
+    )
+    with request_work.bind(request_work.RequestWork()):
+        if action == "dry_run":
+            out = await _dry(outcome=outcome)
+        elif action == "correct":
+            out = await _correct(outcome=outcome)
+        else:
+            out = await _mark()
+        subject = dr.review_audit_subject(sent, out.model_dump(mode="json"))
+        row = audit_row("decision.review", "o", out.namespace, BEN, subject)
+    stored = json.loads(str(row["subject"]))
+    assert (stored["action"], stored.get("dry_run", False)) == (sent.action, sent.dry_run)
+    assert (out.namespace, stored[audit_label.PER_ITEM_REVIEW]) == (COLLECTION, "writer")
+    assert stored["memory_key"] == mined.op.head.memory_key
+    digest = dr.decision_mirror.item_hmac(MIRROR, ITEM)
+    assert stored[audit_label.FIELD] == [audit_label.item_entry(COLLECTION, MIRROR, digest)]
+    assert ITEM not in str(row["subject"])
 
 
 async def test_a_dry_run_stores_no_upgrade_record(m: _Marks, text: _Text) -> None:

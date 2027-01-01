@@ -740,6 +740,7 @@ def test_turning_on_a_rolling_source_whose_stored_switch_mines_nothing_warns_fir
         frozenset(),
         {},
         windows={"decks": rolling.rolling_of(held)},
+        uncounted=frozenset(),
         op="knowledge.source.inspect",
     )
     view = asyncio.run(views)["decks"]

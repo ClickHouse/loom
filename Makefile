@@ -140,7 +140,10 @@ onboard:
 # Tests
 test: test-integration
 
+# Unit tests reach no network, so the cl100k file the hosted embedders count with is put in
+# tiktoken's cache first.
 test-unit:
+	$(PYTHON) -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 	$(PYTHON) -m pytest tests/unit -q -n auto
 	$(PYTHON) -m pytest bench -q
 
@@ -262,6 +265,7 @@ write-parity:
 # Unit suite + coverage, as the CI `unit` parts and `unit-coverage` measure it
 # together: branch coverage, the 40% floor, then the per-module floors.
 test-unit-cov:
+	$(PYTHON) -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 	$(PYTHON) -m pytest tests/unit -q -n auto \
 		--cov=server --cov=sdk/python/loom --cov-branch \
 		--cov-report=term-missing --cov-report=xml --cov-report=json:coverage.json \

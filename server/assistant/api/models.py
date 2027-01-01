@@ -720,6 +720,8 @@ DropReason = Literal[
     "too_many_series",
     "too_many_charts",
     "rows_cut",
+    "counts_misassigned",
+    "partial_values",
     "screened",
 ]
 
@@ -756,8 +758,10 @@ class AssistantChart(BaseModel):
     points: int = Field(ge=0, description="The rows plotted, nulls included.")
     lower_bound: bool = Field(
         description=(
-            "True when a document set or dataset the result read was cut, or its live call "
-            "answered partial: its counts are at least those shown."
+            "True when a document set or dataset the result read was cut, a composite's "
+            "query part's included, and y counts rows or values: its counts are at least "
+            "those shown. A live call, or a composite's live part, that answered partial "
+            "names no count, so no chart of it is drawn."
         )
     )
     spec: Annotated[dict[str, Any], CONTENT] = Field(
@@ -775,8 +779,11 @@ class ChartDropped(BaseModel):
     reason: DropReason = Field(
         description=(
             "Why it was left out: unknown_receipt, missing_column, non_numeric, "
-            "too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the "
-            "outbound screen masked something in it, for an audience wider than the asker)."
+            "too_many_points, too_many_series, too_many_charts, rows_cut, counts_misassigned "
+            "(a set the query tests for a label was cut, so a count can be too high), "
+            "partial_values (a read was cut and the y column is not known to be a count), or "
+            "screened (the outbound screen masked something in it, for an audience wider than "
+            "the asker)."
         )
     )
 

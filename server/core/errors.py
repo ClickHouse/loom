@@ -3354,7 +3354,9 @@ class ProviderUnavailableError(LoomServerError):
     call drops and is named in `degraded` instead. Content embedding under the Postgres
     authority also raises it, and caches nothing, when the content endpoint answers as
     another model than the one sent. It raises it without sending anything for a content
-    model this process cannot embed with, which a namespace serves until its switch flips."""
+    model this process cannot embed with, which a namespace serves until its switch flips,
+    and for an embedder that counts with cl100k while that encoding does not load
+    (`TokenEncoderUnavailable`)."""
 
     code = "PROVIDER_UNAVAILABLE"
     status_code = 503

@@ -19,10 +19,10 @@ from server.core.errors import GatewayRequiredError, ProviderUnavailableError
 from server.core.llm_provider import provider_of
 from server.core.schema.vector_codec_ddl import codable
 from server.core.vectors import codes_state
-from server.embedding._provider import MalformedEmbedding
+from server.embedding._provider import MalformedEmbedding, TokenEncoderUnavailable, encoder_refusal
 from server.embedding.bedrock import BedrockEmbedder
 from server.embedding.compatible import CompatibleEmbedder
-from server.embedding.embedder import built_embedder
+from server.embedding.embedder import CL100K_PROVIDERS, built_embedder
 from server.embedding.gemini import GeminiEmbedder
 from server.embedding.local import LocalEmbedder
 from server.embedding.openai import OpenAIEmbedder
@@ -85,6 +85,9 @@ async def _probe_embedding(
     base_url: str = "",
     send_dimensions: bool = False,
 ) -> None:
+    # Its count loads cl100k first, whose file a first load may fetch: off the event loop.
+    if provider in CL100K_PROVIDERS and (unloaded := await asyncio.to_thread(encoder_refusal)):
+        raise unloaded
     if provider == "local":
         # A short query on the served embedder when it is this model: no second session,
         # and within a query lane, so no wait behind its queued documents.
@@ -119,6 +122,25 @@ async def _probe_embedding(
         raise ValueError("zero embedding")
 
 
+async def _probe(
+    role: Literal["llm", "embedding"],
+    provider: str,
+    model: str,
+    key: str,
+    dimensions: int,
+    base_url: str,
+    send_dimensions: bool,
+) -> None:
+    """One call to the model, within the check's deadline."""
+    # Only the in-process embedder may need to fetch pinned files.
+    local = (role, provider) == ("embedding", "local")
+    async with asyncio.timeout(None if local else settings.provider_check_timeout_s):
+        if role == "llm":
+            await _probe_llm(provider, model, key, base_url)
+        else:
+            await _probe_embedding(provider, model, key, dimensions, base_url, send_dimensions)
+
+
 async def _check(
     role: Literal["llm", "embedding"],
     provider: str,
@@ -147,19 +169,7 @@ async def _check(
         return check
     try:
         with provider_health.unrecorded():
-            # Only the in-process embedder may need to fetch pinned files.
-            deadline = (
-                None
-                if (role, provider) == ("embedding", "local")
-                else settings.provider_check_timeout_s
-            )
-            async with asyncio.timeout(deadline):
-                if role == "llm":
-                    await _probe_llm(provider, model, key, base_url)
-                else:
-                    await _probe_embedding(
-                        provider, model, key, dimensions, base_url, send_dimensions
-                    )
+            await _probe(role, provider, model, key, dimensions, base_url, send_dimensions)
     except GatewayRequiredError:
         check.code = "gateway_required"
     except (TimeoutError, httpx.TimeoutException):
@@ -193,6 +203,11 @@ async def _check(
             check.detail = LOCAL_EXTRA_MISSING
         else:
             check.code = "provider_error"
+    except TokenEncoderUnavailable as exc:
+        # Loom's own wording: why the file did not load and where TIKTOKEN_CACHE_DIR
+        # wants it.
+        check.code = "unsupported_provider"
+        check.detail = str(exc)
     except Exception:  # noqa: BLE001 — isolate probe failure; never expose upstream secret-bearing errors
         check.code = "provider_error"
     else:
