@@ -7,6 +7,7 @@ import re
 from typing import NamedTuple
 
 from server.code.app.answer_excerpts import called_names
+from server.code.app.search.emitted_hook import _without_arguments
 from server.code.app.search.factory_member import _wildcard, decorator_call
 from server.code.app.search.function_question import (
     _EXTRA_REQUEST,
@@ -22,10 +23,11 @@ from server.code.app.search.python_bindings import (
     namespace_access,
     writes_attribute,
 )
-from server.code.app.search.python_context_manager import _available, _competing_import, _method
+from server.code.app.search.python_context_manager import _available, _method, _owner_rebound
 from server.code.app.search.python_local_helpers import _assignments, _exported, _supplied
 from server.code.app.search.python_operations import _methods, _names_owner
 from server.code.app.search.receiver_methods import (
+    _HOOKS,
     _base,
     _calls,
     _consistent_outlines,
@@ -276,22 +278,27 @@ def select_with_block(
     prose = _QUOTED_INPUT.sub("''", query.replace("`", ""))
     if _CALL.findall(prose) != _CALL.findall(query):
         return None
-    prose = re.sub(rf"\b(?i:{owner})\b(?!\s*\.\w)", owner, prose)
+    prose = re.sub(rf"\b(?i:{owner})\b(?!\s*\.\w)", owner, _without_arguments(prose))
     package = module.rpartition(".")[0].rpartition(".")[2]
+    qualifier = root.path.rpartition("/")[2].removesuffix(".py")
     if package and f"{package}.{owner}" in prose:
-        if not _exported(root, rows, package, owner, frozenset(block.calls)):
-            return None
+        qualifier = package
         prose = re.sub(rf"(?<![\w.]){re.escape(package)}\.{owner}\b", owner, prose)
     if (
         not _names_owner(ranked, hidden, module, owner, prose)
-        or _competing_import(prose, module, owner)
-        or re.search(rf"\b{owner}\b\s*(?:\.\s*\w+\s*)?=(?!=)|\b(?:setattr|delattr)\(", prose)
+        or _owner_rebound(query, module, owner)
+        or re.search(r"\b(?:setattr|delattr)\s*\(", query)
         or any(_wildcard(u) for u in rows if u.path == root.path and not u.symbol)
     ):
         return None
     if not (selection := _chain(ranked, methods, block)):
         return None
     functions, priority = selection
+    # The package can replace the cleanup method even when the query never names it.
+    if qualifier != "__init__" and not _exported(
+        root, rows, qualifier, owner, frozenset(functions.keys() | _HOOKS)
+    ):
+        return None
     manager = functions[block.manager]
     # Keep the relative ranks of explicitly named calls, including an earlier setup.
     selected = tuple(sorted(methods[n] for n in functions))

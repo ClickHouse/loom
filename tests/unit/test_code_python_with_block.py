@@ -323,3 +323,48 @@ def test_a_discarded_assignment_can_replace_another_method(name: str) -> None:
     )
     assert place_python_operations(st, rows, _FAILURE, [replacement]) is rows
     assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "I use an Editor. Inside `with bus.paused():`, what does `bus.emit(router)` return?",
+        "I use an Editor. Inside `with bus.paused():`, what does bus.emit([Router]) return?",
+        _FAILURE.replace("relay.Router", "Editor").replace("note,", "router,"),
+        _NESTED.replace("same router", "same editor").replace("watch(note)", "watch(router)"),
+    ],
+)
+def test_argument_names_cannot_identify_the_receiver(query: str) -> None:
+    rows, st = _rows("emit"), _state()
+    assert place_python_operations(st, rows, query, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "I set Router.emit: Callable = other.",
+        "I use `del Router.emit`.",
+        "I use `Router.paused: api.Callback[A, B] = other`.",
+        "I set Router: type[Base] = other.",
+        "I apply `Router.emit |= other`.",
+        "I call `setattr(Router, 'emit', other)`.",
+    ],
+)
+def test_replaced_class_or_method_in_the_setup_keeps_the_order(prefix: str) -> None:
+    rows, st = _rows("emit"), _state()
+    assert place_python_operations(st, rows, f"{prefix} {_NESTED}", []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("owner", ["relay.Router", "Router"])
+@pytest.mark.parametrize(
+    "target", ["clear", "_remove", "__init__", "__getattribute__", "__new__", "__setattr__"]
+)
+def test_package_replacement_invalidates_the_whole_chain(owner: str, target: str) -> None:
+    rows, st = _rows("temporary"), _state()
+    header = next(u for u in rows if u.path == "src/relay/__init__.py")
+    header.body += f"Router.{target} = custom\n"
+    header.end_line += 1
+    assert place_python_operations(st, rows, _FAILURE.replace("relay.Router", owner), []) is rows
+    assert not st.body_group
