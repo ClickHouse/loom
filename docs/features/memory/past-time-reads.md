@@ -365,13 +365,16 @@ says to narrow it with a prefix, an agent, a user or a session.
 
 The statement that names the keys names one only when, under some name the key is held
 under (the namespace or its derived shadow), the caller's labels let it read a version
-that may decide at the time asked. With `known_as_of` alone that is the newest version
-under that name then. With `as_of` it is that version too when it starts by the world
-time; otherwise, and for any world time before 1970, any live version not below that
-name's last delete counts. A key it leaves out costs a page no statement, as in a
-namespace that never held it, though the statement's rows and bytes read still include its
-versions. A key whose versions are all hidden from the caller, with a readable newest
-version the history lacks, adds a `pending` gap, as it does where those versions were
+that may decide at the time asked. It reads the versions a read of the key reads, so
+another person's kept version is none of them: it decides nothing, and under a tag
+filter that names a people tag its `high` leaves no key out. With `known_as_of` alone
+that is the newest version under that name then. With `as_of` it is that version too
+when it starts by the world time; otherwise, and for any world time before 1970, any
+live version not below that name's last delete counts. A key it leaves out costs a page
+no statement, as in a namespace that never held it, though the statement's rows and bytes
+read still include its versions. A key whose versions are all hidden from the caller,
+with a readable newest version the history lacks, adds a `pending` gap, as it does where
+those versions were
 never written. So does a key the statement leaves out for a hidden version that decides
 then under one name, which its readable versions there alone would have named, where no
 other name names the key, when the row a read of the key serves today (of the key's rows
@@ -429,11 +432,12 @@ rows and its version rows count together against the limit on a caller-shaped re
 page that ends a list is refused with the same 422 when the two together pass the limit.
 For a caller whose labels read label columns, it also finds the keys left out for a hidden
 version: it groups by name and key only the keys that hold a version the caller may not
-read counted at the time asked, which it finds in the version rows written by the settle
-window after that time. The heads of those keys and the rows with no readable version
-share the 1,000 rows in key order, with the rest of the last key's heads: the keys past
-them count in neither `pending` nor `retention_window`, so a page with many rows the
-window removes can leave out keys it would count as `pending`. It then reads the version
+read, other than another person's kept version, counted at the time asked, which it finds
+in the version rows written by the settle window after that time. The heads of those keys
+and the rows with no readable version share the 1,000 rows in key order, with the rest of
+the last key's heads: the keys past them count in neither `pending` nor
+`retention_window`, so a page with many rows the window removes can leave out keys it
+would count as `pending`. It then reads the version
 rows up to three times and the heads twice, and those rows count against the same limit:
 over N keys of V versions each it reads up to N(2 + 3V) rows, where the statement without
 that search reads N(1 + V). Where

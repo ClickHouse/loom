@@ -3063,7 +3063,9 @@ The other labelled tables follow the same placement:
   `memory.list` at a past time (`past_time.scope_reduction`) reduces each name a key is
   held under apart and tests the whole condition on each version too, and names a key only
   when, under some name, the condition admits a version of it that may decide at the
-  bound. With `known_as_of` alone that is the name's head then. With `as_of` it is the
+  bound. It reads the versions a read by key reads, another person's kept version left out
+  (`label_scope.unkept_and`), so such a version decides nothing there and leaves no key out
+  as `high`. With `known_as_of` alone that is the name's head then. With `as_of` it is the
   head too when every row of the head version starts by the world time, to the second (its
   stated start, else its temporal anchor, else the key's first write), and for every world
   time past the end of a `DateTime` column; otherwise, and for every world time before
