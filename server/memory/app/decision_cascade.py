@@ -201,9 +201,10 @@ class SweepResult:
 
     def wait_version_purge(self, row: Candidate) -> None:
         """`leave([row])` for a served decision whose versions' purge waits for the
-        mutation tables, and lower `purge_waiting_since` to when the oldest gone document
-        behind it left (now with none): its head is not tombstoned, so the removal of
-        that document starts the wait."""
+        mutation tables, or for the purge under the key's other name, which leaves rows
+        there (`decision_cascade_acts._take_beside`), and lower `purge_waiting_since` to
+        when the oldest gone document behind it left (now with none): its head is not
+        tombstoned, so the removal of that document starts the wait."""
         self.leave([row])
         now = time.time()
         gone = _gone_since(row, now)
@@ -655,7 +656,8 @@ async def _read_batch(
 ) -> _Read:
     """Everything a batch decides on: the keys' edges as stored, their heads where the
     decisions are stored and the rows beside them under the keys' other name, served or
-    the cascade's tombstone under a privacy cause (`_where_stored`), the documents they
+    the cascade's tombstone under a privacy cause, and the keys whose other name holds a
+    row the cascade does not judge (`_where_stored`), the documents they
     cite where the last write is (any owner, `facts`), the removal records of the gone
     ones, each gone edge's cause, the authors of the served heads and of the served rows
     beside them (`decision_lineage.content_authors_of`), and for each revive candidate
@@ -669,9 +671,9 @@ async def _read_batch(
     }
     idents = [(org, *k) for k in keys]
     found = await memory_rows_by_identity_keys(idents, sequential=True, include_tombstoned=True)
-    where, aside = await _where_stored(idents, found)
-    heads = {k[5]: row for k, row in where.items()}
-    beside = {k[5]: row for k, row in aside.items()}
+    where = await _where_stored(idents, found)
+    heads = {k[5]: row for k, row in where.heads.items()}
+    beside = {k[5]: row for k, row in where.beside.items()}
     every = [e for es in edges.values() for e in es]
     facts = await _facts(org, every)
     # Every address with no live head, a PR's too: a privacy record there tells a purged
@@ -692,6 +694,7 @@ async def _read_batch(
         org, [e for e in every if not live(e.address)], facts, removed
     )
     batch = Batch(org, namespace, pass_id, heads, edges, live, causes, counts, beside=beside)
+    batch.unjudged_there = {k[5] for k in where.unjudged}
     served = [h for h in heads.values() if decision_lineage.served(h)]
     authors = await decision_lineage.content_authors_of(org, namespace, served)
     batch.beside_authors = await decision_lineage.content_authors_of(
@@ -705,34 +708,49 @@ async def _read_batch(
     return _Read(batch, removed, authors, others, facts)
 
 
+class _Stored(NamedTuple):
+    heads: dict[IdentityKey, MemoryRow]
+    beside: dict[IdentityKey, MemoryRow]
+    # The keys whose other name holds a row that is neither the head nor beside it.
+    unjudged: set[IdentityKey]
+
+
 async def _where_stored(
     idents: Sequence[IdentityKey], found: Mapping[IdentityKey, MemoryRow]
-) -> tuple[dict[IdentityKey, MemoryRow], dict[IdentityKey, MemoryRow]]:
+) -> _Stored:
     """Each key's head where its decision is stored, and the row beside it under the
     key's other name, by the key's identity. Every key is read under its other name
-    (`decision_purge.heads_under_other_name`, a move's tombstone there left out), in one
-    statement, fewer than the reads that tell whether the org may hold a labelled row
+    (`decision_purge.rows_under_other_name`), in one statement, fewer than the reads that
+    tell whether the org may hold a labelled row
     (`namespace_labels.may_hold_labelled_rows_now`) would take. The head is the key's
     newest row under the namespace's name (`found`), or for a key with none there, or
     whose newest row there is the tombstone a move left (`labels.left_by_a_move`), its
-    row under the other name. Where the head stays under the namespace's name and the
-    other name holds a served row too (a supersede that failed), or the cascade's
-    tombstone under a privacy cause, whose purge is owed, that row is beside it. So a
-    verdict judges the row its readers are served, a person or a process behind the row
-    beside keeps that row from the purge, which otherwise takes a key's rows under both
-    names (`decision_purge.purge_decisions`), and a version plan that takes the version
-    that row states takes it too (`decision_cascade_acts._take_beside`)."""
-    elsewhere = await decision_purge.heads_under_other_name(idents)
-    heads, beside = dict(found), {}
+    row under the other name, unless that is a move's tombstone too, which stands for no
+    row there. Where the head stays under the namespace's name and the other name holds a
+    served row too (a supersede that failed), or the cascade's tombstone under a privacy
+    cause, whose purge is owed, that row is beside it. So a verdict judges the row its
+    readers are served, a person or a process behind the row beside keeps that row from
+    the purge, which otherwise takes a key's rows under both names
+    (`decision_purge.purge_decisions`), and a version plan that takes the version that
+    row states takes it too (`decision_cascade_acts._take_beside`). A row there that is
+    neither (a move back's tombstone, another hand's) is one no verdict judged: the key
+    is `unjudged`, and a version plan purges there only the versions that state a text it
+    purges."""
+    elsewhere = await decision_purge.rows_under_other_name(idents)
+    heads, beside, unjudged = dict(found), {}, set()
     for ident, there in elsewhere.items():
         here = found.get(ident)
-        if here is None or left_by_a_move(here):
+        if left_by_a_move(there):
+            unjudged.add(ident)
+        elif here is None or left_by_a_move(here):
             heads[ident] = there
         elif decision_lineage.served(there) or (
             there.tombstoned_at is not None and is_cascade_privacy(there.source_trace or "")
         ):
             beside[ident] = there
-    return heads, beside
+        else:
+            unjudged.add(ident)
+    return _Stored(heads, beside, unjudged)
 
 
 def _address(e: LineageEdge) -> tuple[str, str]:

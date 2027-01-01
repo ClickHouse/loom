@@ -721,6 +721,7 @@
 13d07a5baf10	SELECT agent, user_id, session_id, memory_key, version_now, tombstoned_now, version_at, tombstoned_then, toUInt8(protected_head AND seen_now) AS protected_now, ? AS protected, toUInt8(version_now = ?
 13d33e40c408	SELECT toString(memory_id) AS id FROM loom.entity_edge_rows WHERE org = {org:String} AND namespace = {ns:String} ORDER BY memory_id LIMIT {links:UInt32} SETTINGS select_sequential_consistency = ?
 13d5310722c0	SELECT count() AS n FROM loom.document_link_targets WHERE (org = {org:String} AND (namespace IN {ns:Array(String)} OR target_namespace IN {ns:Array(String)})) AND cityHash64(namespace, source_uri) NOT
+13d6eb743f79	SELECT DISTINCT version FROM loom.memory_versions WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {user:String} AND session_id = {session:String} AND memo
 13d84b7fd24a	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 13e295715f7e	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, content_excerpt, toString(created_at) AS created_at, toString(valid_at) AS valid_at, version, source_class, verified, label_set_i
 13e46b14cb51	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_

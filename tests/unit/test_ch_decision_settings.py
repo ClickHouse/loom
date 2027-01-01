@@ -2786,7 +2786,8 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     """The decision purge's reads: the rows derived from a decision a provider's terms
     purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
     stops it there), what its mutations take, the ids it skips that a row at another key
-    holds, its residue check, by id too, and the keys' rows under their other name."""
+    holds, its residue check, by id too, the keys' rows under their other name, and the
+    versions there that state a text a version plan purges."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2821,6 +2822,11 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # The rows of the keys' other name, where a labelled write stored a decision, which
     # the purge and the cascade read.
     await decision_purge.heads_under_other_name([("acme", "team", "agent-x", "u1", "s1", "k")])
+    # The versions stating a text a version plan purges there, which the redaction reads
+    # again to tell whether it landed.
+    await decision_purge_store.versions_stating(
+        "acme", ("team", "agent-x", "u1", "s1", "k"), ["sha-a"], ch=c
+    )
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:

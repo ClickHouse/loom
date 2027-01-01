@@ -43,6 +43,7 @@ from server.memory.domain import decision_rederive as rd
 from server.memory.domain import protection
 from server.memory.domain.decision_people import People, PersonRef
 from server.memory.domain.decision_versions import VersionRead
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Verdict
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.review_state import ReviewRecord
@@ -664,6 +665,8 @@ async def test_a_plan_s_purge_waits_while_the_mutation_tables_are_behind(
     assert world.named("purge_versions") == [()]
     assert [uris for uris, _kw in world.named("drop_edges")] == [["m.md"]]
     assert batch.counts == Counter(versions_retired=1)
+    # Nor anything under the key's other name.
+    assert world.other_purges == []
 
 
 async def test_each_key_judged_by_version_reads_whether_the_mutation_tables_are_behind(
@@ -1236,3 +1239,73 @@ async def test_the_other_name_s_history_holds_the_plan_until_its_purge_confirms(
     assert world.named("purge_versions") == [("v2",)]
     assert [uris for uris, _kw in world.named("drop_edges")] == [["m.md"]]
     assert len(tombstones) == (1 if case == "served copy" else 0)
+
+
+# The newest row of the key under the shadow's name, one no verdict judges beside the
+# namespace's served row: the tombstone a move back to the namespace's name left, or a
+# person's delete of the copy they kept there.
+UNJUDGED: dict[str, Any] = {
+    "move back": _row(SHADOW, tombstoned_at=T0, source_trace=SUPERSEDED_TRACE),
+    "another hand's tombstone": _row(SHADOW, tombstoned_at=T0, source_trace="memory.delete"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(UNJUDGED))
+async def test_a_row_no_verdict_judged_under_the_other_name_loses_only_the_purged_text(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A privacy removal took m.md, the one source of v2, which the plan purges, and the
+    shadow's newest row of the key is one no verdict judges, with the history of the time
+    the decision lived there: v1's text, a person's edit, v2's text and the tombstone,
+    which still states v2. Only the memory versions there stating v2 are redacted; the
+    row, v1's text and the edit stay. The plan's purge and edges wait until a read finds
+    no such version left unredacted. Fails when the purge there takes the key's rows
+    whole, the kept version's history and the person's edit with them."""
+    head = _row(NS)
+    world = _World(monkeypatch, head, STATED)
+    shadow_row = UNJUDGED[case]
+    text = {v: sha256_value(f"Decided {v}.") for v in ("v1", "v2")}
+    # The shadow's history: version, content hash, redacted.
+    history = {3: [text["v1"], False], 4: ["sha-edit", False], 5: [text["v2"], False]}
+    history[int(shadow_row.version)] = [text["v2"], False]
+    redacted: list[Any] = []
+
+    async def rows_by_identity(idents: Any, **kw: Any) -> dict[Any, Any]:
+        return {i: shadow_row for i in idents if i[1] == SHADOW}
+
+    async def versions_stating(org: str, key: Any, texts: Any, **kw: Any) -> list[int]:
+        assert key == (SHADOW, *MKEY[1:])
+        return sorted(v for v, (sha, gone) in history.items() if sha in texts and not gone)
+
+    async def redact(org: str, key: Any, versions: Any, **kw: Any) -> int:
+        redacted.append((key[0], sorted(versions)))
+        return 0  # the mutation lands between passes
+
+    monkeypatch.setattr(dc.decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(dc.decision_purge.store, "versions_stating", versions_stating)
+    monkeypatch.setattr(dc.decision_purge, "redact_decision_versions", redact)
+    ident = ("acme", *MKEY)
+    stored = await dc._where_stored([ident], {ident: head})
+    assert stored.beside == {} and stored.unjudged == {ident}
+    whole = Verdict("delete", "retention")
+
+    async def one_pass() -> Any:
+        batch = _batch(head, EDGES, gone={"m.md": "retention"})
+        batch.unjudged_there = {k[5] for k in stored.unjudged}
+        removed = dc._privately_removed(batch, KEY, whole)
+        return await acts.act_versions(batch, KEY, whole, "", T0, removed=removed), batch
+
+    got, batch = await one_pass()
+    assert got is None and batch.purge_waits == {KEY}
+    assert redacted == [(SHADOW, sorted(v for v, (sha, _) in history.items() if sha == text["v2"]))]
+    assert world.named("purge_versions") == [] and world.named("drop_edges") == []
+    for v in redacted[0][1]:
+        history[v][1] = True
+
+    got, batch = await one_pass()
+    assert got == Verdict("none") and batch.purge_waits == set()
+    assert len(redacted) == 1 and world.other_purges == []
+    assert world.named("purge_versions") == [("v2",)]
+    assert [uris for uris, _kw in world.named("drop_edges")] == [["m.md"]]
+    # The row there and the rest of its history stay as they were.
+    assert [v for v, (_sha, gone) in sorted(history.items()) if not gone] == [3, 4]

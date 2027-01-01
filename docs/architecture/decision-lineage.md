@@ -627,20 +627,31 @@ purge takes the namespace's name alone, as the expiry's does
 ([re-derivation](#re-derivation)), the key's records there with it, so `memory.history`
 lists no decision version for the row kept in the shadow. That purge also writes every
 edge of the key `deleted`, so the row kept in the shadow leaves the cascade for good: no
-later removal of a document it cites reaches it. With no one behind the row beside, a
-delete tombstones both rows and its purge takes both names
+later removal of a document it cites reaches it. With no one behind the row beside, or
+under a provider's terms, a delete tombstones both rows and its purge takes both names
 ([the decision purge](#the-decision-purge)), and a version plan that takes the version
 that row states (purged, or stripped for its remaining sources to state again; the row's
 content hash is that of the version's statement) tombstones the row before the plan's
-settle. A privacy plan that purges or strips a version then purges the key under the
-shadow's name alone before its own purge, on every pass until the residue check there
-reads clean, whether or not a row there was read (`decision_cascade_acts._take_beside`,
-`decision_purge.purge_other_name`): that purge deletes the row at once, but the delete of
-its history can wait for a later call (while entity rows remain, or while a writer's
-mutation runs), and the next pass reads no row there. Until the residue check reads clean,
-the plan's purge and edges wait, so the key is selected again, as the whole decision's
-purge holds a key whose history is left. A shadow with nothing of the key reads clean at
-once. A row beside stating a version the plan keeps stays served, and no purge runs there.
+settle. A served row beside that states a version the plan keeps stays served, and nothing
+under the shadow's name is purged. Otherwise a privacy plan that purges or strips a
+version then purges the key under the shadow's name alone before its own purge, on every
+pass until the residue check there reads clean, whether or not a row there was read
+(`decision_cascade_acts._take_beside`, `decision_purge.purge_other_name`): that purge
+deletes the row at once, but the delete of its history can wait for a later call (while
+entity rows remain, or while a writer's mutation runs), and the next pass reads no row
+there. Until the residue check reads clean, the plan's purge and edges wait, so the key is
+selected again, as the whole decision's purge holds a key whose history is left. A shadow
+with nothing of the key reads clean at once.
+
+Where the shadow's newest row of the key is neither the head nor beside it, the tombstone
+a move back to the namespace's name left or another hand's (a person's `memory.delete` of
+the copy they kept there), no verdict judged it, and its history holds the versions of the
+time the decision lived there, a person's edits among them (`Batch.unjudged_there`). A
+privacy plan that purges or strips a version then redacts there only the memory versions
+whose text is that of a version that goes and of none that stays, as its own purge redacts
+them under the namespace's name (`decision_purge.redact_other_name`), and the row and the
+rest of its history stay. Until a read of that history finds no such version unredacted,
+the plan's purge and edges wait.
 
 The candidates statement reads the head under the namespace's name, which for a decision
 kept by its row in the shadow is a tombstone, the move's or another hand's. A key whose
@@ -764,12 +775,14 @@ The derived rows are read and purged as follows.
   from it.
 - **Which rows.** Every identity holding a row at a followed `from_key`, found in
   `loom.memory` and `loom.memory_versions` (a tombstone, an older version and a row whose
-  heads an earlier pass already removed included), the namespace's promoted row at the
-  key with its history, and under Postgres the authority's memory and shared heads. The
-  extractor's row at a key the same call purges is that decision's own and is left to
-  it. Each live row first leaves every read: a memory head by the cascade's tombstone; a
-  promoted row by a demote under the cascade's actor. The tombstone leaves the key's
-  procedure runs to the purge. `decision_purge.purge_derived` then removes them
+  heads an earlier pass already removed included), the namespace's promoted row at the key
+  with its history, and under Postgres the authority's memory and shared heads. The
+  extractor's row at a key the same call purges is that decision's own and is left to it;
+  where that decision's purge leaves its row in the shadow, which a person or a process
+  stands behind, that row is kept at the key. Each live row first leaves every read: a
+  memory head by the cascade's tombstone; a promoted row by a demote under the cascade's
+  actor. The tombstone leaves the key's procedure runs to the purge.
+  `decision_purge.purge_derived` then removes them
   ([the decision purge](#the-decision-purge)). Every other row found at the keys is kept:
   one not derived, one past the pass's budget, one that did not leave reads. A purged
   procedure's runs go by its agent and session, unless a kept row at the key has both. A
@@ -1321,9 +1334,11 @@ confirmed leaves no copy of the decision's text in the shadow. A decision move's
 the purge of the proven-query records a user erasure finds take the namespace's name
 alone: a move copies the rows under that name only, and the erasure's census finds each
 record under the name that holds it. The purge of what a privacy removal's version plan
-takes under the other name (`decision_purge.purge_other_name`: the row beside the head and
-the history of any row there) takes that name alone, with no lineage: the key's rows,
-records, edges and links under the namespace's name stay the decision's. A speaker
+takes under the other name (`decision_purge.purge_other_name`: the row beside the head, or
+the history the cascade's own purge left there) takes that name alone, with no lineage:
+the key's rows, records, edges and links under the namespace's name stay the decision's.
+Where that name holds a row no verdict judged, the plan redacts there only the memory
+versions that state a text it purges (`decision_purge.redact_other_name`). A speaker
 erasure's census of the decisions it purged counts their rows and heads under both names.
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
@@ -3338,11 +3353,13 @@ the plan makes another version active while an own edge names no version (one wr
 with no version named and never pinned, which supports whichever version is active),
 that edge is first pinned to the active version, as a placement pins it, and the key is
 planned again at the next pass: a replay after the settle would read it as a source of
-the new one. A row served beside the head under the key's other name that states a
-version the plan takes, with no one behind it, goes first, tombstoned; a privacy plan
-that purges or strips a version then purges that name alone on every pass until nothing
-of the key is left there, its own purge and edges waiting meanwhile
-([deciding](#deciding)).
+the new one. Under the key's other name, unless a person or a process stands behind the
+row served beside the head there and no provider's terms took a source, or that row states
+a version the plan keeps: the row beside, when it states a version the plan takes, goes
+first, tombstoned, and a privacy plan that purges or strips a version then purges that
+name alone on every pass until nothing of the key is left there, or, where that name holds
+a row no verdict judged, redacts there only the memory versions that state a text it
+purges; its own purge and edges wait meanwhile ([deciding](#deciding)).
 Then:
 
 1. The records of the versions that stay and change are restamped

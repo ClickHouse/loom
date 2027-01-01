@@ -38,7 +38,9 @@ further group.
 `purge_keys` runs `purge_decisions`' steps over the keys of another identity, with no
 lineage and under the namespace's name alone: the shared proven-query records a user erasure
 removes by their writer. `purge_other_name` runs them under the keys' other name alone, with
-no lineage: the row a removal's version plan took beside a decision that stays.
+no lineage: what a privacy removal's version plan takes there beside a decision that stays.
+Where that name holds a row the cascade does not judge, `redact_other_name` redacts there
+only the memory versions that state a text such a plan purges.
 
 `settle_versions` and `purge_versions` apply a removal's plan for one decision that keeps
 some of its versions (`decision_removal.decide_versions`): the first settles the versions
@@ -279,6 +281,26 @@ async def purge_other_name(
                 )
             confirmed += [(namespace, *store.EXTRACTOR, k) for k in done]
     return confirmed
+
+
+async def redact_other_name(org: str, key: MemoryKey, texts: Collection[str]) -> bool:
+    """The memory versions of the extractor's decision `key` under the key's other name
+    (`proposal_review.other_name`: the derived shadow) whose text is one of `texts`
+    (content hashes) redacted as `purge_versions` redacts a version under the namespace's
+    name (`redact_decision_versions`), every other row and version there left: what a
+    privacy removal's version plan takes there while that name holds a row the cascade
+    does not judge (a move back's tombstone, another hand's). Answers whether the read
+    found such a version unredacted, so the caller holds the key until a later call finds
+    none: the redaction mutates `memory_versions`, which the read sees once it finishes."""
+    other = other_name((org, *key))[1:]
+    versions = await store.versions_stating(org, other, texts)
+    if not versions:
+        return False
+    with pipeline_actor(CASCADE_ACTOR):
+        await redact_decision_versions(
+            org, other, versions, reason=SOURCE_REMOVAL_SCRUB_REASON, redacted_by=CASCADE_ACTOR
+        )
+    return True
 
 
 async def mutations_running() -> bool:
@@ -929,13 +951,22 @@ async def _label_heads(
 async def heads_under_other_name(
     identities: Sequence[IdentityKey],
 ) -> dict[IdentityKey, MemoryRow]:
+    """Each key's newest row under the key's other name (`rows_under_other_name`) that is
+    not itself a move's tombstone (`labels.left_by_a_move`, left by a move back under the
+    first name): such a row stands for no row, since the key lives on under the first
+    name, and the tombstone holds nothing of it."""
+    found = await rows_under_other_name(identities)
+    return {ident: row for ident, row in found.items() if not left_by_a_move(row)}
+
+
+async def rows_under_other_name(
+    identities: Sequence[IdentityKey],
+) -> dict[IdentityKey, MemoryRow]:
     """Each key's newest row under the key's other name (`proposal_review.other_name`:
     the derived shadow, where a labelled write stored a decision with its identity and
-    id), tombstoned or not, by the key's identity in `identities`. A row there that is
-    itself a move's tombstone (`labels.left_by_a_move`, left by a move back under the
-    first name) stands for no row: the key lives on under the first name, and the
-    tombstone holds nothing of it. What it answers decides what a purge takes, so it is a
-    decision read."""
+    id), tombstoned or not, a move's tombstone too, by the key's identity in
+    `identities`, in one statement. What it answers decides what a purge takes, so it is
+    a decision read."""
     if not identities:
         return {}
     wanted = {other_name(ident): ident for ident in identities}
@@ -943,7 +974,7 @@ async def heads_under_other_name(
         found = await memory_rows_by_identity_keys(
             list(wanted), sequential=True, include_tombstoned=True
         )
-    return {wanted[o]: row for o, row in found.items() if not left_by_a_move(row)}
+    return {wanted[o]: row for o, row in found.items()}
 
 
 async def _own_ids(

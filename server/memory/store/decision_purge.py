@@ -1617,3 +1617,26 @@ async def version_ids(
         ): str(r["memory_id"])
         for r in rows
     }
+
+
+async def versions_stating(
+    org: str, key: MemoryKey, texts: Collection[str], *, ch: _CHClient | None = None
+) -> list[int]:
+    """The versions of the decision `key` in `loom.memory_versions`, of every incarnation,
+    whose stored content hash is one of `texts` and that are not redacted, ascending: the
+    memory versions a purge of those texts redacts, which the redaction's mutation leaves
+    out of this read once it finishes. A decision read, sequential."""
+    if not texts:
+        return []
+    namespace, agent, user_id, session_id, memory_key = key
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT version FROM loom.memory_versions"
+            f" WHERE {_MINE} AND toStringCutToZero(content_sha256) IN {{texts:Array(String)}}"
+            " AND redacted_at IS NULL ORDER BY version",
+            {
+                **_scope(org, namespace, [memory_key], (agent, user_id, session_id)),
+                "texts": sorted(set(texts)),
+            },
+        )
+    return [int(r["version"]) for r in rows]
