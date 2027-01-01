@@ -243,18 +243,19 @@ async def _label_hidden(
     org: str, namespace: str, uris: Sequence[str], scope: LabelScope
 ) -> set[str]:
     """The addresses among `uris` that answer as holding nothing to the caller whose label
-    scope of the namespace is `scope` (`documents.label_hidden` with `moved`): a newest
-    row the scope leaves out, and a tombstone a labelled write left under the namespace
-    when it moved the document into the derived shadow under a set the scope does not
-    read, which the shadow's row outranks. The labels are read under both names whatever
-    the addresses hold, one statement for each list a parameter carries under each, and
-    under neither in an org that may hold no labelled row while the scope leaves no row of
-    the namespace out."""
+    scope of the namespace is `scope` (`documents.label_hidden` with `deleted_heads`): a
+    newest row the scope leaves out, and a tombstone a labelled write left under the
+    namespace when it moved the document into the derived shadow under a set the scope
+    does not read, which the shadow's row outranks. A person's kept version the scope does
+    not read hides nothing: a shared document deleted beside it is still a deleted one.
+    The labels are read under both names whatever the addresses hold, one statement for
+    each list a parameter carries under each; in an org that may hold no labelled row,
+    under the namespace alone while the scope leaves rows of it out, else under neither."""
     hidden: set[str] = set()
     with sequential_reads():  # where the last write is, as the heads are read
         for part in ch_params.chunks(list(dict.fromkeys(uris))):
             hidden |= await documents_repo.label_hidden(
-                org, namespace, part, scope=scope, moved=True
+                org, namespace, part, scope=scope, deleted_heads=True
             )
     return hidden
 
@@ -838,7 +839,11 @@ async def _hidden_targets(
     the document into the derived shadow under a set the caller does not read, which that
     read would title. Read for each namespace whose counts `counted` withholds, under its
     scope, whatever the addresses hold; none for one whose counts it answers, whose caller
-    reads every row there and in its shadow."""
+    reads every row there and in its shadow, and none in an org that may hold no labelled
+    row, where no shadow row outranks a tombstone and the presence read leaves out each
+    head the scope leaves out."""
+    if not counted.labelled:
+        return set()
     docs: dict[str, list[str]] = {}
     for h in holds:
         if h.namespace not in counted.whole:

@@ -591,14 +591,16 @@ the targets the change removes, with no count, so the confirm goes stale only wh
 change. What a caller reads in a hold's answers is judged with their own label scope: the
 document list of `get` (`documents_page` takes the caller's removal condition) and a
 document target's title (`page_document_presence`), so a document they cannot read is
-neither listed nor titled. For a caller whose counts are withheld, a document target is
-also judged by its rows under the namespace and its derived shadow
-(`documents.label_hidden` with `moved`): a labelled write over a document of the
-namespace stores it in the shadow and leaves a tombstone under the namespace that
-carries no label, and a target at such an address, moved under a set the caller does
-not read, answers as an address that holds nothing, with no title. The labels of each
-document target are read under both names whatever the addresses hold; a caller whose
-counts are answered reads every set of the shadow, and sends no such read.
+neither listed nor titled. For a caller whose counts are withheld, in an org that may
+hold a labelled row, a document target is also judged by its rows under the namespace
+and its derived shadow (`documents.label_hidden` with `deleted_heads`): a labelled write
+over a document of the namespace stores it in the shadow and leaves a tombstone under
+the namespace that carries no label, and a target at such an address, moved under a set
+the caller does not read, answers as an address that holds nothing, with no title. A
+person's kept version the caller does not read hides nothing: a shared document deleted
+beside it is titled as a deleted document. The labels of each document target are read
+under both names whatever the addresses hold; a caller whose counts are answered reads
+every set of the shadow, and sends no such read.
 
 `knowledge.source.list` and `knowledge.source.inspect` count `documents_on_hold` over the
 documents the caller is served (`on_hold_by_source` takes the caller's removal
@@ -675,10 +677,11 @@ still not served a document a labelled write moved into the derived shadow under
 they do not read, so its address, where the move left a tombstone, holds nothing for
 them: a value at it is refused as one at an empty address, and a link moves on to its
 next form, in a placement, an added or removed target and get's `if_removed` alike
-(`_label_hidden`). In an org that may hold a labelled row, each document value is so
-judged under the namespace and its shadow whatever the addresses hold; an admin who
-reads the set is held the address as before, and an org that holds no labelled row
-sends no label read. An admin whose labels may hide a row of the namespace is answered
+(`_label_hidden`). Another person's kept version they do not read hides nothing: a
+shared document deleted beside it is held as a deleted document. In an org that may hold
+a labelled row, each document value is so judged under the namespace and its shadow
+whatever the addresses hold; an admin who reads the set is held the address as before,
+and an org that holds no labelled row sends no label read. An admin whose labels may hide a row of the namespace is answered
 every count null
 ([counts and labels](#counts-and-labels)), and a document target's title as they are
 served its head, so a copy they cannot read answers as an address that holds nothing.

@@ -35801,20 +35801,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `legal_holds._label_hidden`, `legal_holds._hidden_targets`). In an org that may
       hold a labelled row, N judges each document value of a placement, an added or
       removed target and get's `if_removed` by its rows under the namespace and its
-      shadow (`documents.label_hidden` with `moved`) for an admin whose labels leave no
-      row of the namespace out, and resolves a link the same way, so for an admin who
-      does not read the set it refuses a value at the address `unknown_document` and
-      takes a link at its next form. N-1 judges such an admin's value by the tombstone
-      alone: it holds the address, titled, and takes a link to a moved thread as the
-      thread. N also titles a document target of a hold whose counts it withholds only
-      where the admin is served it, where N-1 titles the tombstone. Each such request on
-      N sends the label read under both names, the shadow's uncounted in it. A hold
-      N-1 placed on such an address stays stored, and N answers it with the target
-      untitled; a removal of the address as typed still names that target on both
-      builds. An admin who reads the set, and every address no labelled write moved, are
-      answered the same on both builds, and an org that holds no labelled row sends the
-      same statements on both. Both write the same hold rows, so a rollback needs no
-      step. `tests/unit/test_legal_hold_ops.py` checks N's side; the mixed-version gate
+      shadow (`documents.label_hidden` with `deleted_heads`) for an admin whose labels
+      leave no row of the namespace out, and resolves a link the same way, so for an
+      admin who does not read the set it refuses a value at the address
+      `unknown_document` and takes a link at its next form; another person's kept
+      version the admin does not read changes nothing there. N-1 judges such an admin's
+      value by the tombstone alone: it holds the address, titled, and takes a link to a
+      moved thread as the thread. N also titles a document target of a hold whose counts
+      it withholds only where the admin is served it, where N-1 titles the tombstone.
+      Each such request on N sends the label read under both names, the shadow's
+      uncounted in it. A hold N-1 placed on such an address stays stored, and N answers
+      it with the target untitled; a removal of the address as typed still names that
+      target on both builds. An admin who reads the set, and every address no labelled
+      write moved, are answered the same on both builds, and an org that holds no
+      labelled row sends the same statements on both. Both write the same hold rows, so
+      a rollback needs no step. `tests/unit/test_legal_hold_ops.py` checks N's side; the mixed-version gate
       does not check this rule.
 
 ## What checks them

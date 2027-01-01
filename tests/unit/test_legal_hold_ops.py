@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any
@@ -2261,18 +2261,24 @@ SHADOW = naming.shadow_of(NS)
 # The label set a labelled write moved a document into the derived shadow under, and a set
 # of that shadow the admin reads.
 MOVED_SET, READ_SET = 7, 3
+# The kept entry of another person, whose kept version of a document the admin does not read.
+KEPT = label_scope.kept_entry("someone@acme.test")
 
 
 def _moved_heads(
-    monkeypatch: pytest.MonkeyPatch, w: HoldsWorld, *, sets: tuple[int, ...] = (READ_SET,)
+    monkeypatch: pytest.MonkeyPatch,
+    w: HoldsWorld,
+    *,
+    sets: tuple[int, ...] = (READ_SET,),
+    kept: Collection[str] = (),
 ) -> None:
     """`_hidden_heads` for an admin whose labels hide no row of the namespace itself and who
     reads the shadow sets `sets` of the two the process loaded, in an org that may hold a
-    labelled row. The label rows are read under either name from `w`'s documents, a
-    shadow's under `MOVED_SET`, each read noted with its name; a deleted head is a day old,
-    in its restore window."""
+    labelled row. The label rows are read under either name from `w`'s documents, each read
+    noted with its name: a shadow's under `MOVED_SET`, another person's kept version at an
+    address in `kept`; a deleted head is a day old, in its restore window."""
     _hidden_heads(monkeypatch, w, hiding=False)
-    moved_at = naive_utc_now() - timedelta(days=1)
+    deleted_at = naive_utc_now() - timedelta(days=1)
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         loaded = {SHADOW: frozenset({READ_SET, MOVED_SET})}
@@ -2286,11 +2292,16 @@ def _moved_heads(
         docs = w.docs.get((ORG, ns), {})
         return {
             k: document_state.HeadFacts(
-                1, d.deleted, moved_at if d.deleted else None, "-", "", 1, {}, tuple(d.tags)
+                1, d.deleted, deleted_at if d.deleted else None, "-", "", 1, {}, tuple(d.tags)
             )
             for k in sorted(keys)
             if (d := docs.get(k)) is not None
         }
+
+    def entries(ns: str, uri: str) -> list[str]:
+        if not naming.is_shadow(ns):
+            return []
+        return [KEPT] if uri in kept else ["elsewhere"]
 
     async def newest(org: str, ns: str, uris: list[str], *_: Any, **__: Any) -> Any:
         w.statements.append(f"label_rows {ns}")
@@ -2299,10 +2310,10 @@ def _moved_heads(
             u: {
                 "source_uri": u,
                 "version": 2 if shadow else 1,
-                "superseded_at": moved_at if d.deleted else None,
+                "superseded_at": deleted_at if d.deleted else None,
                 "reach_removed": d.reach_removed,
                 "label_set_id": MOVED_SET if shadow else 0,
-                "input_namespaces": ["elsewhere"] if shadow else [],
+                "input_namespaces": entries(ns, u),
             }
             for u in uris
             if (d := w.docs.get((ORG, ns), {}).get(u)) is not None
@@ -2321,6 +2332,45 @@ def _move(w: HoldsWorld, uri: str) -> None:
     w.doc(uri, "a", title="Moved", ns=SHADOW)
 
 
+def _in_two_worlds(
+    w: HoldsWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    named: _Named,
+    second: Callable[[], None],
+) -> list[tuple[Any, ...]]:
+    """What each hold op on `named` tells its caller (`_told`): the calls of
+    `_hold_calls`, a get of H-8 and a get of H-9 with `if_removed`, over the holds
+    `_seeded` stores and a copy the admin reads at `named.readable`. Checked to be the same
+    once `second` has changed the world; get's page of documents is stubbed, and only
+    records the targets `if_removed` lets go, checked the same too."""
+    _seeded(w, named)
+    gone: list[Any] = []
+
+    async def documents_page(*_: Any, **kw: Any) -> list[Any]:
+        gone.append(kw["gone"])
+        return []
+
+    monkeypatch.setattr(legal_holds.store, "documents_page", documents_page)
+    if named.readable:
+        w.doc(named.readable, "c", title="Readable")
+
+    def calls() -> list[Callable[[], Any]]:
+        return [
+            *_hold_calls(named.value)(),
+            _get_of("H-8"),
+            _get_of("H-9", if_removed=[_doc(named.value)]),
+        ]
+
+    first = [_told(w, call) for call in calls()]
+    sent = list(gone)
+    gone.clear()
+    second()
+    assert [_told(w, call) for call in calls()] == first
+    assert gone == sent
+    assert all(told[-3] for told in first)  # store figures held back in every call
+    return first
+
+
 @_NAMED
 def test_a_target_a_labelled_write_moved_into_the_shadow_answers_as_an_empty_address(
     corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch, named: _Named
@@ -2336,30 +2386,7 @@ def test_a_target_a_labelled_write_moved_into_the_shadow_answers_as_an_empty_add
     addresses are resolved by the real `document_addresses_in` and judged by the real
     `documents.label_hidden`, over faked keyed reads."""
     _moved_heads(monkeypatch, corpus)
-    _seeded(corpus, named)
-    gone: list[Any] = []
-
-    async def documents_page(*_: Any, **kw: Any) -> list[Any]:
-        gone.append(kw["gone"])
-        return []
-
-    monkeypatch.setattr(legal_holds.store, "documents_page", documents_page)
-    if named.readable:
-        corpus.doc(named.readable, "c", title="Readable")
-
-    def calls() -> list[Callable[[], Any]]:
-        return [
-            *_hold_calls(named.value)(),
-            _get_of("H-8"),
-            _get_of("H-9", if_removed=[_doc(named.value)]),
-        ]
-
-    empty = [_told(corpus, call) for call in calls()]
-    sent = list(gone)
-    gone.clear()
-    _move(corpus, named.hidden)
-    assert [_told(corpus, call) for call in calls()] == empty
-    assert gone == sent
+    empty = _in_two_worlds(corpus, monkeypatch, named, lambda: _move(corpus, named.hidden))
     placed = empty[0]
     if named.readable is None:
         assert (placed[0], placed[1]["reason"]) == (422, "unknown_document")
@@ -2367,7 +2394,28 @@ def test_a_target_a_labelled_write_moved_into_the_shadow_answers_as_an_empty_add
         assert [t["value"] for t in placed[0]["hold"]["targets"]] == [named.readable]
     held = {t["value"]: t["title"] for t in empty[-2][0]["hold"]["targets"]}
     assert held[named.hidden] is None  # H-8 names it: an empty address's title
-    assert all(told[-3] for told in empty)  # store figures held back in every call
+
+
+@_NAMED
+def test_another_person_s_kept_version_leaves_a_deleted_target_held(
+    corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch, named: _Named
+) -> None:
+    """Fails when a shared document deleted beside another person's kept version of it,
+    which the admin does not read, answers a hold op otherwise than the same document
+    deleted with no kept version: a kept version the admin is not served decides nothing,
+    as a restore judges it, so the deleted document is still held and titled at its
+    address, and no answer tells whether someone kept a version."""
+    kept: set[str] = set()
+    _moved_heads(monkeypatch, corpus, kept=kept)
+    corpus.doc(named.hidden, "a", title="Deleted", deleted=True)
+
+    def keep() -> None:
+        corpus.doc(named.hidden, "a", title="Kept", ns=SHADOW)
+        kept.add(named.hidden)
+
+    alone = _in_two_worlds(corpus, monkeypatch, named, keep)
+    placed = alone[0][0]["hold"]["targets"]
+    assert [(t["value"], t["title"]) for t in placed] == [(named.hidden, "Deleted")]
 
 
 def test_a_reader_of_the_moved_set_is_held_the_tombstone_and_a_plain_org_sends_no_label_read(
