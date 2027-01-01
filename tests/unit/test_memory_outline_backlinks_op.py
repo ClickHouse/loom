@@ -661,7 +661,6 @@ async def test_a_key_held_only_by_rows_the_caller_cannot_read_reads_as_a_key_not
     assert await read(hidden) == await read(absent) == (*nothing, {STORE_PARTS_WITHHELD: "true"})
     assert len(hidden.sent) == len(absent.sent)
     assert sorted(hidden.sent) == sorted(absent.sent)
-    # The reads each form sends for the key, the key check first.
     read_for = [marker for marker in _HIDDEN_ONLY if any(marker in sql for sql, _ in hidden.sent)]
     assert read_for == _READS[dependents_only]
 
@@ -725,12 +724,15 @@ async def test_the_dependents_alone_are_read_with_no_other_part_of_the_answer(
     out = await cur.handle_memory_backlinks(inp)
     assert out == MemoryBacklinksOutput(memory_key="user_pref", dependents_total=3)
     assert [sql for sql, _ in ch.calls] == [_COUNTED]
-    assert reads == [
-        "key check ['user_pref']",
+    assert sorted(reads) == [
         "edges into user_pref",
+        "key check ['user_pref']",
         "key checked",
         "versions at ['a', 'b', 'c']",
     ]
+    # The edges read goes out before the key check answers, the versions read after it.
+    assert reads.index("edges into user_pref") < reads.index("key checked")
+    assert reads[-1] == "versions at ['a', 'b', 'c']"
 
 
 async def test_the_dependents_alone_of_a_key_not_served_are_0_after_its_edges_read(
@@ -752,7 +754,9 @@ async def test_the_dependents_alone_of_a_key_not_served_are_0_after_its_edges_re
     unserved.add("user_pref")
     out = await cur.handle_memory_backlinks(inp)
     assert out == MemoryBacklinksOutput(memory_key="user_pref")
-    assert reads == ["key check ['user_pref']", "edges into user_pref", "key checked"]
+    # No versions read, and the edges read still goes out before the key check answers.
+    assert sorted(reads) == ["edges into user_pref", "key check ['user_pref']", "key checked"]
+    assert reads.index("edges into user_pref") < reads.index("key checked")
     assert ch.calls == sent
 
 

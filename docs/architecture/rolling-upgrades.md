@@ -36272,6 +36272,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not served** (no migration, no setting, no stored form, no wire field;
       `curation.handle_memory_backlinks`, `curation._FindsNothing`,
       `curation._dependents_alone`, `upstream_worklist.dependents_total`,
+      `upstream_worklist.counted_edges_into`, `upstream_worklist.held_dependents`,
       `resting_documents.resting_documents`). Both builds answer such a key as one nothing
       names: `found` false, nothing listed or counted, and a `dependents_total` of 0. After
       the key check N sends every read of the answer through a client that finds no row, so

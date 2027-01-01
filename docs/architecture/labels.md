@@ -2284,16 +2284,18 @@ answer for that key, each through a client that finds no row (`curation._FindsNo
 so no read goes on from what it found there: the other ends of its links, a digest's
 sources, the sharing memories' classes, a dependent's versions and a resting document's
 heads are never read. Asked for `dependents_only`, the count the dashboard prints before a
-change, it reads the key check and the edges into the key side by side and nothing else
-(`curation._dependents_alone`); for such a key it counts 0 and drops the edges it found, so
-the versions at their source keys are never read. Besides the key check, the statements it
-sends, with their parameters, are those of a key nothing names. The key check reads the
-key's rows whatever it finds; for a session digest key (`summary:<session>`) it also reads
-the session's latest digest and, when it finds one, that digest's source heads
-(`link_ends.withheld_digests`), so such a key whose digest the caller is not served sends
-one read more than one whose session has no digest. The key check holds the store figures
-back in an org that may hold a labelled row. The request's time and the compute of the
-reads after it still grow a little with the rows they read at the key and drop.
+change, it reads the key check and the edges into the key side by side, then, for a key the
+caller is served, the versions at their source keys, and nothing else
+(`curation._dependents_alone`); for a key the caller is not served it counts 0 and drops
+the edges it found, so the versions at their source keys are never read. Besides the key
+check, the statements it sends, with their parameters, are those of a key nothing names.
+The key check reads the key's rows whatever it finds; for a session digest key
+(`summary:<session>`) it also reads the session's latest digest and, when it finds one,
+that digest's source heads (`link_ends.withheld_digests`), so such a key whose digest the
+caller is not served sends one read more than one whose session has no digest. The key
+check holds the store figures back in an org that may hold a labelled row. The request's
+time and the compute of the reads besides it still grow a little with the rows they read
+at the key and drop.
 `memory.backlinks`' `evidence_count` reads a key's memories as the evidence support count
 of `memory.search` reads a hit's (`evidence_support.key_support_count`): of each identity
 of the key, under the namespace and each shadow set the caller reads, the memory of its
