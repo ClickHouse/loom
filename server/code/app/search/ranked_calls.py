@@ -15,7 +15,7 @@ from server.code.app.search.called_helpers import (
     definition_units,
     note_gap,
 )
-from server.code.app.search.direct_return import matches_return, returned_helper
+from server.code.app.search.direct_return import bound_return, matches_return, returned_helper
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _QUERY_STOPWORDS, _noise_path, query_names_file
 from server.code.app.search.public_import import imported_function
@@ -140,8 +140,9 @@ async def _verify(
     units: list[CodeUnit],
     *,
     configured: bool = False,
-    direct: bool = False,
+    direct_head: str = "",
 ) -> bool:
+    direct = bool(direct_head)
     # Fetch both tiers in one bounded round. A line with competing targets
     # for the same call cannot justify moving either implementation.
     limit = 2 * _SITES * (len(ids) - 1)
@@ -195,7 +196,7 @@ async def _verify(
     graph._record(path, nodes, calls, None)
     if calls.keys() != set(pairwise(ids)):
         return False
-    await graph._verify_files(repo, org, ns, nodes)
+    files = await graph._verify_files(repo, org, ns, nodes)
     if "scip" in calls.values() and await repo.scip_stale_paths(
         org, ns, sorted({u.path for u in units})
     ):
@@ -204,6 +205,7 @@ async def _verify(
         live = await definition_units(repo, org, ns, model, units[0], ids, nodes)
         if not live or live[0].unit_id != units[1].unit_id or live[0].body != units[1].body:
             raise graph._Gap("stale definition")
+        return await bound_return(org, ns, direct_head, files, units, edges[0]["line"])
     return True
 
 
@@ -305,7 +307,7 @@ async def place_ranked_calls(
             [sids[0] for sids in ids],
             units,
             configured=bool(configured),
-            direct=direct,
+            direct_head=pin["git_head"]["value"] if direct else "",
         )
         return ranked, frozenset(u.unit_id for u in units) if valid else frozenset()
 

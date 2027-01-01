@@ -2,16 +2,41 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
+from server.code.app.search import script_bindings
 from server.code.app.search.called_helpers import _SCRIPT, _script_definition, _source, _target
 from server.code.app.search.connectivity import _leaf
 from server.code.app.search.priors import _noise_path
+from server.code.app.search.public_import import _definition
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.extract.lang_rust import module_scope_rust
 from server.code.domain.flow import call_groups, inspect_body
 from server.code.domain.units import CodeUnit, budget_units
+
+
+async def bound_return(
+    org: str,
+    ns: str,
+    head: str,
+    files: dict[str, dict[str, Any]],
+    units: list[CodeUnit],
+    line: int,
+) -> bool:
+    """A later import or assignment can replace a function despite a unique call edge."""
+    root, helper = units
+    if root.path.endswith(_SCRIPT):
+        return await script_bindings.verified(org, ns, head, files, units, [line], direct=True)
+    if not root.path.endswith(".py"):
+        return True
+    sources = await script_bindings.verified_sources(org, ns, head, files, [root.path])
+    if not (text := script_bindings.matching_text(sources, units)):
+        return False
+    return await asyncio.to_thread(
+        _definition, helper, text[root.path], _leaf(helper.symbol), companions=(root,)
+    )
 
 
 def returned_helper(

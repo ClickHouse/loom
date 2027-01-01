@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from server.code.app.search import script_bindings
 from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
@@ -14,7 +15,7 @@ from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.extract.lang_rust import parse_rust
 from server.code.domain.extract.lang_typescript import parse_typescript
 from server.code.domain.units import CodeUnit, budget_units, unit_from_chunk
-from tests.unit.test_code_ranked_calls import _order
+from tests.unit.test_code_ranked_calls import _order as _rank
 from tests.unit.test_code_related_methods import _state
 from tests.unit.test_code_search_called_helpers import _Packets, _row
 
@@ -77,6 +78,36 @@ def _case(lang: str = "py", caller: str = "") -> tuple[_Packets, _SearchState, l
     return repo, st, rows
 
 
+async def _order(
+    repo: _Packets,
+    st: _SearchState,
+    rows: list[CodeUnit],
+    query: str,
+    depth: int,
+    *,
+    suffix: str = "",
+) -> list[CodeUnit]:
+    root, helper = rows[0], rows[-1]
+    gap = "\n" * (helper.start_line - root.end_line - 1)
+    source = (root.body + gap + helper.body + suffix).encode()
+    with patch.object(script_bindings, "verified_sources", return_value={root.path: source}):
+        return await _rank(repo, st, rows, query, depth)
+
+
+@pytest.mark.parametrize(
+    ("lang", "suffix"),
+    [
+        ("py", "\ntry:\n    from ._native import render\nexcept ImportError:\n    pass\n"),
+        ("py", "\nrender = cache(render)\n"),
+        ("ts", "\nrender = require('./layout');\n"),
+    ],
+)
+async def test_do_not_offer_a_replaced_helper(lang: str, suffix: str) -> None:
+    repo, st, rows = _case(lang)
+    assert await _order(repo, st, rows, _QUERY, 5, suffix=suffix) == rows
+    assert not st.body_group
+
+
 @pytest.mark.parametrize("lang", _SOURCES)
 async def test_first_page_keeps_the_final_return_and_its_helper(lang: str) -> None:
     repo, st, rows = _case(lang)
@@ -89,6 +120,20 @@ async def test_first_page_keeps_the_final_return_and_its_helper(lang: str) -> No
         assert (
             budget_units(order[:5], 0, bodies=mode)[1] <= budget_units(rows[:5], 0, bodies=mode)[1]
         )
+
+
+@pytest.mark.parametrize("lang", ["py", "ts"])
+async def test_both_function_bodies_must_match_the_pinned_module(lang: str) -> None:
+    repo, st, rows = _case(lang)
+    root, helper = rows[0], rows[-1]
+    gap = "\n" * (helper.start_line - root.end_line - 1)
+    source = (root.body.replace("data", "input") + gap + helper.body).encode()
+    with patch.object(
+        script_bindings, "verified_sources", return_value={root.path: source}
+    ) as read:
+        assert await _rank(repo, st, rows, _QUERY, 5) == rows
+    read.assert_awaited_once()
+    assert not st.body_group
 
 
 async def test_a_bare_import_is_not_an_associated_rust_method() -> None:
