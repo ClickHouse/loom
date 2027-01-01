@@ -46,9 +46,11 @@ _SCOPE = f"""((org, namespace) IN (SELECT org, namespace FROM scope)
 
 # One row per message key, as the ClickHouse-only text gives. A key is left out when its
 # rows carry the ClickHouse stamp or a state version tombstones it, and its user is the
-# state row's when that names one (a saver). The merge join streams both sorted sides, so
-# the view holds no hash table of the state rows. An outer filter on org, namespace or
-# thread_id reaches both reads through the join keys.
+# state row's when that names one (a saver). A turn row that carries a label removal is
+# left out, as the ClickHouse-only text leaves it out: a view cannot check whether its
+# reader holds the removed namespace. The state rows carry no label column. The merge
+# join streams both sorted sides, so the view holds no hash table of the state rows. An
+# outer filter on org, namespace or thread_id reaches both reads through the join keys.
 _CONVERSATIONS = f"""{_SOURCES}
 SELECT
     c.org AS org, c.namespace AS namespace, c.agent AS agent,
@@ -67,6 +69,7 @@ FROM
         max(r.ts) AS ts
     FROM loom.conversations AS r
     WHERE {_SCOPE}
+      AND empty(r.reach_removed)
     GROUP BY org, namespace, thread_id, agent, msg_id
     HAVING countIf(r.tombstoned_at IS NOT NULL) = 0
 ) AS c

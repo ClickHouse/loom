@@ -1,0 +1,414 @@
+"""No view of the SQL surface lists a row that carries a label removal (`reach_removed`): a
+view cannot check whether its reader holds the removed namespace, so it leaves out every
+such row, as a count kept for every reader does. `loom.sql_v1_memories` leaves out a head
+that carries one. `loom.sql_v1_memory_history` leaves out a version that carries one and
+every version of a key whose newest version does, and a version it leaves out still counts
+for the key's `high` label and its newest `anonymize` expiry. `loom.sql_v1_conversations`
+leaves out a turn row that carries one, in the migration's text and in the Postgres-mode
+variant (`mode_views`). The memory views serve a version whose value they withhold without
+its set-aside note (`record_kinds.SET_ASIDE_NOTE`), under the test they serve the value and
+its hash by. Each view is otherwise the one the migration before left, column for column.
+The rows are read on clickhouse-local through each view as the last migration that replaces
+it leaves it, so a later replacement of a view keeps these rules."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import date
+from functools import cache
+from typing import Any
+
+import pytest
+
+from server.core.label_scope import Removal
+from server.core.paths import MIGRATIONS_DIR
+from server.core.schema import mode_views
+from server.core.schema.journal import sorted_migrations, split_statements
+from server.memory.domain.decision_schema import OWNER_TAG, TAGS_WITHOUT_VALUE_SQL
+from server.memory.domain.expire_reasons import (
+    ANONYMIZED_REASON,
+    ANONYMIZED_SHA,
+    ANONYMIZED_VALUE,
+)
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE, with_set_aside
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from tests.unit import clickhouse_local
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    SURFACE_SOURCES,
+    VIEWER,
+    ddl,
+    migration,
+    schema_view,
+    view,
+)
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+
+MEMORIES, HISTORY = "sql_v1_memories", "sql_v1_memory_history"
+CONVERSATIONS = "sql_v1_conversations"
+NOW = "561_sql_views_leave_out_label_removals.sql"
+# The migration that last stated each view.
+BEFORE = {
+    MEMORIES: "549_sql_views_high_row_tags.sql",
+    HISTORY: "560_sql_history_anonymized_keys.sql",
+    CONVERSATIONS: "474_sql_views_leave_out_org_layer.sql",
+}
+# The test each memory view serves a value and its hash by, and the part of it that holds
+# for a `high` row, by which the view before read `tags`.
+SERVED = {
+    MEMORIES: "redacted_at IS NULL AND sensitivity != 'high'",
+    HISTORY: "redacted_at IS NULL AND NOT ever_high AND version > anonymized_through",
+}
+HIGH_TEST = {MEMORIES: "sensitivity = 'high'", HISTORY: "ever_high"}
+# The places of the statements the removal terms join: the end of the history's row
+# filter before its test of a deleted head, the last aggregate over a key with the window
+# the aggregates share, and the end of the conversation view's row filter.
+_ROW_FILTER = "WHERE status != 'rejected' AND NOT (head_deleted"
+_OVER_A_KEY = "OVER ( PARTITION BY org, namespace, agent, user_id, session_id, memory_key)"
+_LAST_AGGREGATE = f"{_OVER_A_KEY} AS anonymized_through"
+_TURNS_GROUPED = " GROUP BY org, namespace, agent, user_id, thread_id, msg_id"
+
+
+def _migration_view(file: str, name: str) -> str:
+    """The statement of the view `name` in the migration `file`."""
+    (stmt,) = [s for s in migration(file) if f"VIEW loom.{name}\n" in s]
+    return stmt
+
+
+def _statement(file: str, name: str) -> str:
+    """`_migration_view` on one line."""
+    return " ".join(_migration_view(file, name).split())
+
+
+@cache
+def _stated(name: str) -> str:
+    """The statement of the view `name` in the last migration that replaces it."""
+    replaces = f"CREATE OR REPLACE VIEW loom.{name}\n"
+    statements = [
+        s
+        for path in sorted_migrations(MIGRATIONS_DIR.glob("*.sql"))
+        for s in split_statements(path.read_text(encoding="utf-8"))
+        if s.startswith(replaces)
+    ]
+    return statements[-1]
+
+
+def _tags_before(name: str) -> str:
+    """`tags` as the view `name` selected them before: a `high` row's without its people
+    tags."""
+    return TAGS_WITHOUT_VALUE_SQL.replace("sensitivity = 'high'", HIGH_TEST[name])
+
+
+def _tags_now(name: str) -> str:
+    """`tags` as the view `name` selects them: whole where it serves the value, and
+    elsewhere what it selected before, less a set-aside note."""
+    dropped = f"arrayFilter(t -> NOT startsWith(t, '{SET_ASIDE_NOTE}'), {_tags_before(name)})"
+    return f"if({SERVED[name]}, tags, {dropped})"
+
+
+def test_the_migration_replaces_the_three_views_alone() -> None:
+    statements = migration(NOW)
+    assert [s.split("\n", 1)[0] for s in statements] == [
+        f"CREATE OR REPLACE VIEW loom.{name}" for name in (MEMORIES, HISTORY, CONVERSATIONS)
+    ]
+
+
+def test_the_memories_view_differs_from_the_one_before_in_the_removal_and_the_note() -> None:
+    """Fails when the view tests a head's removals by another term, reads `tags` under
+    another test than the one it serves a value and its hash by, or when anything else of
+    the view moved."""
+    before = _statement(BEFORE[MEMORIES], MEMORIES)
+    assert before.count(f"{_tags_before(MEMORIES)} AS tags,") == 1
+    assert before.count(SERVED[MEMORIES]) == 2
+    assert _statement(NOW, MEMORIES) == (
+        before.replace(_tags_before(MEMORIES), _tags_now(MEMORIES)) + " AND empty(reach_removed)"
+    )
+
+
+def test_the_history_view_differs_from_the_one_before_in_the_removal_and_the_note() -> None:
+    """Fails when the view reads a key's newest version's removals by another aggregate or
+    over another window than its other aggregates, filters a version before the
+    aggregates read it, reads `tags` under another test than the one it serves a value and
+    its hash by, or when anything else of the view moved."""
+    before = _statement(BEFORE[HISTORY], HISTORY)
+    assert before.count(f"{_tags_before(HISTORY)} AS tags,") == 1
+    assert before.count(SERVED[HISTORY]) == 2
+    assert before.count(_ROW_FILTER) == 1 and before.count(_LAST_AGGREGATE) == 1
+    head = f"argMax(notEmpty(reach_removed), version) {_OVER_A_KEY} AS head_removed"
+    kept = "WHERE status != 'rejected' AND empty(reach_removed) AND NOT head_removed AND NOT ("
+    assert _statement(NOW, HISTORY) == (
+        before.replace(_tags_before(HISTORY), _tags_now(HISTORY))
+        .replace(_LAST_AGGREGATE, f"{_LAST_AGGREGATE}, {head}")
+        .replace(_ROW_FILTER, f"{kept}head_deleted")
+    )
+
+
+def test_the_conversation_view_differs_from_the_one_before_in_the_removal_alone() -> None:
+    """Fails when the view tests a turn row's removals by another term or after its rows
+    are grouped, or when anything else of the view moved."""
+    before = _statement(BEFORE[CONVERSATIONS], CONVERSATIONS)
+    assert before.count(_TURNS_GROUPED) == 1
+    assert _statement(NOW, CONVERSATIONS) == before.replace(
+        _TURNS_GROUPED, f" AND empty(c.reach_removed){_TURNS_GROUPED}"
+    )
+
+
+def test_the_variant_tests_a_turn_rows_removals_where_it_reads_the_turns() -> None:
+    """Fails when the Postgres-mode variant reads the turn rows without the term the
+    migration's view tests, or tests it on the state rows, which carry no label column."""
+    flat = " ".join(mode_views.MODE_VIEWS[CONVERSATIONS].select.split())
+    turns = flat.split("FROM loom.conversations AS r ", 1)[1].split(" GROUP BY ", 1)[0]
+    assert turns.endswith(" AND empty(r.reach_removed)")
+    assert flat.count("reach_removed") == 1
+
+
+@pytest.mark.parametrize("name", [MEMORIES, HISTORY])
+def test_a_memory_view_tests_the_prefix_a_set_aside_note_is_stored_under(name: str) -> None:
+    """Fails when the prefix a view drops a tag by is not the one a set-aside note is
+    stored under, which a redaction drops from the version it scrubs, or when the view
+    tests the note under a test of its own beside the one it serves the value and its
+    hash by."""
+    statement = _statement(NOW, name)
+    assert re.findall(r"startsWith\(t, '([^']*)'\)", statement) == [SET_ASIDE_NOTE]
+    assert statement.count(SERVED[name]) == 3
+
+
+# What the views read: the memory tables with the view that fills the history, the turn
+# tables, and the SQL surface's sources with the tables they read.
+TABLES = [
+    *(ddl(t) for t in ("memory", "memory_versions", "conversations", "conversation_states")),
+    *(ddl(t) for t in ("sql_access", "namespaces", "code_repos")),
+    view("memory_versions_mv"),
+    *(schema_view(v) for v in SURFACE_SOURCES),
+    VIEWER,
+]
+GRANT = (
+    "INSERT INTO loom.sql_access (user_name, org, namespace, granted) "
+    "SELECT user_name, 'o', 'eng', true FROM loom.viewer"
+)
+# The removal a row of `eng` carries for a namespace its label dropped.
+REMOVED = {"reach_removed": [Removal("eng", "source", 1, "everyone").entry]}
+HIGH = {"sensitivity": "high"}
+REDACTED_AT = "2024-05-01 00:00:00"
+# The tags of a row set aside with a note, the note itself, and the tags without it.
+ASIDE = with_set_aside(["deploy"], "scope", "not this quarter", date(2024, 5, 1))
+NOTE = f"{SET_ASIDE_NOTE}not this quarter"
+NO_NOTE = [t for t in ASIDE if t != NOTE]
+OWNER = f"{OWNER_TAG}ka"
+
+
+def _sha(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _insert(table: str, row: dict[str, Any]) -> str:
+    """An insert of `row` into `loom.<table>`: a text, a number or an array of texts in
+    each column."""
+    values = ", ".join(repr(v) for v in row.values())
+    return f"INSERT INTO loom.{table} ({', '.join(row)}) VALUES ({values})"
+
+
+def _version(key: str, version: int, **columns: Any) -> str:
+    """A version of `key` in `o/eng` that holds the text `<key> v<version>`, under agent
+    `a` unless `columns` name another."""
+    value = f"{key} v{version}"
+    row = {"memory_key": key, "version": version, "value": value, "content_sha256": _sha(value)}
+    identity = {"org": "o", "namespace": "eng", "agent": "a", "user_id": "-", "session_id": "-"}
+    return _insert("memory", identity | row | {"memory_type": "fact", "status": "active"} | columns)
+
+
+def _shell(key: str, version: int, **columns: Any) -> str:
+    """The version an `anonymize` expiry writes over `key`: the marker value, its hash, a
+    redaction time and the expiry's reason."""
+    stamped = {"redacted_at": REDACTED_AT, "redaction_reason": ANONYMIZED_REASON}
+    marker = {"value": json.dumps(ANONYMIZED_VALUE), "content_sha256": ANONYMIZED_SHA}
+    return _version(key, version, **marker, **stamped, **columns)
+
+
+def _scrubbed(key: str, version: int, **columns: Any) -> str:
+    """A version of `key` a redaction scrubbed."""
+    stamped = {"redacted_at": REDACTED_AT, "redaction_reason": "pii"}
+    scrubbed = {"value": REDACTED_VALUE, "content_sha256": _sha(REDACTED_VALUE)}
+    return _version(key, version, **scrubbed, **stamped, **columns)
+
+
+# `plain`: no removal. `drawn`: its one version carries a removal. `closed`: its newest
+# version carries one, and another agent's key of the name carries none. `reopened`: its
+# older version carries one and is `high`. `expired`: an expiry's version carries one,
+# between two versions that carry none. `aside`: set aside with a note. `aside-secret`:
+# the same, `high`, with a people tag. `aside-lapsed`: set aside, anonymized by an expiry,
+# then written again with the note. `aside-scrubbed`: a redacted version whose tags hold
+# a note.
+MEMORY_ROWS = [
+    _version("plain", 1),
+    _version("plain", 2),
+    _version("drawn", 1, **REMOVED),
+    _version("closed", 1),
+    _version("closed", 2, **REMOVED),
+    _version("closed", 1, agent="b"),
+    _version("reopened", 1, **REMOVED, **HIGH),
+    _version("reopened", 2),
+    _version("expired", 1),
+    _shell("expired", 2, **REMOVED),
+    _version("expired", 3),
+    _version("aside", 1, tags=ASIDE),
+    _version("aside-secret", 1, tags=[*ASIDE, OWNER], **HIGH),
+    _version("aside-lapsed", 1, tags=ASIDE),
+    _shell("aside-lapsed", 2, tags=NO_NOTE),
+    _version("aside-lapsed", 3, tags=ASIDE),
+    _scrubbed("aside-scrubbed", 1, tags=ASIDE),
+]
+
+
+def _turn(msg_id: str, content: str, agent: str = "a", **columns: Any) -> str:
+    """A turn of thread `t` in `o/eng`."""
+    row = {"org": "o", "namespace": "eng", "agent": agent, "thread_id": "t", "msg_id": msg_id}
+    return _insert("conversations", row | {"content": content, "ts": REDACTED_AT} | columns)
+
+
+# `m1` carries no removal, `m2` carries one, and of the two agents' copies of `m3` one
+# carries one.
+TURN_ROWS = [
+    _turn("m1", "open"),
+    _turn("m2", "drawn", **REMOVED),
+    _turn("m3", "drawn copy", **REMOVED),
+    _turn("m3", "peer copy", agent="b"),
+]
+
+
+def _read(statement: str, columns: str, where: str = "1") -> list[tuple[Any, ...]]:
+    """`columns` of each row matching `where` that the view `statement` creates shows a
+    user granted the namespace, in the columns' order."""
+    (name,) = re.findall(r"VIEW loom\.(\w+)\n", statement)
+    rows = clickhouse_local.run(
+        [*TABLES, statement, GRANT, *MEMORY_ROWS, *TURN_ROWS],
+        f"SELECT {columns} FROM loom.{name} WHERE {where} ORDER BY {columns}",
+    )
+    return [tuple(r.values()) for r in rows]
+
+
+_VERSION = "memory_key, agent, version, value, value_withheld"
+_KEYS = "memory_key IN ('plain', 'drawn', 'closed', 'reopened', 'expired')"
+
+
+@needs_clickhouse
+def test_the_memories_view_lists_no_head_that_carries_a_removal() -> None:
+    """Fails when the view lists a key whose current version carries a removal, or leaves
+    out one whose current version carries none: another agent's key of the name, or a key
+    whose older version alone carries one."""
+    assert _read(_stated(MEMORIES), _VERSION, _KEYS) == [
+        ("closed", "b", 1, "closed v1", ""),
+        ("expired", "a", 3, "expired v3", ""),
+        ("plain", "a", 2, "plain v2", ""),
+        ("reopened", "a", 2, "reopened v2", ""),
+    ]
+
+
+@needs_clickhouse
+def test_the_history_lists_no_version_that_carries_a_removal() -> None:
+    """Fails when the history lists a version that carries a removal, or leaves out a
+    version of a key no version of which carries one."""
+    history = _stated(HISTORY)
+    assert _read(history, _VERSION, "memory_key = 'drawn'") == []
+    assert _read(history, _VERSION, "memory_key = 'plain'") == [
+        ("plain", "a", 1, "plain v1", ""),
+        ("plain", "a", 2, "plain v2", ""),
+    ]
+
+
+@needs_clickhouse
+def test_the_history_lists_no_version_of_a_key_whose_newest_version_carries_a_removal() -> None:
+    """Fails when the history lists an older version of such a key, under a filter on that
+    version too, or leaves out another agent's key of the name, whose newest version
+    carries none."""
+    history = _stated(HISTORY)
+    assert _read(history, _VERSION, "memory_key = 'closed'") == [
+        ("closed", "b", 1, "closed v1", "")
+    ]
+    assert _read(history, _VERSION, "memory_key = 'closed' AND agent = 'a' AND version = 1") == []
+
+
+@needs_clickhouse
+def test_a_version_the_history_leaves_out_still_labels_its_key_high() -> None:
+    """Fails when the history decides a key's `high` label by the versions it lists: the
+    older version carries a removal and is `high`, so the version above it is listed
+    without its value."""
+    assert _read(_stated(HISTORY), _VERSION, "memory_key = 'reopened'") == [
+        ("reopened", "a", 2, None, "sensitive")
+    ]
+
+
+@needs_clickhouse
+def test_a_version_the_history_leaves_out_still_bounds_its_keys_anonymized_versions() -> None:
+    """Fails when the history reads a key's newest `anonymize` expiry from the versions it
+    lists: the expiry's version carries a removal, so the version below it is listed
+    without its value and the one above it with."""
+    assert _read(_stated(HISTORY), _VERSION, "memory_key = 'expired'") == [
+        ("expired", "a", 1, None, "redacted"),
+        ("expired", "a", 3, "expired v3", ""),
+    ]
+
+
+_TAGS = "memory_key, version, value_withheld, tags"
+_ASIDE = "startsWith(memory_key, 'aside')"
+
+
+@needs_clickhouse
+def test_the_history_serves_a_set_aside_note_only_with_the_versions_value() -> None:
+    """Fails when the history serves the note of a version it withholds the value of (a
+    `high` key's, one at or below an expiry's, a redacted one), drops another set-aside
+    tag of it, serves a people tag of a `high` key, or drops the note of a version it
+    serves the value of."""
+    assert _read(_stated(HISTORY), _TAGS, _ASIDE) == [
+        ("aside", 1, "", ASIDE),
+        ("aside-lapsed", 1, "redacted", NO_NOTE),
+        ("aside-lapsed", 2, "redacted", NO_NOTE),
+        ("aside-lapsed", 3, "", ASIDE),
+        ("aside-scrubbed", 1, "redacted", NO_NOTE),
+        ("aside-secret", 1, "sensitive", NO_NOTE),
+    ]
+
+
+@needs_clickhouse
+def test_the_memories_view_serves_a_set_aside_note_only_with_the_rows_value() -> None:
+    """Fails when the view serves the note of a `high` or a redacted head, drops another
+    set-aside tag of it, serves a people tag of a `high` head, or drops the note of a head
+    it serves the value of."""
+    assert _read(_stated(MEMORIES), _TAGS, _ASIDE) == [
+        ("aside", 1, "", ASIDE),
+        ("aside-lapsed", 3, "", ASIDE),
+        ("aside-scrubbed", 1, "redacted", NO_NOTE),
+        ("aside-secret", 1, "sensitive", NO_NOTE),
+    ]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("text", ["migration", "variant"])
+def test_the_conversation_view_lists_no_turn_row_that_carries_a_removal(text: str) -> None:
+    """Fails when the view, as the migrations state it or as the Postgres-mode variant
+    states it, lists a turn row that carries a removal, or leaves out a turn that carries
+    none: another agent's copy of a turn is a row of its own."""
+    states = {"migration": _stated, "variant": mode_views.statement}
+    assert _read(states[text](CONVERSATIONS), "msg_id, agent, content") == [
+        ("m1", "a", "open"),
+        ("m3", "b", "peer copy"),
+    ]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("name", [MEMORIES, HISTORY, CONVERSATIONS])
+def test_the_columns_are_those_of_the_view_before(name: str) -> None:
+    """Fails when a column of a view changed its name, its place or its type, or the view
+    gained one: a query written against the view before reads the same columns."""
+    before = _migration_view(BEFORE[name], name).replace(f"loom.{name}", "loom.before", 1)
+    rows = clickhouse_local.run(
+        [*TABLES, _stated(name), before],
+        "SELECT table, groupArray((name, type)) AS columns FROM "
+        "(SELECT table, name, type FROM system.columns WHERE database = 'loom' "
+        f"AND table IN ('{name}', 'before') ORDER BY table, position) GROUP BY table",
+    )
+    columns = {r["table"]: r["columns"] for r in rows}
+    assert columns["before"] and columns[name] == columns["before"]

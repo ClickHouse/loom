@@ -39213,6 +39213,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_for_file_store_figures.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1454. **No view of the SQL surface lists a row that carries a label removal, and the
+      memory views serve a version without its set-aside note where they withhold its
+      value** (`561_sql_views_leave_out_label_removals.sql`, which replaces three views
+      and stores nothing; no setting; no wire field added or removed; no stored row
+      changes shape). The migration replaces `sql_v1_memories`, `sql_v1_memory_history`
+      and `sql_v1_conversations` with the same columns, sources and scope. Each leaves
+      out a row whose `reach_removed` is not empty, and the history also every version of
+      a key whose newest version carries a removal; a version it leaves out still counts
+      for the key's `high` label and for its newest `anonymize` expiry. The two memory
+      views serve `tags` without a `set-aside-note:` tag on a row or a version whose
+      `value` is NULL. Every SQL user reads the replaced views from the moment the
+      migration applies, whichever build serves, and a grant on a view stays. Under the
+      Postgres authority N's runner then puts its variant of `sql_v1_conversations` in
+      place (`mode_views`), which tests the same term, and N-1's runner leaves it there:
+      a ledger that holds a file a build lacks keeps its view. No build parses a view, or
+      states one outside its migration and `mode_views`: a server reads the views only in
+      the Postgres authority's login check (`sql_surface_pg.view_counts`), which counts
+      their rows. Both builds read and write the same stored rows, and no op answers
+      differently, so a rollback needs no step: N-1's SQL users read N's views.
+      `tests/unit/test_sql_views_label_removals.py` checks the views; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
