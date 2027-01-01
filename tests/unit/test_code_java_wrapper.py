@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
 from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_request
-from server.code.domain.units import CodeUnit
+from server.code.app.search.related_methods import place_related
+from server.code.app.search.serve import _serve_page
+from server.code.domain.units import CodeUnit, budget_units
+from tests.unit.test_code_java_members import _state
+from tests.unit.test_code_related_methods import _order
 
-_SETUP = "My source counts every call to load. I set ready = source.buffered()."
+_SETUP = "I have an InputKey. My source counts every call to load. I set ready = source.buffered()."
 _QUESTIONS = (
     "Does ready.buffered() return the same object? "
     "After advance(), what happens when I call ready.load(item)?"
@@ -26,7 +31,7 @@ _FACTORY = (
 )
 _OVERRIDE = (
     "@Override\n"
-    "public T load(Key key) throws IOException {\n"
+    "public T load(InputKey key) throws IOException {\n"
     "  if (key.isEmpty()) { return null; }\n"
     "  return Source.this.load(key);\n"
     "}\n"
@@ -59,10 +64,10 @@ def _rows() -> list[CodeUnit]:
 
     return [
         row(0, "", "class Library {}\n", 1, kind="class_skeleton", owner="Library"),
-        row(1, "", "class Key {}\n", 1, kind="class_skeleton", owner="Key"),
-        row(2, ".Key", "public Key() {}\n", 2, owner="Key"),
+        row(1, "", "class InputKey {}\n", 1, kind="class_skeleton", owner="InputKey"),
+        row(2, ".InputKey", "public InputKey() {}\n", 2, owner="InputKey"),
         row(3, "", "/** A buffered view of the source. */\n", 9, kind="other"),
-        row(4, ".Entry.load", "public T load(Key key) { return null; }\n", 9, owner="Cache"),
+        row(4, ".Entry.load", "public T load(InputKey key) { return null; }\n", 9, owner="Cache"),
         row(5, ".Buffered.load", _OVERRIDE, 21),
         row(6, "", "public abstract class Source<T> {\n}\n", 4, end=29, kind="class_skeleton"),
         row(7, ".buffered", _FACTORY, 10),
@@ -82,6 +87,66 @@ def test_repeated_factory_and_override_belong_to_the_assigned_value() -> None:
     assert select_java_wrapper(rows, _QUERY, []) == (7, 5)
     assert wrapper_request(_QUERY) == _QUESTIONS
     assert rows == _rows()
+
+
+@pytest.mark.parametrize("query", [_QUERY, _QUERY.replace("I set", "I   set")])
+async def test_the_returned_type_identifies_the_right_namesake_on_every_page(query: str) -> None:
+    rows = _rows()
+    fields = "".join(f"  int slot{i};\n" for i in range(12))
+    rows[0].body = f"class Library {{\n{fields}}}\n"
+    rows[0].end_line = 14
+    original = [u.model_copy() for u in rows]
+    st = _state(1, 2)
+    order = await _order(st, rows, query)
+    assert order[:3] == rows[:3]
+    assert [u.unit_id for u in order[3:5]] == ["7", "5"]
+    assert st.body_group == ("7", "5")
+    assert st.result.pool == order
+    assert [u.score for u in order] == [u.score for u in rows]
+    assert {u.unit_id for u in order} == {u.unit_id for u in rows}
+    assert rows == original
+    for k in (1, 2, 5, len(rows)):
+        assert await _order(_state(1, 2), rows, query, k=k) == order
+    cap = budget_units(order[:5], 0)[1] - 1
+    assert any(u.elided for u in budget_units(order[:5], cap)[0][3:5])
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert st.result.units[3:] == order[3:5]
+    assert st.result.tokens_returned <= cap
+
+
+@pytest.mark.parametrize(
+    "case", ["setup", "different_method", "type", "resolved", "caller", "partial"]
+)
+async def test_an_explicit_subject_is_never_a_spare_slot(case: str) -> None:
+    rows = _rows()
+    state = _state(1, 2)
+    query = _QUERY
+    if case == "setup":
+        query = "I use Cache. " + query
+    elif case == "different_method":
+        rows[4].symbol = "pkg.Cache::Cache.advance"
+    elif case == "type":
+        rows[4].kind = "class_skeleton"
+    elif case == "resolved":
+        state = _state(4)
+    elif case == "caller":
+        query += " Which functions call it?"
+    else:
+        state.result.legs_timed_out = ["lexical"]
+    assert await place_related(state, rows, query, []) is rows
+    assert not state.body_group and not state.group_question
 
 
 @pytest.mark.parametrize(
@@ -199,9 +264,9 @@ def test_a_mention_of_a_nested_type_does_not_prove_a_binding(source: str) -> Non
         (5, {"elided": True}),
         (5, {"vector_rank": 10}),
         (5, {"end_line": 27}),
-        (5, {"body": _OVERRIDE.replace("load(Key", "save(Key")}),
+        (5, {"body": _OVERRIDE.replace("load(", "save(")}),
         (5, {"body": _OVERRIDE.replace("@Override", "@Deprecated")}),
-        (5, {"body": _OVERRIDE.replace("Key key", "Key key, Key other")}),
+        (5, {"body": _OVERRIDE.replace("InputKey key", "InputKey key, Key other")}),
         (5, {"symbol": f"{_OWNER}.Other.load"}),
         (5, {"path": "elsewhere/Source.java"}),
         (5, {"granularity": "skeleton"}),
