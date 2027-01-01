@@ -1375,8 +1375,8 @@ def _router_precondition_sites(source: str) -> tuple[int, list[int]]:
 def test_every_router_precondition_refusal_names_a_reason() -> None:
     """Fails when the router answers 409 `PRECONDITION_FAILED` without a string reason, or
     builds that answer in a way the census cannot read: the cell passes on the reason it was
-    sent and guesses none. A census that finds fewer than today's eight sites fails too, as
-    one that no longer finds the router's files or the code's text would."""
+    sent and guesses none. It also fails when it counts fewer than today's eight sites, as
+    it would if the router's files moved or the code's text changed."""
     counted, others = 0, []
     for path in sorted(Path(router_orgs.__file__).parent.glob("*.py")):
         found, unread = _router_precondition_sites(path.read_text())
