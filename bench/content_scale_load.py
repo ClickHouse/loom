@@ -562,8 +562,8 @@ async def load_documents(
     """Documents `indices` of the corpus written into `entry`'s namespace, and each one's
     chunks. With `resume`, one an earlier run wrote is not drawn again: only its vectors
     are, and only those that did not land are sent; one whose version that run's last
-    sections ended is written again over its ended head, the masking pass having taken
-    that version's index rows first (`content_scale_run.mask_ended`)."""
+    sections ended is written again over its ended head, the masking pass having taken that
+    version's code rows, postings and chunk terms first (`content_scale_run.mask_ended`)."""
     before = await written_before(entry, indices) if resume else {}
     again: list[Embedded] = []
     counts: dict[int, int] = {}

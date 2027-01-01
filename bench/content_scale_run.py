@@ -133,9 +133,7 @@ GETS = 1000  # documents each reader of the get gate gets at most
 # cell that reads it and the statements section run before. A resumed run has the masking
 # pass take the ended versions' code rows, postings and chunk terms before it writes their
 # documents again, so the keyed searches it counts again read each of their chunks once from
-# the namespace's lists (`mask_ended`). The pass leaves a deleted version's org list rows,
-# which a whole-org search reads once the org's lists are summed, so a resumed run keeps the
-# statements section the earlier run counted before any pass.
+# the namespace's lists (`mask_ended`).
 KEYED_NAMESPACE = SCOPES["five"][1]
 KEYED_SEARCHES = 20
 # The rescoring margin of a worst-case search, in deviations: no stopping rule holds under

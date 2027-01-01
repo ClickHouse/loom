@@ -37,9 +37,9 @@ busiest replica's CPU a second read from every replica's metric log, then the vi
 beside the neighbour's load in a process of its own. And a directory layout's documents,
 each in its directory's group, which a reader granted it reads with the namespace-wide
 documents alone. A resumed load after the last sections ended a search's page: the masking
-pass taking what is left of each ended version's index rows, a pass cut short included, and
-the load writing their documents again, the search reading by key what it read before in as
-many rescoring rounds."""
+pass taking what is left of each ended version's code rows, postings and chunk terms, a pass
+cut short included, and the load writing their documents again, the search reading by key
+what it read before in as many rescoring rounds."""
 
 from __future__ import annotations
 

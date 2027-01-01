@@ -886,7 +886,10 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--resume",
         action="store_true",
-        help="continue a run on its stack: written documents and saved rows are kept",
+        help=(
+            "continue a run on its stack: written documents, saved rows and the statements"
+            " section are kept"
+        ),
     )
     s.add_argument("--queries", type=int, default=RIG_QUERIES)
     s.add_argument(

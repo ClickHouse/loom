@@ -336,7 +336,7 @@ async def test_a_resumed_load_writes_only_what_did_not_land(writers, monkeypatch
     docs = list(corpus.documents(SPEC, 0, 4))
     # Document 0 landed whole, document 1 lost its last vector, document 2 never landed, and
     # document 3's version was ended by the earlier run's last sections (the masking pass
-    # took its index rows before this load: `run.mask_ended`).
+    # took its code rows, postings and chunk terms before this load: `run.mask_ended`).
     landed = {
         doc_address(docs[0].uri): set(range(len(docs[0].texts))),
         doc_address(docs[1].uri): set(range(len(docs[1].texts) - 1)),
