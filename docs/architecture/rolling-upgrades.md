@@ -37831,7 +37831,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_inspect_moved_address.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1408. **A `conflicts.list` page cut inside a version goes on after its last row** (no
+1416. **A `conflicts.list` page cut inside a version goes on after its last row** (no
       migration, no setting; `row_cursor` and `next_row_cursor` on `conflicts.list`): N
       orders the rows of one version by the rest of `loom.memory`'s sort key after `org`,
       the namespace last (agent, user, session, key, namespace), answers
