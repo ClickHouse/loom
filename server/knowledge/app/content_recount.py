@@ -501,8 +501,8 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
 
 
 async def recount_now(c: ch.ContentShardClient, org_id: int, ns_id: int, run: str) -> int:
-    """Recount one namespace's `term_df` from its live postings at once: each step read and
-    its corrections written as soon as read, with no settle and no mark, up to
+    """Recount one namespace's `term_df` from its live postings now: each step read and its
+    corrections written as soon as read, with no settle and no mark, up to
     `knowledge_content_recount_now_concurrency` steps at once; the first failure cancels the
     rest and is raised. Only for a namespace no batch writes meanwhile: a restore's, a
     split's or a cutover's. `run` names the run in the corrections' deduplication tokens.
@@ -525,6 +525,9 @@ async def recount_now(c: ch.ContentShardClient, org_id: int, ns_id: int, run: st
 
     steps = recount_steps(found.postings, found.heavy, span, 0, LAST_TERM)
     at_once = settings.knowledge_content_recount_now_concurrency
+    # A statement past a bounded pool waits for a slot and is refused, failing the run.
+    if settings.ch_pool_maxsize > 0:
+        at_once = min(at_once, settings.ch_pool_maxsize)
     return sum(await bounded_gather(at_once, (one(step) for step in steps)))
 
 

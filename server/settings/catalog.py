@@ -4690,8 +4690,9 @@ class KnowledgeSettings(BaseModel):
     # fewer heads (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_range_postings: Annotated[int, LIVE] = Field(default=50_000_000, ge=1)
     # Term ranges a restore's, a split's or a cutover's recount of one namespace reads at
-    # once; 1 reads them one after another. Raise it only for a run on writer replicas
-    # scaled for it (docs/architecture/content-shards.md#restore).
+    # once, at most LOOM_CH_POOL_MAXSIZE unless it is 0; 1 reads them one after another.
+    # Raise it only for a run on writer replicas scaled for it
+    # (docs/architecture/content-shards.md#restore).
     knowledge_content_recount_now_concurrency: int = Field(default=1, ge=1, le=64)
     # Seconds one recount pass may run. A step's statements get half of what is left after
     # the settle wait, and a term read in slices is read within one step: at about 2M

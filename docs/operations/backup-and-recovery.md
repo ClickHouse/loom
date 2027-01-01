@@ -1050,9 +1050,9 @@ since ([restore](../architecture/content-shards.md#restore)). A whole shard's re
 recounts its term counts on the writer replicas of the service it restores into, one term
 range at a time by default. To read 8 ranges at once, scale those replicas up to 2 × 32 vCPU
 or more, run `loom content restore` with `LOOM_KNOWLEDGE_CONTENT_RECOUNT_NOW_CONCURRENCY=8`
-in its environment, and scale them back once it ends: a shard of 10^9 chunks in namespaces
-of 5×10^6 chunks or more then serves again within about 3 hours, and a smaller namespace
-gains less. Scale the target of a
+in its environment, and scale them back once it ends. How much sooner the shard serves
+depends on how many ranges each of its namespaces holds
+([restore](../architecture/content-shards.md#restore)). Scale the target of a
 [split](../architecture/content-shards.md#a-namespace-larger-than-a-shard) the same way
 before its step 4, and run its `loom content move` with the same setting.
 

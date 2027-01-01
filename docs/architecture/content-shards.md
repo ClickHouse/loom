@@ -3046,14 +3046,15 @@ Each namespace, under its writer leases:
 
 The `term_df` recount reads the term ranges of the [daily recount](#the-daily-recount), up
 to `knowledge_content_recount_now_concurrency` at a time (1 by default, one after another),
-and writes each range's corrections once it has read them. The ranges' terms are disjoint
-and each statement reads only its own terms' `term_df` rows, so every range writes the rows,
-under the deduplication token, it would write with the ranges read one after another. The
-first range that fails cancels the others, no range starts after it, and the run fails. A
-cancelled range's insert may have landed: the run started again reads that range as exact
-and writes nothing for it, and an insert sent again under its token adds nothing. A split's
-step 6 and a cutover recount the same way, and the namespace serves only once every range
-has ended.
+and writes each range's corrections once it has read them. It never reads more at a time
+than `ch_pool_maxsize` when that is above 0: past the pool a statement would wait for a slot
+and be refused. The ranges' terms are disjoint and each statement reads only its own terms'
+`term_df` rows, so every range writes the rows, under the deduplication token, it would
+write with the ranges read one after another. The first range that fails cancels the others,
+no range starts after it, and the run fails. A cancelled range's insert may have landed: the
+run started again reads that range as exact and writes nothing for it, and an insert sent
+again under its token adds nothing. A split's step 6 and a cutover recount the same way, and
+the namespace serves only once every range has ended.
 
 The content scale gates hold a restored shard to serving within 4 hours
 (`bench/content_scale_gates.py`). A shard of 10^9 chunks holds about 7.4×10^10 word
@@ -3065,9 +3066,12 @@ The 4 hours leave the recount about 137 minutes, which takes about 9×10^6 posti
 5 ranges at once, so 8 keep about an hour of margin. At 8, a split of half a shard recounts
 3.7×10^10 postings in about 39 minutes of its writers' pause.
 
-The setting bounds the ranges of one namespace, and the namespaces come back one at a time,
-so those figures hold only for a shard whose postings sit in namespaces of 8 ranges or more,
-about 4×10^8 postings or 5.4×10^6 chunks each. A namespace of at most
+The setting bounds the ranges of one namespace, and the namespaces come back one at a time.
+A namespace's ranges are even, so at 8 a namespace of n ranges reads in ceil(n/8) rounds,
+about n / ceil(n/8) ranges at once. Those figures hold only for a shard whose postings sit
+in namespaces of a multiple of 8 ranges or of many ranges. Past 8 ranges the fewest at once
+is 4.5, for 9: a shard of namespaces of 9 ranges recounts in about 137 minutes and serves in
+about 4 hours, at the gates' bound. A namespace of at most
 `knowledge_content_recount_range_postings` postings is one range and gains nothing: a shard
 of 10^4 namespaces of 10^5 chunks still recounts one statement at a time, in about 10 hours.
 
