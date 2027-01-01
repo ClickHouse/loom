@@ -40,7 +40,9 @@ the request finds a live mirror for [per-item
 decisions](../architecture/decision-lineage.md#per-item-decisions) outside a private check
 or a lookup such as `memory.get_by_id` clears the row's namespace to report a missing ID.
 Loom also omits them for `audit.list` when the filters allow `memory.sensitive_read`, even
-if the page is empty, for `memory.list` with `instruction_state` and for
+if the page is empty, always for `memory.change_requests`, `memory.change_request_decide`,
+`memory.suggest_change` and `namespace.worklist` when it counts the `change_request` kind,
+which read asks the caller may not be shown, for `memory.list` with `instruction_state` and for
 `memory.instructions_sync`, whose statements depend on instruction-file refs of memories the
 caller is not served, for `memory.instructions_plan`, whose statements depend on rules the
 caller is not served, for `memory.delete_version` when the key moved on after the caller's
@@ -120,8 +122,8 @@ narrowed `/v1/me/*` request only drops the two parts, and its row keeps the figu
 
 A request that Loom omits the database details for because of a live mirror, a cleared
 namespace, `audit.list`, instruction-file refs, `memory.delete_version`, a version delete,
-a blacklist sweep, a narrowed read scope, a compute summary, a label scope,
-or a read, a scan (of a
+a blacklist sweep, a narrowed read scope, a compute summary, a label scope, a page of
+deleted documents (`knowledge.list` `deleted_only`), or a read, a scan (of a
 namespace's range too: `memory.changes`, `namespace.history_coverage`, the history
 start a document read at a past time reports), a knowledge write by address or a
 conversation read in an org that may hold a labelled row (above), or an

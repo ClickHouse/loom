@@ -7,9 +7,11 @@ takes no part (`label_scope.unkept_and`). So an address deleted under both names
 once, a deleted row beside a live document under the other name is not listed, and a
 deleted row the caller cannot read keeps the older one under the other name out, as if the
 address held nothing. The statement reads the shadow's rows at its addresses whatever
-their label, so the request holds its store figures back by the scope and the org. The
-statements run on clickhouse-local against the real table, its parts left unmerged, under
-a loader that answers as the real one does."""
+their label, so the request holds its store figures back by the scope and the org. A list
+with `include_superseded`, by time or by folder, lists a deleted row by the same judgement
+beside the live rows, in an org that may hold a labelled row, each namespace's addresses
+judged apart. The statements run on clickhouse-local against the real table, its parts
+left unmerged, under a loader that answers as the real one does."""
 
 from __future__ import annotations
 
@@ -407,3 +409,177 @@ async def test_the_list_holds_its_store_figures_back_before_its_statement(
     labelled row, or holds them back where no row can be hidden."""
     held = scope.reads_labels or possible
     assert await _held(scope, possible, monkeypatch) == [held, held]
+
+
+# --- a list that keeps deleted documents (`include_superseded`) -----------------------------
+
+OTHER = "notes"  # a second namespace a list reads beside `NS`
+OTHER_SHADOW = naming.shadow_of(OTHER)
+# A reader of both namespaces: each shadow's readable set and another person's kept set.
+BOTH = replace(
+    SCOPE,
+    targets=(NS, OTHER),
+    shadows={SHADOW: (READ,), OTHER_SHADOW: (READ,)},
+    loaded={s: frozenset({READ, HIDDEN, KEPT}) for s in (SHADOW, OTHER_SHADOW)},
+    kept={SHADOW: frozenset({KEPT}), OTHER_SHADOW: frozenset({KEPT})},
+)
+
+
+def _org_may_hold_labels(monkeypatch: pytest.MonkeyPatch, possible: bool = True) -> None:
+    async def labels_possible(org: str) -> bool:
+        return possible
+
+    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+
+
+def _listing(addresses: dict[str, Sequence[Row]]) -> LocalCH:
+    """`_local`, with the chunk tables a list's chunk counts read."""
+    local = _local(addresses)
+    local.setup[2:2] = [ddl("chunks"), ddl("chunk_supersessions")]
+    return local
+
+
+async def _kept_with_deleted(
+    addresses: dict[str, Sequence[Row]], namespaces: Sequence[str] = (NS,)
+) -> set[tuple[str, str]]:
+    rows = await documents_repo.list_with_chunk_counts(
+        ORG, list(namespaces), include_superseded=True, limit=200, ch=_listing(addresses)
+    )
+    return {(r["namespace"], r["source_uri"]) for r in rows}
+
+
+def _heads_listed(heads: Sequence[Row], uri: str, scope: LabelScope) -> set[tuple[str, str]]:
+    """The rows of `heads`, one address's newest under each name, that a list keeping
+    deleted documents lists under `scope`: each live one the scope admits, and a deleted one
+    only when it is the row the address is judged by (`label_scope.judged_rows`, of the
+    heads that are no other person's kept version) and the scope admits it."""
+    judged = label_scope.judged_rows(
+        [h.judged() for h in heads if not _others_kept(h)], deleted_column="superseded_at"
+    )
+    return {
+        (h.namespace, uri)
+        for h in heads
+        if label_scope.admits(h.judged(), scope) and (h.deleted_at is None or h.judged() in judged)
+    }
+
+
+@needs_clickhouse
+async def test_a_list_with_deleted_documents_keeps_a_tombstone_only_where_it_is_judged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every pair of heads under the two names: a list with `include_superseded` keeps
+    every live row the caller's scope admits, and a deleted row only where it is the row its
+    address is judged by, as `list_deleted` judges it. Fails on any pair it lists otherwise:
+    among them the tombstone a labelled write left under the namespace when it moved the
+    document into the shadow under a set the caller does not read, which the list would
+    show as a deleted document at an address that holds nothing for that caller."""
+    _org_may_hold_labels(monkeypatch)
+    addresses: dict[str, list[Row]] = {}
+    expected: set[tuple[str, str]] = set()
+    for (t, target), (s, shadow) in product(_TARGET_HEADS.items(), _SHADOW_HEADS.items()):
+        heads = [h for h in (target, shadow) if h is not None]
+        if not heads:
+            continue
+        uri = f"{t}+{s}.md".replace(" ", "-").replace("'", "").replace(",", "")
+        addresses[uri] = heads
+        expected |= _heads_listed(heads, uri, SCOPE)
+    assert ("docs", "deleted-older+live-hidden.md") not in expected
+    assert await _kept_with_deleted(addresses) == expected
+
+
+@needs_clickhouse
+async def test_a_list_of_two_namespaces_judges_each_address_under_its_own_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One address in two namespaces: fails when a list with `include_superseded` judges the
+    rows of both namespaces at the address together, so a document live in one keeps the
+    other's deletion out, or when one namespace's kept sets leave out the other's."""
+    _scope_is_any(monkeypatch, BOTH)
+    _org_may_hold_labels(monkeypatch)
+    rows = {
+        # Moved out of reach in one namespace, deleted in the other.
+        "a.md": [Row(NS, 1, 2), Row(SHADOW, 2, None, label=HIDDEN), Row(OTHER, 3, 1)],
+        # Deleted beside another person's kept version, in each namespace.
+        "k.md": [
+            Row(SHADOW, 1, None, label=KEPT),
+            Row(NS, 2, 2),
+            Row(OTHER_SHADOW, 1, None, label=KEPT),
+            Row(OTHER, 2, 2),
+        ],
+        # Moved within reach in the other namespace.
+        "m.md": [Row(OTHER, 1, 2), Row(OTHER_SHADOW, 2, None, label=READ), Row(NS, 1, 3)],
+    }
+    assert await _kept_with_deleted(rows, (NS, OTHER)) == {
+        (OTHER, "a.md"),
+        (NS, "k.md"),
+        (OTHER, "k.md"),
+        (OTHER_SHADOW, "m.md"),
+        (NS, "m.md"),
+    }
+
+
+@needs_clickhouse
+async def test_a_folder_with_deleted_documents_keeps_and_counts_what_the_list_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A folder listing's filter terms are the list's: fails when a folder with
+    `include_superseded` lists or counts under a prefix the tombstone of a document a
+    labelled write moved out of the caller's reach."""
+    _org_may_hold_labels(monkeypatch)
+    rows: dict[str, Sequence[Row]] = {
+        "moved.md": [Row(NS, 1, 2), Row(SHADOW, 2, None, label=HIDDEN)],
+        "f/moved.md": [Row(NS, 1, 2), Row(SHADOW, 2, None, label=HIDDEN)],
+        "f/deleted.md": [Row(NS, 1, 2)],
+        "read.md": [Row(NS, 1, 2), Row(SHADOW, 2, None, label=READ)],
+    }
+    entries = await documents_repo.directory_entries(
+        ORG, [NS], prefix="", limit=100, include_superseded=True, ch=_listing(rows)
+    )
+    assert entries == [
+        documents_repo.DirectoryEntry(NS, "f/", True, 1),
+        documents_repo.DirectoryEntry(SHADOW, "read.md", False, 1),
+    ]
+
+
+def _scope_is_any(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> None:
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def _list_page(ch: Any) -> None:
+    await documents_repo.list_with_chunk_counts(ORG, [NS], include_superseded=True, ch=ch)
+
+
+async def _folder_page(ch: Any) -> None:
+    await documents_repo.directory_entries(
+        ORG, [NS], prefix="", limit=10, include_superseded=True, ch=ch
+    )
+
+
+@pytest.mark.parametrize("read", [_list_page, _folder_page], ids=["by time", "folder"])
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+@pytest.mark.parametrize("scope", [SCOPE, PLAIN], ids=["scope reads labels", "plain scope"])
+async def test_a_list_with_deleted_documents_holds_its_store_figures_back_first(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, possible: bool, read: Any
+) -> None:
+    """A list with `include_superseded` in an org that may hold a labelled row judges a
+    deleted row across the names, reading the rows of both at the shadow's addresses
+    whatever their labels: fails when the request keeps its store figures then, or when
+    the statement leaves that term out. In an org that holds no labelled row no shadow row
+    can outrank a tombstone, and the statement is sent as before, without the term: fails
+    when it carries it."""
+    _scope_is_any(monkeypatch, scope)
+    _org_may_hold_labels(monkeypatch, possible)
+    seen: list[tuple[bool, bool]] = []
+
+    class _Client:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            seen.append((request_work.store_parts_withheld(), "jd_shadows" in sql))
+            return []
+
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        await read(_Client())
+    assert (seen, work.store_parts_withheld) == ([(possible, possible)], possible)

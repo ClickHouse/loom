@@ -645,9 +645,13 @@ def test_bulk_set_hears_its_batch_once(
     assert heard == [(["note:0", "note:1", "note:2"], [None, None, None])]
 
 
-@pytest.mark.parametrize("landed", [False, True])
+@pytest.mark.parametrize(
+    ("sent", "landed"),
+    [(False, False), (True, False), (True, True)],
+    ids=["before-send", "unconfirmed", "after-insert"],
+)
 def test_memory_set_hears_its_row_once_it_landed(
-    monkeypatch: pytest.MonkeyPatch, landed: bool
+    monkeypatch: pytest.MonkeyPatch, sent: bool, landed: bool
 ) -> None:
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import write
@@ -674,9 +678,8 @@ def test_memory_set_hears_its_row_once_it_landed(
         return False
 
     async def decided(w: Any, *_a: Any, **_k: Any) -> Any:
-        # The row lands, then a follow-up fails; or the write fails before it.
-        w.memory_row, w.inserted = row, landed
-        raise RuntimeError("the graph follow-up failed")
+        w.memory_row, w.sent, w.inserted = row, sent, landed
+        raise RuntimeError("write or follow-up failed")
 
     async def after_set(rows: Any, heads: Any) -> None:
         heard.append((list(rows), list(heads)))
@@ -691,7 +694,7 @@ def test_memory_set_hears_its_row_once_it_landed(
     monkeypatch.setattr(write.pg, "enabled", lambda: False)
     monkeypatch.setattr(kind_status, "after_set", after_set)
     body = MemorySetInput(org="o", namespace="n", agent="a", memory_key=EXP, value="Ran it")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="write or follow-up failed"):
         asyncio.run(write._memory_set_once(body))
     assert heard == ([([row], [planned])] if landed else [])
 

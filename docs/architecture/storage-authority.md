@@ -461,8 +461,11 @@ history leaves out and a rollback does not serve. The journal is read by memory 
 `memory.history` judges a page over every memory the page lists, and a rollback, which reads
 one version a key, over that version's memory alone: a lost version of a key written over a
 deleted memory, with no earlier revision of its own memory above the floor, is served as one
-a drop took. Migration 067 starts each namespace's floor at its generation, so every
-revision committed before the journal counts as one the journal may lack, and copies the
+a drop took. A rollback reads each version under the name that stores it, a namespace's
+version under the namespace and a labelled one under its derived shadow, so the shadow's
+journal, floor, redactions and erasure evidence decide what a labelled version brings
+back. Migration 067 starts each namespace's floor at its generation, so every revision
+committed before the journal counts as one the journal may lack, and copies the
 redaction of every revision into `memory_redactions`. Migration 137, which runs at the
 [full stop from 1.4](../operations/upgrades.md#the-full-stop-from-14) while no process
 serves, points each delivery that has no `committed_at`, one written before the journal, at
@@ -3665,10 +3668,18 @@ revision (`expected_revision`) answers `conflict`, and a delete of it, alone or 
 list, answers the same and deletes and records nothing, but for one case below, until
 `loom reconcile --restored clickhouse --point <time> --apply` publishes the head again
 ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). The
-409 of a text write (`knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`, a
-draft's publish, the reindex of a metadata edit that changes nothing else) and of a
-delete carries `detail.reason: "head_unpublished"` and names both reconciles, and the
-`conflict` of a single text write says in its `note` that reading again changes nothing.
+409 of a text write (`knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`, a draft's
+publish, the reindex of a metadata edit that changes nothing else), of a metadata edit
+(`knowledge.update_metadata`) and of a delete carries `detail.reason: "head_unpublished"`
+and names both reconciles, and the `conflict` of a text write, of a `knowledge.bulk_add`
+entry, of a metadata edit or of a single delete says in its `note` that reading again
+changes nothing. A guarded metadata edit carries it when it names the revision a read
+serves and would store a new row, a guarded single delete when it names that revision,
+and a guarded single delete when it finds no document served, each where the same call
+without `expected_revision` would answer that reason for its own document, not the one
+under the address's other name ([labels](labels.md#one-current-version-per-key)), from
+the same reads. A guarded metadata edit that asks `reindex` alone answers its reindex's
+409 with the reason.
 A text write answers either before it stores the original's bytes, embeds or inserts a
 chunk, from a read of the head's version it makes before it reads the document and again
 after it; a list delete, and a single delete of a source with no live row served, answer
@@ -3682,16 +3693,17 @@ over a head of the target its caller is not served, judged by the removals the h
 returns, at an address where the caller is served no live document: it answers that
 address as it does without that head, but neither answers nor retires a chunk there
 ([labels](labels.md#one-current-version-per-key)). A single delete of an older live row
-is refused at the commit of its tombstone and answers the same 409 with the reason, or
-that of a moved head, by the same reads, whether or not its caller is served the head:
-the tombstone could land only by replacing that head, which no read serves. The one
-case: a `knowledge.delete` at an address that holds a served document under each name
+is refused at the commit of its tombstone, and a metadata edit of one at the commit of
+its row, and each answers the same 409 with the reason, or that of a moved head, by the
+same reads, whether or not its caller is served the head: the tombstone or the row could
+land only by replacing that head, which no read serves. The one case: a
+`knowledge.delete` at an address that holds a served document under each name
 ([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
 served, and answers that 409 when the commit refuses the tombstone of the other, which
-stays live, and a read of the address serves it next. Another writer of the source (the
-row of a metadata edit, an ingest's publish, a source worker's batch, a move, a restore)
-is refused at its commit with the 409 of a moved head: there a 409 that repeats after a
-fresh read of the source is a head not yet published, and the caller does not retry it.
+stays live, and a read of the address serves it next. Another writer of the source (an
+ingest's publish, a source worker's batch, a move, a restore) is refused at its commit
+with the 409 of a moved head: there a 409 that repeats after a fresh read of the source is
+a head not yet published, and the caller does not retry it.
 A privacy removal (`document_removals.privacy_remove`) whose call holds such a source
 (one it was given, or the summary's address of a recording's transcript it was given) is
 refused with the 409 of a list delete before it writes a removal record, a tombstone or

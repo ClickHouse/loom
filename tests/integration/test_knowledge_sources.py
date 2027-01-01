@@ -928,6 +928,9 @@ def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
 
     subject = wait_until(audited, description="the removal's audit row")
     assert (subject["reason"], subject["documents_pending"]) == ("legal", 0)
+    # A request with no caller reads no removal, so the row names no entry its counts were
+    # decided under (`served_counts.labels`).
+    assert subject["label_hmacs"] is None
     # The address only as a hash keyed by the root secret (`removal_audit.requester_hmac`).
     assert set(subject["requester"]) == {"hmac"} and len(subject["requester"]["hmac"]) == 64
     assert "example.com" not in json.dumps(subject)

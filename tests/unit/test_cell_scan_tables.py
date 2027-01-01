@@ -31,6 +31,7 @@ _DATA_TABLES = frozenset(
         "loom.delegation_consents",
         "loom.document_facet_items",
         "loom.document_facets",
+        "loom.document_label_heads",
         "loom.item_derivations",
         "loom.item_link_ends",
         "loom.item_links",

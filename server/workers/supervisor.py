@@ -139,8 +139,9 @@ def _record_cancelled(
     renewals were current when the lease loop ended) is not one a hold of the event loop
     caused, nor is any stop in a workers child, whose passes cannot hold its parent's loop
     (`leader.lease_lapsed`), and a sharded pass stops only when its pod stands aside: such a
-    cut records no wait and runs again at once after a restart, a rerun included. When a
-    lapse cuts a pass:
+    cut records no wait, so the pass, a rerun included, runs again at once when the workers
+    next start, or for a sharded pass once its pod no longer stands aside. When a lapse cuts
+    a pass:
 
     - one whose own hold of the loop (`loop_hold`) ended within the loss window
       (`lose_after`, T/2) before the lapse was judged (the cut, or on a shutdown the end of

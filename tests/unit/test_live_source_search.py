@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
-from server.auth import reach
+from server.auth import fail_closed, reach
 from server.auth.session_protection import protected_for, request_declaration
 from server.clients import _vendor
 from server.core import request_tail, request_work
@@ -25,12 +25,16 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.live.domain.model import Limits
 from server.memory.api.models_loom_search import SearchInput
 from server.observability import degradations
+from server.operations.base import Role
 from tests._inner_run import INNER_TIMEOUT_S
 from tests.unit._search_plan import plan_of, turns_found
 from tests.unit.conftest import _REPO
 from tests.unit.principals import acting_as, principal
 
 pytest_plugins = ["pytester"]
+
+# The checkout itself, which the `native` fixture replaces with a fake.
+_RESOLVE = live_search.connected_accounts.resolve
 
 
 @asynccontextmanager
@@ -340,6 +344,43 @@ async def test_a_connected_leg_audits_its_source_and_nothing_the_account_answere
         "digest": "",
         "private": True,
     }
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("block", ["bare", "answer_block"])
+async def test_a_leg_whose_checkout_cannot_read_the_grant_is_unavailable_and_marks_nothing(
+    native, monkeypatch, idle_clock, block
+):
+    """Fails when a connected leg whose checkout could not read the caller's grant marks the
+    request the server's: the broker's reach check admitted the leg, and the leg answers
+    unavailable, as one whose reach the broker could not read does (`LiveReach._read`), so
+    one outage lands in one status class. So it does inside the block a search whose plan
+    binds a mirror runs its sections in (`fail_closed.private_answer`)."""
+    checkout = False
+    checked: list[tuple[str, str, Role]] = []
+
+    async def resolve(*args, **kwargs):
+        nonlocal checkout
+        checkout = True
+        return await _RESOLVE(*args, **kwargs)
+
+    async def row_reach(org, namespace, role):
+        # The broker's read of the caller's reach answers; the checkout's read fails.
+        if not checkout:
+            return (org, namespace) == ("org", "allowed")
+        checked.append((org, namespace, role))
+        return None
+
+    monkeypatch.setattr(live_search.connected_accounts, "resolve", resolve)
+    monkeypatch.setattr("server.auth.authz.row_reach", row_reach)
+    async with _request(native.auth) as work:
+        with fail_closed.private_answer(block == "answer_block"):
+            result = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert result is not None and result.hits == ()
+    assert [(r.state, r.reason) for r in result.legs] == [("unavailable", None)]
+    # The checkout reached its own grant check, the one read that failed.
+    assert checked == [("org", "allowed", Role.VIEWER)] and not native.started.is_set()
+    assert not work.answered_unverified
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -96,17 +96,23 @@ it passes, and the item then reads `missing` with its key.
 
 Every op decides the request's store figures before its first read of
 `loom.stewardship_events` (`request_work.withhold_store_parts_under`,
-[labels](labels.md#reading-labelled-rows)). The list decides by the scope its memory heads
-are read under, before it reads the namespace's items. `stewardship.get`,
-`stewardship.assign` and `stewardship.review` decide by the request's scope of the
-namespace, before they read their target's rows: its condition reads a label column
-wherever that of a memory's or a document's head read does. Only an assigned target's head
-is read, so `Server-Timing` and the request's ledger row would otherwise tell an assigned
-hidden target from a key nobody assigned. A read at a target's key prefix also takes its
-granule whole, so they would also tell a hidden target's rows sorted beside it from none.
-A scope that reads a label column holds them back. Under the plain filter an org that may
-hold a labelled row holds them back, and one with no label set and no removal entry keeps
-them.
+[labels](labels.md#reading-labelled-rows)). Each decides by the request's scope of the
+namespace: the list before it reads the namespace's items, and `stewardship.get`,
+`stewardship.assign` and `stewardship.review` before they read their target's rows. The
+`stewardship` section of [`curator.status`](curator.md#store-figures), the review kind of
+`namespace.worklist` and the steward columns of a stale or `mine` `knowledge.list` derive
+the items as the list does and decide as it does. The reminder pass has no caller, and its
+status row counts its statements whatever the reads hold back. The scope's condition reads
+a label column wherever that of a memory's or a document's head read does. A document's
+head read keeps the version an open publication request lets in, and a memory's leaves it
+out, so a caller whose only label term is such a request holds the figures back before its
+first read, whatever this replica's org check has seen. Only an item's or an assigned
+target's head is read, so `Server-Timing` and the request's ledger row would otherwise
+tell a namespace whose one item is hidden from one with no item, and an assigned hidden
+target from a key nobody assigned. A read at a target's key prefix also takes its granule
+whole, so they would also tell a hidden target's rows sorted beside it from none. A scope
+that reads a label column holds them back. Under the plain filter an org that may hold a
+labelled row holds them back, and one with no label set and no removal entry keeps them.
 
 For a memory that `live_revisions` served no row for, the key's newest row under the
 namespace and under its shadow, a deleted one included, is judged by the head's scope
@@ -576,20 +582,24 @@ past which a token is refused: a steward whose sign-in is revoked must not read 
 to act. A process that runs the workers reads the list at its start and again every
 `jwt_revocation_cache_ttl_seconds`, whether it also serves requests or is the workers'
 own process, and logs each read that fails; a serving process with sign-in required also
-reports its own list on [`/v1/health`](../operations/monitoring.md#v1health) once it
-stopped refreshing, as `revocation_stale` and past the bound as `revocation_too_stale`.
-A pass the list holds posts and cancels nothing, and the next pass, an hour later, tries
-again. The list is judged once, where a pass starts; a pass that started runs to its
-end: it starts no namespace later than 600 seconds into the pass and its deadline is 900
-seconds. A namespace is read only when the deployment's workers may read it: one whose
-classification cannot be read is skipped, and so is a restricted one while
-`LOOM_RESTRICTED_SERVE` is false. A restricted namespace that is served is read only
-after the pass has written its `namespace.restricted_access` audit row under the actor
-`worker:namespace_reminder`; a row that is not written ends the namespace's turn, and
-the counts of proposals, reports, drafts and schema checks are read after that row with
-the items. The two reads of the pass's own reminder tasks come before these gates, so a
-namespace that holds the week's task and no open one costs a handful of statements. The
-inbox is checked to be the namespace's own again at each post.
+reports its own list on [`/v1/health`](../operations/monitoring.md#v1health), as
+`revocation_not_loaded` until its first read lands and, once it stopped refreshing, as
+`revocation_stale` and past the bound as `revocation_too_stale`. The workers' own
+process (`LOOM_WORKERS_PROCESS=child`, the default) answers no `/v1/health`: with
+sign-in required and metrics exported, its list shows under the same three codes as its
+`loom.health.problems` series (1 while open). A pass the list holds posts and cancels
+nothing, and the next pass, an hour later, tries again. The list is judged once, where a
+pass starts; a pass that started runs to its end: it starts no namespace later than 600
+seconds into the pass and its deadline is 900 seconds. A namespace is read only when the
+deployment's workers may read it: one whose classification cannot be read is skipped,
+and so is a restricted one while `LOOM_RESTRICTED_SERVE` is false. A restricted
+namespace that is served is read only after the pass has written its
+`namespace.restricted_access` audit row under the actor `worker:namespace_reminder`; a
+row that is not written ends the namespace's turn, and the counts of proposals, reports,
+drafts and schema checks are read after that row with the items. The two reads of the
+pass's own reminder tasks come before these gates, so a namespace that holds the week's
+task and no open one costs a handful of statements. The inbox is checked to be the
+namespace's own again at each post.
 
 **Whether it works.** The `stewardship` section of
 [`curator.status`](curator.md#stewardship) serves a namespace's admin the counts the

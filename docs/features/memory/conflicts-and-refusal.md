@@ -36,12 +36,18 @@ Same-key supersession under `newest_wins` and the value-update pass read the req
 scope, so under a namespace-wide token they can retire another user's row. In a write
 made in a request, same-key supersession never retires or flags a row a
 [label removal](../../architecture/labels.md#reading-labelled-rows) hides from the caller,
-and its records never name one: such a row stays live beside the write. A write that runs
-with no caller bound, such as the replay of a queued `memory.set_from_messages` or the
-observe worker's extraction, judges same-key supersession over every row of the key, as its
-conflict check does, so a deferred extraction can still retire or flag a row its caller's
-labels hide. A write is
-compared only with rows of its own scope ([scoped
+and its records never name one: such a row stays live beside the write. The replay of a
+queued `memory.set_from_messages` (`defer`, or an agent on the operator's
+`extraction_defer_agents` list) and the observe worker's distillation of a session (its
+facts, transition events, hint and procedure) run in no request and are judged, their
+conflict check and same-key supersession alike, as a reader that holds no lapsed removal:
+beside the rows every reader of the namespace reads, whoever asked for the write. An
+enqueuer that holds a lapsed entry gets no more from a queued write than any other reader:
+the write is judged beside, and supersedes, only the peers and other rows of its key that
+every reader reads. A fact at a key whose own live version carries such an entry replaces
+that version, or is refused by its pin, as the same write made in a request does.
+
+A write is compared only with rows of its own scope ([scoped
 memories](../../architecture/memory-architecture.md#scoped-memories)): a write kept for
 one session is compared with that session's rows, one kept for a branch with that
 branch's rows, and a write that applies everywhere with the rows that apply everywhere,
@@ -615,6 +621,14 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   text of a `high` memory (422, `reason: "high_sensitivity"`). A namespace holds 200 open
   changes, past which a new one answers 429 `CHANGE_REQUEST_LIMIT`; requests sent at the
   same moment can pass the limit together.
+- **What the agent read.** A request records the
+  [label](../../architecture/labels.md#revisions) the agent's own `memory.update_by_id` of
+  the memory would take from what its run read, and is refused as that write is: 422
+  `label_too_wide`, `per_item_label_over_limit`, `renamed_readers` or `person_entry_user`,
+  and for a decision or another record whose label only a row stored apart could carry,
+  422 `label_too_wide`, cause `record`; 503 `derivation_pending`. A label that names a
+  namespace, a removal or an item waits for every replica to read it (503 `OVERLOADED`,
+  `reason: "rollout_incomplete"`).
 - **Asks are counted.** Requests for the same text on one memory, whatever their spacing,
   are one change with `asked` (sessions) and `agents`. A session that asks twice counts
   once.
@@ -626,7 +640,9 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
 `memory.change_requests` lists the memories with open requests, the one asked about last
 first: the text now, each change asked for with its reason, and who changed the memory
 since the agent read it (`changed_by`, `changed_at`). A memory the caller may not read is
-neither listed nor counted. The text of a memory whose sensitivity is `high` is withheld
+neither listed nor counted, and neither is a change an agent asked after reading what the
+caller may not read: a change is shown only to a reader every ask's label admits. The text
+of a memory whose sensitivity is `high` is withheld
 (`current.withheld`), with the text and the reason of each request on it; read the memory
 with `memory.get_by_id`. The worklist counts the same memories as `change_request`. The
 dashboard lists them on the Review queue's **Suggestions** tab, under **Changes agents ask
@@ -642,7 +658,10 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
   protection. It takes `text` alone, and not one that is withheld: any other change is
   made on the memory, which settles the request. The text is labelled as that person's
   `memory.update_by_id` of it would be, and stored or refused as that revision is: what
-  their run read is joined with the memory's label. A shared memory whose new label not
+  their run read and what the agent that asked last read are joined with the memory's
+  label. A change whose last ask was stored by a build that records no label is refused
+  (422, `reason: "label_not_recorded"`): reject it, and the agent asks again. A shared
+  memory whose new label not
   every reader of the namespace reads is written as `memory.set` writes the same text,
   stored apart under the memory's id, while the memory is still the version they read: 409
   `MEMORY_MOVED`, with the request still open, for one changed since, and not found for
@@ -670,7 +689,8 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
 
 Each decision leaves an audit row `memory.change_request` that names the asking agent and
 holds no text. [Erasure](./retention-and-erasure.md) deletes a request with the memory's
-user, the asker, either session or the namespace, and `memory.redact` deletes every
+user, the asker, either session, the namespace, a person its ask's label names or a
+namespace its label holds, and `memory.redact` deletes every
 request on the memory's key.
 
 ### A replaced value's restatements
@@ -1540,10 +1560,10 @@ the other facts.
 A copy rule's run writes copies, not `memory.set` writes
 ([run a rule](../namespaces-and-sharing.md#run-a-rule)). Each copy passes the blacklist
 (the memory is `refused` with `blacklisted`), the refusal of a deleted value (`refused`
-with `removed`), the hold of an unfinished erasure, the review fence and the lock on a row
-it would replace (`refused` with `held`). It does not pass conflict surfacing, duplicate
-detection or the pinned-peer check: the copy is a proposal, and the administrator who
-accepts it judges it against what the namespace holds.
+with `removed`), the hold of an unfinished erasure, the review fence and the lock or the
+pin on a row it would replace or supersede (`refused` with `held`). It does not pass
+conflict surfacing, duplicate detection or the pinned-peer check: the copy is a proposal,
+and the administrator who accepts it judges it against what the namespace holds.
 
 | Field          | Values                                                                                                                      |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------- |

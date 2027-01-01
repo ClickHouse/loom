@@ -158,8 +158,8 @@ async def test_code_matches_preserve_lessons_with_uncertain_or_nested_links(
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             return rows if params.get("ls_t0") == "mem-home" and "arrayExists" in sql else []
 
-    async def linked(*_args: Any) -> dict[str, list[dict[str, Any]]]:
-        return links
+    async def linked(*_args: Any) -> dict[tuple[str, str], list[dict[str, Any]]]:
+        return {("mem-home", mid): held for mid, held in links.items()}
 
     async def all_links(_org: str, ids: list[str]) -> list[dict[str, Any]]:
         assert ids == ["mem-home/other", "mem-home/pending"]
@@ -167,6 +167,7 @@ async def test_code_matches_preserve_lessons_with_uncertain_or_nested_links(
             {
                 **link,
                 "code_namespace": "code-repo",
+                "namespace": "mem-home",
                 "memory_id": mid,
                 "path": "a.py",
                 "start_line": 20,
@@ -179,6 +180,7 @@ async def test_code_matches_preserve_lessons_with_uncertain_or_nested_links(
         ] + [
             {
                 "code_namespace": "code-repo",
+                "namespace": "mem-home",
                 "memory_id": "mem-home/pending",
                 "path": "",
                 "state": "pending",
@@ -1520,9 +1522,11 @@ async def test_a_lesson_fresh_on_trunk_but_changed_on_a_second_branch_is_not_fol
     async def namespaces(*_args: Any) -> list[str]:
         return ["code-repo"]
 
-    async def linked(_input: Any, _path: str, nss: list[str]) -> dict[str, list[dict[str, Any]]]:
+    async def linked(
+        _input: Any, _path: str, nss: list[str]
+    ) -> dict[tuple[str, str], list[dict[str, Any]]]:
         link = LINK_COLS | {"qualified_name": "a::run", "namespace": "code-repo"}
-        return {"code-repo/rule": [link]} if "code-repo" in nss else {}
+        return {("code-repo", "code-repo/rule"): [link]} if "code-repo" in nss else {}
 
     monkeypatch.setattr(for_file, "_linked", linked)
     monkeypatch.setattr(for_file, "get_client", _Files)

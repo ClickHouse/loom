@@ -399,10 +399,11 @@ async def _file_lookup(
                 matched_files=[],
             )
             for h in heads
-            if h["mid"] in params["linked"] and h["namespace"] == params.get("ls_t0")
+            if (h["namespace"], h["mid"]) in params["linked"]
+            and h["namespace"] == params.get("ls_t0")
         ]
 
-    ch = listings._directory().on("memory_id IN {linked:Array(UUID)}", linked)
+    ch = listings._directory().on("(namespace, memory_id) IN {linked:", linked)
     ch.install(monkeypatch, "server.memory.app.for_file")
     monkeypatch.setattr(code_link_reads.store, "for_paths", for_paths)
     monkeypatch.setattr(code_link_reads.store, "heads_by_identity", heads_by_identity)

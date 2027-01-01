@@ -339,6 +339,14 @@ def _change_counts(change: Mapping[str, Any], kind: str) -> str:
     return typed_counts(change.get("by_type"))
 
 
+def _takes_effect(change: Mapping[str, Any], kind: str) -> bool:
+    """Whether a pending change is printed by when it takes effect: one that found nothing
+    (`cli_source_rules.found_nothing`), but a chat source's retention change, which may
+    cut older messages from threads it does not count."""
+    slack_cut = kind == "slack" and str(change.get("cause") or "") == "retention"
+    return cli_source_rules.found_nothing(change) and not slack_cut
+
+
 def window_words(days: object) -> str:
     """How far back an assigned source's first run reads, after "First run reads": a
     number of days, none from before it was added (0), or every item (null)."""
@@ -413,13 +421,17 @@ def store_check_line(
         missing = _count(check.get("missing_at_store"))
         apply = command(namespace, name, args, "--follow-store", "--dry-run")
         found = f": Zoom no longer has {missing} of {total} transcripts" if counted else ""
+        # Null where the server withholds the check's times with its counts.
+        until = check.get("usable_until")
         return (
-            f"Zoom check finished{found}. Turn on deletion from this check until "
-            f"{_day(check.get('usable_until'))}: {apply}"
+            f"Zoom check finished{found}. Turn on deletion from this check"
+            f"{f' until {_day(until)}' if until else ''}: {apply}"
         )
     if state == "failed":
-        reason = _line(check.get("error") or "no reason given").rstrip(".")
-        return f"Zoom check stopped: {reason}. Check again: {again}"
+        # '' where the server withholds why from a caller whose labels may hide a transcript.
+        reason = _line(check.get("error") or "").rstrip(".")
+        stopped = f"Zoom check stopped: {reason}." if reason else "Zoom check stopped."
+        return f"{stopped} Check again: {again}"
     if state == "stale":
         return f"The Zoom check is older than 7 days. Check again: {again}"
     return ""
@@ -738,7 +750,10 @@ def answer_lines(
             else f"Retention change {change_id}"
         )
         when = utc_minute(change.get("deletes_at"))
-        lines.append(f"{lead}: {_change_counts(change, kind)} will be deleted at {when}.")
+        if _takes_effect(change, kind):
+            lines.append(f"{lead}: it takes effect at {when}.")
+        else:
+            lines.append(f"{lead}: {_change_counts(change, kind)} will be deleted at {when}.")
         lines += shortened_lines(shortened)
         lines += _stop_line(namespace, name, args, change)
     elif answer.get("changed"):
@@ -870,6 +885,9 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
     elif days == 0 and answer.get("retention_scope") and not answer.get("pending_changes"):
         following = answer.get("follow_store") is True
         lines.append(f"{no_retention_label(kind, following=following)}.")
+    if answer.get("counts_withheld") is True:
+        # Every count over the namespace's documents reads 0 or null: never shown as none.
+        lines.append(f"Retention, rule and store check counts: ({_COUNTS_WITHHELD}).")
     if kind == "recording" and "follow_store" in answer:
         lines += _follow_lines(answer, namespace, name, args)
     # A source assigned to a worker: the only `mcp` source whose retention is read back.
@@ -879,11 +897,13 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         if not isinstance(change, Mapping):
             continue
         cause = str(change.get("cause") or "")
-        lines.append(
-            f"Pending {_line(change.get('id'))} ({_line(cause)}): "
-            f"{_change_counts(change, kind)} will be deleted at "
-            f"{utc_minute(change.get('deletes_at'))}."
+        when = utc_minute(change.get("deletes_at"))
+        what = (
+            f"takes effect at {when}"
+            if _takes_effect(change, kind)
+            else f"{_change_counts(change, kind)} will be deleted at {when}"
         )
+        lines.append(f"Pending {_line(change.get('id'))} ({_line(cause)}): {what}.")
         if change.get("confirmed_by") is not None:  # an admin's view
             lines += [f"  {line}" for line in _stop_line(namespace, name, args, change)]
     if kind == "recording" and "recording_links" in answer:
@@ -904,6 +924,9 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
             lines.append(f"Deferred by legal holds: {sum(counts.values())} ({words}).")
     return lines + cli_source_rules.excluded_lines(answer, namespace, args)
 
+
+# Why a source read gives no retention, rule or store check counts (`counts_withheld`).
+_COUNTS_WITHHELD = "withheld: your labels may hide a document of this namespace"
 
 # Why a source read gives no deferred deletions (`hold_counts_withheld`).
 _HOLD_COUNTS_WITHHELD = "counts withheld: your labels may hide a document of this namespace"

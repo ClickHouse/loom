@@ -14,9 +14,10 @@ erasure before the flip aborts the move and drops what the target holds, wheneve
 the namespace's row, and one after the flip drops both copies; a held erasure and the hold's
 release after the flip end versions on both copies, the hold's kept key on both, and one in
 a split's window reads each document's missing kept keys on its bucket's shard; an org
-deletion's key step aborts an unflipped move, and its shard step waits for the target copy's
-drop; a move does not start under an erasure's key step; a restore of the target before the
-drop sets the namespace back on its source copy with what it took since, whether or not the
+deletion's key step aborts an unflipped move, its shard step waits for the target copy's
+drop, and the abort of the namespace that leads a pass is cut at the pass's time left; a
+move does not start under an erasure's key step; a restore of the target before the drop
+sets the namespace back on its source copy with what it took since, whether or not the
 flip's `draining` row landed there, and a restore of the org that held only that namespace
 there restores no backup; a move's drop and a set-back never both take the source copy,
 whichever comes first; the drop waits while a restore of the target runs, and a restore
@@ -75,6 +76,7 @@ from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.access_groups import list_group, namespace_group, principals
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.content_batch import Embedded, Entry, Op, StoredHead
+from server.knowledge.domain.content_postings import term_id
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.legal_holds import Target
 from server.knowledge.domain.segments import Segment
@@ -153,10 +155,13 @@ _FROM = {
     "segments": "segments",
     "chunk_terms": "chunk_terms",
     "postings": "postings",
+    "pair_postings": "pair_postings",
     "embed_queue": "embed_queue FINAL",
     "writer_epochs": "writer_epochs",
     "access_groups": "access_groups FINAL",
 }
+# The compared tables that carry no `ins_time`.
+_UNTIMED = ("postings", "pair_postings")
 _TERM_DF = (
     "SELECT term, level, sum(chunks) AS chunks, sum(postings) AS postings "
     f"FROM term_df WHERE {_NS} GROUP BY term, level HAVING chunks != 0 OR postings != 0"
@@ -172,7 +177,7 @@ async def _rows(
     params = {"org_id": entry.org_id, "ns_id": entry.ns_id}
     found = {}
     for table, source in _FROM.items():
-        columns = "*" if times or table == "postings" else "* EXCEPT (ins_time)"
+        columns = "*" if times or table in _UNTIMED else "* EXCEPT (ins_time)"
         rows = await c.query_all(f"SELECT {columns} FROM {source} WHERE {_NS}", params)
         found[table] = sorted(rows, key=repr)
     found["term_df"] = sorted(await c.query_all(_TERM_DF, params), key=repr)
@@ -318,7 +323,9 @@ async def test_the_postings_go_in_ranges_of_a_bound_number_of_rows_whatever_thei
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every chunk has a posting of the corpus term, 0, and these documents share their
-    words too: a range ends at the key the bound's rows reach, inside a term as well."""
+    words too: a range ends at the key the bound's rows reach, inside a term as well, of
+    `postings` and of `pair_postings` alike, whose five rows are one pair's here: a pair
+    range bounded or copied from `postings` lands other rows."""
     org = unique_org("cm-terms")
     source, target = shards.pooled
     entry = await directory_cases.place(org, "docs", source)
@@ -341,13 +348,18 @@ async def test_the_postings_go_in_ranges_of_a_bound_number_of_rows_whatever_thei
         with pytest.raises(ConnectionError):
             await content_move.move(org, "docs", target)
 
-    held = (await _rows(source, entry))["postings"]
-    assert sum(r["term"] == 0 for r in held) == 5
+    held = await _rows(source, entry)
+    assert sum(r["term"] == 0 for r in held["postings"]) == 5
+    # One pair a document, "shared words": the digit is no term.
+    assert [r["term"] for r in held["pair_postings"]] == [term_id("shared words")] * 5
+    assert not {r["term"] for r in held["pair_postings"]} & {r["term"] for r in held["postings"]}
     # No range holds more than the bound's 2 rows: each document has one chunk, so no two
     # rows share a key, and the corpus term's 5 rows take several ranges.
-    assert max(copied) <= 2 and sum(copied) == len(held)
-    assert len(copied) >= len(held) // 2
-    assert (await _rows(target, entry))["postings"] == held
+    rows = len(held["postings"]) + len(held["pair_postings"])
+    assert max(copied) <= 2 and sum(copied) == rows
+    assert len(copied) >= rows // 2
+    moved = await _rows(target, entry)
+    assert (moved["postings"], moved["pair_postings"]) == (held["postings"], held["pair_postings"])
 
 
 async def test_a_write_between_the_postings_ranges_copies_reaches_the_target(
@@ -388,10 +400,48 @@ async def test_a_write_between_the_postings_ranges_copies_reaches_the_target(
     assert report.step == "dropping" and len(written) > 1
     assert served is not None
     moved = await _rows(target, entry)
-    assert moved["postings"] == served["postings"] and moved["heads"] == served["heads"]
+    for table in ("postings", "pair_postings", "heads"):
+        assert moved[table] == served[table], table
     after = await _now(org, "docs")
     for uri in written:
         assert (await _current(target, after, uri)).state == "live"
+
+
+async def test_a_range_with_more_rows_of_a_key_than_the_checks_attempts_copies_them_all(
+    shards: Shards, backed_up: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each batch inserts its group's `access_groups` row again under one key. With no merge
+    on either shard, one range holds three of them, more than the check's one attempt + 1:
+    the range's first copy takes them all, where a copy that kept one a key never passed."""
+    org = unique_org("cm-key")
+    source, target = shards.pooled
+    entry = await directory_cases.place(org, "docs", source)
+    monkeypatch.setattr(settings, "content_move_check_attempts", 1)
+    # Spans count from the epoch, so a day's ends at midnight: one of 10**9 s holds the run.
+    span_s = 10**9
+    monkeypatch.setattr(settings, "content_move_range_seconds", span_s)
+    params = {"org_id": entry.org_id, "ns_id": entry.ns_id}
+    clients = [await content_directory.writer_client(s) for s in (source, target)]
+    for c in clients:
+        await c.execute("SYSTEM STOP MERGES access_groups")
+    try:
+        # A document a batch, all in one writer bucket: the key holds the bucket.
+        for i, uri in enumerate(_in_bucket(0, entry.writer_buckets, "key", 3)):
+            assert await cw.submit(entry, [_write(entry, uri, f"notes {i}")]) == [None]
+        held = await clients[0].query_all(f"SELECT * FROM access_groups WHERE {_NS}", params)
+        assert len(held) == 3
+        assert len({(r["access_group"], r["bucket"]) for r in held}) == 1
+        spans = await content_moves.spans(
+            clients[0], "access_groups", entry.org_id, entry.ns_id, span_s, None, None
+        )
+        assert len(spans) == 1
+        report = await content_move.move(org, "docs", target)
+        assert report.step == "dropping" and report.copied_again == 0
+        moved = await clients[1].query_all(f"SELECT * FROM access_groups WHERE {_NS}", params)
+        assert sorted(moved, key=repr) == sorted(held, key=repr)
+    finally:
+        for c in clients:
+            await c.execute("SYSTEM START MERGES access_groups")
 
 
 @pytest.mark.parametrize("split", [False, True])
@@ -1097,7 +1147,7 @@ async def test_an_org_deletion_aborts_an_unflipped_move_and_waits_for_its_target
     await org_deletions.save(record)
     # Less time for the abort than its lease takes may run leaves the move to a later pass,
     # however long the org's share, where another namespace leads the pass's key step.
-    wait_s = cw.operation_take_bound_s()
+    wait_s = cw.operation_wait_bound_s()
     assert not await org_delete_content.key_step(
         record, lambda: 600.0, abort_left_s=lambda: wait_s - 1, leads=lambda: False
     )
@@ -1121,6 +1171,52 @@ async def test_an_org_deletion_aborts_an_unflipped_move_and_waits_for_its_target
     assert all(rows == [] for rows in (await _rows(target, entry)).values())
     assert await org_delete_content.shard_step(record, lambda: 600.0) is True
     assert await content_directory.org_places(org) == (None, {})
+
+
+async def test_an_org_deletions_leading_abort_cut_at_the_pass_counts_and_keeps_the_move(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespace that leads the pass's key step has its move aborted whatever the wait,
+    but only within the pass's time left: a take's wait longer than that is cut, which fails
+    the step (PassTooShort) with the move still open, no lease held and each bucket's row
+    released again, as a failed take leaves it. The next pass with the time aborts it."""
+    org = unique_org("cm-org-cut")
+    source, target = shards.pooled
+    entry = await directory_cases.place(org, "docs", source)
+    assert await cw.submit(entry, [_write(entry, FIRST, "first notes")]) == [None]
+    with pytest.MonkeyPatch.context() as mp:
+        await _copied(org, entry, target, mp)
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+    # The writer lets its buckets go, and with no synchronous durability a take of a
+    # released row waits the TTL and the send bound, as one of a stopped run's rows does.
+    await cw.shut_down()
+    monkeypatch.setattr(settings, "pg_durability", "local")
+    moving = await _now(org, "docs")
+    names = [cw.lease_name(moving.org_id, moving.ns_id, b) for b in range(moving.writer_buckets)]
+
+    async with asyncio.timeout(30):
+        with pytest.raises(org_delete_content.PassTooShort, match="'docs' did not end"):
+            await org_delete_content.key_step(
+                record, lambda: 600.0, abort_left_s=lambda: 1.0, leads=lambda: True
+            )
+
+    assert await _move_row(org) == {"step": "copied", "target": target, "ended": False}
+    assert (await _now(org, "docs")).state == "moving"
+    assert not any(cw.operation_holds(org, "docs", b) for b in range(moving.writer_buckets))
+    for name in names:
+        found = await leases.writer_row(name)
+        assert found is not None and found.released, name
+    monkeypatch.setattr(settings, "pg_durability", "synchronous")
+    assert await org_delete_content.key_step(
+        record, lambda: 600.0, abort_left_s=lambda: 600.0, leads=lambda: True
+    )
+    assert await _move_row(org) == {"step": "aborted", "target": target, "ended": True}
 
 
 async def test_a_move_started_after_the_erasures_read_refuses_its_key_step_and_vice_versa(

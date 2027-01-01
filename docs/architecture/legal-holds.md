@@ -220,9 +220,10 @@ never writes, also reads as unreadable. A `knowledge.add`, a `knowledge.upsert` 
 wire, and each `knowledge.bulk_add` entry written alone read the target's holds before
 the claim whatever the address holds, and again under the claim once the write reaches
 its commit; a `knowledge.bulk_add` call's batch, when the caller's label scope leaves out
-rows of the target, reads them before its claims and under them whatever its addresses
-hold. So a hold on a document the caller isn't served is decided after the statements of
-a write at an empty address
+rows of the target or the target may hold a tombstone a labelled write left
+(`documents.judges_deleted_heads`), reads them before its claims and under them whatever
+its addresses hold. So a hold on a document the caller isn't served is decided after the
+statements of a write at an empty address
 ([one current version per key](labels.md#one-current-version-per-key)): while the holds
 can't be read, more than 200 of them included, every such write answers 503 and stores
 nothing.
@@ -616,7 +617,7 @@ it beside its answer. An applied change takes its counts under the lease either 
 its row records what ran.
 
 Every reader of the namespace's audit lists the row, so each count is cut for its reader
-when the row is read (`legal_holds.audit_counts_shown`,
+when the row is read (`served_counts.audit_counts_shown`,
 `failure_reason.caller_audit_subject`). `audit.list`, `erasure.export` and the evidence
 pack, which reads through `audit.list`, serve the counts over the namespace's documents to
 a reader whose label scope keeps every row of the namespace and of its shadow
@@ -1294,13 +1295,16 @@ sealed it.
 
 **A user erasure** skips each version of a document an active hold names, with a
 `hold_waits` row per hold, naming the erasure's saga and the erased user, which the
-document's writer writes into the batch log as well as the shard. The erasure reports
-`completed` while such a row still waits: the hold fields of its status (`held_skipped`,
-`waiting_on_holds`) and the hold's waiting erasures (`legal_holds.waiting_by_hold`) count
-the cell's `erasure_hold_waits` alone, so a wait on a shard shows in none of them. **The
-masking and compaction passes** read no holds, and work on a held namespace, or one whose
-holds cannot be read, as on any other: a version whose newest head is `erased` or
-`withdrawn` is never held, and a superseded or deleted version keeps its segments.
+document's writer writes into the batch log as well as the shard. A content restore that
+writes what a user erasure may have missed over a batch of unknown outcome skips a held
+document the same way, with the same rows on the shard
+([restore](content-shards.md#restore)). The erasure reports `completed` while such a row
+still waits: the hold fields of its status (`held_skipped`, `waiting_on_holds`) and the
+hold's waiting erasures (`legal_holds.waiting_by_hold`) count the cell's
+`erasure_hold_waits` alone, so a wait on a shard shows in none of them. **The masking and
+compaction passes** read no holds, and work on a held namespace, or one whose holds cannot
+be read, as on any other: a version whose newest head is `erased` or `withdrawn` is never
+held, and a superseded or deleted version keeps its segments.
 
 **The release leg** (`content_holds.release_holds`, run by the source governance worker)
 takes, each pass, up to `content_hold_release_page` holds with a key and no active record,

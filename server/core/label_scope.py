@@ -135,12 +135,14 @@ CAPTURE_TURNS_MIGRATION: Final = 507
 # no user in the shadow, or in the target under a label that carries a removal, is refused
 # until every live build runs it.
 IMPORT_CHUNKS_MIGRATION: Final = 533
-# The migration that adds the label columns and `withheld` to the mark episodes
-# (schemas/migrations/539_document_mark_labels.sql). Its build stamps a derived shadow's
-# episodes with the label of the document version each describes and takes those a label
-# namespace's erasure reaches, so that erasure starts only once every live build runs it:
-# a saga an older build resumes would complete leaving them.
-EPISODE_LABEL_MIGRATION: Final = 539
+# The first build whose label namespace erasure takes the turns a capture stored apart
+# beside the facts it takes, which carry no label column, and whose census counts them
+# (schemas/migrations/555_label_reach_turns_gate.sql, no statement): an older build's step
+# leaves them, and no census finds them once the facts are gone. So that erasure starts
+# only once every live build runs it. It comes after the build that takes a derived
+# shadow's reached mark episodes (schemas/migrations/539_document_mark_labels.sql), which
+# the same wait covers.
+LABEL_REACH_TURNS_MIGRATION: Final = 555
 # A row's label columns: its label set id and its removals (`label_set_id`,
 # `reach_removed`).
 RowLabel = tuple[int, tuple[str, ...]]
@@ -2018,7 +2020,13 @@ def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
 
 
 def unkept_and(
-    scope: LabelScope, target: str, params: dict[str, Any], *, of: str = "", table: str = ""
+    scope: LabelScope,
+    target: str,
+    params: dict[str, Any],
+    *,
+    of: str = "",
+    table: str = "",
+    name: str = "uk",
 ) -> str:
     """The `AND` term that leaves out the rows of the kept sets of `target`'s shadow
     (`LabelScope.kept`) that a read of `target` under the request's mode (`request_mode`)
@@ -2035,7 +2043,8 @@ def unkept_and(
     leaves those rows out already. `of` qualifies the two columns it tests by their table
     or an alias (`memory_versions.` where the statement's select list names an aggregate
     after one of them, as an alias shadows its column); its values are set in `params`
-    under names that start with `uk_`.
+    under names that start with `name` and `_`, so a statement that judges the shadows of
+    several targets binds each one's under a name of its own.
 
     '' when the read names no set of the shadow, which it then reads no row of (`key_sql`);
     a capped shadow whose sets are stored in ClickHouse is read by every request through
@@ -2077,29 +2086,32 @@ def unkept_and(
     if not read:
         return ""
     shadow = read[0]
-    params["uk_shadow"] = shadow.name
+    params[f"{name}_shadow"] = shadow.name
     if shadow.name in scope.capped and scope.admit is not None:
         checked = scope.per_item.get(shadow.name, frozenset())
-        params["uk_org"], params["uk_p"], params["uk_k"] = (
+        params[f"{name}_org"], params[f"{name}_p"], params[f"{name}_k"] = (
             scope.org,
             PERSON_ENTRY_PREFIX,
             KEPT_SUFFIX,
         )
-        params["uk_i"] = sorted({i for i in shadow.ids if i in checked}.union(shadow.own))
-        rule = _admitted_sql(scope.admit, params, "uk_a")
+        params[f"{name}_i"] = sorted({i for i in shadow.ids if i in checked}.union(shadow.own))
+        rule = _admitted_sql(scope.admit, params, f"{name}_a")
         sets = (
             f"{of}label_set_id IN (SELECT label_set_id FROM loom.label_sets FINAL"
-            " WHERE org = {uk_org:String} AND namespace = {uk_shadow:String}"
-            " AND arrayExists(e -> startsWith(e, {uk_p:String}) AND endsWith(e, {uk_k:String}),"
+            f" WHERE org = {{{name}_org:String}} AND namespace = {{{name}_shadow:String}}"
+            f" AND arrayExists(e -> startsWith(e, {{{name}_p:String}})"
+            f" AND endsWith(e, {{{name}_k:String}}),"
             f" input_namespaces) AND NOT (removed = 0 AND item_set_id = 0 AND {rule})"
-            " AND label_set_id NOT IN {uk_i:Array(UInt64)})"
+            f" AND label_set_id NOT IN {{{name}_i:Array(UInt64)}})"
         )
     else:
         kept = scope.kept.get(shadow.name, frozenset())
         unread = sorted(kept.difference(shadow.ids, shadow.own))
-        sets, bound = ch_params.one_of_unfolded(f"{of}label_set_id", unread, "uk_sets", of="UInt64")
+        sets, bound = ch_params.one_of_unfolded(
+            f"{of}label_set_id", unread, f"{name}_sets", of="UInt64"
+        )
         params |= bound
-    return f" AND NOT ({of}namespace = {{uk_shadow:String}} AND {sets})"
+    return f" AND NOT ({of}namespace = {{{name}_shadow:String}} AND {sets})"
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
@@ -2452,17 +2464,40 @@ def foreign_per_item(row: object, scope: LabelScope, own_actor: str) -> bool:
     return holds_kept(str(e) for e in get("input_namespaces", ()) or ())
 
 
-def judged_rows[R: Mapping[str, Any]](
+def judged_rows[R](
     rows: Sequence[R], *, deleted_column: str, version_column: str = "version"
 ) -> list[R]:
     """The rows `admits` judges one key or address by, of its newest row under each name
-    it is held under (`naming.key_names`): its live rows, those with no stamp in
+    it is held under (`naming.key_names`), each a mapping of column to value or an object
+    with the columns as attributes: its live rows, those with no stamp in
     `deleted_column`, else its newest deleted one by `version_column`, the later in `rows`
     of two at one version. A tombstone carries the label of the row it replaced, so a row
     deleted or moved stays hidden from a caller who could not read it, and a live row under
     the other name outranks it."""
-    live = [row for row in rows if row.get(deleted_column) is None]
-    return live or sorted(rows, key=lambda row: int(row[version_column]))[-1:]
+    live = [row for row in rows if _getter(row)(deleted_column, None) is None]
+    return live or sorted(rows, key=lambda row: int(_getter(row)(version_column, 0)))[-1:]
+
+
+def decides(row: object, scope: LabelScope) -> bool:
+    """Whether `row` takes part in judging its key or address under `scope` where a read
+    answers from deleted rows too: every row but a person's kept version `scope` does not
+    admit (`holds_kept` over its entries), which decides nothing. So every other reader
+    judges the key by the shared row as when no one kept a version, and learns nothing of
+    the kept one."""
+    return admits(row, scope) or not holds_kept(_getter(row)("input_namespaces", None) or ())
+
+
+def admitted_judged[R](
+    rows: Sequence[R], scope: LabelScope, *, deleted_column: str = "superseded_at"
+) -> list[R]:
+    """Of `rows`, a key's or address's newest row under each name it is held under, the
+    rows it is judged by (`judged_rows`) that `scope` admits. Empty when `scope` admits
+    none of them, which answers as a key or address that holds nothing: a tombstone a live
+    or newer row under the other name outranks is admitted for no reader, whatever label
+    that row carries. A read that answers from deleted rows passes only the rows that
+    decide (`decides`)."""
+    judged = judged_rows(rows, deleted_column=deleted_column)
+    return [row for row in judged if admits(row, scope)]
 
 
 def present(namespace: str) -> str:
@@ -2604,28 +2639,67 @@ def install(loader: Loader, labels_possible: LabelsPossible = _every_org) -> Non
     _loader, _labels_possible = loader, labels_possible
 
 
-def installed() -> bool:
-    return _loader is not None
+# The loader of a write no request carries, bound by `judged_as`; None elsewhere.
+_judged: ContextVar[Loader | None] = ContextVar("loom_label_judged", default=None)
+
+
+def scoped() -> bool:
+    """Whether `scope` answers through a loader here: the installed one, or the one
+    `judged_as` binds, in the workers child too. A read whose label scope was never
+    loaded is refused where it does, so it cannot take the plain filter by omission."""
+    return _loader is not None or _judged.get() is not None
+
+
+def judging() -> bool:
+    """Whether a `judged_as` binding answers `scope` here: the block is a write that runs in
+    no request, judged as no principal, so a guard hides from it each row that scope leaves
+    out, as from a request that cannot read the row."""
+    return _judged.get() is not None
+
+
+@contextmanager
+def judged_as(loader: Loader | None) -> Iterator[None]:
+    """Every `scope` of the block answers through `loader`, ahead of the installed loader
+    and in a process with none (the workers child, the CLI), for a write that runs in no
+    request: a queued extraction's replay, the observe worker's distillation, the curator's
+    dry run of a drafted answer, `reflection_distill`'s contrast reflection and an instance
+    transfer's import are judged in the scope of no principal
+    (`namespace_labels.unattended_loader`), which reads only the rows every reader of the
+    namespace reads. None binds nothing, so the block reads as any other."""
+    if loader is None:
+        yield
+        return
+    bound = _judged.set(loader)
+    try:
+        yield
+    finally:
+        _judged.reset(bound)
 
 
 async def may_hold_labelled_rows(org: str) -> bool:
     """Whether a row of `org` may be one that not every reader of its namespace reads, as
-    the installed check answers it (True when it cannot read the org's label state).
-    False in a process with none installed, which has no loader either: every read there
-    takes the plain filter, so no row is hidden from any reader."""
-    return False if _labels_possible is None else await _labels_possible(org)
+    the installed check answers it (True when it cannot read the org's label state). In a
+    process with none installed, which has no loader either, False outside `judged_as`,
+    where every read takes the plain filter and no row is hidden from any reader, and True
+    inside it, where the bound loader may hide one, as `_every_org` answers."""
+    if _labels_possible is not None:
+        return await _labels_possible(org)
+    return _judged.get() is not None
 
 
 def readiness_check() -> readiness.CheckResult:
     """A process that serves requests has its loader: without one, every read would take
     the plain namespace filter and serve rows whose removal lapsed."""
-    return readiness.result(installed(), "the label scope loader is not installed")
+    return readiness.result(_loader is not None, "the label scope loader is not installed")
 
 
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
-    """The current request's scope over `targets` (None: every namespace of `org`); the
-    plain namespace filter when no loader is installed."""
+    """The current request's scope over `targets` (None: every namespace of `org`); inside
+    `judged_as`, the scope its loader answers; the plain namespace filter when no loader is
+    installed."""
     key = None if targets is None else tuple(sorted(set(targets)))
+    if (judged := _judged.get()) is not None:
+        return await judged(org, key)
     if _loader is None:
         return LabelScope(targets=key)
     return await _loader(org, key)
@@ -2851,7 +2925,13 @@ _CAPTURE_TURNS = (
     "there, under the user that fact is stored under, where a read serves them only through "
     "the links of a memory it serves; a read that serves a session's turns reads the "
     "namespace alone, the check of who may delete a session counts one only for its writer "
-    "and an admin, and an erasure or the chunk repair finds them by session or id"
+    "and an admin, and an erasure or the chunk repair finds them by session or id, and an "
+    "erasure of a name the label of those facts names through the links of the facts it "
+    "takes and the raw-turn chunks it reaches"
+)
+_LABEL_COPY = (
+    "a copy of each document's newest label columns, read only to judge the held rows of "
+    "the document by the head it copies; no read serves its rows"
 )
 _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, held values, "
@@ -2927,6 +3007,13 @@ _MINING_STATE = (
 _CAPTURE_WAITING = (
     "a capture waiting to land in loom.memory, its row and that row's label columns kept "
     "whole; no search or fetch serves it, only its landing reads it"
+)
+
+_CHANGE_ASKS = (
+    "an agent's ask to change a memory, stored in the memory's namespace and served only "
+    "with that memory's head, under the label of what its asker read, kept in the label "
+    "columns, which a reader's label scope must admit for each ask of a change "
+    "(`change_requests._served`)"
 )
 
 _CONTENT_THROUGH_HEAD = (
@@ -3130,7 +3217,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.entity_pairs",
                 "loom.knowledge_gaps",
                 "loom.memory_categories",
-                "loom.memory_change_requests",
                 "loom.memory_doc_stats",
                 "loom.memory_folds",
                 "loom.memory_record_conflicts",
@@ -3146,6 +3232,11 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _PIPELINE,
         ),
         "loom.memory_user_corrections": _OWN_CORRECTIONS,
+        "loom.memory_change_requests": _CHANGE_ASKS,
+        # Each document's newest row of `loom.documents`, its label columns among them, which
+        # its view copies: only the held rows' label term reads it, to judge a held row by
+        # the row it copies, and no read serves a row of it.
+        "loom.document_label_heads": _LABEL_COPY,
         "loom.memory_evidence": _CAPTURE_TURNS,
         **dict.fromkeys(
             (
@@ -3257,6 +3348,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "content.segments",
                 "content.document_blobs",
                 "content.postings",
+                "content.pair_postings",
                 "content.chunk_terms",
                 "content.vectors",
                 "content.vector_codes",

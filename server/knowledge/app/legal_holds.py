@@ -41,7 +41,6 @@ from server.core.errors import (
     GrantBusyError,
     HoldsUnreadableError,
     LegalHoldError,
-    LoomServerError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -84,7 +83,6 @@ from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     MAX_TARGETS,
     TARGET_KINDS,
-    AuditCounts,
     HeldSet,
     Hold,
     HoldsUnreadable,
@@ -110,6 +108,7 @@ from server.knowledge.domain.sources import (
     source_tag,
     source_tags,
 )
+from server.knowledge.store import documents as documents_store
 from server.knowledge.store import legal_holds as store
 from server.knowledge.store import pg_legal_holds
 from server.knowledge.store import sources as sources_store
@@ -162,7 +161,7 @@ class _Recorded:
     sent the op: the row is the record of what a placement covered (`documents`) and of
     what a change let run (the deferred records, `documents`, and the erasures whose
     waiting documents it lets finish, `erasures`). Each reader is served the counts
-    `audit_counts_shown` allows."""
+    `served_counts.audit_counts_shown` allows."""
 
     documents: int
     erasures: int = 0
@@ -240,15 +239,22 @@ def _admits(scope: LabelScope | None) -> Callable[[Mapping[str, Any]], bool] | N
 
 async def _stored_heads(
     org: str, namespace: str, uris: Sequence[str], *, scope: LabelScope | None = None
-) -> store.Presence:
-    """The head names and titles of `uris` as ClickHouse stores them, a head `scope` does
-    not admit read as none. HoldsUnreadable on a failed read."""
+) -> tuple[store.Presence, set[str]]:
+    """The head names and titles of `uris` as ClickHouse stores them, and the addresses of
+    `uris` that hold a tombstone a labelled write left whose moved row `scope` does not
+    read (`documents.moved_away`, sent for every address of `uris` whatever it holds). A
+    head `scope` does not admit, and such a tombstone, reads as none: neither has an entry
+    in the first. HoldsUnreadable on a failed read of either."""
     admits = _admits(scope)
     try:
         with sequential_reads():
-            return await store.source_tags_of(org, namespace, list(uris), admits=admits)
+            stored, moved = await asyncio.gather(
+                store.source_tags_of(org, namespace, list(uris), admits=admits),
+                documents_store.moved_away(org, namespace, uris, scope),
+            )
     except Exception as e:  # an unread head means the document is held
         raise HoldsUnreadable(type(e).__name__) from e
+    return {uri: head for uri, head in stored.items() if uri not in moved}, moved
 
 
 async def _presence(
@@ -257,14 +263,15 @@ async def _presence(
     """The head names and titles of `uris`: those of the head ClickHouse stores and, under
     the Postgres authority, the source names of the head committed in Postgres at the
     address too, which ClickHouse may not store yet (`store.committed_names_of`, a keyed
-    read, one statement per slice of `uris`), a head `scope` does not admit read as none.
-    HoldsUnreadable on a failed read of either."""
-    stored = await _stored_heads(org, namespace, uris, scope=scope)
+    read, one statement per slice of `uris`), a head `scope` does not admit read as none,
+    and none at an address it reads as holding nothing (`_stored_heads`). HoldsUnreadable
+    on a failed read of either."""
+    stored, moved = await _stored_heads(org, namespace, uris, scope=scope)
     try:
         committed = await store.committed_names_of(org, namespace, uris, admits=_admits(scope))
-        return _with_names(stored, committed)
     except Exception as e:  # an unread head means the document is held
         raise HoldsUnreadable(type(e).__name__) from e
+    return _with_names(stored, {u: names for u, names in committed.items() if u not in moved})
 
 
 def _covered(
@@ -340,8 +347,10 @@ async def assert_not_held(
     `prior_names` adds, per address, the source names of the row the caller read to its
     ClickHouse head's: under the Postgres authority a committed row may not be published
     there yet. `scope`, the request's label scope: a head it does not admit reads as
-    none, so no refusal depends on, or names, a document the caller is not served. A
-    mirror's refusal names no hold: nobody administers a mirror. `holds_of`: the
+    none, and so does a tombstone a labelled write left when it moved the document into the
+    derived shadow, which the request does not read the moved row of
+    (`documents.moved_away`), so no refusal depends on, or names, a document the caller is
+    not served. A mirror's refusal names no hold: nobody administers a mirror. `holds_of`: the
     namespace whose holds apply and whose admin reads them, when it is not the one the
     documents are stored in (a derived shadow's target); the refusal names it."""
     message = unreadable_message(verb)  # a verb no caller words fails before any read
@@ -429,7 +438,7 @@ async def _titles(
     `scope` does not admit read as none: the head committed in Postgres adds no title, so
     it is not read. {} on a failed read, which words the refusal by address."""
     try:
-        return await _stored_heads(org, namespace, uris, scope=scope)
+        return (await _stored_heads(org, namespace, uris, scope=scope))[0]
     except HoldsUnreadable:
         return {}
 
@@ -2233,43 +2242,6 @@ def release_audit_subject(input: KnowledgeLegalHoldReleaseInput, response: Any) 
         "would_run": _would_run_counts(),
         "dry_run": input.dry_run,
     }
-
-
-async def audit_counts_shown(
-    org: str, namespaces: Iterable[str], *, op: str
-) -> dict[str, AuditCounts]:
-    """Which counts of a hold op's audit row filed under each of `namespaces` the caller
-    is served (`failure_reason.caller_audit_subject`); a namespace left out is served
-    none. A row records its counts whole (`_Recorded`), so they go where a hold's own
-    answer would go whole: the counts over the namespace's documents to a caller whose
-    label scope keeps every row of the namespace and of its shadow
-    (`label_scope.keeps_every_row`), and the erasures count, which also counts the
-    shadow's waiting documents, to such a caller only in an org that may hold no
-    labelled row (`label_scope.may_hold_labelled_rows`): a label state cannot vouch for a
-    shadow document under a set it has not loaded or no longer stores, and the row names
-    no document to judge again. A request with no caller (auth off, a host command) has
-    no reader to hide a row from and is served every count. Decided from the label state
-    alone, never from a row; a label state that cannot be read serves no count and marks
-    the request."""
-    names = sorted(set(namespaces))
-    if not names:
-        return {}
-    if auth_context.current_auth() is None:
-        return dict.fromkeys(names, AuditCounts(documents=True, erasures=True))
-    try:
-        scope = await label_scope.scope(org, names)
-        labelled = await label_scope.may_hold_labelled_rows(org)
-    except LoomServerError as e:
-        note_answered_unverified()
-        log.warning(
-            "%s: the label scope of a legal hold's audit rows could not be read (%s); their"
-            " counts are withheld",
-            op,
-            type(e).__name__,
-        )
-        return {}
-    shown = AuditCounts(documents=True, erasures=not labelled)
-    return {n: shown for n in names if label_scope.keeps_every_row(scope, n)}
 
 
 # ============================================================

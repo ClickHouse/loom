@@ -796,6 +796,10 @@ recorded, was deleted or is out of reach.
   reads. It counts each turn once, however many memories link it, under the namespace or
   its derived shadow; `memory.evidence` lists a memory's turn once across the two. It
   counts none of a deleted memory or of another row of the key the caller does not read.
+  With `dependents_only` it reads `dependents_total` alone, how many memories rest on the
+  key, and leaves every list empty. A key held only by rows the caller does not read
+  answers, in either form, as a key nothing names: `found` false, nothing listed or
+  counted, and, besides the key check, the statements such a key sends.
 
 `memory.delete` retires a consolidated summary whose sources are all gone and downgrades
 one with surviving sources to `conflicted`.
@@ -1261,7 +1265,11 @@ call's audit row names the memory, the version and `redacted_by` as sent and kee
 length of the `reason`; where the deployment keeps a governance journal, the call's record
 in it names the token's actor, the memory and the version; and under the Postgres memory
 authority the `loom.memory_redactions` row of the version the call names holds both for
-the journal's horizon after the call. `memory.history` and `run.reliance` answer an
+the journal's horizon after the call. After a restore of the Postgres memory authority,
+`loom reconcile` runs that redaction again where ClickHouse records it after the restore
+point, with no reason and no actor ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)), and the row then
+holds the time of the replay and neither. `memory.history` and `run.reliance` answer an
 earlier version the expiry's version redacts with the `redacted_at` of the key's newest
 version whose reason starts with the marker, so with the call's time once that version is
 scrubbed; `memory.get`, `memory.bulk_get` and `memory.list` at another time answer each
@@ -1469,7 +1477,32 @@ version it was written over, and the rollback's audit row names who rolled back
 - It covers the namespace's derived shadow too, where a memory with a label is stored, by
   the shadow's own history and within the same `max_keys`. A version it reinstates there
   comes back with the label entries, documents and kept entry it carried, so the readers
-  who read that version read it again. Nothing the caller read is added to its label.
+  who read that version read it again. Nothing the caller read is added to its label, and
+  no row moves between the namespace and its shadow: each name's version of a key is set
+  back by that name's own history, and under the Postgres authority each version is read
+  back as the authority holds it under the name that stores it.
+- The shadow's history is read by the shadow's own
+  [retention window](./retention-and-erasure.md#configured-retention): a row of the shadow
+  keeps the retention of the name that stores it, its organization's default, else the
+  table's, whatever the namespace sets. The `as_of` refusal still takes the namespace's
+  window.
+- [Evidence](#evidence-which-turns-a-fact-came-from) follows a memory's links by its id,
+  and a turn a capture stored beside a labelled memory in the shadow is served to whoever
+  reads the version that links it. So before it writes, a rollback retires the memory's
+  links to the turns stored in the shadow wherever the version it puts back would serve
+  one to a reader the live version does not: a version put back without an entry, a
+  removal or a document the live version holds (one from before a kept revision, or
+  before a revision whose capture read more namespaces), over a deleted live version, or
+  over a live version of another memory. Links to the namespace's turns stay. A retired
+  link is not brought back by a later rollback, and a person erasure still finds its
+  turns. A retirement that fails stops the rollback at that batch, with nothing of the
+  batch written. A batch refused before any of its rows lands, for a memory protected
+  since, a live version that moved or a required suite, gets its links back. A memory
+  deleted or erased since, or a live version written since under another label, has them
+  retired again. None come back while an erasure of the organization other than a
+  session's is queued, running or due a retry, or when the batch is cancelled before its
+  write is refused; a batch cancelled while its links come back finishes checking them
+  first.
 - The call reports the keys of the shadow as the caller sees them. A memory kept for
   another person, or one whose documents' access lists refuse the caller, is a row it does
   not read; a row of a set it reads only on the rows it wrote is read when it wrote it.
