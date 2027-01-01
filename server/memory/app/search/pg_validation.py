@@ -32,6 +32,7 @@ from server.core import label_scope, naming, pg, unconfirmed
 from server.core.ch import op_named, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.hashing import hash_text
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import coverage_tally
 from server.memory.app import provenance
 from server.memory.app.pg_admission import (
@@ -197,11 +198,14 @@ async def admit_readable(
     parked: pg_memory.Parked | None = None,
     published_history: bool = False,
     marked: bool = False,
+    read: ReadFilters = WHOLE_NAMESPACE,
 ) -> bool:
     """`admit`'s wait over the revisions of `namespaces` whose journal rows `scope` admits
-    alone, for a read that serves its caller what it reads of names holding rows it may not
-    read, and whether the rest of the read goes sequentially: one of them still owed, or on
-    a replicated ClickHouse holding a marker. An owed delivery of a revision it leaves out
+    alone, and that lie inside the read scope `read` (the search overlay passes its
+    caller's, which may narrow them to a user or a session), for a read that serves its
+    caller what it reads of names holding rows it may not read, and whether the rest of the
+    read goes sequentially: one of them still owed, or on a replicated ClickHouse holding a
+    marker. An owed delivery of a revision it leaves out
     is not waited for, and on self-managed replicas only the delivery markers of the
     revisions it keeps, those their publication leaves included, are confirmed
     (`wait_kept`); with `marked` the markers are read without a replicated ClickHouse too,
@@ -229,7 +233,7 @@ async def admit_readable(
     try:
         found = await _admit_found(
             org,
-            _readable_find(org, namespaces, owed, scope=scope, parked=parked),
+            _readable_find(org, namespaces, owed, scope=scope, parked=parked, read=read),
             owed=owed,
             deadline=deadline,
             parked=parked,
@@ -290,12 +294,15 @@ def _readable_find(
     *,
     scope: LabelScope,
     parked: pg_memory.Parked | None,
+    read: ReadFilters = WHOLE_NAMESPACE,
 ) -> _Find:
     """The find of `admit_readable` and `unsettled`: the revisions of `namespaces` whose
-    journal rows `scope` admits (`_unpublished`)."""
+    journal rows `scope` admits, inside the read scope `read` (`_unpublished`)."""
 
     async def find(marked: bool) -> pg_memory.Pending | None:
-        return await _unpublished(org, namespaces, owed, scope=scope, marked=marked, parked=parked)
+        return await _unpublished(
+            org, namespaces, owed, scope=scope, marked=marked, parked=parked, read=read
+        )
 
     return find
 
@@ -458,16 +465,17 @@ async def _unpublished(
     scope: LabelScope,
     marked: bool,
     parked: pg_memory.Parked | None,
+    read: ReadFilters,
 ) -> pg_memory.Pending | None:
-    """What `pg_memory.unpublished` finds of `namespaces` under `scope`, sent once its probe
-    (`pg_memory.unpublished_any`) found something: None while a name holds more owed
-    deliveries or markers than it reads."""
+    """What `pg_memory.unpublished` finds of `namespaces` under `scope` and `read`, sent
+    once its probe (`pg_memory.unpublished_any`) found something: None while a name holds
+    more owed deliveries or markers than it reads."""
     if not await pg_memory.unpublished_any(
         org, namespaces, owed, marked=marked, parked=parked is not None
     ):
         return pg_memory.Pending([], False)
     return await pg_memory.unpublished(
-        org, namespaces, owed, marked=marked, scope=scope, parked=parked
+        org, namespaces, owed, marked=marked, scope=scope, parked=parked, read=read
     )
 
 
