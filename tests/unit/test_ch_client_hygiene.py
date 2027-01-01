@@ -3,16 +3,17 @@
 Every statement carries its class deadline; an INSERT is retried after a
 dropped socket only under a per-batch deduplication token; a reconnect is a
 generation change that no task can trigger twice and that never closes a
-client under a statement still running on it, and a disconnect cut while that
-client's close waits leaves no client open; the pool has a slot gate that
-fails fast with 503 OVERLOADED and reports its waiters, and best-effort work
-never waits for a slot.
+client under a statement still running on it, and a disconnect cut while a
+client's close waits, or whose close fails, leaves no client open; the pool
+has a slot gate that fails fast with 503 OVERLOADED and reports its waiters,
+and best-effort work never waits for a slot.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from typing import Any
@@ -1693,6 +1694,36 @@ async def test_a_cut_in_a_retired_close_leaves_no_driver_open(
             await c.disconnect()
     assert (first.forced, later.forced, current.forced, c.connected) == (True, True, True, False)
     await asyncio.gather(*slow)
+
+
+async def _close_hangs() -> None:
+    await asyncio.Event().wait()
+
+
+async def _close_fails() -> None:
+    raise OSError("closing failed")
+
+
+@pytest.mark.parametrize(
+    ("close", "error", "cut_s"),
+    [(_close_hangs, TimeoutError, 0.05), (_close_fails, OSError, None)],
+    ids=["hangs", "fails"],
+)
+async def test_a_cut_or_failed_current_close_leaves_no_driver_set(
+    monkeypatch: pytest.MonkeyPatch,
+    close: Callable[[], Awaitable[None]],
+    error: type[Exception],
+    cut_s: float | None,
+) -> None:
+    """As after a cut in a retired close: the current driver is force-closed and cleared,
+    so `connected` answers False."""
+    current = _FakeAsync()
+    c = _client(monkeypatch, current)
+    monkeypatch.setattr(current, "close", close)
+    with pytest.raises(error):
+        async with asyncio.timeout(cut_s):
+            await c.disconnect()
+    assert (current.forced, c.connected) == (True, False)
 
 
 async def test_a_refused_insert_is_not_rerun_by_the_redescribe_ladder(

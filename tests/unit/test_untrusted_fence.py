@@ -5656,6 +5656,7 @@ QUERY_COLUMN_FIELDS: Final[dict[str, dict[str, str]]] = {
         "name": _FENCED,
         "type": "the store's name for the type of the statement's column, read from the "
         "result's metadata",
+        "counts": "a boolean",
     },
     "QueryResultColumn": {
         "name": _FENCED,

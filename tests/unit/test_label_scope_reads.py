@@ -49,8 +49,9 @@ _BUILDER = (
 )
 _STATISTICS = "a corpus statistic or a namespace-wide fact a reply reports: no row is served"
 _SHARED_COUNT = (
-    "a count kept once per namespace and served to each of its readers: it counts only "
-    "rows that carry no removal entry, which every reader of the namespace reads"
+    "a count, or a source's fields, kept once per namespace and served to each of its "
+    "readers: it reads only rows that carry no removal entry, which every reader of the "
+    "namespace reads"
 )
 _SHARED_REPORT = (
     "the clean-up report's groups, kept once per namespace and served to each of its "
@@ -547,6 +548,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
             "server.memory.store.past_time:_heads_taken",
+            "server.memory.store.past_time:_newest_per_asked",
+            "server.memory.store.past_time:_readable_per_key",
             "server.memory.store.past_time:_with_hidden_keys",
             "server.memory.store.past_time:fenced_and",
             "server.memory.store.reads:_content_where",
@@ -780,7 +783,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.catalog:copies_marks",
-            "server.knowledge.store.catalog:copy_fields",
             "server.knowledge.store.catalog:copy_page",
             "server.knowledge.store.catalog:count_rows",
             "server.knowledge.store.catalog:source_link_hosts",
@@ -1369,6 +1371,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.store.catalog:copy_fields",
             "server.knowledge.store.catalog:pushed_sets",
             "server.knowledge.store.catalog:repo_sets",
             "server.memory.store.names_replaced:_live_rows_sql",

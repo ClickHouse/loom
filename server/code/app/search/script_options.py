@@ -150,7 +150,7 @@ class _Function(NamedTuple):
         return arguments
 
 
-def _parse(unit: CodeUnit, deadline: Budget | None) -> _Function | None:
+def _parse(unit: CodeUnit, deadline: Budget | None, *, entry: bool = False) -> _Function | None:
     if (
         (deadline and not deadline.left_ms())
         or unit.elided
@@ -187,6 +187,9 @@ def _parse(unit: CodeUnit, deadline: Budget | None) -> _Function | None:
         ):
             return None
         name = fn.child_by_field_name("name")
+    elif entry and node.type == "function_declaration":
+        fn = node
+        name = fn.child_by_field_name("name")
     else:
         # A const binding cannot be reassigned by another chunk in the file.
         kind = node.child_by_field_name("kind")
@@ -204,7 +207,10 @@ def _parse(unit: CodeUnit, deadline: Budget | None) -> _Function | None:
     ):
         return None
     file = ParsedFile(path=unit.path, lang=_grammar_for(unit.path), tree=tree, source=data)
-    return _Function(body, ScriptCalls(file), exported)
+    calls = ScriptCalls(file)
+    if entry and calls._occurrences(name.text) != [name]:
+        return None
+    return _Function(body, calls, exported)
 
 
 def _passed(args: Any) -> set[str]:

@@ -3237,6 +3237,23 @@ def _pass_context_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_loop_hold_watch() -> Iterator[None]:
+    """Start and end every test as a process where no loop-hold watch has run.
+
+    A test that runs the workers lease as a workers pod does (Postgres, `auto`, inline)
+    starts a real watch (`leader._watch_loop`), and its module record would answer
+    `may_have_held` for every later test in the worker: False with no recent hold, where a
+    process with no watch answers True. The product code the test drives starts the watch,
+    so the record is reset rather than failing the test.
+    """
+    from server.workers import loop_hold
+
+    loop_hold._watch_started, loop_hold._held_at = False, None
+    yield
+    loop_hold._watch_started, loop_hold._held_at = False, None
+
+
+@pytest.fixture(autouse=True)
 def _budget_shape_left_as_found() -> Iterator[None]:
     """Start every test with no budget shape noted, put back what was there, and fail a
     test that leaves one noted.

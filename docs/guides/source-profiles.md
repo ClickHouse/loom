@@ -667,7 +667,10 @@ The dry run also counts the stored items the apply's backfill would examine and 
 the profile classes whose digests change (`backfill`). A preview that changes no link,
 extractor, key output, facet, block or strip rule answers no items, and so does a
 preview of a [mirrored](../features/knowledge.md#who-reads-a-sources-copies) source,
-whose counts are not shown.
+whose counts are not shown. The count takes every stored item, one a label's removal entry
+hides included, so a caller whose labels may hide a document of the namespace, or could
+not be read, is answered no items too
+([counts over every document](../architecture/labels.md#counts-over-every-document)).
 
 ## Apply, backfill and cancel
 
@@ -703,7 +706,9 @@ Until a resume or a new apply, a cancel also holds the hourly repair of failed d
 and any catch-up a new build would start. A resume continues from the item the walk
 stopped at and tries again the items the backfill gave up on, and an apply after a
 cancel starts a new backfill. `--derivation resume` restarts a cancelled backfill,
-while `--resume` resumes a paused source.
+while `--resume` resumes a paused source. The answer's `derivation` counts every stored
+item, as inspect's do, so an administrator whose labels may hide a document of the
+namespace is answered its state alone, with `counts_withheld: true`.
 
 A profile is written once every replica runs the link writers. Before that, an apply,
 and an add that stores a profile, are refused with `rollout_incomplete` (503,
