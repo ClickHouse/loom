@@ -898,6 +898,10 @@ def _adapters(
     selected = {entry.unit_id} if entry in ranked[:_FIRST_PAGE] else set()
     words = set(re.findall(r"\b\w+\b", prose))
     for i, parts in enumerate(names[1:], 1):
+        # A qualified call supplies its own receiver as the first argument.
+        # The factory's return type cannot establish that binding.
+        if len(parts) == 2 and re.search(rf"::\s*{re.escape(parts[-1])}\s*\(", prose):
+            return None
         # A trait qualifies the method, but does not fix the receiver.
         role = parts[0] if len(parts) == 2 else trait
         if _other_receiver(hits, words, prose, shape.owner, {trait, role}):

@@ -320,6 +320,18 @@ async def test_a_conditional_override_needs_the_build_configuration() -> None:
     assert not st.body_group
 
 
+@pytest.mark.parametrize("argument", ["&other", " &mut other", "other", "&other.clock"])
+async def test_qualified_calls_can_supply_an_independent_receiver(argument: str) -> None:
+    rows = _delay_calls()
+    st = _state()
+    query = (
+        "Given other: Clock, I use beacons::Pulse::delay(clock, 2). "
+        f"What does Pulse::signal({argument}) return?"
+    )
+    assert (await _order(st, rows, query))[:5] == rows[:5]
+    assert not st.body_group
+
+
 @pytest.mark.parametrize("evidence", ["all", "impl", "method", "absent"])
 async def test_a_trait_call_can_name_a_different_receiver_that_inherits_a_default(
     evidence: str,
