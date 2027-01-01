@@ -23,6 +23,7 @@ from server.memory.app.code_link_reads import memory_inputs
 from server.memory.app.event_refs import EventBackfill
 from server.memory.domain.event_refs import CUE_VERSION
 from server.memory.store import event_refs as store
+from server.memory.store.code_links import StoredAt, stored_at
 
 pytestmark = pytest.mark.asyncio
 
@@ -64,6 +65,9 @@ def _old(head: dict[str, Any], cns: str, ref: str, **fields: Any) -> dict[str, A
             org="o",
             namespace=head["namespace"],
             memory_id=head["mid"],
+            agent=head["agent"],
+            user_id=head["user_id"],
+            session_id=head["session_id"],
             memory_key=head["memory_key"],
             code_namespace=cns,
             ref=ref,
@@ -94,8 +98,8 @@ class FakeStore:
             lambda org, tags: next((TRUNKS[t] for t in tags if t in TRUNKS), ""),
         )
 
-    async def refs_for_memories(self, org: str, keys: list[tuple[str, str]]) -> list[Any]:
-        return [r for r in self.rows if (r["namespace"], r["memory_id"]) in keys]
+    async def refs_for_memories(self, org: str, keys: list[StoredAt]) -> list[Any]:
+        return [r for r in self.rows if stored_at(r) in keys]
 
     async def first_written(self, org: str, heads: list[dict[str, Any]]) -> dict[Any, datetime]:
         self.asked += [h["mid"] for h in heads]
@@ -278,9 +282,9 @@ async def test_newer_cue_version_rows_are_left_alone(monkeypatch: pytest.MonkeyP
 async def test_a_head_the_leg_does_not_read_loses_its_refs(
     change: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    head = _head()
+    head = _head() | change
     fake = FakeStore(monkeypatch, [_old(head, "code-widgets", "12")])
-    await _extract(head | change)
+    await _extract(head)
     assert fake.live() == [] and fake.dropped() == [("code-widgets", "12")]
 
 

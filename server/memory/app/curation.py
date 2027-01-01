@@ -1855,13 +1855,13 @@ async def _kept_set_chunks(
 
 async def _live_link_inputs(org: str, head: MemoryRow | None) -> str:
     """The inputs hash a code link made from the live head carries ('' with none)."""
-    from server.memory.app.code_link_reads import inputs_now
+    from server.memory.app.code_link_reads import head_of, inputs_now
     from server.memory.store import code_links
 
     if head is None:
         return ""
     # in the head shape the link worker hashes, so the two can only agree; where it is stored
-    at = (head.namespace, str(head.memory_id))
+    at = code_links.stored_at(head_of(head))
     rows = [
         h
         for h in await code_links.memory_heads(org, [head.memory_id])

@@ -299,7 +299,12 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
 async def test_the_sweep_pages_through_every_linked_memory_and_drops_the_gone(
     monkeypatch,
 ) -> None:
-    def row(mid: str) -> dict[str, str]:
+    """A full page leaves the rows of its last place and memory, one per writer, to the
+    next page (`_whole_places`), which starts after the last whole one; it drops the
+    memories that are gone among the rest and judges their tombstones by the whole sort
+    key."""
+
+    def row(mid: str, agent: str) -> dict[str, str]:
         return {
             "org": "o",
             "code_namespace": "c",
@@ -307,22 +312,35 @@ async def test_the_sweep_pages_through_every_linked_memory_and_drops_the_gone(
             "qualified_name": "q",
             "namespace": "n",
             "memory_id": mid,
+            "agent": agent,
+            "user_id": "u",
+            "session_id": "-",
+            "memory_key": "k",
         }
 
     monkeypatch.setattr(store, "SWEEP_ROWS_PER_WRITE", 2)
-    page = [row("erased"), row("live"), row("erased"), row("live")]
+    # in the order of the sort key: a place and memory, then each writer's row of it
+    page = [row("erased", "a"), row("erased", "b"), row("live", "a"), row("live", "b")]
     ch = _CH(
         {"ORDER BY org, code_namespace": [page], "FROM loom.memory FINAL": [[{"mid": "live"}]]}
     )
     nxt, dropped = await store.sweep_page(None, 2, ch=ch)
-    assert (nxt, dropped) == (("o", "c", "p", "q", "n", "live"), 1)  # a full page: more may follow
+    # a full page: the next starts after its last whole place and memory
+    assert (nxt, dropped) == (("o", "c", "p", "q", "n", "erased"), 1)
     (read, params) = ch.sql[0]
     assert "{a0:" not in read and params["lim"] == 4
+    assert read.startswith(f"SELECT {', '.join(store.LINK_SORT_KEY)} FROM")
+    assert "ORDER BY org, code_namespace, path, qualified_name, namespace, memory_id LIMIT" in read
     (delete, params) = next((sql, p) for sql, p in ch.sql if sql.startswith("DELETE"))
     assert delete.startswith("DELETE FROM loom.memory_code_links") and params["ids"] == ["erased"]
+    (purge, params) = next((sql, p) for sql, p in ch.sql if "tombstoned_at < now()" in sql)
+    assert params["keys"] == [
+        ("o", "c", "p", "q", "n", "erased", "a", "u", "-", "k"),
+        ("o", "c", "p", "q", "n", "erased", "b", "u", "-", "k"),
+    ]
     ch = _CH(
         {
-            "ORDER BY org, code_namespace": [[row("live")]],
+            "ORDER BY org, code_namespace": [[row("live", "a"), row("live", "b")]],
             "FROM loom.memory FINAL": [[{"mid": "live"}]],
         }
     )
@@ -339,7 +357,8 @@ async def test_a_long_path_or_commit_list_is_read_in_slices_under_the_field_cap(
     paths = [f"src/Storages/MergeTree/Part{i}/Reader{i}.cpp" for i in range(4000)]
     commits = [f"{i:040x}" for i in range(3000)]
     row = {"org": "o", "code_namespace": "c", "path": paths[0], "qualified_name": "f"}
-    row |= {"namespace": "n", "memory_id": "m"}
+    row |= {"namespace": "n", "memory_id": "m", "agent": "a", "user_id": "u", "session_id": "-"}
+    row |= {"memory_key": "k"}
     ch = _CH({"FROM loom.memory_code_links": [[row]] * 50})
     assert await store.for_paths("o", ["c"], paths, ch=ch) == [row]  # once, not per slice
     bound = [p["path"] for _, p in ch.sql]
@@ -410,8 +429,9 @@ def test_the_queue_ttl_is_the_tables() -> None:
 @pytest.mark.asyncio
 async def test_the_sweep_deletes_every_version_of_a_key_long_tombstoned() -> None:
     key = {"org": "o", "code_namespace": "c", "path": "p", "qualified_name": "q", "namespace": "n"}
-    page = [key | {"memory_id": "old"}, key | {"memory_id": "kept"}]
-    versions = [key | {"memory_id": "old", "version": v} for v in (5, 9, 12)]
+    writer = {"agent": "a", "user_id": "u", "session_id": "-", "memory_key": "k"}
+    page = [key | {"memory_id": "old"} | writer, key | {"memory_id": "kept"} | writer]
+    versions = [page[0] | {"version": v} for v in (5, 9, 12)]
     ch = _CH(
         {
             "ORDER BY org, code_namespace": [page],
@@ -422,8 +442,11 @@ async def test_the_sweep_deletes_every_version_of_a_key_long_tombstoned() -> Non
     )
     await store.sweep_page(None, 10, ch=ch)
     ((purge, params),) = [(sql, p) for sql, p in ch.sql if sql.startswith("DELETE")]
-    # every version under the tombstone (9), and not the row written after the read (12)
-    assert params["rows"] == [("o", "c", "p", "q", "n", "old", v) for v in (5, 9)]
+    # every version under the tombstone (9), and not the row written after the read (12),
+    # by the whole sort key: the row of one writer
+    assert params["rows"] == [
+        ("o", "c", "p", "q", "n", "old", "a", "u", "-", "k", v) for v in (5, 9)
+    ]
 
 
 @pytest.mark.asyncio
@@ -437,6 +460,29 @@ async def test_lesson_excerpts_are_read_only_from_the_lesson_namespaces() -> Non
     assert "namespace IN {ls_g0:Array(String)}" in sql and params["ls_g0"] == ["me", "team"]
     assert await code_plane_reads.served_excerpts("o", [], [memory], limit=3, ch=ch) == []
     assert len(ch.sql) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_slice_of_lesson_excerpts_binds_the_changed_rows_of_that_slice_alone() -> None:
+    """512 of 640 linked stored rows, each with a UUID user and session, have changed code:
+    one parameter of the changed rows would pass the field cap, so each slice of the rows
+    binds the changed rows among them, a part of the slice, and every bound list fits."""
+    from server.core import ch_params
+    from server.memory.store import code_plane_reads
+
+    def at(i: int) -> tuple[str, ...]:
+        user, session, mid = (str(uuid.UUID(int=n * 10**6 + i)) for n in range(3))
+        return ("me", "a", user, session, f"rule/{i}", mid)
+
+    memories = [at(i) for i in range(640)]
+    changed = [m for i, m in enumerate(memories) if i % 5]
+    ch = _CH()
+    await code_plane_reads.served_excerpts("o", ["me"], memories, limit=3, changed=changed, ch=ch)
+    bound = [params for _, params in ch.sql]
+    assert not ch_params.fits(sorted(changed)) and len(bound) > 1
+    assert all(ch_params.fits(p["memories"]) and ch_params.fits(p["changed"]) for p in bound)
+    assert all(p["changed"] == [m for m in p["memories"] if m in changed] for p in bound)
+    assert sorted(m for p in bound for m in p["changed"]) == sorted(changed)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

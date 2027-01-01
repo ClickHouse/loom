@@ -3222,8 +3222,10 @@ to **Namespaces**, where the mode is set in the namespace's Settings; where coun
 stopped, the stored days stay under "Counts are not being stored now."; where the
 first pass has not run yet, it says when the first count is stored. The table needs a
 token for the whole namespace: a token limited to one user or session is not asked
-for it, and the card says so under the audit. A failed read of the counts is said
-in the section and leaves the audit as it is; in front of a server that does not
+for it, and the card says so under the audit. Where your labels may hide a memory the
+pass counted, the server withholds the counts and the section says "Stored counts are not
+shown: your labels may hide a memory they count." with no table and no **Over time**
+select. A failed read of the counts is said in the section and leaves the audit as it is; in front of a server that does not
 serve the counts yet the card has no such section. A card restored from History shows
 the table it stored.
 
