@@ -715,7 +715,7 @@ def _row(n: int, **kw: Any) -> str:
         "agent": "'writer'",
         "user_id": f"'{kw.get('user_id', '-')}'",
         "session_id": f"'{kw.get('session_id', '-')}'",
-        "memory_key": f"'fact-{n}'",
+        "memory_key": f"'{kw.get('key', f'fact-{n}')}'",
         "memory_type": "'semantic'",
         "value": f"'{stored}'",
         "sensitivity": f"'{kw.get('sensitivity', '')}'",
@@ -774,6 +774,31 @@ async def test_the_statements_list_only_what_a_model_may_be_sent() -> None:
         _id(10): "",
     }
     assert await store.opinion_texts(ORG, NS, [], chars=2000, ch=ch) == {}
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_read_by_id_answers_each_id_named_when_an_id_names_two_rows() -> None:
+    """Fails when the read of the ids a request names stops at as many rows as ids, or
+    takes another row of an id than its newest: an id can name two rows of the
+    namespace, such as copies of it at two keys, and the newer rows then fill the cut,
+    so an older proposal the request names is dropped and never asked about; and the
+    plan judges the newest row of an id, so the worker must read that one."""
+    second = "toDateTime('2024-01-01 00:00:00')"
+    ch = LocalCH(
+        ddl("memory"),
+        "SYSTEM STOP MERGES loom.memory",
+        _row(1, created_at=second),
+        # A namespace restored into itself under another agent holds the id under a
+        # second key, at a higher version: the newest row of the id.
+        _row(1, key="fact-1-copy", created_at=second, version=2),
+        _row(5, created_at=f"{second} - 60"),
+    )
+    rows = await store.opinion_rows(ORG, NS, limit=2, ids=[_id(1), _id(5)], ch=ch)
+    assert [(r["id"], r["memory_key"]) for r in rows] == [
+        (_id(1), "fact-1-copy"),
+        (_id(5), "fact-5"),
+    ]
 
 
 @needs_clickhouse

@@ -711,6 +711,8 @@ server/memory/app/conflicts.py::_substitution_verdict::1                        
 server/memory/app/conflicts.py::apply_refines::1                                       write
 server/memory/app/conflicts.py::apply_refines::2                                       write
 server/memory/app/conflicts.py::auto_reinforce_peer::1                                 write
+server/memory/app/conflicts.py::check_on_commit::1                                     settings
+server/memory/app/conflicts.py::check_on_commit::2                                     settings
 server/memory/app/conflicts.py::prefetch_write_config::1                               cache_fallback
 server/memory/app/conflicts.py::same_key_mark::1                                       write
 server/memory/app/consolidate.py::_ask_merge::1                                        write
