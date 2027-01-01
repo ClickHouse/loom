@@ -469,7 +469,7 @@ def _heads_taken(
                            AS picked,
                        max(stored) AS has_stored,
                        maxIf(version, stored AND left_out) AS stored_left_out,
-                       maxIf(version, NOT stored) AS held
+                       maxIf(version, NOT stored) AS history_newest
                 FROM (
                     SELECT *, NOT (1{unkept}) AS left_out
                     FROM (
@@ -490,7 +490,8 @@ def _heads_taken(
                     )
                 )
                 GROUP BY namespace, {_KEY_COLS}
-                HAVING has_stored AND picked.{len(columns) + 1} AND stored_left_out <= held
+                HAVING has_stored AND picked.{len(columns) + 1}
+                   AND stored_left_out <= history_newest
             )"""
 
 
