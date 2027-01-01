@@ -645,7 +645,10 @@ hidden value:
 
 - the field's cells: its `facets` values and `facet_explain` entries, and a `metadata` or
   `properties` key of its name. A cell that holds a list reads `["masked"]` and any other
-  `masked`, so an answer keeps its shape;
+  `masked`, so an answer keeps its shape. A key that is a text of the item and no field's
+  name, the gone name a checkout line of the file hook stands under (`still_names`), is
+  read by whole words as a content field is, and an entry is left out, its line unread,
+  where that read replaces any of its key;
 - every content field of the answer (`server.operations.content`: title, description,
   content, tags, sections, spans, marks, drafts, passages, discussion names, link
   attributes) and the few id fields that spell the item's text (a speaker, a
@@ -1382,9 +1385,10 @@ path, and of whose an address is, do too:
   stays counted: it is one statement whatever other orgs hold;
 - the router index's reads of who still holds an address once an account or grant write took
   it off (`identity_index.named` and `identity_index.granted`), for a claim release, a
-  namespace delete, a deactivation, a relink, an unlink and an email grant's revoke. Under
-  ClickHouse-only they read every account, or every grant row, of the org; under the
-  Postgres authority the account read takes in other active accounts of the org too;
+  namespace delete, a deactivation, a relink, an unlink and an email grant's revoke. They
+  run only on a cell, under the Postgres authority: the account read takes in other active
+  accounts of the org, and the grant read the org's grants whose subject is past ASCII and
+  holds an ASCII '@';
 - the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
   namespace of the org, and the registry snapshots the Postgres authority keeps of an
   org's kinds and classification (`registry_snapshots.OrgSnapshots`), filled as the

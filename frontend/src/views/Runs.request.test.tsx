@@ -11,7 +11,7 @@ import {
   type RunRow,
 } from "../api";
 import { useStore } from "../lib/state";
-import { Runs } from "./Runs";
+import { FOLD_UNREAD, Runs } from "./Runs";
 
 // What one request served is the page's address: `?request=<id>` draws the request's chip
 // and its panel over the list of runs, which it does not filter. Removing the chip drops
@@ -214,6 +214,30 @@ describe("Runs shows what the request its address names served", () => {
     expect(vi.mocked(getRequestServed).mock.calls[0]).toEqual([SCOPE, ID, false]);
     await waitFor(() => expect(vi.mocked(listRunsPage).mock.calls.at(-1)?.[1]).toMatchObject({ q: "" }));
     expect(vi.mocked(listRunsPage).mock.calls.at(-1)?.[1]).toMatchObject({ status: "failed" });
+    expect(screen.queryByRole("button", { name: LOOK })).toBeNull();
+  });
+
+  // Fails when a folded search whose lists were not read loses the way to look for the
+  // request, or the button does not: the notice that closed runs may not be shown stands
+  // beside the filtered row, whose second action still opens the request's panel.
+  it("a folded search whose lists were not read still looks for the request", async () => {
+    vi.mocked(listRunsPage).mockImplementation(async (_id, opts) =>
+      opts?.q
+        ? { runs: [], total: 0, paged: true, listsUnread: true }
+        : { runs: [listed], total: 1, paged: true, listsUnread: true },
+    );
+    show(HOME);
+    await screen.findByRole("button", { name: "fix the thing" });
+    await userEvent.type(search(), ID);
+    expect((await screen.findByText(/^Nothing shown for/)).closest('[role="status"]')).toHaveTextContent(
+      `Nothing shown for ${ID}`,
+    );
+    expect(screen.getByText(FOLD_UNREAD)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: LOOK }));
+    expect(await heading()).toHaveFocus();
+    expect(address()).toBe(`${HOME}&request=${ID}`);
+    expect(search()).toHaveValue("");
+    expect(vi.mocked(getRequestServed).mock.calls[0]).toEqual([SCOPE, ID, false]);
     expect(screen.queryByRole("button", { name: LOOK })).toBeNull();
   });
 

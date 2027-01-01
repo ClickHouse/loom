@@ -507,7 +507,7 @@ async def test_review_skips_expired_heads_without_waiting_for_a_newer_revision(
     assert picked is not None and picked[1].version == 8
     waited: list[str] = []
 
-    async def publish(_org: str, namespaces: list[str]) -> bool:
+    async def publish(_org: str, namespaces: list[str], **_: object) -> bool:
         waited.extend(namespaces)
         return True
 

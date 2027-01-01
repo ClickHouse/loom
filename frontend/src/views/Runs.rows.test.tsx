@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunListOptions, RunListPage, RunRow } from "../api";
 import { useStore } from "../lib/state";
-import { Runs } from "./Runs";
+import { EMPTY_WHY, FOLD_UNREAD, Runs } from "./Runs";
 
 // Under 769 px Click UI's Table stacks seven label/value pairs per run (~240 px each);
 // there the runs are list rows of two lines: the goal and its status, then agent ·
@@ -225,6 +225,258 @@ describe("Runs rows", () => {
     expect(within(row).getAllByRole("cell")[4]).toHaveTextContent(/—$/);
     fireEvent.click(screen.getByRole("checkbox", { name: "Group by session" }));
     expect(await screen.findByText(/^2 runs · 2 used · 1 written/)).toBeInTheDocument();
+  });
+
+  // Fails when a page whose stored key lists the server answered unread draws them as empty:
+  // Used and Wrote as 0, each closed run dimmed as reporting no memory use, and the
+  // session's sums as 0.
+  it("draws unread lists as unread, not as runs that used and wrote nothing", async () => {
+    listRunsPage.mockResolvedValue({
+      runs: [
+        run("r-1", "first", "s-1", { memories_used: [], memories_written: [] }),
+        run("r-2", "second", "s-1", { memories_used: [], memories_written: [] }),
+      ],
+      total: 2,
+      paged: true,
+      listsUnread: true,
+    });
+    render(<Runs />);
+    const open = await screen.findByRole("button", { name: "first" });
+    const row = open.closest("tr") as HTMLElement;
+    const cells = within(row).getAllByRole("cell");
+    expect(cells[4]).toHaveTextContent(/—$/);
+    expect([...cells[5].querySelectorAll(".tabular-nums")].at(-1)).toHaveTextContent(/^—$/);
+    expect(row).not.toHaveTextContent("no reported memory use or writes");
+    expect(row).toHaveTextContent("r-1");
+    expect(open).not.toHaveClass("text-text-muted");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Group by session" }));
+    const caption = await screen.findByText(/^2 runs · /);
+    expect(caption.textContent).not.toMatch(/used|written/);
+  });
+
+  // Fails when a run opened from a page whose stored key lists the server answered unread
+  // draws the row's empty lists as the run's: "none reported" before run.get answers, and
+  // still once it fails, as it does while ClickHouse lags behind Postgres.
+  it("opens a run of an unread page with its lists unread, not as reporting none", async () => {
+    let fail: (e: Error) => void = () => {};
+    getRun.mockImplementationOnce(
+      () =>
+        new Promise<never>((_, reject) => {
+          fail = reject;
+        }),
+    );
+    listRunsPage.mockResolvedValue({
+      runs: [run("r-1", "first", "s-1", { memories_used: [], memories_written: [] })],
+      total: 1,
+      paged: true,
+      listsUnread: true,
+    });
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "first" }));
+    const dialog = await screen.findByRole("dialog");
+    const drawnUnread = () => {
+      expect(within(dialog).getByText("Memories the agent used")).toBeInTheDocument();
+      expect(within(dialog).queryByText(EMPTY_WHY.used)).toBeNull();
+      expect(within(dialog).queryByText(EMPTY_WHY.written)).toBeNull();
+      const unread = within(dialog)
+        .getAllByRole("note")
+        .filter((note) => note.textContent === "—");
+      expect(unread).toHaveLength(2);
+    };
+    drawnUnread();
+    act(() => fail(new Error("ClickHouse is behind")));
+    expect(await within(dialog).findByText(/Couldn't load the replay/)).toBeInTheDocument();
+    drawnUnread();
+  });
+
+  // Fails when the default, folded page that the server answered with its lists unread, and
+  // so perhaps with closed runs folded away, says its hidden runs used no memory: while
+  // ClickHouse lags the server cannot tell which of them did.
+  it("says a folded page whose lists were not read may hide closed runs, not that they used none", async () => {
+    listRunsPage.mockImplementation(async (_id, opts) =>
+      opts?.memoryActivity === "with"
+        ? { runs: [], total: 0, paged: true, listsUnread: true }
+        : { runs: [run("r-1", "first", "s-1")], total: 1, paged: true },
+    );
+    render(<Runs />);
+    expect(await screen.findByText("Memory use not read for this page")).toBeInTheDocument();
+    expect(screen.queryByText("No runs with reported memory use or writes")).toBeNull();
+    expect(screen.queryByText(/A hidden run saved no memories/)).toBeNull();
+    expect(screen.queryByText("No runs yet")).toBeNull();
+    expect(screen.getByText(/so closed runs may not be shown/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
+    expect(await screen.findByRole("button", { name: "first" })).toBeInTheDocument();
+  });
+
+  // Fails when a folded page whose lists were not read lists the runs it kept (an active
+  // one) as if they were all, with nothing saying closed runs may be left out.
+  it("says over a folded page whose lists were not read that closed runs may not be shown", async () => {
+    listRunsPage.mockImplementation(async (_id, opts) =>
+      opts?.memoryActivity === "with"
+        ? { runs: [run("r-1", "still going", "s-1", { status: "active" })], total: 1, paged: true, listsUnread: true }
+        : {
+            runs: [run("r-1", "still going", "s-1", { status: "active" }), run("r-2", "closed one", "s-1")],
+            total: 2,
+            paged: true,
+          },
+    );
+    render(<Runs />);
+    await screen.findByRole("button", { name: "still going" });
+    expect(screen.getByText(FOLD_UNREAD).closest('[role="status"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
+    expect(await screen.findByRole("button", { name: "closed one" })).toBeInTheDocument();
+    expect(screen.queryByText(FOLD_UNREAD)).toBeNull();
+  });
+
+  // Fails when a search over a folded page whose lists were not read says no run with
+  // reported memory use or writes matches it: a closed run that did may be left out.
+  it("says a search over a folded page whose lists were not read may miss closed runs", async () => {
+    listRunsPage.mockImplementation(async (_id, opts) => {
+      const closed = run("r-2", "closed lane", "s-1");
+      if (opts?.memoryActivity !== "with") return { runs: [closed], total: 1, paged: true };
+      return opts.q
+        ? { runs: [], total: 0, paged: true, listsUnread: true }
+        : { runs: [run("r-1", "still going", "s-1", { status: "active" })], total: 1, paged: true, listsUnread: true };
+    });
+    render(<Runs />);
+    await screen.findByRole("button", { name: "still going" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "lane" } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "still going" })).toBeNull());
+    expect(screen.getByText(FOLD_UNREAD)).toBeInTheDocument();
+    expect(screen.queryByText(/No runs with reported memory use or writes match/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
+    expect(await screen.findByRole("button", { name: "closed lane" })).toBeInTheDocument();
+  });
+
+  // Fails when the notice takes the filtered state's place and its actions with it: a
+  // search that found nothing keeps Clear filters, and a request-like one the way to look
+  // for the request.
+  it("keeps the filtered state's actions beside the notice of a folded search not read", async () => {
+    listRunsPage.mockImplementation(async (_id, opts) => {
+      if (opts?.memoryActivity !== "with") return { runs: [run("r-2", "closed lane", "s-1")], total: 1, paged: true };
+      return opts.q
+        ? { runs: [], total: 0, paged: true, listsUnread: true }
+        : { runs: [run("r-1", "still going", "s-1", { status: "active" })], total: 1, paged: true };
+    });
+    render(<Runs />);
+    await screen.findByRole("button", { name: "still going" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "req-7f3a" } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "still going" })).toBeNull());
+    expect(screen.getByText(FOLD_UNREAD)).toBeInTheDocument();
+    // The filtered row says what is on screen, not that no run matches.
+    expect((await screen.findByText(/^Nothing shown for/)).closest('[role="status"]')).toHaveTextContent(
+      "Nothing shown for req-7f3a",
+    );
+    expect(screen.getByRole("button", { name: "Look for a request with this id" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show hidden runs" })).toBeInTheDocument();
+    // Clear filters clears the search and the fold, as from the filtered row.
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(await screen.findByRole("button", { name: "closed lane" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Search runs" })).toHaveValue("");
+    expect(screen.queryByText(FOLD_UNREAD)).toBeNull();
+  });
+
+  // Fails when a search that empties a folded page whose lists were also unread keeps the
+  // notice mounted, so its unchanged status line tells a screen reader nothing of the empty
+  // answer, or when it mounts again while the search's read is in flight: it mounts again
+  // once, beside the filtered row, when the empty answer replaces the rows.
+  it("says the notice anew, once, when a search empties a folded page whose lists were also unread", async () => {
+    let answer: (page: RunListPage) => void = () => {};
+    listRunsPage.mockImplementation(async (_id, opts) => {
+      if (opts?.memoryActivity !== "with") return { runs: [run("r-2", "closed lane", "s-1")], total: 1, paged: true };
+      if (opts.q)
+        return new Promise<RunListPage>((resolve) => {
+          answer = resolve;
+        });
+      return {
+        runs: [run("r-1", "still going", "s-1", { status: "active" })],
+        total: 1,
+        paged: true,
+        listsUnread: true,
+      };
+    });
+    render(<Runs />);
+    await screen.findByRole("button", { name: "still going" });
+    const over = screen.getByText(FOLD_UNREAD).closest('[role="status"]');
+    expect(over).not.toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "lane" } });
+    await waitFor(() => expect(listRunsPage.mock.calls.at(-1)?.[1]?.q).toBe("lane"));
+    expect(over?.isConnected).toBe(true);
+    await act(async () => answer({ runs: [], total: 0, paged: true, listsUnread: true }));
+    await waitFor(() => expect(over?.isConnected).toBe(false));
+    const beside = (await screen.findByText(FOLD_UNREAD)).closest('[role="status"]');
+    expect(beside).not.toBeNull();
+    expect(beside).not.toBe(over);
+    expect(screen.getByText(/^Nothing shown for/).closest('[role="status"]')).toHaveTextContent(
+      "Nothing shown for lane",
+    );
+  });
+
+  // The filtered state of a folded search whose lists were not read, with the notice beside
+  // it; every read after it is held while `held()` says so.
+  async function filteredUnread(held: () => boolean) {
+    listRunsPage.mockImplementation(async (_id, opts) => {
+      if (held()) return new Promise<RunListPage>(() => {});
+      if (opts?.memoryActivity !== "with") return { runs: [run("r-2", "closed lane", "s-1")], total: 1, paged: true };
+      return opts.q
+        ? { runs: [], total: 0, paged: true, listsUnread: true }
+        : { runs: [run("r-1", "still going", "s-1", { status: "active" })], total: 1, paged: true, listsUnread: true };
+    });
+    render(<Runs />);
+    await screen.findByRole("button", { name: "still going" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "lane" } });
+    await screen.findByText(/^Nothing shown for/);
+    const beside = screen.getByText(FOLD_UNREAD).closest('[role="status"]');
+    expect(beside).not.toBeNull();
+    return beside;
+  }
+
+  // Fails when another search from the filtered state mounts the notice again while its read
+  // is in flight: the page on screen has not changed, and the notice would be said again.
+  it("keeps the notice beside the filtered row while another search's read is in flight", async () => {
+    let held = false;
+    const beside = await filteredUnread(() => held);
+    held = true;
+    fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "lanes" } });
+    await waitFor(() => expect(listRunsPage.mock.calls.at(-1)?.[1]?.q).toBe("lanes"));
+    expect(beside?.isConnected).toBe(true);
+  });
+
+  // Fails when Show hidden runs, from the filtered state, mounts the notice again while the
+  // unfolded read is in flight: right after the reader asked to see them, it would say
+  // again that closed runs may not be shown.
+  it("keeps the notice beside the filtered row while Show hidden runs reads", async () => {
+    let held = false;
+    const beside = await filteredUnread(() => held);
+    held = true;
+    fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
+    await waitFor(() => expect(listRunsPage.mock.calls.at(-1)?.[1]?.memoryActivity).not.toBe("with"));
+    expect(beside?.isConnected).toBe(true);
+  });
+
+  // Fails when the notice follows the toggle rather than the page on screen: folding again
+  // from an unfolded page whose lists were not read would say closed runs may not be shown
+  // over a list that shows them, until the folded read answers.
+  it("says nothing of the fold over a page read unfolded while the folded read is in flight", async () => {
+    listRunsPage.mockImplementation(async (_id, opts) =>
+      opts?.memoryActivity === "with"
+        ? { runs: [run("r-1", "still going", "s-1", { status: "active" })], total: 1, paged: true }
+        : {
+            runs: [run("r-1", "still going", "s-1", { status: "active" }), run("r-2", "closed one", "s-1")],
+            total: 2,
+            paged: true,
+            listsUnread: true,
+          },
+    );
+    render(<Runs />);
+    await screen.findByRole("button", { name: "still going" });
+    fireEvent.click(screen.getByText("Show runs with no reported memory use or writes"));
+    expect(await screen.findByRole("button", { name: "closed one" })).toBeInTheDocument();
+    listRunsPage.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(screen.getByText("Show runs with no reported memory use or writes"));
+    await waitFor(() => expect(listRunsPage.mock.calls.at(-1)?.[1]?.memoryActivity).toBe("with"));
+    expect(screen.getByRole("button", { name: "closed one" })).toBeInTheDocument();
+    expect(screen.queryByText(FOLD_UNREAD)).toBeNull();
   });
 
   it("put each session under its own heading when grouped", async () => {

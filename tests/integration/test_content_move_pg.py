@@ -154,10 +154,13 @@ _FROM = {
     "segments": "segments",
     "chunk_terms": "chunk_terms",
     "postings": "postings",
+    "pair_postings": "pair_postings",
     "embed_queue": "embed_queue FINAL",
     "writer_epochs": "writer_epochs",
     "access_groups": "access_groups FINAL",
 }
+# The compared tables that carry no `ins_time`.
+_UNTIMED = ("postings", "pair_postings")
 _TERM_DF = (
     "SELECT term, level, sum(chunks) AS chunks, sum(postings) AS postings "
     f"FROM term_df WHERE {_NS} GROUP BY term, level HAVING chunks != 0 OR postings != 0"
@@ -173,7 +176,7 @@ async def _rows(
     params = {"org_id": entry.org_id, "ns_id": entry.ns_id}
     found = {}
     for table, source in _FROM.items():
-        columns = "*" if times or table == "postings" else "* EXCEPT (ins_time)"
+        columns = "*" if times or table in _UNTIMED else "* EXCEPT (ins_time)"
         rows = await c.query_all(f"SELECT {columns} FROM {source} WHERE {_NS}", params)
         found[table] = sorted(rows, key=repr)
     found["term_df"] = sorted(await c.query_all(_TERM_DF, params), key=repr)
@@ -319,12 +322,18 @@ async def test_the_postings_go_in_ranges_of_a_bound_number_of_rows_whatever_thei
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every chunk has a posting of the corpus term, 0, and these documents share their
-    words too: a range ends at the key the bound's rows reach, inside a term as well."""
+    words too: a range ends at the key the bound's rows reach, inside a term as well, of
+    `postings` and of `pair_postings` alike. The pair rows are the postings' with each term
+    one more, so a pair range bounded or copied from `postings` lands other rows."""
     org = unique_org("cm-terms")
     source, target = shards.pooled
     entry = await directory_cases.place(org, "docs", source)
     docs = [_write(entry, f"doc://ann/{i}", f"shared words {i}") for i in range(5)]
     assert await cw.submit(entry, docs) == [None] * 5
+    c = await content_directory.writer_client(source)
+    params = {"org_id": entry.org_id, "ns_id": entry.ns_id}
+    pairs = "SELECT * REPLACE (term + 1 AS term) FROM postings"
+    await c.execute(f"INSERT INTO pair_postings {pairs} WHERE {_NS}", params)
     copied: list[int] = []
     copy = content_moves.copy_postings
 
@@ -342,13 +351,17 @@ async def test_the_postings_go_in_ranges_of_a_bound_number_of_rows_whatever_thei
         with pytest.raises(ConnectionError):
             await content_move.move(org, "docs", target)
 
-    held = (await _rows(source, entry))["postings"]
-    assert sum(r["term"] == 0 for r in held) == 5
+    held = await _rows(source, entry)
+    assert sum(r["term"] == 0 for r in held["postings"]) == 5
+    assert sum(r["term"] == 1 for r in held["pair_postings"]) == 5
+    assert not {r["term"] for r in held["pair_postings"]} & {r["term"] for r in held["postings"]}
     # No range holds more than the bound's 2 rows: each document has one chunk, so no two
     # rows share a key, and the corpus term's 5 rows take several ranges.
-    assert max(copied) <= 2 and sum(copied) == len(held)
-    assert len(copied) >= len(held) // 2
-    assert (await _rows(target, entry))["postings"] == held
+    rows = len(held["postings"]) + len(held["pair_postings"])
+    assert max(copied) <= 2 and sum(copied) == rows
+    assert len(copied) >= rows // 2
+    moved = await _rows(target, entry)
+    assert (moved["postings"], moved["pair_postings"]) == (held["postings"], held["pair_postings"])
 
 
 async def test_a_write_between_the_postings_ranges_copies_reaches_the_target(

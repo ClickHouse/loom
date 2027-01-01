@@ -113,7 +113,6 @@ def _reads() -> dict[str, Callable[[], Awaitable[Any]]]:
         "namespaces.holds_login_email": lambda: namespaces.holds_login_email(ORG, "a@x.io"),
         "namespaces.labels": lambda: namespaces.labels(ORG, ["ns"]),
         "namespaces.switch": lambda: namespaces.switch(ORG, "ns", "link_suggestions"),
-        "identity_index.named": lambda: identity_index.named(ORG, "a@x.io"),
         "identity_index.holds_registry_rows": lambda: identity_index.holds_registry_rows(ORG),
         "jit.registry_row": lambda: jit.registry_row(ORG, "ns"),
         "jit.accounts_naming": lambda: jit.accounts_naming(ORG, "a@x.io"),

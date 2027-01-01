@@ -870,7 +870,9 @@ class _Statements:
 
 async def _evaluated(conditions: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> _Statements:
     """The statements one preview of a rule with `conditions` sends, over a source that
-    holds nothing."""
+    holds nothing. No caller is bound, so `caller_view` is False, what
+    `copy_ops.judged_as_served` answers for a call with no caller. It only judges outcomes
+    after every read, so it changes nothing the tests assert."""
 
     @asynccontextmanager
     async def published_reads(org: str, namespaces: list[str]) -> Any:
@@ -887,6 +889,7 @@ async def _evaluated(conditions: dict[str, Any], monkeypatch: pytest.MonkeyPatch
         dry_run=True,
         scope=WHOLE_NAMESPACE,
         owner_label=None,
+        caller_view=False,
         now=naive_utc_now(),
         ch=ch,
     )

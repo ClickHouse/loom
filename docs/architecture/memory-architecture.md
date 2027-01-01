@@ -2589,6 +2589,45 @@ names, re-hashes links after a rules change, records the [called code that
 changed](#called-code-that-changed) and runs the policies
 ([following code](living-documents.md#following-code)).
 
+A link stores the name its row is stored under and the memory id, and every read and
+pass that joins links to memory heads matches them on that pair
+(`store.code_links.stored_at`), but for the copies a moved row takes, below. A person's
+kept version in the derived shadow holds the shared row's id and, with the same text,
+files, repository and user, the same inputs hash, and keeps links of its own.
+`memory.get`, `memory.list`, `memory.bulk_get`, `memory.get_by_id` and `memory.for_file`
+serve the code state of each row they read from the links stored at its name and id
+alone, a symbol's lessons and the path lessons take a served row's state and times from
+them, and a pass over a rewritten or deleted row writes or tombstones those links and
+leaves the other name's as they are. `memory.for_file` reads the links stored under the
+names it addresses and not under their derived shadows, so it shows a shadow's row with
+no code state. A relabel in place keeps the name, so the links stay.
+
+A row moved between the target and its derived shadow with its text, by a labelled
+restatement or a declassification, tombstones its row under the old name as it writes
+the new one. A served row with no link under its name, whose id holds live links under
+the other name of its namespace all made from the same inputs, takes copies of those
+links with their state, baseline, `changed_since` and changed callees when a read of the
+heads of its id, taken for such a row alone, finds no live row under the other name.
+Beside a live row there, as for a shared row written again after a delete that left its
+kept version, or a kept version written with the shared row's text, the row is linked
+anew from its own text: the other row's links hold that row's code state, which a reader
+of this one may not be served. Each copy takes a fresh version, so it outlasts the
+tombstone of an earlier copy at its key, and is left uncovered so the follow engine
+checks it at the next head; the pass reads the row again after the insert, as it does a
+row it links, and links a text rewritten meanwhile. `memory.get`, `memory.list`,
+`memory.bulk_get`, `memory.get_by_id`, a symbol's lessons and the path lessons serve the
+code state the copies hold. The pass over a moved row's tombstone drops the old links. A
+row moved with another text is linked anew. The backfill reads rows by identity, so it
+can read a moved row's tombstone first: the old links go, and the moved row is linked
+anew.
+
+`namespace.restore` with `rebind_agent` writes a snapshot of a namespace into that
+namespace with each memory's id under the other agent, so one id has rows under two keys
+of one name. Those rows share the links stored there, since the sort keys of
+`memory_code_links` and `memory_event_refs` end at the namespace and the id, with no
+writer, user, session or key: both rows read those links, and a pass over either writes
+them. Telling them apart needs those keys to hold the row's identity.
+
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition
 renamed or moved, with its code unchanged or edited, the pass swaps the old name or path

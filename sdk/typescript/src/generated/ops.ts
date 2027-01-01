@@ -10237,6 +10237,7 @@ export interface KnowledgeBulkEntryOutcome {
   written: boolean;
   conflict?: boolean;
   current?: DocumentCurrent | null;
+  note?: string;
   refused?: KnowledgeEntryRefusal | null;
   draft_id?: string;
   content_sha256?: string;
