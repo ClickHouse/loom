@@ -237,3 +237,47 @@ async def test_a_read_refusal_reaches_the_caller() -> None:
         pytest.raises(PermissionError),
     ):
         await _order(repo, st, rows, _QUERY, 5)
+
+
+async def test_a_named_result_keeps_its_slot_when_the_helper_enters_the_page() -> None:
+    repo, st, rows = _case()
+    query = "With Spare1, " + _QUERY
+    # File saturation already discounts the slots before the graph read.
+    plain, state, original = _case()
+    plain.calls = []
+    baseline = await _order(plain, state, original, query, 4)
+    order = await _order(repo, st, rows, query, 4)
+    assert order[2].body == _STORE
+    assert order[3].unit_id == rows[3].unit_id
+    assert order[4].unit_id == rows[2].unit_id
+    assert [u.score for u in order] == [u.score for u in baseline] + [baseline[-1].score]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "q.items, q.next = nil, 0; return 7",
+        "q.next, q.items = 0, nil; return 7",
+        "q.items = nil; return 7",
+        "return holder.\n    q.items[0]",
+        "return holder. /* outer */ q.items[0]",
+    ],
+)
+async def test_writing_a_field_or_reading_a_different_receiver_is_insufficient(body: str) -> None:
+    repo, st, rows = _case()
+    code = rows[0].body.replace("return q.items[0]", body)
+    rows[0].body = repo.defs[0]["content"] = code
+    rows[0].end_line = repo.defs[0]["end_line"] = rows[0].start_line + len(code.splitlines()) - 1
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    assert not repo.reads
+
+
+@pytest.mark.parametrize("joiner", ["\n    ", " /* nested */ "])
+async def test_a_selector_can_continue_after_a_dot(joiner: str) -> None:
+    repo, st, rows = _case()
+    code = _STORE.replace("q.items =", f"holder.{joiner}q.items =")
+    repo.defs[2]["content"] = code
+    repo.defs[2]["end_line"] = 17 + len(code.splitlines()) - 1
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]

@@ -9,7 +9,7 @@ from server.code.app.search import called_helpers
 from server.code.app.search import connectivity as graph
 from server.code.app.search.go_evidence import _declaration, _lines
 from server.code.app.search.go_method_path import _question, _selectors, receiver_body
-from server.code.app.search.related_methods import _order
+from server.code.app.search.related_methods import place_support
 from server.code.app.search.state import _SearchState
 from server.code.domain.anchor import bare_name
 from server.code.domain.index.state import IndexState
@@ -49,7 +49,9 @@ def _update(caller: CodeUnit, reader: CodeUnit) -> _Update | None:
         for i, text in enumerate(_lines(caller))
         if pattern.findall(text) == matches
     ]
-    fields = set(re.findall(rf"(?<![\w.]){b[0]}\.(\w+)\b(?!\s*(?:\(|=(?!=)))", b[1]))
+    # A field on the left of a multiple assignment is not a read. Take
+    # only a value the other method returns or iterates over directly.
+    fields = set(re.findall(rf"\b(?:return|range) {b[0]}\.(\w+)\b(?!\()", b[1]))
     if len(lines) != 1 or not fields:
         return None
     target = f"{caller.symbol.rpartition('::')[0]}::{matches[0]}"
@@ -156,10 +158,7 @@ async def place_go_effect(
         if not effect:
             return ranked, frozenset()
         sid, unit = effect
-        slots = _order([*ranked, unit], (len(ranked),), query, fixed=2)
-        if not slots or slots[2] != len(ranked):
-            return ranked, frozenset()
-        order = called_helpers._place(ranked, 1, [unit])
+        order = place_support(ranked, [unit], query, fixed=2)
         if order is ranked:
             return ranked, frozenset()
         await graph.annotate_added(repo, org, ns, {sid: order[2]})
