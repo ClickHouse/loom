@@ -318,11 +318,15 @@ def test_a_served_source_reads_its_option_from_its_governance_views_controls(
     raw = StoredUnfurl(hosts=("a.example.com",)).json()
     controls = Controls(SRC.source_id, unfurl_json=raw)
     row = controls_store.controls_row(SRC, controls, "", actor="human:ada", version=1)
-    governed = source_controls._view(SRC, row, [], None, 0, "", admin=True, check_view=None)
+    governed = source_controls._view(
+        SRC, row, [], None, 0, "", admin=True, counted=True, check=None
+    )
     assert governed.unfurl_json == raw
     view = asyncio.run(source_unfurl.view(SRC, admin, governed))
     assert view is not None and view.hosts == ["a.example.com"] and view.stored is not None
-    shown = asyncio.run(source_unfurl.view(SRC, admin, source_controls._unread_view(SRC)))
+    shown = asyncio.run(
+        source_unfurl.view(SRC, admin, source_controls._unread_view(SRC, counted=True))
+    )
     assert shown is not None and not shown.readable
 
 

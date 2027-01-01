@@ -322,3 +322,41 @@ async def test_a_deleted_documents_item_is_judged_by_its_tombstone(
         assert answer == _unknown(item["item_id"]) and "insert" not in sent
     else:
         assert isinstance(answer, dict) and answer["state"] == "purged" and "insert" in sent
+
+
+@pytest.mark.parametrize("held", ["namespace"], indirect=True)
+@pytest.mark.parametrize("action", ["release", "purge"])
+@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+async def test_an_item_of_a_document_a_labelled_write_moved_out_of_reach_answers_as_an_unknown_id(
+    held: _Store, monkeypatch: pytest.MonkeyPatch, postgres: bool, action: str
+) -> None:
+    """Fails when the item of a document a labelled write moved into the derived shadow,
+    under a set the caller does not read, is judged by the tombstone the move left under
+    the namespace, which carries no label: the release or purge then goes through, where
+    an unknown id answers 404. The live row in the shadow outranks the tombstone
+    (`documents.label_hidden` with `deleted_heads`), so the answer, what the call sends
+    and the store figures are those of a source that holds no such item. A shared
+    document deleted beside another person's kept version stays purgeable."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    _org_labels(monkeypatch, True)
+    shadow = held.home + "~derived"
+    held.scope = LabelScope(
+        targets=(held.home,), shadows={shadow: (3,)}, loaded={shadow: frozenset({3})}
+    )
+    item = row(1, namespace=held.home)
+    body = {"action": action, "item_id": item["item_id"], "confirm": item["item_id"]}
+    missing = await _answered(held, lambda: call(**body))
+    held.store(_document(held.home, removed=False, deleted=True), item)
+    moved = {
+        **_document(held.home, removed=False),
+        "namespace": shadow,
+        "version": 60,
+        "label_set_id": 7,
+        "input_namespaces": ["elsewhere"],
+    }
+    held.store(moved)
+    assert await _answered(held, lambda: call(**body)) == missing
+    assert missing[0] == _unknown(item["item_id"])
+    held.store({**moved, "input_namespaces": [label_scope.kept_entry("someone")]})
+    answer, *_, sent = await _answered(held, lambda: call(**body))
+    assert isinstance(answer, dict) and "insert" in sent

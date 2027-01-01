@@ -128,11 +128,12 @@ async def load_label(f: TurnFilter) -> TurnFilter:
 
 def _label(f: TurnFilter) -> label_scope.LabelScope:
     """The label scope a statement over `f`'s recorded turns reads under. One never loaded
-    is refused while a loader is installed, so a read cannot take the plain filter by
+    is refused while a loader answers `label_scope.scope` (`label_scope.scoped`: one
+    installed, or a `judged_as` binding), so a read cannot take the plain filter by
     omission; without one (unit tests, the CLI) it is the plain filter."""
     targets = tuple(sorted(set(f.namespaces)))
     if f.label is None:
-        if label_scope.installed():
+        if label_scope.scoped():
             raise RuntimeError("a read of recorded turns whose label scope was never loaded")
         return label_scope.every_row(*targets)
     if f.label.targets != targets:
