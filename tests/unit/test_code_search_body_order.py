@@ -131,6 +131,7 @@ def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> Non
         "How does (*Builder).build(x) handle an exception from ops.compose(x)?",
         "What does ops.compose(clean(x), save) do?",
         "How do I test ops.compose(x)?",
+        "How is ops.compose(x) tested?",
         "Which tests cover ops.compose(x)?",
         "Which specs cover ops.compose(x)?",
         "Which unit specs exercise ops.compose(x)?",
@@ -162,6 +163,8 @@ def test_a_matching_method_suffix_cannot_change_the_written_owner() -> None:
 def test_an_explicit_request_for_tests_keeps_their_source(path: str) -> None:
     rows = [_body("suite::setup", path=path), _body("ops::compose")]
     assert called_body("Which tests cover ops.compose(x)?", rows) is None
+    assert called_body("How is ops.compose(x) tested?", rows) is None
+    assert called_body("How do we exercise ops.compose(x)?", rows) is None
     rows[1].path = path
     assert called_body("How does ops.compose(x) work?", rows) is None
 
@@ -269,6 +272,13 @@ def test_a_cpp_class_does_not_need_an_enclosing_namespace() -> None:
     ]
     assert called_body("What does Engine::compile(x) return?", rows) is None
     assert called_body("What does Other::compile(x) return?", rows) == 1
+
+
+@pytest.mark.parametrize("receiver", ["Queue", "queue", "pkg.Queue", "Queue::Inner"])
+def test_a_free_function_cannot_displace_the_named_receiver(receiver: str) -> None:
+    rows = [_body("src.queue::Queue", kind="class_skeleton"), _body("src.ops::compose")]
+    rows[0].body = "class Queue {\n  static compose(x);\n}\n"
+    assert called_body(f"What does {receiver}.compose(x) return?", rows) is None
 
 
 def test_a_long_argument_list_cannot_hide_a_second_named_target() -> None:

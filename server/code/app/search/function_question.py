@@ -203,13 +203,15 @@ def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool
     # can turn that question into a request for tests or documentation.
     if qualified:
         query = _QUALIFIED_CALL.sub("(", query, 1)
-    if re.search(r"\b(?:specs?|specifications?)\b", query, re.I):
+    if re.search(r"\b(?:tested|specs?|specifications?)\b", query, re.I):
+        return False
+    # Do not trade a test body or a leading test outline for implementation code.
+    extra = [u for u in units if _noise_path(u.path, prose=True) or is_test_unit_path(u.path)]
+    if any(u is units[0] or u.kind != "class_skeleton" for u in extra):
         return False
     if asks_for_implementation(query):
         return True
-    # A pipeline can be the program under discussion. Preserve actual test
-    # bodies even if the question also describes the program.
-    extra = [u for u in units if _noise_path(u.path, prose=True) or is_test_unit_path(u.path)]
+    # A pipeline can be the program under discussion.
     if not extra and asks_for_implementation(re.sub(r"\bpipeline\b", "", query, flags=re.I)):
         return True
     # "In my test" can supply inputs. It does not ask to write a test.
@@ -220,7 +222,6 @@ def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool
     return (
         qualified
         and setup != query
-        and all(u.kind == "class_skeleton" for u in extra)
         and bool(re.search(r"\b(?:my|our|I|we)\b", query, re.I))
         and asks_for_implementation(setup)
     )
@@ -264,6 +265,14 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
     leaves = set(_LEAF.findall(query)) - {name}
     if not leaves.isdisjoint(map(bare_name, symbols)):
         return None
+    if not targets[name] and (
+        owner := re.search(rf"\b(\w+)\s*(?:\.|::|->)\s*{re.escape(name)}\s*\(", query)
+    ):
+        # A receiver can name a class on the page even when its method is absent.
+        if owner[1][0].isupper() or any(
+            owner[1].casefold() == bare_name(symbol).casefold() for symbol in symbols
+        ):
+            return None
     # A public function can be re-exported. A method with a different
     # receiver cannot stand in for a member of the requested class.
     if (
