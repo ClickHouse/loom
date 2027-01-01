@@ -35666,26 +35666,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       failures. A rollback needs no step. `tests/unit/test_namespace_hints_store_figures.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1349. **Over MCP and for the assistant, every string cell of a query result is fenced,
-      whatever its column is named** (no migration, no setting, no wire field;
-      `QUERY_CELL_LABEL` and `_query_result` in `server/memory/domain/prompt_fence.py`).
-      A query result is the table that names each column as an object, its `name` beside
-      its type: the answer of `insights.query` and of `knowledge.query`, each entry of
-      `knowledge.synthesize`'s `calculations`, and the `result` of a composite read's
-      `query` part in a `live.query` answer. In the text block of an MCP reply, in
-      `structuredContent` for a client whose model reads it, and in each tool result the
-      assistant's model reads, N fences every string of such a table's `rows`, each
-      string of a list or a mapping a cell holds among them, the mapping's keys too, and
-      serves numbers, booleans, nulls and `columns` as written; N-1 serves every cell as
-      written. The rows, their order and `row_ids` are the same on both builds, and so
-      is the HTTP reply, which neither build fences. Under an MCP reply budget N measures
-      the reply with those cells fenced, so a `knowledge.query` page or a cut
-      `insights.query` answer of N can hold fewer rows than one of N-1 under the same
-      budget, and a composite read's entry can leave out a part's result that N-1 keeps;
-      the `next` of a `knowledge.query` page names the row it reads on from the same way
-      on both builds, so either build reads on from the other's page. Nothing is stored
-      and no field is added or removed: the fence is applied when the reply is written.
-      So during the upgrade the same call holds those markers or not by the build that
+1349. **Over MCP and for the assistant, each column's name and every non-blank string of
+      the rows of a query result are fenced** (no migration, no setting, no wire field;
+      `QUERY_CELL_LABEL`, `QUERY_COLUMN_LABEL` and `_query_result` in
+      `server/memory/domain/prompt_fence.py`). A query result is the table that names
+      each column as an object, its `name` beside its type: the answer of
+      `insights.query` and of `knowledge.query`, each entry of `knowledge.synthesize`'s
+      `calculations`, and the `result` of a composite read's `query` part in a
+      `live.query` answer. In the text block of an MCP reply, in `structuredContent` for
+      a client whose model reads it, and in each tool result the assistant's model reads,
+      N fences each column's `name` and every non-blank string of such a table's `rows`,
+      each string of a list or a mapping a cell holds among them, the mapping's keys too,
+      and serves a column's other fields, numbers, booleans and nulls as written. A table
+      of that shape with no row is read the same way, a result that read none and a
+      dataset read with no sample row (`knowledge.dataset_get`,
+      `knowledge.dataset_approve`) alike, and N's MCP reply keeps the empty `rows` of one
+      below the top of an answer, which N-1's leaves out. The rows, their order and
+      `row_ids` are the same on both builds, and so is the HTTP reply, which neither
+      build fences. Under an MCP reply budget N measures the reply with those names and
+      cells fenced and, of the rows that fit as the op answers them, keeps the most whose
+      reply fits, so a `knowledge.query` page or a cut `insights.query` answer of N can
+      hold fewer rows than one of N-1 under the same budget, or a few more, and a
+      composite read's entry can leave out a part's result that N-1 keeps; the `next` of
+      a `knowledge.query` page names the row it reads on from the same way on both
+      builds, so either build reads on from the other's page. Nothing is stored and no
+      field is added or removed: the fence is applied when the reply is written. So
+      during the upgrade the same call holds those markers or not by the build that
       serves it. A rollback needs no step. `tests/unit/test_untrusted_fence.py` and
       `tests/unit/test_composite_run.py` check N's side; the mixed-version gate does not
       check this rule.

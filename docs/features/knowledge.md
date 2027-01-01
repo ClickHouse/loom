@@ -13944,13 +13944,14 @@ clarification answers `422` until it is approved, and one replaced (by an ingest
 retyping approval) while the query ran answers `409 PRECONDITION_FAILED`: run it again
 ([queries](../architecture/document-extraction.md#queries)).
 
-Over MCP, and in the tool results the assistant reads, each string cell of `rows` is
-fenced as data, whatever its column: a dataset's cells are its file's text, a facet's
-values its items', and the result names no class of them
-([copied text](provenance.md#copied-text-reaching-a-model)). Numbers, booleans, nulls and
-`columns` are served as written, and an HTTP reply holds no fence. A date, a time and a
-number the answer writes as text (an integer past 2^53, a fraction a double cannot hold)
-are string cells, fenced as any other.
+Over MCP, in the text block and in the `structuredContent` sent to a client whose model
+reads it, and in the tool results the assistant reads, each column's name and every
+non-blank string of `rows` are fenced as data, whatever the column: a dataset's cells and
+column names are its file's text, a facet's values its items', and the result names no
+class of them ([copied text](provenance.md#copied-text-reaching-a-model)). A column's
+other fields, numbers, booleans and nulls are served as written, and an HTTP reply holds
+no fence. A date, a time and a number the answer writes as text (an integer past 2^53, a
+fraction a double cannot hold) are string cells, fenced as any other.
 
 ## Where originals are stored
 
