@@ -1089,7 +1089,7 @@ carries the stamp at its new version: the person's clear moved it, or a privacy 
 (`mark_source`, which keeps `kept_by`) rewrote it with the stamp on. One that moves again
 fails, noted the same way.
 While build N-1 serves, its restores answer these races as before
-([rolling upgrades](rolling-upgrades.md#the-rules), rule 1462).
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 1468).
 
 A person's restore whose clear landed and whose row write was then refused or failed (a
 blacklist refusal, a failed insert, a cancelled request) leaves the row tombstoned with

@@ -39681,7 +39681,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_org_deletion.py` and `tests/unit/test_cell_move_remove.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1462. **A document's restore that finds a decision's row served tells a person's restore
+1468. **A document's restore that finds a decision's row served tells a person's restore
       from another document's, and the revive finishes a document restore's row** (no
       migration, no setting, no wire field). N's `knowledge.restore` makes its
       `memory.restore` once more when the commit is sent back (`HeadChangedError`), and
