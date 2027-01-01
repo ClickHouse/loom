@@ -37151,7 +37151,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       cursor either build wrote reads on the other, which lists its own namespaces from
       there. Where the caller's label scope reads a set of such a shadow, N sends one
       judgement statement for each slice of 201 names that holds the shadow's name, where
-      N-1 sent none for it. Both builds write the same rows. A rollback needs no step.
+      N-1 sent none for it. Where that slice also holds names N does not judge, N builds
+      the slice's label scope a second time, over the judged names' targets, and sends
+      that build's label-state reads (the namespaces' incarnations, by key), where N-1
+      built it once. Both builds write the same rows. A rollback needs no step.
       `tests/unit/test_knowledge_list_store_figures.py` and
       `tests/unit/test_marks_read_repo_namespaces.py` check N's side; the mixed-version
       gate does not check this rule.

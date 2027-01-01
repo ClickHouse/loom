@@ -412,9 +412,11 @@ async def test_a_repo_list_reports_a_hidden_shadow_mark_as_no_mark(
     """NS's only mark in the repository is on a document of its shadow in a set the caller
     does not read: whether the scope reads another set of the shadow, lets in another
     version, reads none or leaves the target's removed rows out, the list answers, notes
-    and reports as a world with no such mark, with every statement sent after the hold.
+    and reports as a world with no such mark, with every statement sent after the hold;
+    a scope that reads no set of the shadow sends the same statements as that world.
     Fails when the shadow's name lists NS, or counts it toward a cap as many as the
-    namespaces with a served mark, which would cut one of them and note the cut."""
+    namespaces with a served mark, which would cut one of them and note the cut, or when
+    a scope that reads no set of the shadow judges it."""
     scope_of({**HIDING, "plain filter": PLAIN}[scope])
     org_labels(False)
     monkeypatch.setattr(marks_read, "REPO_NAMESPACES_MAX", len(OTHERS))
@@ -428,6 +430,8 @@ async def test_a_repo_list_reports_a_hidden_shadow_mark_as_no_mark(
     assert hidden.timing == "app;dur=1"
     for listed in (none, hidden):
         assert listed.held and all(listed.held), listed.held
+    if scope != "reads a set":  # a scope that reads no set of the shadow drops it unread
+        assert hidden.statements == none.statements
 
 
 async def test_a_repo_lists_judgement_notes_nothing_on_the_request(

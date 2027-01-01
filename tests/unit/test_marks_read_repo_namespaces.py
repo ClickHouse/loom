@@ -270,6 +270,20 @@ async def test_a_namespace_listed_by_its_own_name_is_not_judged_again_for_its_sh
     assert pages.afters == ["", "team"]
 
 
+async def test_a_namespace_hidden_at_a_pages_end_is_listed_for_its_shadow_on_the_next(
+    pages: _Pages, served: _Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`team`'s own name ends the first page and holds no mark the caller is served, and
+    its shadow's name starts the next with one it is: fails when the judgement of its own
+    name on one page keeps its shadow's name on the next from listing it."""
+    pages.namespaces = [*_names(99), "team", "team~derived"]
+    served.hidden = frozenset({"team"})
+    monkeypatch.setattr(_Gate, "readable", frozenset({*_names(99), "team"}))
+    assert await _listed() == [*_names(99), "team"]
+    assert served.calls == [[*_names(99), "team"], ["team~derived"]]
+    assert pages.afters == ["", "team"]
+
+
 async def test_a_namespace_listed_in_one_slice_is_not_judged_again_in_the_next(
     pages: _Pages, served: _Served, monkeypatch: pytest.MonkeyPatch
 ) -> None:

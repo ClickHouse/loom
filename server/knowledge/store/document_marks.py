@@ -777,8 +777,7 @@ async def served_mark_namespaces(
     judged = [
         ns
         for ns in namespaces
-        if (ns in readable and naming.target_of(ns) not in kept)
-        or not (naming.is_shadow(ns) or ns in kept)
+        if naming.target_of(ns) not in kept and (ns in readable or not naming.is_shadow(ns))
     ]
     if not judged:
         return [ns for ns in namespaces if ns in kept]

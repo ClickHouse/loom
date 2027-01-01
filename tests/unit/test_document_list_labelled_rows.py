@@ -365,6 +365,7 @@ async def test_a_repo_candidates_shadow_name_is_kept_only_for_a_mark_served_unde
     ("found", "names", "listed"),
     [
         (LabelScope(targets=(NS,)), [SHADOW], []),
+        (LabelScope(targets=(NS,), unheld={NS: (REMOVAL,)}), [SHADOW], []),
         (
             LabelScope(
                 targets=(NS,), shadows={SHADOW: (READ,)}, loaded={SHADOW: frozenset({READ})}
@@ -373,14 +374,19 @@ async def test_a_repo_candidates_shadow_name_is_kept_only_for_a_mark_served_unde
             [NS],
         ),
     ],
-    ids=["a shadow the scope reads no set of", "a shadow whose target its own name keeps"],
+    ids=[
+        "a shadow the plain filter reads no set of",
+        "a shadow a scope of removals alone reads no set of",
+        "a shadow whose target its own name keeps",
+    ],
 )
 async def test_a_repo_candidates_shadow_name_no_read_can_keep_sends_no_statement(
     found: LabelScope, names: list[str], listed: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A shadow's name is dropped with no statement where its target's scope reads no set
-    of it, and where its target's own name is kept unread in the same judgement: fails
-    when either sends a statement, or such a name is kept."""
+    of it, the plain filter or one that leaves the target's removed rows out, and where
+    its target's own name is kept unread in the same judgement: fails when any of them
+    sends a statement, or such a name is kept."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return dataclasses.replace(found, targets=tuple(targets or ()))
