@@ -2,19 +2,20 @@
 
 `knowledge.get` serves the scenario, outcome, stage and last writer of each decision its
 document's marks and Rests on list name, a decision of another namespace (`peer/<key>`)
-included, and notes its own document as the reply's row. Each decision view the reader
-may read notes beside it (`request_work.note_served_aside`) the rows in the reader's scope
-that make the decision readable and the record whose text it serves, each under the name
-it is stored in and with its label columns, so the record takes the decision's namespace,
-the set of a row or record in its derived shadow and each removal they carry, with no
-fallback. An active record is judged by its writer's row at the key, whatever its type,
-and the view notes that row too, a row rewritten under another type included, which the
+included, and notes its own document as the reply's row. Each decision view the reader may
+read notes beside it (`request_work.note_served_aside`) the rows in the reader's scope that
+make the decision readable and the record whose text it serves, each under the name it is
+stored in and with its label columns, so the record takes the decision's namespace, the set
+of a row or record in its derived shadow and each removal they carry, with no fallback. An
+active record is judged on ClickHouse by its writer's row at the key, whatever its type,
+under a scope that narrows (`LabelScope.narrows`), and the view notes that row when the
+reader's label scope admits it, a row rewritten under another type included, which the
 decision rows read do not hold. Under the Postgres authority an active record's label
-columns are those of its writer's memory row (`pg_records.kind_heads`). A record whose
-text the view does not serve, as an active record its writer's row hides, is not noted,
-and a hidden newest record in the derived shadow brings back no older record of the
-namespace, whichever order the history's rows come in. A decision the reader cannot read
-notes nothing, and the successor of a departed Rests on key it cannot read is not read.
+columns are those of its writer's memory row (`pg_records.kind_heads`). A record whose text
+the view does not serve, as an active record its writer's row hides, is not noted, and a
+hidden newest record in the derived shadow brings back no older record of the namespace,
+whichever order the history's rows come in. A decision the reader cannot read notes
+nothing, and the successor of a departed Rests on key it cannot read is not read.
 
 The rows and records are read on clickhouse-local against the tables as schema.sql has
 them; a departed key's state is given.
@@ -133,20 +134,21 @@ RECORD_COLUMNS = (
 )
 
 
-class _Reversed(LocalCH):
-    """A `LocalCH` that answers each read's rows in the reverse of clickhouse-local's
-    order, as another replica or another merge state may."""
+class _ReversedRows:
+    """Each read's rows in the reverse of clickhouse-local's order, as another replica or
+    another merge state may answer them, for a client listed after it."""
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
-        return list(reversed(await super().query_all(sql, params, **kw)))
+        return list(reversed(await super().query_all(sql, params, **kw)))  # type: ignore[misc]
 
 
-class _KeptReversed(KeptCH):
-    """A `KeptCH`, which answers a DateTime as the driver does, with each read's rows in
-    the reverse of clickhouse-local's order."""
+class _Reversed(_ReversedRows, LocalCH):
+    """A `LocalCH` with each read's rows reversed."""
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
-        return list(reversed(await super().query_all(sql, params, **kw)))
+
+class _KeptReversed(_ReversedRows, KeptCH):
+    """A `KeptCH`, which answers a DateTime as the driver does, with each read's rows
+    reversed."""
 
 
 def _setup(rows: list[str], recs: list[str]) -> list[str]:
