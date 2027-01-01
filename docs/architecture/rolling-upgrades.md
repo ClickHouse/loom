@@ -37332,7 +37332,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       also decides before its type counts, its first reads, on N; on both builds its
       served sum decides before its own statement (`served.read_sum`), so a summary that
       completes reports the same figures on either. Both builds answer the same body, but
-      for `copies_withheld` (rule 1402), and write the same rows. A rollback needs no step.
+      for `copies_withheld` (rule 1405), and write the same rows. A rollback needs no step.
       `tests/unit/test_shadow_granule_scans.py` checks N's side; the mixed-version gate
       does not check this rule.
 
@@ -37482,7 +37482,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1402. **`copies_withheld` counts only the copies the caller's labels let it read** (no
+1405. **`copies_withheld` counts only the copies the caller's labels let it read** (no
       migration, no setting, no stored form, no wire field). N answers `sync.copies_withheld`
       of a withheld assigned source in `knowledge.source.list` and
       `knowledge.source.inspect` under the caller's scope of the namespace
