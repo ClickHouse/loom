@@ -1095,14 +1095,9 @@ async def timed(run: Run, cls: str, texts: Sequence[str], cache: load.Cache) -> 
     return [Timed(a, by.get(i, [])) for i, a in enumerate(found)]
 
 
-def _q(values: Sequence[float], q: float) -> float | None:
-    return float(np.quantile(values, q)) if values else None
-
-
 def of_round(found: Sequence[Timed], name: str) -> list[load.Statement]:
-    """The statements of round `name` that ran to their end: a failed one's time is not
-    its work's."""
-    return [s for t in found for s in t.statements if s.round == name and not s.failed]
+    """The statements of round `name` the searches of `found` sent (`load.of_round`)."""
+    return load.of_round((s for t in found for s in t.statements), name)
 
 
 def hedges(found: Sequence[Sequence[load.Statement]]) -> dict[str, int]:
@@ -1149,7 +1144,7 @@ async def latency(run: Run) -> dict[str, Any]:
             content_search.reset()
             out["burst"], during = await burst(run, texts)
     out["cold_start"] = {
-        "p99_ms": {c: _q([t.answer.ms for t in f], 0.99) for c, f in cold_start.items()}
+        "p99_ms": {c: load.quantile([t.answer.ms for t in f], 0.99) for c, f in cold_start.items()}
     }
     found += [t for f in cold_start.values() for t in f]
     out["partial_answers"] = partial + sum(t.answer.partial is not None for t in found)
@@ -1174,7 +1169,9 @@ async def statement_times(run: Run, texts: Sequence[str]) -> tuple[dict[str, Any
     for threads in gates.HOSTED_THREADS:
         with overridden("content_candidate_threads", threads):
             found = await timed_pass("org", texts, load.Cache.WARM)
-        out["threads"][str(threads)] = _q([s.ms for s in of_round(found, "candidates")], 0.5)
+        out["threads"][str(threads)] = load.quantile(
+            [s.ms for s in of_round(found, "candidates")], 0.5
+        )
     cold = await timed_pass("one", texts, load.Cache.COLD_DATA)
     warm = await timed_pass("one", texts, load.Cache.WARM)
     rounds = [load.summary(n, of_round(cold, n), of_round(warm, n)) for n in ("vectors", "heads")]
@@ -1188,8 +1185,8 @@ async def statement_times(run: Run, texts: Sequence[str]) -> tuple[dict[str, Any
             load.summary(label, of_round(cold_l, "candidates"), of_round(warm_l, "candidates"))
         )
     out["rounds"] = rounds
-    out["head_check_ms"] = _q([s.ms for s in of_round(warm, "heads")], 0.5)
-    out["spread_p99_ms"] = _q([s.ms for s in of_round(warm, "candidates")], 0.99)
+    out["head_check_ms"] = load.quantile([s.ms for s in of_round(warm, "heads")], 0.5)
+    out["spread_p99_ms"] = load.quantile([s.ms for s in of_round(warm, "candidates")], 0.99)
     return out, ran
 
 
@@ -1258,7 +1255,7 @@ async def burst(
     section: dict[str, Any] = {"p99_ms": {}, "searches": {}, "partial": {}, "to_serve_s": added}
     for c in gates.CLASSES:
         answers = [a for k, a in done if k == c]
-        section["p99_ms"][c] = _q([a.ms for a in answers], 0.99)
+        section["p99_ms"][c] = load.quantile([a.ms for a in answers], 0.99)
         section["searches"][c] = len(answers)
         section["partial"][c] = sum(a.partial is not None for a in answers)
     return section, list(found.values())
@@ -1400,12 +1397,12 @@ async def at_peak(
         "offered_rate": run.args.peak_rate,
         "sent": n,
         "answered_rate": sum(len(t) for t in found.times.values()) / seconds,
-        "late_p99_ms": _q(late, 0.99),
+        "late_p99_ms": load.quantile(late, 0.99),
         "errors": failed,
         "classes": {
             c: {
-                "p50_ms": _q(t, 0.5),
-                "p99_ms": _q(t, 0.99),
+                "p50_ms": load.quantile(t, 0.5),
+                "p99_ms": load.quantile(t, 0.99),
                 "searches": len(t),
                 "incomplete": found.incomplete[c],
             }
@@ -1461,8 +1458,8 @@ async def victim(run: Run, rng: np.random.Generator) -> list[dict[str, Any]]:
         rows.append(
             {
                 "neighbours": k,
-                "p50_ms": {c: _q(t, 0.5) for c, t in found.times.items()},
-                "p99_ms": {c: _q(t, 0.99) for c, t in found.times.items()},
+                "p50_ms": {c: load.quantile(t, 0.5) for c, t in found.times.items()},
+                "p99_ms": {c: load.quantile(t, 0.99) for c, t in found.times.items()},
                 "incomplete": {c: found.incomplete[c] for c in gates.CLASSES},
                 "errors": failed,
                 "neighbour_errors": sum(neighbours_failed),

@@ -2360,16 +2360,18 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   judged against the same rows' recall on centres trained on them all. The parts a partition
   come from rung `L`'s run, not from the rig.
 - `transitions` needs no server and spends nothing. From the real vectors in write order it
-  writes the section the transitions gate reads: for each transition, the list coverage of
-  the exact top 10 at the probes calibrated for recall 0.95 right after the last training,
-  before the slice retrains (`before`) and once it has, at the probes calibrated then
-  (`after`), with the first probes and the rows they scan over those they scanned after the
-  training. `--real-documents` gives the new topic and half the namespace deleted,
-  `--languages` (a label a row) the namespace in several languages, `--wide-vectors` with
-  `--wide-queries` (the same rows and the queries in the upgraded model's space) the model
-  upgrade, and `--renamed` (an `.npz` of `rows` and their re-embedded `vectors`) the new
-  terminology. The tenfold growth and a new org's first hour need the vectors alone. A
-  transition whose input is not given is left out, and `judge` fails it as not measured.
+  writes the section the transitions gate reads. For each transition, the slice holds the
+  rows added since its last training on their nearest lists, as the writer lists them. Its
+  list coverage of the exact top 10 is read at the probes calibrated for recall 0.95 right
+  after that training (`before`), and at the probes the recall check raises those to, by
+  `content_recall_probe_growth` (`after`). Beside them are the calibrated probes and the
+  rows they scan over those they scanned after the training. `--real-documents` gives the
+  new topic and half the namespace deleted, `--languages` (a label a row) the namespace in
+  several languages, `--wide-vectors` with `--wide-queries` (the same rows and the queries
+  in the upgraded model's space) the model upgrade, and `--renamed` (an `.npz` of `rows`
+  and their re-embedded `vectors`) the new terminology. The tenfold growth and a new org's
+  first hour need the vectors alone. A transition whose input is not given is left out,
+  and `judge` fails it as not measured.
 - `run` draws its corpus from the generator the `--rig` output calibrated, whether its check
   passed, failed or never ran: the generator is load, not evidence. It refuses a file that
   names no generator spec. The results' `load_generator` section holds the spec, the rig's
@@ -2429,17 +2431,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
 - After the searches, the one-namespace class's readers of f = 1 and f = 0.01 each get up to
   1,000 documents they read by address, warm. The `get` gate judges each reader's p99 against
   `knowledge.get`'s budget for a content namespace in the settings catalog.
-- Once the writer has stopped, `run` counts three more sections itself. `keyed_reads`: each
-  search's keyed reads (the vectors it rescored, the heads its page checked and the
-  documents whose segments it read) with its refill and extra rescoring rounds, counted
-  around the server's functions that send them. The normal case is the one-namespace class's
-  searches, fully cold and warm, whose statements give each keyed round's GETs and p50 and
-  p99. The refill case searches 20 queries in the second namespace after the documents a
-  first search's page and margin showed had their versions ended; the worst case does the
-  same after a deeper first page, with a rescoring that never stops early.
-- `statements`: 20 calls each of `content.search`, `content.get` and `content.write`, each
-  under a tag that names the op first, and the most initial statements a call sent, which
-  the gate compares with the model's table.
+- Once the writer has stopped, `run` counts three more sections itself, in this order, so
+  the versions the last two end in the second namespace reach no other figure.
+- `statements`: the most initial statements a call sent, under a tag that names the op
+  first, which the gate compares with the model's table. `content.search` is called 20
+  times for each class, `content.get` and `content.write` 20 times each. The writes follow
+  one untagged write to each writer bucket, which starts the bucket's writer.
 - `erasure_lookup`: 100 documents of the second namespace have their versions ended, and
   once their heads are past the recount's settle time the masking pass runs on the shard.
   Each delete's plan is read just before it is sent: whether its condition selects granules
@@ -2448,8 +2445,19 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   rows fill, for each table it reads. The rows it read are its statement's and, for a delete
   a mutation applies, the reads of the parts the mutation rewrote, from `system.part_log`:
   the query log counts none of a mutation's reads.
+- `keyed_reads`: each search's keyed reads (the vectors it rescored, the heads its page
+  checked and the documents whose segments it read) with its refill and extra rescoring
+  rounds, counted around the server's functions that send them. The normal case is the
+  one-namespace class's searches, fully cold, then warm after an untimed pass, whose
+  statements give each keyed round's GETs and p50 and p99. The refill case searches 20
+  queries in the second namespace after the documents a first search's page and margin
+  showed had their versions ended; the worst case does the same after a deeper first page,
+  with a rescoring that never stops early.
+- A resumed run writes the documents whose versions these sections ended again before it
+  checks its load.
 - Right after the load, `vector_layout` holds the most parts a `vector_codes` partition of
-  the run's namespaces holds, which the `vector_growth` gate reads at rung `L`.
+  the run's namespaces holds, which the `vector_growth` gate records at rung `L`: the
+  rig's recall and rows scanned do not depend on how the stack's merges split a partition.
 - `rig` also writes its points to `rig.npz`, beside its output, for the `growth` command.
   With `--check-only` it writes none and removes any an earlier run left there.
 - `judge` merges the results files, reads from the model file the lines measured or priced
@@ -2476,8 +2484,8 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   at `H1`, `latency`, `lexical` and `cost` at `H2`, on real vectors. The other gates judge
   as written. `transitions` judges a recall against the target, so its section comes from
   real vectors, not from rung `L`'s corpus. `vector_growth` judges the fit, which pools the
-  generator's points only if its check passed, and the parts a partition from the run's
-  `vector_layout` section.
+  generator's points only if its check passed, and records the parts a partition from the
+  run's `vector_layout` section.
 
 #### Rung L's answers
 

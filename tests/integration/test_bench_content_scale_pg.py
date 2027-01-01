@@ -511,6 +511,8 @@ async def test_rung_l_runs_as_load_on_a_generator_whose_check_failed(
     monkeypatch.setattr(load, "ORG", unique_org("ladder-rung-l"))
     monkeypatch.setattr(run, "TIMED_EVERY_S", 0.2)
     monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.5)
+    # Two masked documents, so the keyed searches still find the second namespace's others.
+    monkeypatch.setattr(run, "MASKED_DOCUMENTS", 2)
     shard, first = shards.pooled[0], load.NAMESPACES[0]
     width = load.width((await load.place(shard, (first,)))[first])
     failed = [{"name": fits.GENERATOR_FIGURES[0], "verdict": "fail", "detail": "outside"}]

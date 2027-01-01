@@ -91,7 +91,16 @@ from server.knowledge.domain import content_search as search_domain
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import Group, list_group, namespace_group, principals
 from server.knowledge.domain.access_list import AccessList
-from server.knowledge.domain.content_batch import Embedded, Entry, Op, Read, Refusal, StoredHead
+from server.knowledge.domain.content_batch import (
+    Embedded,
+    Entry,
+    Op,
+    Read,
+    Refusal,
+    StoredHead,
+    by_document,
+    current,
+)
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import content_search as search_store
@@ -270,9 +279,9 @@ def document_of(uri: str) -> int:
     return int(uri.rsplit("/", 1)[1])
 
 
-def entry_of(doc: corpus.Document, group: Group, live: StoredHead | None = None) -> Entry:
+def entry_of(doc: corpus.Document, group: Group, head: StoredHead | None = None) -> Entry:
     """A document's write: one segment a chunk, its windows laid end to end, each with its
-    context; with `live`, the head of the version at its address, a new version of it."""
+    context; with `head`, the head at its address, a new version over it."""
     segments, start = [], 0
     for i, text in enumerate(doc.texts):
         segments.append(Segment(i, len(doc.texts), start, start + len(text), text))
@@ -281,11 +290,11 @@ def entry_of(doc: corpus.Document, group: Group, live: StoredHead | None = None)
     return Entry(
         source_uri=doc.uri,
         op=Op.WRITE,
-        over=None if live is None else Read(live.content_version, live.head_version),
+        over=None if head is None else Read(head.content_version, head.head_version),
         segments=tuple(segments),
         contexts=doc.contexts or ("",) * len(segments),
         group=group,
-        revision=1 if live is None else live.revision + 1,
+        revision=1 if head is None else head.revision + 1,
         content_sha256=hashlib.sha256(whole.encode()).hexdigest(),
     )
 
@@ -374,13 +383,21 @@ def embedded(
     ]  # fmt: skip
 
 
-async def _live_heads(
+# The tag the loader's own reads of the heads it writes run under, so a tag that counts a
+# write's statements does not count them.
+HARNESS_TAG = "content-ladder:harness"
+
+
+async def _heads(
     shard: ch.ContentShardClient, entry: content_directory.Entry, docs: Sequence[corpus.Document]
 ) -> dict[bytes, StoredHead]:
-    """The live head at each of `docs`' addresses that has one."""
+    """The head at each of `docs`' addresses that has one, as the writer reads it
+    (`content_batch.current`): a live one, or one a deletion ended."""
     keys = [doc_address(d.uri) for d in docs]
-    heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, keys)
-    return {bytes(h.doc_key): h for h in heads if h.state == "live"}
+    with ch.query_tag(HARNESS_TAG):
+        found = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, keys)
+    heads = {bytes(k): current(hs) for k, hs in by_document(found).items()}
+    return {k: h for k, h in heads.items() if h is not None}
 
 
 async def write_batch(
@@ -395,7 +412,7 @@ async def write_batch(
     """One batch of `docs` of `entry`'s namespace written, its writer buckets at once, then
     their vectors with `again`, vectors of documents written before; each document in its
     layout's group (namespace-wide where it has none), or all in `group_index`. With
-    `upserts`, each one is a new version over the live head at its address, read first.
+    `upserts`, each one is a new version over the head at its address, read first.
 
     The documents' writes and vectors are built in threads, off the loop: rung L's writer
     times its writes on it (`content_scale_run.timed_chain`)."""
@@ -408,7 +425,7 @@ async def write_batch(
         bucket: int, part: list[corpus.Document]
     ) -> tuple[list[corpus.Document], dict[bytes, int]]:
         shard = await content_directory.writer_client(entry.shard_of_bucket(bucket))
-        live = await _live_heads(shard, entry, part) if upserts else {}
+        over = await _heads(shard, entry, part) if upserts else {}
         groups = [
             layout.group_of(d.index, d.directory) if group_index is None else group_index
             for d in part
@@ -416,13 +433,13 @@ async def write_batch(
 
         def writes() -> list[Entry]:
             return [
-                entry_of(d, access_group(entry, g), live.get(doc_address(d.uri)))
+                entry_of(d, access_group(entry, g), over.get(doc_address(d.uri)))
                 for d, g in zip(part, groups, strict=True)
             ]
 
         refused = await _write(entry, bucket, await asyncio.to_thread(writes))
         landed = [d for d, r in zip(part, refused, strict=True) if r is None]
-        heads = await _live_heads(shard, entry, landed)
+        heads = await _heads(shard, entry, landed)
         return landed, {k: h.content_version for k, h in heads.items()}
 
     found = await asyncio.gather(*(written(b, part) for b, part in sorted(by_bucket.items())))
@@ -528,7 +545,8 @@ async def load_documents(
 ) -> tuple[Loaded, dict[int, int]]:
     """Documents `indices` of the corpus written into `entry`'s namespace, and each one's
     chunks. With `resume`, one an earlier run wrote is not drawn again: only its vectors
-    are, and only those that did not land are sent."""
+    are, and only those that did not land are sent; one whose version that run's last
+    sections ended is written again over its ended head."""
     before = await written_before(entry, indices) if resume else {}
     again: list[Embedded] = []
     counts: dict[int, int] = {}
@@ -538,7 +556,7 @@ async def load_documents(
         again += embedded(entry, doc_address(corpus.uri_of(d)), version, vectors, landed)
     docs = [corpus.document(spec, d) for d in indices if d not in before]
     counts |= {d.index: len(d.texts) for d in docs}
-    got = await write_batch(entry, docs, layout, again=again)
+    got = await write_batch(entry, docs, layout, again=again, upserts=resume)
     got.documents += len(before)
     got.chunks += sum(counts[d] for d in before)
     return got, counts
@@ -931,7 +949,8 @@ def round_of(tables: Sequence[str]) -> str | None:
 
 
 def statement_of(row: Mapping[str, Any]) -> Statement:
-    """A statement from its query log row, with the columns `_ROUND_STATEMENTS` names."""
+    """A statement from a query log row of the columns `Statement` holds, its round from
+    the row's `tables`."""
     return Statement(
         str(row["host"]),
         round_of(row["tables"]),
@@ -963,16 +982,22 @@ async def statements_under(servers: Sequence[Any], tag: str) -> list[Statement]:
     return [statement_of(r) for rows in found for r in rows]
 
 
-def _q(values: Sequence[float], q: float) -> float | None:
+def quantile(values: Sequence[float], q: float) -> float | None:
     return float(np.quantile(values, q)) if values else None
+
+
+def of_round(statements: Iterable[Statement], name: str) -> list[Statement]:
+    """The statements of round `name` that ran to their end: a failed one's time is not
+    its work's."""
+    return [s for s in statements if s.round == name and not s.failed]
 
 
 def summary(name: str, cold: Sequence[Statement], warm: Sequence[Statement]) -> dict[str, Any]:
     """A round's statements, cold and warm: their mean GETs cold and p50 and p99 times."""
     out: dict[str, Any] = {"round": name, "gets": float(np.mean([s.gets for s in cold] or [0]))}
     for label, found in (("cold", cold), ("warm", warm)):
-        out[f"{label}_p50_ms"] = _q([s.ms for s in found], 0.5)
-        out[f"{label}_p99_ms"] = _q([s.ms for s in found], 0.99)
+        out[f"{label}_p50_ms"] = quantile([s.ms for s in found], 0.5)
+        out[f"{label}_p99_ms"] = quantile([s.ms for s in found], 0.99)
     return out
 
 
@@ -1004,12 +1029,10 @@ def _versions(keys: Iterable[search_store.PageKey]) -> int:
 
 @contextlib.contextmanager
 def counting(found: Keyed) -> Iterator[None]:
-    """The searches of this block, run one at a time, counting into `found` around the
-    functions that send their keyed statements, once a statement, not once a hedge of it:
-    each rescoring round's candidates (`vector_leg.rescore_round`), each head check's
-    document versions, and the versions of those of its candidates whose segments it reads
-    (`page_sql`), and of the candidates a segments statement reads (`segments_sql`); the
-    page's refill rounds are those its walk ran (`content_search._page`)."""
+    """The searches of this block, run one at a time, counted into `found` around the
+    functions that build their keyed statements, once a statement, not once a hedge of it
+    (`vector_leg.rescore_round`, `page_sql`, `segments_sql`), and the page's walk
+    (`content_search._page`)."""
     rescore_round, page = vector_leg.rescore_round, content_search._page
     page_sql, segments_sql = search_store.page_sql, search_store.segments_sql
 
@@ -1046,12 +1069,19 @@ async def keyed(
     search: Search, servers: Sequence[Any], cache: Cache
 ) -> tuple[Keyed, list[Statement]]:
     """`search` run in `cache`'s state under a tag of its own: what it read by key
-    (`counting`), and each statement it sent, from every server it reached."""
+    (`counting`), and each statement it sent, from every server it reached. RuntimeError
+    for a search that answered with hits but was counted no head check or rescoring round:
+    the server no longer sends them through the functions `counting` wraps."""
     await drop_caches(servers, cache)
     tag = f"content-ladder:{uuid.uuid4().hex}"
     found = Keyed()
     with counting(found), ch.query_tag(tag):
-        await search()
+        answer = await search()
+    if answer.hits and not (found.heads and found.rescore_rounds):
+        raise RuntimeError(
+            f"a search with {len(answer.hits)} hits was counted {found.heads} heads and "
+            f"{found.rescore_rounds} rescoring rounds: `counting` no longer wraps what sends them"
+        )
     return found, await statements_under(servers, tag)
 
 
@@ -1122,15 +1152,14 @@ async def planned(
     c: Any, table: str, run: int, states: Collection[str], params: Mapping[str, Any]
 ) -> Planned:
     """Run `run`'s masking delete on `table` of the staged versions of `states`
-    (`content_passes.mask_sql`), before it is sent: its condition's plan, and the rows its
-    reads are priced at. It reads `table` by the staged keys and, of a deleted version,
-    `heads` by the version (the restore check), both priced as keyed reads, and the run's
-    staged rows once for each of its reads of `pass_sets`."""
+    (`content_passes.mask_sql`, sent with `params`), planned before it is sent: its plan,
+    and its reads priced as keyed reads of `table` and, of a deleted version, of `heads`
+    (the restore check), plus the run's staged rows for each read of `pass_sets`."""
     named = content_passes.named_sql(table, states, False)
     plan = await c.query_all(
         f"EXPLAIN indexes = 1 SELECT count() FROM {table} WHERE {named}", params
     )
-    key, read = content_passes._key(table)
+    key, read = content_passes.delete_key(table)
     rows = await _priced(c, table, key, read, run, states)
     if content_passes.DELETED in states:
         rows += await _priced(c, "heads", f"({_VERSION})", _VERSION, run, [content_passes.DELETED])
@@ -1154,7 +1183,7 @@ def planning(found: dict[str, Planned]) -> Iterator[None]:
         *,
         cutoff: datetime,
     ) -> None:
-        params = {"run": run, "states": sorted(states), "marker_cutoff": content_passes.utc(cutoff)}
+        params = content_passes.mask_params(run, states, cutoff)
         found[table] = await planned(c, table, run, states, params)
         await mask(c, table, run, states, dropping, cutoff=cutoff)
 

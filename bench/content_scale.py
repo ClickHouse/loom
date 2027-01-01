@@ -25,8 +25,9 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                 [--wide-vectors W --wide-queries WQ] [--renamed R]
                                   rung L's transitions section from the real vectors in V
                                   (`content_scale_rig.transitions`): each transition's list
-                                  coverage of the exact top 10 before the slice retrains and
-                                  after; a transition whose input is not given is left out.
+                                  coverage of the exact top 10 before the recall check and
+                                  once it raised the probes; a transition whose input is not
+                                  given is left out.
                                   D gives each row's document, for the topics; L a language
                                   label a row; W the same rows in the upgraded model's
                                   space, with its queries WQ; R the renamed chunks' rows and

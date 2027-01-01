@@ -818,30 +818,35 @@ def test_vector_growth_needs_the_models_planning_line() -> None:
 
 
 @pytest.mark.parametrize(
-    ("section", "key", "value", "check"),
+    ("key", "value", "check"),
     [
-        ("vector_layout", "parts_per_partition", 12, "parts a partition"),
         (
-            "vector_growth",
             "across_shards",
             {"recall": 0.94, "lone": 0.96, "interval": [-0.03, -0.01]},
             "recall across shards",
         ),
-        (
-            "vector_growth",
-            "drift",
-            {"fresh": 0.96, "after_30_days": 0.94},
-            "recall after 30 days",
-        ),
+        ("drift", {"fresh": 0.96, "after_30_days": 0.94}, "recall after 30 days"),
     ],
 )
-def test_vector_growth_fails_each_of_its_other_checks(section, key, value, check) -> None:
+def test_vector_growth_fails_each_of_its_other_checks(key, value, check) -> None:
     results = passing_results()
-    results[section][key] = value
+    results["vector_growth"][key] = value
 
     checks = {c.name: c for c in _line("vector_growth", results).checks}
 
     assert checks[check].verdict == "fail"
+
+
+@pytest.mark.parametrize("parts", [1, 4, gates.PARTS, 30])
+def test_vector_growth_records_the_stacks_parts_whatever_the_merges_left(parts) -> None:
+    results = passing_results()
+    results["vector_layout"]["parts_per_partition"] = parts
+
+    found = _line("vector_growth", results)
+
+    check = next(c for c in found.checks if c.name == "parts a partition")
+    assert (check.verdict, check.detail) == ("recorded", f"{parts} after the load")
+    assert found.verdict == "pass"
 
 
 def test_vector_growth_reads_the_parts_from_the_runs_layout_not_the_rigs_section() -> None:

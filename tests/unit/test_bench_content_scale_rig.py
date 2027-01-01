@@ -5,8 +5,9 @@ the records made from it with or without a reach, the code records with equal sc
 the term counts and weights as the writer's postings hold them, and the streamed exact
 hybrid truth against a direct score of every row, namespace-wide chunks read by every reader
 and counted alone, equal scores at the fusion depth's cut kept by key, and the transitions:
-a cluster absent at training covered less before the slice retrains than after, a row added
-since listed as the writer lists it, every transition written when every input is given, and
+a cluster absent at training under the target at its calibrated probes and at the probes
+the recall check raises them to, which a raise to every list restores, the raise's growth up
+to every list, a row added since listed as the writer lists it, every transition written when every input is given, and
 one whose input is not left out for the gate to fail as not measured; a document's rows
 placed on one shard, a slice over shards against the same slice lone, and a slice whose
 inserts land far from its centres drifting past the gate's bound, its inserts short of the
@@ -446,7 +447,7 @@ def _planted(rng: np.random.Generator, dims: int = 16) -> tuple[np.ndarray, np.n
     return np.concatenate(rows), np.arange(24 * 120), queries
 
 
-def test_a_cluster_absent_at_training_is_covered_less_before_the_slice_retrains(
+def test_a_cluster_absent_at_training_stays_under_the_target_once_the_recall_check_raised(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(settings, "content_list_rows", 40)
@@ -454,18 +455,34 @@ def test_a_cluster_absent_at_training_is_covered_less_before_the_slice_retrains(
     vectors, trained, queries = _planted(np.random.default_rng(1))
     real = rig.Slice(*corpus.int8_rows(vectors))
     every = np.arange(len(vectors))
+    kept = rig._kept(trained, every)
 
-    found = rig.transition(real.rows(trained), real, rig._kept(trained, every), queries, seed=0)
+    found = rig.transition(real.rows(trained), real, kept, queries, seed=0)
 
-    # Its rows joined the nearest of lists trained without them, centres far from them.
-    assert found.before < gates.RECALL <= found.after
+    # Its rows joined the nearest of lists trained without them, centres far from them: the
+    # recall check's raise covers more of them, not enough, and the gate fails it.
+    assert found.before < found.after < gates.RECALL
     assert found.p_calibrated >= 1
+    section = {"transitions": {name: asdict(found) for name in gates.TRANSITIONS}}
+    assert gates.transitions(section, gates.Model()).verdict == "fail"
     # The added rows scan more at the probes calibrated without them.
     assert found.rows_scanned_over_trained > 1.0
+    # A raise to every list covers every row of the exact top 10.
+    monkeypatch.setattr(settings, "content_recall_probe_growth", 1e6)
+    every_list = rig.transition(real.rows(trained), real, kept, queries, seed=0)
+    assert (every_list.before, every_list.after) == (found.before, 1.0)
     # Calibrated: the lists the probes of the training reach cover the target there.
     lone = real.rows(trained)
     again = rig.transition(lone, lone, np.arange(len(trained)), queries, seed=0)
     assert again.before >= gates.RECALL and again.rows_scanned_over_trained == 1.0
+
+
+def test_the_recall_check_raises_a_slices_probes_by_its_growth_up_to_every_list(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "content_recall_probe_growth", 1.5)
+
+    assert [rig.raised(p, 70) for p in (1, 4, 5, 50, 69, 70)] == [2, 6, 8, 70, 70, 70]
 
 
 def test_a_row_added_after_a_training_joins_its_nearest_stored_centre(monkeypatch) -> None:
@@ -523,7 +540,8 @@ def test_the_transitions_command_writes_each_transition_whose_input_is_given(tmp
     assert list(section) == list(gates.TRANSITIONS)
     for figures in section.values():
         assert set(figures) == {"before", "after", "p_calibrated", "rows_scanned_over_trained"}
-        assert 0.0 <= figures["before"] <= 1.0 and figures["p_calibrated"] >= 1
+        assert 0.0 <= figures["before"] <= figures["after"] <= 1.0
+        assert figures["p_calibrated"] >= 1
     # The section is what the gate reads.
     found = gates.transitions(json.loads(out.read_text()), gates.Model())
     assert {c.name for c in found.checks} == set(gates.TRANSITIONS)
@@ -612,9 +630,10 @@ def test_the_drift_inserts_stop_short_of_the_growth_that_makes_a_training_due(
 
     def transition(before, now, kept, queries, *, seed):
         trained.append(len(before.values))
-        return rig.Transition(0.96, 0.97, 1, 1.0)
+        return rig.Transition(0.96, 0.99, 1, 1.0)
 
     monkeypatch.setattr(rig, "transition", transition)
+    monkeypatch.setattr(rig, "fresh", lambda slice_, queries, *, seed: 0.97)
     real = rig.Slice(np.zeros((1001, 4), dtype=np.int8), np.ones(1001, dtype=np.float32))
 
     assert rig.drift(real, np.zeros((1, 4)), 1e9, seed=0) == rig.Drift(0.97, 0.96)

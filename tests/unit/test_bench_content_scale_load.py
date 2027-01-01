@@ -2,16 +2,18 @@
 takes them, built off the loop, each by its writer bucket, a new version written over the
 live head read before it, namespace-wide documents in the namespace's group, the load's
 writes of one namespace each and no more of them in flight than it is given, a resumed load
-writing only what did not land, the loader's leases and pool wait, the wait for each slice's
-training and the path it leaves, the refusal of a shared directory and of a stack whose
-tables are not on an object store behind a cache, a chunk's key, the cache drops of each
-state, a search's reads summed from the query log under its own tag and tried again on a
-busy server, the generator's query vectors served in place of an embed, a directory's
-documents in one group under the directory layout, a version ended through its bucket's
-writer, a search's keyed reads and rounds counted around the functions that send them and
-its statements read back with their rounds, and a masking delete planned just before it is
-sent, priced by each table it reads, and read back with its mutation's reads. No server:
-the writers' batch, the shards and Postgres are fakes."""
+writing only what did not land and again what the earlier run's last sections ended, the
+loader's leases and pool wait, the wait for each slice's training and the path it leaves,
+the refusal of a shared directory and of a stack whose tables are not on an object store
+behind a cache, a chunk's key, the cache drops of each state, a search's reads summed from
+the query log under its own tag and tried again on a busy server, the generator's query
+vectors served in place of an embed, a directory's documents in one group under the
+directory layout, a version ended through its bucket's writer, the loader's own head reads
+under a tag of their own, a search's keyed reads and rounds counted around the functions
+that send them, one whose hits were counted no head check refused, and its statements read
+back with their rounds, and a masking delete planned just before it is sent, priced by each
+table it reads, and read back with its mutation's reads. No server: the writers' batch, the
+shards and Postgres are fakes."""
 
 from __future__ import annotations
 
@@ -262,7 +264,7 @@ def test_the_first_namespace_takes_three_documents_in_ten() -> None:
 async def test_the_load_writes_each_namespaces_documents_a_batch_at_a_time(monkeypatch) -> None:
     calls: list[tuple[str, list[int]]] = []
 
-    async def write_batch(entry, docs, layout, group_index=None, *, again=()) -> load.Loaded:
+    async def write_batch(entry, docs, layout, group_index=None, *, again=(), upserts=False):
         assert again == []
         calls.append((entry.namespace, [d.index for d in docs]))
         return load.Loaded(documents=len(docs), chunks=sum(len(d.texts) for d in docs))
@@ -289,7 +291,7 @@ async def test_the_load_writes_each_namespaces_documents_a_batch_at_a_time(monke
 async def test_the_load_runs_as_many_writes_at_once_as_it_is_given(monkeypatch, in_flight) -> None:
     running, most = 0, 0
 
-    async def write_batch(entry, docs, layout, group_index=None, *, again=()) -> load.Loaded:
+    async def write_batch(entry, docs, layout, group_index=None, *, again=(), upserts=False):
         nonlocal running, most
         running += 1
         most = max(most, running)
@@ -330,21 +332,26 @@ async def test_bounded_runs_its_jobs_a_few_at_a_time_and_stops_at_the_first_fail
 
 async def test_a_resumed_load_writes_only_what_did_not_land(writers, monkeypatch) -> None:
     entry = _entry()
-    docs = list(corpus.documents(SPEC, 0, 3))
-    # Document 0 landed whole, document 1 lost its last vector, document 2 never landed.
+    docs = list(corpus.documents(SPEC, 0, 4))
+    # Document 0 landed whole, document 1 lost its last vector, document 2 never landed, and
+    # document 3's version was ended by the earlier run's last sections.
     landed = {
         doc_address(docs[0].uri): set(range(len(docs[0].texts))),
         doc_address(docs[1].uri): set(range(len(docs[1].texts) - 1)),
     }
+    ended = doc_address(docs[3].uri)
     asked: list[dict[str, Any]] = []
+
+    def head(key: bytes, version: int, state: str = "live") -> Any:
+        return SimpleNamespace(
+            doc_key=key, content_version=version, head_version=12, revision=1, state=state
+        )
 
     async def heads_of(shard: Any, org_id: int, ns_id: int, keys: list[bytes]):
         written = {doc_address(e.source_uri) for _, es in writers.writes for e in es}
-        return [
-            SimpleNamespace(doc_key=k, content_version=4, state="live")
-            for k in keys
-            if k in landed or k in written
-        ]
+        # A version written again is newer than the one it was written over.
+        found = [head(k, 6 if k == ended else 4) for k in keys if k in landed or k in written]
+        return found + [head(ended, 5, "deleted") for k in keys if k == ended]
 
     class Shard:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -358,21 +365,24 @@ async def test_a_resumed_load_writes_only_what_did_not_land(writers, monkeypatch
     monkeypatch.setattr(load.content_directory, "writer_client", writer_client)
 
     got, counts = await load.load_documents(
-        entry, SPEC, corpus.Layout(3, wide_every=NO_WIDE), [0, 1, 2], resume=True
+        entry, SPEC, corpus.Layout(4, wide_every=NO_WIDE), [0, 1, 2, 3], resume=True
     )
 
     [(_, entries)] = writers.writes
-    assert [e.source_uri for e in entries] == [docs[2].uri]
+    assert [e.source_uri for e in entries] == [docs[2].uri, docs[3].uri]
+    # The ended one is written again over its ended head, as the writer takes it.
+    assert [(e.over, e.revision) for e in entries] == [(None, 1), (Read(5, 12), 2)]
     last = len(docs[1].texts) - 1
     assert [(v.doc_key, v.chunk) for v in writers.vectors] == [
         (doc_address(docs[1].uri), last),
-        *((doc_address(docs[2].uri), c) for c in range(len(docs[2].texts))),
+        *((doc_address(d.uri), c) for d in docs[2:] for c in range(len(d.texts))),
     ]
+    assert {v.content_version for v in writers.vectors if v.doc_key == ended} == {6}
     values, _ = corpus.int8_rows(docs[1].vectors)
     assert writers.vectors[0].values == tuple(values[last].tolist())
     assert asked[0]["versions"] == [4] and asked[0]["model"] == MODEL
     assert counts == {d.index: len(d.texts) for d in docs}
-    assert got.documents == 3
+    assert got.documents == 4
     assert got.chunks == sum(len(d.texts) for d in docs)
 
 
@@ -832,11 +842,16 @@ async def test_a_keyed_search_reads_its_statements_back_with_their_rounds(monkey
         return []
 
     monkeypatch.setattr(load.vector_leg, "rescore_round", rescore_round)
+    monkeypatch.setattr(load.search_store, "page_sql", lambda *a, **k: None)
     seen: list[str] = []
+    checks = [True]
 
-    async def search() -> None:
+    async def search() -> Any:
         seen.append(ch.current_query_tag())
         await load.vector_leg.rescore_round([1, 2], None)
+        if checks[0]:
+            load.search_store.page_sql(7, _keys((1, 0, True)), None)
+        return SimpleNamespace(hits=["a hit"])
 
     server = Server(_statement_row(["db.pass_sets", "db.heads"], 12.0))
 
@@ -844,8 +859,35 @@ async def test_a_keyed_search_reads_its_statements_back_with_their_rounds(monkey
 
     [tag] = seen
     assert server.queries == [{"tag": tag}] and server.executed == ["SYSTEM FLUSH LOGS"]
-    assert found.vectors == 2 and found.rescore_rounds == 1
+    assert (found.vectors, found.rescore_rounds, found.heads) == (2, 1, 1)
     assert statements == [load.Statement("r1", "heads", 12.0, 3, 10, 0.5, False)]
+    # A search whose hits were counted no head check fails: `counting` missed its reads.
+    checks[0] = False
+    with pytest.raises(RuntimeError, match="1 hits was counted 0 heads and 1 rescoring"):
+        await load.keyed(search, [server], load.Cache.WARM)
+
+
+async def test_the_loaders_own_head_reads_run_under_a_tag_of_their_own(writers, monkeypatch):
+    tags: list[tuple[str, str]] = []
+    heads_of, submit = writers.heads_of, writers.submit_vectors
+
+    async def tagged_heads(*args: Any) -> Any:
+        tags.append(("heads", ch.current_query_tag()))
+        return await heads_of(*args)
+
+    async def tagged_vectors(*args: Any) -> Any:
+        tags.append(("vectors", ch.current_query_tag()))
+        return await submit(*args)
+
+    monkeypatch.setattr(load.shard_writes, "heads_of", tagged_heads)
+    monkeypatch.setattr(load.cw, "submit_vectors", tagged_vectors)
+    docs = list(corpus.documents(SPEC, 0, 2))
+
+    with ch.query_tag("content.write content-ladder:1"):
+        await load.write_batch(_entry(), docs, corpus.Layout(2), upserts=True)
+
+    op = "content.write content-ladder:1"
+    assert tags == [("heads", load.HARNESS_TAG), ("heads", load.HARNESS_TAG), ("vectors", op)]
 
 
 @pytest.mark.parametrize(

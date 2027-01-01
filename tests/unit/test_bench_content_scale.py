@@ -18,10 +18,11 @@ order, and rung L's share grants, truth chunks, result rows from stubbed searche
 scheduled writer, its timed writes of one document beside the batches, the documents of both
 drawn off the loop, each timed write and step and the write-chain section from them, the
 rate it reached and the process it runs in, and its readers' warm gets; the sections rung L
-counts once its writer stopped: keyed reads of each case with each timed round's figures, a
-refill search's rounds once its page's versions are ended, each op's most statements a call
-under a tag of its own, the masking pass's deletes with their plans and reads, and the code
-partitions' parts read after the load. The rig's vector-growth section holds the recall
+counts once its writer stopped, in order: each op's most statements a call under a tag of
+its own, after a write that started each bucket's writer, the masking pass's deletes with
+their plans and reads, and keyed reads of each case with each timed round's figures, the
+warm ones after an untimed pass, and a refill search's rounds once its page's versions are
+ended; and the code partitions' parts read after the load and recorded. The rig's vector-growth section holds the recall
 across shards and, with a model, after 30 days of inserts. The results saver makes its
 file's directory when it is made. No server and no spend."""
 
@@ -51,7 +52,7 @@ from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
 from bench import content_scale_rig as rig
 from bench import content_scale_run as run
-from server.core import ch, pg
+from server.core import ch, content_directory, pg
 from server.knowledge.app import content_search
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain.content_batch import Read, Refusal
@@ -2005,11 +2006,11 @@ def _statements(cache: load.Cache, *rounds: str) -> list[load.Statement]:
 async def test_keyed_reads_hold_each_case_and_the_timed_rounds_figures(monkeypatch) -> None:
     monkeypatch.setattr(run, "KEYED_SEARCHES", 2)
     queries = corpus.queries(KEYED_SPEC, 3)
-    searched: list[tuple[list[str], int]] = []
+    events: list[tuple[Any, ...]] = []
 
     def search_of(namespaces, text, groups, *, whole_org, early, limit=rig.TOP):
         async def search() -> Any:
-            searched.append((list(namespaces), limit))
+            events.append(("search", tuple(namespaces), limit))
             return SimpleNamespace(hits=[SimpleNamespace(source_uri=f"{text}:{i}") for i in (1, 2)])
 
         return search
@@ -2023,6 +2024,7 @@ async def test_keyed_reads_hold_each_case_and_the_timed_rounds_figures(monkeypat
     margins: list[float] = []
 
     async def keyed(search: Any, servers: Any, cache: load.Cache) -> Any:
+        events.append(("keyed", str(cache)))
         await search()
         margins.append(settings.content_rescore_margin)
         sent = _statements(cache, "vectors", "heads", "segments")
@@ -2044,11 +2046,15 @@ async def test_keyed_reads_hold_each_case_and_the_timed_rounds_figures(monkeypat
     }
     past = rig.TOP + settings.content_page_margin
     worst = past + settings.content_refill_rounds * settings.content_refill_heads
-    keyed_ns = [run.KEYED_NAMESPACE]
-    assert searched == [
-        *[(list(run.SCOPES["one"]), rig.TOP)] * 6,
-        *[(keyed_ns, past), (keyed_ns, rig.TOP)] * 2,
-        *[(keyed_ns, worst), (keyed_ns, rig.TOP)] * 2,
+    one, keyed_ns = ("search", tuple(run.SCOPES["one"]), rig.TOP), (run.KEYED_NAMESPACE,)
+    cold, warm = ("keyed", "cold"), ("keyed", "warm")
+    # The warm searches run after an untimed pass of every query, as a warm cell's do.
+    assert events == [
+        *[cold, one] * 3,
+        *[one] * 3,
+        *[warm, one] * 3,
+        *[("search", keyed_ns, past), warm, ("search", keyed_ns, rig.TOP)] * 2,
+        *[("search", keyed_ns, worst), warm, ("search", keyed_ns, rig.TOP)] * 2,
     ]
     # The first search's page had its documents' versions ended before each case's search.
     assert ended == [{f"{q.text}:1", f"{q.text}:2"} for q in queries[:2]] * 2
@@ -2072,7 +2078,9 @@ async def test_the_statements_section_holds_the_most_statements_a_call_of_each_o
     monkeypatch,
 ) -> None:
     tags: list[tuple[str, str]] = []
+    writes: list[tuple[str, list[int]]] = []
     counts = iter(range(1, 1000))
+    ingest = SimpleNamespace(namespace=run.INGEST, writer_buckets=3)
 
     def search_of(namespaces, text, groups, *, whole_org, early, limit=rig.TOP):
         async def search() -> None:
@@ -2084,8 +2092,10 @@ async def test_the_statements_section_holds_the_most_statements_a_call_of_each_o
         tags.append(("content.get", ch.current_query_tag()))
 
     async def write_batch(entry: Any, docs: Any, layout: Any, *, group_index: int) -> None:
-        assert entry == "ingest" and group_index == layout.groups
-        tags.append(("content.write", ch.current_query_tag()))
+        assert entry is ingest and group_index == layout.groups
+        writes.append((ch.current_query_tag(), [d.index for d in docs]))
+        if ch.current_query_tag():
+            tags.append(("content.write", ch.current_query_tag()))
 
     async def reads(servers: Any, tag: str) -> load.Reads:
         return load.Reads(next(counts), 0, 0, 0, 0.0, 0)
@@ -2096,9 +2106,10 @@ async def test_the_statements_section_holds_the_most_statements_a_call_of_each_o
     monkeypatch.setattr(load, "reads", reads)
     monkeypatch.setattr(run, "STATEMENT_CALLS", 2)
     layout = corpus.Layout(400)
+    start = 10**6
 
     found = await run.statement_counts(
-        "ingest", KEYED_SPEC, layout, 10**6, corpus.queries(KEYED_SPEC, 3), [], 0
+        ingest, KEYED_SPEC, layout, start, corpus.queries(KEYED_SPEC, 3), [], 0
     )
 
     # Each call under a tag of its own that names its op first; the most a call sent.
@@ -2110,6 +2121,22 @@ async def test_the_statements_section_holds_the_most_statements_a_call_of_each_o
     assert found == {"content.search": 6, "content.get": 8, "content.write": 10}
     model = gates.Model(statements=dict.fromkeys(run.STATEMENT_OPS, 10))
     assert gates.statements({"statements": found}, model).verdict == "pass"
+    # Each bucket's writer started by an untagged write first, then new documents timed.
+    first = run.bucket_firsts(ingest, start)
+    timed = [tag for op, tag in tags if op == "content.write"]
+    assert writes == [("", first), (timed[0], [first[-1] + 1]), (timed[1], [first[-1] + 2])]
+
+
+def test_each_bucket_is_given_the_first_document_it_holds_from_a_start() -> None:
+    entry = SimpleNamespace(writer_buckets=4)
+
+    first = run.bucket_firsts(entry, 500)
+
+    bucket_of = [content_directory.doc_bucket(doc_address(corpus.uri_of(d)), 4) for d in first]
+    assert sorted(bucket_of) == [0, 1, 2, 3] and first == sorted(first) and first[0] == 500
+    for d in range(500, first[-1]):
+        bucket = content_directory.doc_bucket(doc_address(corpus.uri_of(d)), 4)
+        assert d in first or first[bucket_of.index(bucket)] < d
 
 
 async def test_the_erasure_section_plans_each_masking_delete_and_reads_what_it_read(
@@ -2248,7 +2275,7 @@ async def test_rung_ls_results_hold_the_layout_and_the_sections_counted_last(mon
         return load.Loaded(documents=layout.documents), {n: "lists" for n in readable}
 
     async def parts(client: Any, ns_id: int) -> int:
-        return gates.PARTS if ns_id == 2 else 3
+        return 7 if ns_id == 2 else 3
 
     async def reached(shard: int, cell: Any) -> list[str]:
         return ["server"]
@@ -2288,11 +2315,17 @@ async def test_rung_ls_results_hold_the_layout_and_the_sections_counted_last(mon
 
     found = await run._on_stack(args, spec, _generator_section(), 1, None, saved.append, [])
 
-    assert order == ["keyed_reads", "statements", "erasure_lookup"]
+    # The statements before the two sections that end versions, and the masking pass before
+    # the keyed searches end theirs.
+    assert order == ["statements", "erasure_lookup", "keyed_reads"]
     for name in order:
         assert found[name] == {"counted": name}
-    # The most parts a code partition of the run's namespaces holds, read after the load.
-    assert found["vector_layout"] == {"parts_per_partition": gates.PARTS}
+    # The most parts a code partition of the run's namespaces holds, read after the load,
+    # and recorded whatever the merges left.
+    assert found["vector_layout"] == {"parts_per_partition": 7}
     assert saved[-1] is found
     checks = {c.name: c for c in gates.vector_growth(found, gates.Model()).checks}
-    assert checks["parts a partition"].verdict == "pass"
+    assert (checks["parts a partition"].verdict, checks["parts a partition"].detail) == (
+        "recorded",
+        "7 after the load",
+    )

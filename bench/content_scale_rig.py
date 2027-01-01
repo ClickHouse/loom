@@ -25,12 +25,12 @@ the corpus never sits in memory whole.
 
 A transition's figures (`transitions`) are list coverage of the exact top 10 on real rows: a
 slice trained on some rows, its probes calibrated for the recall target there, then holding
-others, each row added since on its nearest list as the writer lists it, and once it is
-trained again on them. Which rows each transition trains on and holds is `transitions`'.
-The vector-growth section's other two figures are measured the same way: a slice whose
-rows are dealt over shards, each shard's trained on its own, against the slice trained
-lone (`across_shards`), and a slice after 30 days of inserts against fresh centres
-(`drift`).
+others, each row added since on its nearest list as the writer lists it, at those probes
+and at the probes the recall check raises them to. Which rows each transition trains on and
+holds is `transitions`'. The vector-growth section's other two figures are measured the
+same way: a slice whose rows are dealt over shards, each shard's trained on its own, against
+the slice trained lone (`across_shards`), and a slice after 30 days of inserts against fresh
+centres (`drift`).
 """
 
 from __future__ import annotations
@@ -301,11 +301,11 @@ class Slice:
 
 @dataclass(frozen=True)
 class Transition:
-    """A slice's list coverage of the exact top 10 through a transition, at the probes
-    calibrated for the recall target right after its last training (`p_calibrated`):
-    `before`, on the rows it holds now, each row added since that training on its nearest
-    list; `after`, once it is trained again on them, at the probes calibrated then; and
-    the rows `p_calibrated` probes scan now over those they scanned after the training."""
+    """A slice's list coverage of the exact top 10 through a transition, on the rows it
+    holds now, each row added since its last training on its nearest list: `before`, at the
+    probes calibrated for the recall target right after that training (`p_calibrated`), and
+    `after`, at the probes the recall check raises those to (`raised`); and the rows
+    `p_calibrated` probes scan now over those they scanned after the training."""
 
     before: float
     after: float
@@ -323,6 +323,40 @@ def calibrated(records: np.ndarray) -> int:
 def _at(records: np.ndarray, probes: int) -> tuple[float, float]:
     """The mean coverage and rows scanned once `probes` lists are probed."""
     return float(records[:, 0, probes - 1].mean()), float(records[:, 1, probes - 1].mean())
+
+
+def raised(probes: int, lists: int) -> int:
+    """The probes the recall check raises a slice that probed `probes` of its `lists` to
+    once its recall is below the floor (`vector_lists.raised_probes`); `probes` when they
+    are every list."""
+    window = vector_lists.RecallWindow(
+        org_id=0,
+        ns_id=0,
+        org="",
+        namespace="",
+        model="",
+        samples=1,
+        wanted=1,
+        hits=0,
+        probes=probes,
+        lists=lists,
+    )
+    found = vector_lists.raised_probes(
+        window,
+        floor=settings.content_recall_floor,
+        min_samples=1,
+        growth=settings.content_recall_probe_growth,
+    )
+    return probes if found is None else found
+
+
+def fresh(slice_: Slice, queries: np.ndarray, *, seed: int) -> float:
+    """The slice's list coverage of the exact top 10 on centres trained on all its rows, at
+    the probes calibrated there."""
+    records = ivf_records(
+        slice_.values, slice_.scales, train_lists(slice_.values, seed=seed), queries
+    )
+    return _at(records, calibrated(records))[0]
 
 
 def listed(lists: Lists, values: np.ndarray) -> np.ndarray:
@@ -350,11 +384,9 @@ def transition(
     if added.any():
         rows[added] = listed(lists, now.values[added])
     stale = ivf_records(now.values, now.scales, replace(lists, rows=rows), queries)
-    again = ivf_records(now.values, now.scales, train_lists(now.values, seed=seed), queries)
     before, scanned = _at(stale, probes)
-    return Transition(
-        before, _at(again, calibrated(again))[0], probes, scanned / _at(then, probes)[1]
-    )
+    after, _ = _at(stale, raised(probes, len(lists.ids)))
+    return Transition(before, after, probes, scanned / _at(then, probes)[1])
 
 
 def _kept(trained: np.ndarray, now: np.ndarray) -> np.ndarray:
@@ -394,20 +426,11 @@ def transitions(
     wide: tuple[Slice, np.ndarray] | None = None,
     renamed: tuple[np.ndarray, Slice] | None = None,
 ) -> dict[str, Transition]:
-    """Each transition of `TRANSITIONS` whose input is given (`transition`), on the real
-    rows of `real` in their write order, the order they are held in, read with `queries`; of
-    several ways a transition goes, the worst, with the lowest coverage before. Tenfold: a
-    sixteenth of the rows grown tenfold in write order and in random order. A new org's
-    first hour: trained at `content_exhaustive_rows`, or at a sixteenth of the rows when it
-    is past them, then every row added in write order. With `documents`, each row's
-    document: a topic (`topics`) of the share nearest `HELD_TOPIC_SHARE` absent at training,
-    then added; and half the namespace deleted after a training on every row, the older
-    half, a random half or the rows of half the topics. With `languages`, a label a row:
-    every row whose label is not the most common absent at training, then added. With
-    `wide`, the same rows in the upgraded model's space and its queries: the new space
-    trained at a quarter of its rows in backfill order, the write order, then every row
-    added. With `renamed`, row numbers and their renamed chunks' vectors: a training on
-    every row, then those rows' vectors replaced and listed against its centres."""
+    """Each transition of `TRANSITIONS` whose input is given (`transition`), on `real`'s
+    rows in write order, the order they are held in, read with `queries`; of several ways
+    one goes, the worst. `documents` is each row's document, `languages` a label a row,
+    `wide` the rows and the queries in the upgraded model's space, and `renamed` row numbers
+    with their renamed chunks' vectors."""
     n = len(real.values)
     every = np.arange(n)
     rng = np.random.default_rng(seed)
@@ -422,15 +445,19 @@ def transitions(
 
     start = max(1, n // SEED_SHARE)
     out = {
+        # A sixteenth grown tenfold, in write order and in random order.
         TENFOLD: _worst(
             [
                 case(every[:start], every[: GROWTH * start]),
                 case(np.sort(shuffled[:start]), np.sort(shuffled[: GROWTH * start])),
             ]
         ),
+        # Trained at the exhaustive threshold, a sixteenth when that is smaller, then grown.
         FIRST_HOUR: case(every[: min(settings.content_exhaustive_rows, start)], every),
     }
     if documents is not None:
+        # One topic absent at training; and half deleted: the older, a random or half the
+        # topics.
         topic = topics(real, documents, seed=seed)
         named, count = np.unique(topic, return_counts=True)
         held = named[np.argmin(np.abs(count / n - HELD_TOPIC_SHARE))]
@@ -443,15 +470,18 @@ def transitions(
         )
         out[HALF_DELETED] = _worst([case(every, kept) for kept in halves])
     if languages is not None:
+        # Every row but the most common label's absent at training.
         labels, count = np.unique(languages, return_counts=True)
         out[LANGUAGES] = case(np.flatnonzero(languages == labels[count.argmax()]), every)
     if wide is not None:
+        # The new space trained at a quarter of its rows in backfill order, the write order.
         space, asked = wide
         out[MODEL_UPGRADE] = case(every[: max(1, n // 4)], every, space, asked)
     if renamed is not None:
-        rows, fresh = renamed
+        # Trained on every row, then the renamed rows' new vectors listed against it.
+        rows, embedded = renamed
         values, scales = real.values.copy(), real.scales.copy()
-        values[rows], scales[rows] = fresh.values, fresh.scales
+        values[rows], scales[rows] = embedded.values, embedded.scales
         kept = every.copy()
         kept[rows] = -1
         out[NEW_TERMS] = transition(real, Slice(values, scales), kept, queries, seed=seed)
@@ -538,14 +568,14 @@ def drift(slice_: Slice, queries: np.ndarray, inserted: float, *, seed: int) -> 
     as the writer lists them (`transition`): `inserted` rows, at most as many as keep the
     slice short of the growth that makes a training due (`content_retrain_growth`). Its
     coverage at the probes calibrated after the training, against the same rows' on centres
-    trained on them all at the probes calibrated there."""
+    trained on them all (`fresh`)."""
     n = len(slice_.values)
     # A training is due once the rows reach the growth times the trained ones.
     short = math.ceil(n * (1 - 1 / settings.content_retrain_growth)) - 1
     trained = np.arange(n - max(0, min(int(inserted), short)))
     every = np.arange(n)
     found = transition(slice_.rows(trained), slice_, _kept(trained, every), queries, seed=seed)
-    return Drift(found.after, found.before)
+    return Drift(fresh(slice_, queries, seed=seed), found.before)
 
 
 # --- exact hybrid search ------------------------------------------------------------------
