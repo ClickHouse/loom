@@ -350,7 +350,7 @@ def _timed_run(
         finally:
             _CHAIN.reset(token)
         if all(r is not None for r in refused):
-            return refused  # it wrote nothing: no write of the chain
+            return refused  # refused whole: nothing written, so nothing to time
         ms = (time.monotonic() - chain.started) * 1000
         kind = "upsert" if any(e.over is not None for e in entries) else "add"
         steps = tuple(

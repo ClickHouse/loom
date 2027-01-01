@@ -1581,12 +1581,13 @@ async def test_a_timed_write_whose_every_entry_is_refused_is_not_told(steps, mon
         assert await run.cw.run(None, [SimpleNamespace(over=None, refused=True)]) == [
             Refusal.QUOTA_DOCUMENTS
         ]
-        # A batch with an entry written is told.
-        entries = [SimpleNamespace(over=None, refused=r) for r in (True, False)]
+        # A batch with an entry written is told. It is an upsert, so the kind below
+        # shows which of the two batches was told.
+        entries = [SimpleNamespace(over=Read(4, 9), refused=r) for r in (True, False)]
         assert await run.cw.run(None, entries) == [Refusal.QUOTA_DOCUMENTS, None]
 
     [timed] = told
-    assert timed.kind == "add"
+    assert timed.kind == "upsert"
     assert timed.ms == pytest.approx(25.0)
     assert [s.step for s in timed.steps] == ["heads read", "keys and holds"]
 
