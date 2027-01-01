@@ -2291,9 +2291,11 @@ the shard's lease (`content-backup:<shard>`):
 2. With no backup of the shard running and none complete within `content_backup_hours`, it
    sends `BACKUP DATABASE … TO S3(…) ASYNC`: a full backup when the newest full one is
    `content_backup_window_days` old or there is none, else an increment on the newest
-   complete backup. It starts none while `content_backup_concurrency` backups of other
-   shards run on the service, so a warehouse's shards spread over the hours rather than
-   all back up beside its inserts and merges at once.
+   complete backup. The statement carries no time limit (`max_execution_time` 0), which
+   ClickHouse would count over the whole backup. It starts none while
+   `content_backup_concurrency` backups of other shards run on the service, so a
+   warehouse's shards spread over the hours rather than all back up beside its inserts and
+   merges at once.
 3. It deletes the backups no restore in the window needs: one not running and not complete,
    and every one started before the newest full backup that is a window old, whose chain
    restores any time in the window. A chain is so kept up to two windows, 14 days by

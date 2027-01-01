@@ -3493,6 +3493,10 @@ SHARD_KEYED_READ: Final = {
     "allow_asynchronous_read_from_io_pool_for_merge_tree": 1,
     "max_streams_for_merge_tree_reading": 256,
 }
+# Sent with each `BACKUP … ASYNC` and `RESTORE … ASYNC`: ClickHouse holds the whole copy,
+# which goes on after the statement returns, to the statement's time limit, and the client
+# would send its read deadline. The sender polls `system.backups` for the end.
+UNTIMED: Final = {"max_execution_time": 0}
 # The server's defaults of the same settings, which a scan inside a statement that reads by
 # key sets again in its own subquery's `SETTINGS`, so its reads take long ranges in few
 # requests while the statement's keyed reads keep `SHARD_KEYED_READ`.

@@ -138,9 +138,9 @@ the order given. For each group it:
    waits only for the parts the connected replica has still to fetch: when a replica that
    is down alone holds one, the backup would lack it, and the sync fails the run after
    `receive_timeout`;
-7. sends `BACKUP … ASYNC` and polls `system.backups` until it ends. One still in progress
-   12 hours after the point fails the run, so no later run reads its `running` row as
-   stale while it goes on; the server goes on with the backup;
+7. sends `BACKUP … ASYNC`, with no time limit of its own, and polls `system.backups` until it
+   ends. One still in progress 12 hours after the point fails the run, so no later run
+   reads its `running` row as stale while it goes on; the server goes on with the backup;
 8. flushes the part log on every replica that answers within 30 seconds, skipping one
    that is down, and looks for a patch part written from the point until the backup
    ended. One found records the backup as failed and takes it once more with `-r1`, whose

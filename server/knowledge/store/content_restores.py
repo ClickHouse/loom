@@ -241,7 +241,7 @@ async def restore_database(
     `system.backups` row is gone: the table is in memory, so a restart lost it, or a read
     reached a server the `RESTORE` did not run on. A run started again restores anew."""
     restore_id = f"content-restore-{uuid.uuid4().hex}"
-    await admin.execute(restore_sql(database, into, source, restore_id))
+    await admin.execute(restore_sql(database, into, source, restore_id), settings=ch.UNTIMED)
     while True:
         row = await admin.query_one(_RESTORE_STATUS, {"id": restore_id})
         if row is None:
