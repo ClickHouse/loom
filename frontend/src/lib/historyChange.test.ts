@@ -60,7 +60,8 @@ describe("historyChange", () => {
     const unserved = { ...aside, version: 3, value: null, tags: listed };
     const redacted = { ...unserved, content_sha256: "s-marker", redacted_at: "2026-01-03T00:00:00Z" };
     const withheld = { ...unserved, content_sha256: "", withheld: "refused" };
-    for (const unread of [redacted, withheld]) {
+    const noValue = { ...unserved, content_sha256: "" };
+    for (const unread of [redacted, withheld, noValue]) {
       expect(historyChange(unread, [aside])).toEqual([]);
       expect(historyChange({ ...aside, version: 4 }, [unread])).toEqual([]);
       // Any other tag is compared.
@@ -127,7 +128,8 @@ describe("historyChange", () => {
     const unserved = { ...locked, version: 3, value: null, lock_reason: "" };
     const redacted = { ...unserved, content_sha256: "s-marker", redacted_at: "2026-01-03T00:00:00Z" };
     const withheld = { ...unserved, content_sha256: "", withheld: "refused" };
-    for (const unread of [redacted, withheld]) {
+    const noValue = { ...unserved, content_sha256: "" };
+    for (const unread of [redacted, withheld, noValue]) {
       expect(historyChange(unread, [locked])).toEqual([]);
       expect(historyChange({ ...locked, version: 4 }, [unread])).toEqual([]);
     }
@@ -159,9 +161,12 @@ describe("earlierVersions", () => {
 });
 
 describe("listedWithoutText", () => {
-  it("holds for a redacted version and a withheld one", () => {
+  it("holds for a redacted version, a withheld one and one with no value read", () => {
     expect(listedWithoutText(base)).toBe(false);
     expect(listedWithoutText({ ...base, redacted_at: "2026-01-03T00:00:00Z" })).toBe(true);
     expect(listedWithoutText({ ...base, withheld: "refused" })).toBe(true);
+    expect(listedWithoutText({ ...base, value: null, content_sha256: "" })).toBe(true);
+    // A version with a value and no hash field is one listed with its text.
+    expect(listedWithoutText({ ...base, content_sha256: undefined })).toBe(false);
   });
 });

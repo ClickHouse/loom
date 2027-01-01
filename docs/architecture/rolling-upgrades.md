@@ -39440,12 +39440,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `verified_sha256` where it is the hash of the text the version serves, which is
       where `memory.get` reads the version, as the head, as `human` or `process`, and `''`
       on every other version: one it lists without its text (redacted, at or below a
-      version an expiry anonymized, or `withheld: "refused"`) and one that carries the
+      version an expiry anonymized, `withheld: "refused"`, or one whose value its read found no row of, which N also lists without its `rejection_reason`) and one that carries the
       attestation of another text. Of a version it lists without its text N also serves
       `''` as `lock_reason` and no `set-aside-note:`, `sensitivity:` or `attribute:` tag.
       Both builds serve `verified_by`, `verified_at`, `lock_mode` and `lock_until` on
       every version, and `namespace.snapshot` exports the stored columns on both. N-1
-      serves them as stored on every version while it serves the call, so while both
+      serves `verified_sha256`, `lock_reason` and those tags as stored on every version while it serves the call, so while both
       builds serve, the same version can carry them in one answer and not in the next. The
       dashboard of N shows `re-verified` for a hash only where it differs from the nearest
       hash listed before it, and `lock updated` and, among the changed tags, a set-aside

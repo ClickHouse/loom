@@ -669,9 +669,9 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
     withheld = guard.withholds(r)
     valid_from, valid_basis = world_start(r)
     written_at = _version_time(r.version)
-    # A redaction clears the rejection reason (a build one release behind leaves it) and
-    # keeps the lock reason and the attested hash stored: a redacted revision serves none.
-    # Neither does one whose value the read found no row of.
+    # A redacted revision serves no rejection reason (a redaction by a build one release
+    # behind leaves it stored), lock reason or attested hash. Neither does one whose value
+    # the read found no row of.
     text_served = bool(r.value) and not withheld and r.redacted_at is None
     sha = _served_sha256(r) if r.value and not withheld else ""
     attested = text_served and trust.attests(r.verified_by, r.verified_sha256, sha)

@@ -3,10 +3,10 @@ the labels a write set from its text, each taken from the version's text or writ
 it, only with that text. A version it lists without its text (a redacted one, one at or
 below a version an expiry anonymized, one whose text matches a deletion, one whose value
 the read found no row of) carries none of them; who attested it and when, and the lock's
-mode and end, stay. `verified_sha256` is served where it names
-the text the version serves, which is where `memory.get` reads the version, as the
-head, as `human` or `process`, whoever wrote the hash: a revision carries its
-attestation forward, so it can store the hash of an earlier text."""
+mode and end, stay. `verified_sha256` is served where it names the text the version
+serves, which is where `memory.get` reads the version, as the head, as `human` or
+`process`, whoever wrote the hash: a revision carries its attestation forward, so it can
+store the hash of an earlier text."""
 
 from __future__ import annotations
 

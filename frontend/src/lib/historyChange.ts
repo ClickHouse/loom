@@ -7,11 +7,12 @@ export function earlierVersions(history: MemoryHistoryEntry[], idx: number): Mem
   return history.slice(idx + 1).filter((o) => o.memory_id === id);
 }
 
-/** Whether the history lists `h` without its text: a redacted version, or one it
- * withholds. Such a version carries no attested hash, no lock reason, and none of the
- * tags `LEFT_OUT_WITHOUT_TEXT` names. */
+/** Whether the history lists `h` without its text: a redacted version, one it withholds,
+ * or one whose value its read found no row of (no value and no hash). Such a version
+ * carries no attested hash, no lock reason, and none of the tags `LEFT_OUT_WITHOUT_TEXT`
+ * names. */
 export function listedWithoutText(h: MemoryHistoryEntry): boolean {
-  return !!h.redacted_at || !!h.withheld;
+  return !!h.redacted_at || !!h.withheld || (h.value == null && !h.content_sha256);
 }
 
 // The tags the history leaves out of a version it lists without its text: a set-aside's
