@@ -858,6 +858,40 @@ async def test_multiline_trait_default_uses_the_condensed_outline() -> None:
     assert st.body_group == tuple(u.unit_id for u in order[1:4])
 
 
+@pytest.mark.parametrize("description", ["tuple (1, 2, 3)", "3-tuple", "tuple of three items"])
+async def test_an_explicit_tuple_cannot_pick_a_missing_arity(description: str) -> None:
+    rows = _collection_rows("<A, B>", "(A, B)", "")
+    st = _state()
+    assert await _order(st, rows, f"What does Measure::size return for a {description}?") == rows
+    assert not st.body_group
+
+
+async def test_a_required_member_can_be_the_only_evidence_of_another_tuple() -> None:
+    units = _parsed_measures(b"""impl<A, B, C> Measure for (A, B, C) {
+    fn samples(&self) -> usize { 3 }
+}
+
+impl<A, B> Measure for (A, B) {
+    fn samples(&self) -> usize { 2 }
+    fn size(&self) -> usize { 2 }
+}
+""")
+    rows = [
+        units["crate::Measure"],
+        units["crate::Measure::size"],
+        units["crate::(A, B, C)::samples"],
+        _other(4),
+        _other(5),
+        units["crate::(A, B)::size"],
+        units["crate::(A, B)::impl Measure"],
+        units["crate::estimate"],
+    ]
+    rows[0].via = "both"
+    st = _state()
+    assert await _order(st, rows, "What does Measure::size return for this tuple?", k=4) == rows
+    assert not st.body_group
+
+
 async def test_a_slice_does_not_select_an_override_for_another_element_type() -> None:
     units = _parsed_measures(b"""impl Measure for [u16] {
     fn samples(&self) -> usize { self.len() }

@@ -514,7 +514,8 @@ def _trait_pair(
     # Bare mentions of required methods can describe the example's trait
     # implementation. Keep explicit calls and other named receivers in place.
     words = set(re.findall(r"\b\w+\b", prose))
-    required = words.intersection(re.findall(r"\bfn\s+(\w+)[^;{}]*;", source))
+    declarations = set(re.findall(r"\bfn\s+(\w+)[^;{}]*;", source))
+    required = words.intersection(declarations)
     requested = set(re.findall(r"\b\w+\b", _requests(prose)))
     if len(required) > 1 or required.intersection(called_names(prose) | requested):
         return None
@@ -526,7 +527,9 @@ def _trait_pair(
         scope, _, member = unnumbered(unit.symbol).rpartition("::")
         owner = scope.rpartition("::")[2]
         if unit.kind == "function":
-            if member != name and member not in required:
+            # A required method can be the only hit for another receiver
+            # that inherits the default, even without an outline.
+            if member != name and member not in declarations:
                 continue
         elif unit.kind != "class_skeleton" or member != f"impl {trait}":
             continue
@@ -535,6 +538,14 @@ def _trait_pair(
     if len(receivers) != 1:
         return None
     owner = receivers.pop()
+    # A tuple impl binds a fixed arity. A concrete tuple or size in
+    # the example needs stronger evidence than a shared category word.
+    if _receiver_word(owner) == "tuple" and re.search(
+        r"\([^)]*,|\d|[- ]tuple\b(?!\s*[?.!])|\b(?:pair|triple|single|double|two|three)\b",
+        prose,
+        re.I,
+    ):
+        return None
     header = rf"\s*impl(?:<[\w :,]+>)?\s+{trait}\s+for\s+{re.escape(owner)}\s*(?:where\b|{{)"
     if (
         not (block := pool.one(f"{owner}::impl {trait}"))
