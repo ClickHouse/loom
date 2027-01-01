@@ -265,12 +265,16 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
     leaves = set(_LEAF.findall(query)) - {name}
     if not leaves.isdisjoint(map(bare_name, symbols)):
         return None
-    if not targets[name] and (
-        owner := re.search(rf"\b(\w+)\s*(?:\.|::|->)\s*{re.escape(name)}\s*\(", query)
-    ):
-        # A receiver can name a class on the page even when its method is absent.
-        if owner[1][0].isupper() or any(
-            owner[1].casefold() == bare_name(symbol).casefold() for symbol in symbols
+    if not targets[name] and re.search(rf"(?:\.|::|->)\s*{re.escape(name)}\s*\(", query):
+        # Allow a Python re-export spelled as package.module.function().
+        # A lone or implicit receiver cannot establish that relationship.
+        if not unit.path.endswith(".py") or not any(
+            len(path) >= 3
+            and path[-1] == name
+            and all(p.islower() for p in path[:-1])
+            and ".".join(path) + "(" in query
+            and path[-2] not in {bare_name(s).casefold() for s in symbols}
+            for path in parts
         ):
             return None
     # A public function can be re-exported. A method with a different

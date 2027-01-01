@@ -274,17 +274,31 @@ def test_a_cpp_class_does_not_need_an_enclosing_namespace() -> None:
     assert called_body("What does Other::compile(x) return?", rows) == 1
 
 
-@pytest.mark.parametrize("receiver", ["Queue", "queue", "pkg.Queue", "Queue::Inner"])
+@pytest.mark.parametrize(
+    "receiver",
+    ["Queue", "queue", "pkg.Queue", "Queue::Inner", "self", "this", "cls", "super", "worker"],
+)
 def test_a_free_function_cannot_displace_the_named_receiver(receiver: str) -> None:
     rows = [_body("src.queue::Queue", kind="class_skeleton"), _body("src.ops::compose")]
     rows[0].body = "class Queue {\n  static compose(x);\n}\n"
     assert called_body(f"What does {receiver}.compose(x) return?", rows) is None
+    assert called_body(f"What does {receiver}->compose(x) return?", rows) is None
 
 
 def test_a_long_argument_list_cannot_hide_a_second_named_target() -> None:
     rows = [_body("src.ops::build"), _body("src.ops::compose")]
     query = "What does ops.compose(raw_url, raw_body, http_headers, path_params, query_params, user_name, config_path) pass to `build`?"
     assert called_body(query, rows) is None
+
+
+def test_a_package_can_reexport_a_function_from_a_private_module() -> None:
+    rows = [_body("src.util::build"), _body("src.util._impl::compose", path="src/util/_impl.py")]
+    assert called_body("What does util.ops.compose(x) return?", rows) == 1
+    assert called_body("What does self.compose(x) return?", rows) is None
+    assert called_body("What does self.ops.compose(x) return?", rows) is None
+    assert called_body("What does queue.compose(x) return?", rows) is None
+    assert called_body("What does util.Queue.compose(x) return?", rows) is None
+    assert called_body("What does obj->compose(x) return?", rows) is None
 
 
 @pytest.mark.parametrize("reference", ["parse.parse", "lib.parse.parse", "parse::parse"])
