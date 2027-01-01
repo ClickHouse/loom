@@ -655,11 +655,11 @@ The search reads the version history of the addressed namespace and nothing else
    past `top_k` or the per-key cap: that one counts as a key the search never ranked.
    Under the Postgres memory authority the statement reads ClickHouse's copy of the rows,
    so a key whose first write is a parked delivery is not counted.
-   A key left out of the set because a version the caller may not read decides the time
-   asked is counted in no gap, even when its row today is one the caller reads and the
-   history lacks, where a read of that key answers `pending` and a search of a namespace
-   without that version counts the key when it ranks it. The same holds for a key whose
-   readable row today the retention window removed.
+   A key the set keeps only for the caller's row of it today, though a version the caller
+   may not read decides the time asked (step 1), is a candidate like any other: where the
+   guards judge it they count it `pending` when the history lacks that row and
+   `retention_window` when the window removed it, as a read of that key answers and as a
+   search of a namespace without that version counts it.
 
 Each hit carries, beside the fields of a hit of today's search:
 
