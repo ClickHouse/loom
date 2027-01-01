@@ -338,7 +338,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `runs` | `list[RunRow]` | Matching runs in `order_by` order (newest `started_at` first by default), projected to `fields` when given. |
+| `runs` | `list[RunRow]` | Matching runs in `order_by` order (newest first by default), projected to `fields` when given; stored key lists not judged in time, after a failed wait, or past 5,000 keys a page answer empty with `stored_keys_unread` in `degraded`. |
 | `total` | `int \| None` | How many runs match the filters; null on a full page after the first. |
 | `coverage` | `Coverage \| None` | With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs. |
 

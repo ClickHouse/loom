@@ -2297,10 +2297,10 @@ verdict exits 1.
 Postgres authority, at 10^6 documents on a stack of its own (rung `L`), fits each figure's
 growth and judges every gate of a rung against its pass and fail line. The hosted rungs
 `H1`, `H2` and `H3` (10^8, 10^9 and 10^10 documents) refuse to start without their
-services' endpoints and `--approve-spend`, and create nothing. The harness holds the legs
-of rungs `H1` ([below](#rung-h1)) and `H2` ([below](#rung-h2)), and judges rung `H3`
-([below](#rung-h3)), whose legs come with the build that moves namespaces and deletes orgs
-on content shards.
+services' endpoints and `--approve-spend`, and create nothing. The harness runs rungs `H1`
+([below](#rung-h1)) and `H2` ([below](#rung-h2)), and judges rung `H3` ([below](#rung-h3)),
+whose legs are not in the harness yet and which waits for searches served from content
+shards. A gate whose section no leg or suite writes fails as not measured.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
@@ -2390,19 +2390,20 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   spends nothing.
 - Beside its batches, which it does not time, the writer adds one document every two seconds
   and then writes it again as a new version: writes of one document, as a `knowledge.add`
-  and an upsert are. It times each one's batch from once the batch holds its writer bucket's
-  lock, so a write's wait behind the batches is not counted, and the writer's steps (1) to
-  (6) within it, as `server/knowledge/app/content_writer.py` numbers them. It draws its
-  documents and builds their writes and vectors in threads, off the loop that times the
-  writes. The `write_chain` section holds each step's p50 and p99 in the order the steps
-  ran, the chain's p50, p99 and count, and the p99 and count of adds and of upserts. The
-  gate judges the chain's p99 and each kind's, and fails a kind with no write timed. Without
-  `--ingest-rate` the run writes no `write_chain` section, and `judge` fails that gate as
-  not measured.
+  and an upsert are. A refused write is not timed, and no upsert follows a refused add. It
+  times each one's batch from once the batch holds its writer bucket's lock, so a write's
+  wait behind the batches is not counted, and the writer's steps (1) to (6) within it, as
+  `server/knowledge/app/content_writer.py` numbers them. It draws its documents and builds
+  their writes and vectors in threads, off the loop that times the writes. The `write_chain`
+  section holds each step's p50 and p99 in the order the steps ran, the chain's p50, p99 and
+  count, and the p99 and count of adds and of upserts. The gate judges the chain's p99 and
+  each kind's, and fails a kind with no write timed. Without `--ingest-rate` the run writes
+  no `write_chain` section, and `judge` fails that gate as not measured.
 - After the searches, the one-namespace class's readers of f = 1 and f = 0.01 each get up to
   1,000 documents they read by address, warm. The `get` gate judges each reader's p99 against
   `knowledge.get`'s budget for a content namespace in the settings catalog.
 - `rig` also writes its points to `rig.npz`, beside its output, for the `growth` command.
+  With `--check-only` it writes none and removes any an earlier run left there.
 - `judge` merges the results files, reads from the model file the lines measured or priced
   before the harness, the cost model's other lines, the reference ingest rate and the
   hosted rungs' lines (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A
@@ -2675,8 +2676,6 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
   process of its own, over a share of the held-out queries no other neighbour searches, so
   the victim's searches alone run on the loop that times them.
-- The restore and backup gates have their lines; their legs come with the content shards'
-  backup and restore, and until then the judge holds them.
 
 #### Rung H3
 
@@ -2709,9 +2708,10 @@ the `generator` section of its output, `h1-growth.json` in rung `H1`'s example; 
 generator points of another spec than the rig's, so the bytes and the slope are of that spec
 too. `run --rung H3` refuses unless it names `--corpus generator`, the rig file whose spec
 the generator runs at (`--rig`), and that growth file (`--growth`), whose `generator` gate
-passes at the same spec. Its legs drive namespace moves and org deletion on content shards,
-so they come with the build that has them; until then the run refuses, and `plan --rung H3`
-names what the build lacks.
+passes at the same spec. Its legs, which drive namespace moves and org deletion on content
+shards, are not in this harness yet, so the run refuses; the rung also waits for the content
+tier serving searches, which no op routes to the content shards yet, and `plan --rung H3`
+names it.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H3 \
@@ -2740,9 +2740,6 @@ The judge holds rung `H3` to these lines:
   beside the model's estimates (`control_cell_ms`).
 - The leakage suite and the fault gate, from their own suites, and the spend beside its
   line.
-- The `moves` and `org_deletion` gates have their lines; the judge holds them until the
-  build has dedicated shards and namespace moves, and for `org_deletion` erasure at
-  petabyte scale too.
 
 ### Documents class run
 

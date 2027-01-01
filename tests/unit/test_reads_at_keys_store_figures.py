@@ -208,6 +208,9 @@ SERVED: dict[str, Read] = {
     "records active_decision_records": lambda ch: records.active_decision_records(
         ORG, NS, [DECISION_KEY], ch=ch
     ),
+    "records active_decision_records writer_labels": lambda ch: records.active_decision_records(
+        ORG, NS, [DECISION_KEY], writer_labels=True, ch=ch
+    ),
     "records decision_record_versions": lambda ch: records.decision_record_versions(
         ORG, NS, [(DECISION_KEY, MID)], ch=ch
     ),
@@ -438,7 +441,10 @@ async def _nothing(*_: Any, **__: Any) -> list[Any]:
 
 
 def _copy_rule(monkeypatch: pytest.MonkeyPatch) -> Read:
-    """A copy rule's evaluation, up to its read of every row at the destination's keys."""
+    """A copy rule's preview, up to its read of every row at the destination's keys. No
+    caller is bound, so `caller_view` is False, what `copy_ops.judged_as_served` answers for
+    a call with no caller. It only judges outcomes after every read, so it changes nothing the
+    test asserts."""
 
     async def kept(org: str, source: str, conditions: Any, rows: list[Any], **_: Any) -> Any:
         return rows
@@ -457,6 +463,7 @@ def _copy_rule(monkeypatch: pytest.MonkeyPatch) -> Read:
         dry_run=True,
         scope=WHOLE_NAMESPACE,
         owner_label=None,
+        caller_view=False,
         now=datetime.now(UTC),
         ch=ch,
     )

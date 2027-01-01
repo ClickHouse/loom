@@ -188,6 +188,11 @@ _COMPOSED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     CheckoutLinesOut: frozenset({"changes", "still_names", "predates"}),
     AnchoredSection: frozenset({"edit_line", "edit_line_short"}),
 }
+# Mappings keyed by a text of the item and no cell's name: an entry whose key the
+# item's masking replaces any of is left out, its value unread (`_whole_keyed`).
+_TEXT_KEYED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
+    CheckoutLinesOut: frozenset({"still_names"}),
+}
 
 Item = tuple[str, str]  # (storage namespace, address)
 
@@ -479,13 +484,16 @@ class _Walk:
         `_ITEM_TEXT`) under `item`, a model nested in it under the items it records or the
         item it names (`item_of`), or else `item`. A field that spells cleaned headings
         (`_CLEANED_NAMES`, `_CLEANED`) is read as one, and so is a line the file hook
-        composes (`_COMPOSED`). A nested model that changes is copied, never changed in
+        composes (`_COMPOSED`). A mapping keyed by a text of `item` (`_TEXT_KEYED`) is
+        walked without the entries whose keys the masking replaces any of
+        (`_whole_keyed`). A nested model that changes is copied, never changed in
         place, as a cache may share it. The fields of `skip` are the caller's."""
         kind = type(m)
         text = content_names(kind) | _ITEM_TEXT.get(kind, frozenset())
         windows = _WINDOWS.get(kind, frozenset())
         headings = _CLEANED_NAMES | _CLEANED.get(kind, frozenset())
         lines = _COMPOSED.get(kind, frozenset())
+        keyed = _TEXT_KEYED.get(kind, frozenset())
         out: dict[str, Any] = {}
         for name in kind.model_fields:
             if name in skip:
@@ -496,7 +504,7 @@ class _Walk:
             else:
                 cut = Cut.BOTH if name in windows else Cut.NONE
                 masked = self.value(
-                    value,
+                    _whole_keyed(value, item) if item is not None and name in keyed else value,
                     item,
                     text=name in text,
                     cut=cut,
@@ -616,6 +624,15 @@ def _masked_cell(v: Any) -> Any:
     """What a cell under a hidden name reads: [MASKED] for a list or tuple of values, so a
     typed answer (a hit's `facets`, a field to its values) keeps its shape, else MASKED."""
     return type(v)((MASKED,)) if isinstance(v, list | tuple) else MASKED
+
+
+def _whole_keyed(lines: Mapping[str, Any], item: ItemMasking) -> Mapping[str, Any]:
+    """`lines`, a mapping keyed by a text of the item (`_TEXT_KEYED`), without each
+    entry whose key `item` replaces any of: the key is read by whole words and counted
+    as any text is, and the entry's value is not read. `lines` itself when every entry
+    stays."""
+    kept = {key: line for key, line in lines.items() if not item.masked(key).cuts}
+    return lines if len(kept) == len(lines) else kept
 
 
 def _named(m: BaseModel) -> Item | None:
