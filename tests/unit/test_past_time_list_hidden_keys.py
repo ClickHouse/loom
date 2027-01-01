@@ -1285,12 +1285,12 @@ async def test_a_key_whose_readable_versions_decide_nothing_about_the_world_time
     differ in status, are deletes and start after the world time, with a live version the
     reader reads below them and a head today it reads that the history lacks: in the
     namespace without the hidden version no version decides under that name, so its
-    naming statement leaves the key out too and no gap counts it. The history is a plain
-    MergeTree (`_unfolded`), which a page's `FINAL` read cannot take, so the statement is
-    called alone over each namespace. Fails when the statement takes such a key for its
-    readable head's differing rows (`head_differs`) without the naming statement's test
-    of the deciding version over the readable versions (`unhidden`): it returns the key
-    where the namespace without the hidden version returns nothing."""
+    naming statement leaves the key out too and no gap counts it. The history holds the
+    two rows unfolded (`_unfolded`), which a page's `FINAL` reads would fold, so the
+    statement is called alone over each namespace. Fails when the statement takes such a
+    key for its readable head's differing rows (`head_differs`) without the naming
+    statement's test of the deciding version over the readable versions (`unhidden`): it
+    returns the key where the namespace without the hidden version returns nothing."""
     late = {"at": _BETWEEN, "deleted": True, "valid_at": _LATER}
     readable = (
         _readable(way),
@@ -2005,14 +2005,16 @@ async def test_a_key_is_named_when_a_row_of_its_head_version_is_readable(
 
 
 def _unfolded(*held: str, heads: tuple[str, ...] | None = None) -> list[str]:
-    """The setup of `_setup(*held, heads=heads)` with the history as a plain MergeTree,
-    which keeps every row of a version, as the history holds them until a merge folds
-    them: one insert into the history's own engine would fold them at once."""
-    history = ddl("memory_versions")
-    unfolded = history.replace("ENGINE = ReplacingMergeTree", "ENGINE = MergeTree", 1)
-    return [
-        unfolded if statement == history else statement for statement in _setup(*held, heads=heads)
-    ]
+    """The setup of `_setup(*held, heads=heads)` with the history inserted unfolded
+    (`optimize_on_insert = 0`), which keeps every row of a version in the insert's one part
+    of each month, as the history holds them until a merge folds them: an insert that
+    folds would fold them at once, and no merge takes a month's only part. A `FINAL` read
+    folds them as it folds the history's."""
+    insert = f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES"
+    unfolded = (
+        f"INSERT INTO loom.memory_versions ({_COLUMNS}) SETTINGS optimize_on_insert = 0 VALUES"
+    )
+    return [statement.replace(insert, unfolded, 1) for statement in _setup(*held, heads=heads)]
 
 
 @pytest.mark.parametrize("readable_first", [True, False])
