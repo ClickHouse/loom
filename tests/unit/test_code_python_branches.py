@@ -300,7 +300,7 @@ async def test_a_merged_input_needs_a_visible_lookup_using_the_same_key(change: 
         source = source.replace("return", f"{change}\n        return")
     rows[1] = _unit("Packet::encode", source, 10)
     rows[2] = _unit("_render", dispatcher, 30)
-    rows[3] = _unit("_lookup", lookup, 40)
+    rows[6] = _unit("_lookup", lookup, 40)
     if change == "fallback":
         rows[4] = _unit("_raw", "def _raw(parts): return parts\n", 48)
     if change == "transform":
@@ -316,15 +316,32 @@ async def test_a_merged_input_needs_a_visible_lookup_using_the_same_key(change: 
     elif change == "duplicate":
         rows[4] = _unit("_normalize", "def _normalize(cfg): return cfg\n", 60)
         rows[5] = _unit("_normalize#2", "def _normalize(cfg): return {}\n", 62)
-    hidden = [rows[3].model_copy(update={"unit_id": "dup"})] if change == "hidden" else []
+    hidden = [rows[6].model_copy(update={"unit_id": "dup"})] if change == "hidden" else []
     result = await place_related(st, rows, _OPTION, hidden)
     if change == "none":
         assert result[3].unit_id == "_format"
+        # When the lookup is already visible, keep its higher rank.
+        rows[3], rows[6] = rows[6], rows[3]
+        assert await place_related(_rows(_OPTION)[1], rows, _OPTION, []) is rows
     else:
         assert result is rows
         if change == "fallback":
             assert result[4].unit_id == "_raw"
         assert not st.body_group
+
+
+@pytest.mark.parametrize("rank", [4, 5, 6])
+async def test_an_earlier_condition_can_consume_the_key_before_any_fallback(rank: int) -> None:
+    rows, state = _rows(_OPTION)
+    rows[rank - 1] = _unit("_text", "def _text(parts): return parts\n", 46)
+    rows[2].body = rows[2].body.replace(
+        "        if key",
+        '        if key == "format" and value == "text":\n'
+        "            encoded = _text(parts)\n            return encoded.decode()\n        if key",
+    )
+    rows[2].end_line += 3
+    assert await place_related(state, rows, _OPTION, []) is rows
+    assert not state.body_group
 
 
 @pytest.mark.parametrize("index", [1, 2])

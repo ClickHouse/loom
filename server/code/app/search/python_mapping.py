@@ -168,6 +168,21 @@ def _lookup(fn: ast.FunctionDef) -> bool:
     return False
 
 
+def _lookup_tests(fn: ast.FunctionDef) -> dict[ast.expr, tuple[str, ast.If]]:
+    # Only the next statement in the same block sees the lookup with
+    # no intervening reassignment or earlier branch that can exit.
+    tests = {}
+    for node in ast.walk(fn):
+        for field, block in ast.iter_fields(node):
+            if field not in {"body", "orelse"} or not isinstance(block, list):
+                continue
+            for first, second in zip(block, block[1:], strict=False):
+                if isinstance(first, ast.Assign) and isinstance(second, ast.If):
+                    if len(first.targets) == 1 and isinstance(first.targets[0], ast.Name):
+                        tests[first.value] = (first.targets[0].id, second)
+    return tests
+
+
 def _comparisons(
     dispatch: ast.FunctionDef,
     mapping: str,
@@ -187,15 +202,7 @@ def _comparisons(
         for target in (assign.targets if isinstance(assign, ast.Assign) else [assign.target])
         if isinstance(target, ast.Name)
     }
-    tests = [s for s in ast.walk(dispatch) if isinstance(s, ast.If)]
-    assigned = {
-        s.value: s.targets[0].id
-        for s in ast.walk(dispatch)
-        if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name)
-    }
-    stores = [
-        s for s in ast.walk(dispatch) if isinstance(s, ast.Name) and not isinstance(s.ctx, ast.Load)
-    ]
+    tests = _lookup_tests(dispatch)
     for node in ast.walk(dispatch):
         match node:
             case ast.For(
@@ -204,7 +211,8 @@ def _comparisons(
                     func=ast.Attribute(value=ast.Name(id=m), attr="items"), args=[], keywords=[]
                 ),
             ) if m == mapping and counts[k] == 1:
-                keys.update((k, v, stmt) for stmt in node.body if isinstance(stmt, ast.If))
+                if node is dispatch.body[0] and isinstance(node.body[0], ast.If):
+                    keys.add((k, v, node.body[0]))
             case ast.Call(
                 func=ast.Name(id=name), args=[ast.Name(id=m), ast.Name(id=k)], keywords=[]
             ) if (
@@ -215,14 +223,10 @@ def _comparisons(
                 and (fn := resolve(name)[1])
                 and _lookup(fn)
             ):
-                keys.update(
-                    (k, assigned.get(node, ""), stmt)
-                    for stmt in tests
-                    if stmt.lineno > node.lineno
-                    and not any(
-                        s.id == k and node.lineno <= s.lineno <= stmt.lineno for s in stores
-                    )
-                )
+                if node in tests:
+                    variable, test = tests[node]
+                    if variable != k:
+                        keys.add((k, variable, test))
             case ast.Call() if _uses(node, mapping):
                 # A recursive dispatcher has the same mutation checks.
                 # Any other function could consume the key before the test.
