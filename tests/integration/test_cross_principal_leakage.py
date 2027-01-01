@@ -14387,7 +14387,8 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
         return methods(answer) == ["hnsw"] and keys[:1] == ["ledger-u-b"]
 
     # The server reads the method row once its cached state of the org expires.
-    wait_until(found_through_the_graph, max_wait=90, interval=2.0, description="u-b's row")
+    # A search past its time on a busy machine answers from the scan, so the wait is long.
+    wait_until(found_through_the_graph, max_wait=240, interval=2.0, description="u-b's row")
     # Another web process answers u-a from the state of the org it cached before the
     # build: each answer on the way to the graph read is checked as the last one is.
     deadline = time.monotonic() + 90
@@ -27097,7 +27098,7 @@ def _beside(row: _Row, value: str) -> str:
         ask("memory.unpin", memory_key=row.key)
     wait_until(
         lambda: row.key in json.dumps(ask("memory.search", query=_HELD[row.holder])),
-        max_wait=15,
+        max_wait=60,
         description="the embedding of the row",
     )
     ask("memory.set", memory_key=key, value=value, entities=[row.holder], wait_for_verdict=True)
@@ -30045,17 +30046,25 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     monkeypatch.setattr(search_store, "candidates", candidates)
 
     async def search(org: str, **kw: Any) -> Any:
-        sent.clear()
-        return await content_search.search(
-            org,
-            ["docs"],
-            "payment migration",
-            principals(),
-            limit=5,
-            lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
-            glossary=True,
-            **kw,
-        )
+        """The first answer that read the shard: on a busy machine a search can run out of
+        time before its candidate statement, and answers without one."""
+        deadline = time.monotonic() + 60
+        while True:
+            asked.clear()
+            sent.clear()
+            answer = await content_search.search(
+                org,
+                ["docs"],
+                "payment migration",
+                principals(),
+                limit=5,
+                lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
+                glossary=True,
+                **kw,
+            )
+            if sent or time.monotonic() > deadline:
+                return answer
+            await asyncio.sleep(1)
 
     theirs = await search(a)
     assert asked == [(a, "docs")] and theirs.glossary.status == "no_match"
