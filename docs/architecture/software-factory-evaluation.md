@@ -55,11 +55,13 @@ check bounds only what it sees:
 - An attempt or judgment whose cost goes unreported counts at $3.60, whatever it cost.
 - Setup spend before the first attempt is metered but not checked.
 
-The launcher refuses an amount below $3.60, which admits no attempt. For the run to
-reach its end, the amount must hold the setup spend plus the plan's attempts and blind
-judgments (`blind_judges.requests` in `plan`) at $3.60 each. A stopped run exits with
-status 3 and does not resume: `resume` refuses its unfinished live phase. The
-corrections study stops before each attempt with its own repeat rule.
+The launcher refuses an amount below $3.60, which admits no attempt. When no attempt
+or judgment costs more than $3.60, the run reaches its end if the amount holds the
+plan's attempts and blind judgments (`blind_judges.requests` in `plan`) at $3.60 each
+plus the spend outside them: setup, and Loom requests between them, where one still in
+flight at a check counts at its reservation. A stopped run exits with status 3 and
+does not resume: `resume` refuses its unfinished live phase. The corrections study
+stops before each attempt with its own repeat rule.
 
 A primary run writes its totals to `spending-summary.json` in the output directory
 before any paid request, at the start of the live job and after each attempt and
