@@ -38469,17 +38469,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_inspect_served_findings.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1437. **`memory.promote` refuses a row whose timer anonymizes it** (no migration, no
-      setting, no wire field; `_refuse_unshareable` in `server/memory/app/promote.py`). N
-      answers 422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED` for a row that carries an
-      `expires_at` whose `on_expire` is `anonymize`, before it reads the shared layer or
-      writes anything: `loom.shared` has no expiry column, so a copy carries no timer. A
-      row whose timer tombstones or demotes it, and a row with no timer, is promoted as
-      before, and so is the row once `memory.touch` with `clear_expiry` cleared its timer.
-      N-1 promotes such a row, so during the upgrade the same call is refused or answered
-      by the build that serves it; a copy either build made is read the same way by both.
-      A rollback needs no step. `tests/unit/test_promote_refuses_anonymize_timer.py`
-      checks N's side; the mixed-version gate does not check this rule.
+1437. **`memory.promote` refuses a row whose expiry anonymizes it** (no migration, no
+      setting, no wire field; `_refuse_anonymize_expiry` in
+      `server/memory/app/promote.py`). N answers 422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`
+      for a row that carries an `expires_at` whose `on_expire` is `anonymize`, after the
+      refusals a row of its class answers whatever its expiry and before it reads the
+      shared layer or writes anything. Every other row is promoted as before. N-1 promotes
+      such a row, so during the upgrade the same call is refused or answered by the build
+      that serves it; both builds read the shared layer the same way. A rollback needs no
+      step. `tests/unit/test_promote_refuses_anonymize_timer.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

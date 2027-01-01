@@ -116,6 +116,7 @@ async def handle_memory_promote(
         ignored = ["approved_sha256"] if input.approved_sha256 is not None else []
         promoted_by = input.approver or "explicit"
         candidate_id = input.promoted_from_candidate_id
+    _refuse_anonymize_expiry(src)
     promotion_event = str(uuid.uuid4())
     now_naive = naive_utc_now()
     reversible_until = now_naive + timedelta(days=input.reversible_for_days)
@@ -348,10 +349,8 @@ async def _approved_definition_names(
 
 def _refuse_unshareable(src: MemoryRow) -> None:
     """Refuse a row the shared layer cannot carry: a labelled row (stored in a derived
-    shadow, or carrying a label or a removal), a block row, a 'high' one or one whose
-    timer anonymizes it. The source was read under the caller's label scope, so the
-    refusal names nothing it cannot read."""
-    from server.memory.app.expiry import effective_action
+    shadow, or carrying a label or a removal), a block row or a 'high' one. The source was
+    read under the caller's label scope, so the refusal names nothing it cannot read."""
     from server.memory.domain.proposal_review import pending_review
 
     # loom.shared has no label column: refused before the shared layer is read or anything
@@ -393,8 +392,13 @@ def _refuse_unshareable(src: MemoryRow) -> None:
             },
         )
 
-    # loom.shared has no expiry column, so a copy would carry no timer: a row whose timer
-    # anonymizes it is refused until the timer is cleared.
+
+def _refuse_anonymize_expiry(src: MemoryRow) -> None:
+    """Refuse a row that carries an expiry whose action is `anonymize`: loom.shared has no
+    expiry column, so a copy could not carry it. Asked once a definition's own refusals
+    have answered, and before the shared layer is read or anything is embedded."""
+    from server.memory.app.expiry import effective_action
+
     if src.expires_at is not None and effective_action(src) == "anonymize":
         raise HTTPException(
             status_code=422,
@@ -402,8 +406,7 @@ def _refuse_unshareable(src: MemoryRow) -> None:
                 "code": "ANONYMIZE_EXPIRY_PROMOTION_REFUSED",
                 "message": (
                     "memory.promote refuses a row whose expiry anonymizes it: shared "
-                    "memory carries no expiry. Clear the timer (memory.touch with "
-                    "clear_expiry) and promote again."
+                    "memory carries no expiry."
                 ),
             },
         )
