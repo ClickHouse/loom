@@ -201,7 +201,8 @@ async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
 
 
 # One probe per index, `namespace_grants_by_subject` and `namespace_grants_wide_subjects`: an
-# OR of the two conditions lets a cached generic plan read the whole org instead.
+# OR of the two conditions lets a cached generic plan read the whole org instead. `version
+# >= 0` is there as in `_GRANTED_NAMESPACES`.
 _SUBJECT_CANDIDATES = """SELECT DISTINCT subject FROM (
     (SELECT subject FROM loom.namespace_grants
      WHERE org = $1 AND lower(subject) = $2 AND version >= 0 OFFSET 0)
