@@ -44,7 +44,8 @@ from typing import Any, Final
 import httpx
 from fastapi import HTTPException
 
-from server.core import org_registry
+from server.auth import namespace_labels
+from server.core import label_scope, org_registry
 from server.core import source_context as turns
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
@@ -475,38 +476,42 @@ async def run_pass(deadline_s: float) -> PassResult:
     try first (`decision_rederivations.due`), so a row that waited goes behind the rows
     whose try came before it; no try starts with less than `call_seconds()` left. Each
     kind is read apart, at most PASS_ROWS of each, so rows whose purge keeps waiting never
-    crowd out a try. The orgs the cell refuses are left as they are."""
+    crowd out a try. The orgs the cell refuses are left as they are. The pass has no
+    caller: each write of a version judges its peers as no principal
+    (`label_scope.peers_judged_as`), and reads the decision's own row, held to its hash,
+    as it would outside."""
     result = PassResult()
     deadline = time.monotonic() + deadline_s
     refused = await org_registry.work_refused()
     if refused is None:
         return result
-    now = utc_now()
-    late = [
-        (org, row)
-        for org, row in await store.late(now, PASS_ROWS, refused=refused)
-        if org_registry.takes_work(org, refused)
-    ]
-    await expire(late, result, deadline=deadline)
-    for org, row in await store.due(now, PASS_ROWS, refused=refused):
-        if not org_registry.takes_work(org, refused):
-            continue
-        if deadline - time.monotonic() < call_seconds() or pass_context.stop_requested():
-            break
-        try:
-            outcome = await run_one(org, row, deadline=deadline)
-        except Exception as e:  # noqa: BLE001 — one row's failure must not stop the pass
-            log.warning("%s: %s of %s failed: %s", WORKER, row.record_id, row.key[4], e)
-            result.errors.append(f"{row.key[0]}: {type(e).__name__}")
-            continue
-        if outcome == DONE:
-            result.done += 1
-        elif outcome in (PURGED, MOVED):
-            result.purged += 1
-        elif outcome == WAIT:
-            result.waiting += 1
-        else:
-            result.failed += 1
+    with label_scope.peers_judged_as(namespace_labels.unattended_loader()):
+        now = utc_now()
+        late = [
+            (org, row)
+            for org, row in await store.late(now, PASS_ROWS, refused=refused)
+            if org_registry.takes_work(org, refused)
+        ]
+        await expire(late, result, deadline=deadline)
+        for org, row in await store.due(now, PASS_ROWS, refused=refused):
+            if not org_registry.takes_work(org, refused):
+                continue
+            if deadline - time.monotonic() < call_seconds() or pass_context.stop_requested():
+                break
+            try:
+                outcome = await run_one(org, row, deadline=deadline)
+            except Exception as e:  # noqa: BLE001 — one row's failure must not stop the pass
+                log.warning("%s: %s of %s failed: %s", WORKER, row.record_id, row.key[4], e)
+                result.errors.append(f"{row.key[0]}: {type(e).__name__}")
+                continue
+            if outcome == DONE:
+                result.done += 1
+            elif outcome in (PURGED, MOVED):
+                result.purged += 1
+            elif outcome == WAIT:
+                result.waiting += 1
+            else:
+                result.failed += 1
     return result
 
 

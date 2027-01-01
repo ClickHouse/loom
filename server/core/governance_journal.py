@@ -1035,6 +1035,7 @@ _PATHS: dict[str, PathRule] = {
             "pg:loom.run_read_items",
             "loom.decision_proposals",
             "loom.decision_mining",
+            "loom.document_label_heads",
         },
         # The purge workers, and `loom reconcile` after a Postgres restore, which deletes
         # the head of a document whose removal is purged.
@@ -1059,6 +1060,18 @@ _PATHS: dict[str, PathRule] = {
             "sweeps originals that no live document names and no pending write still needs, "
             "with their upload records, and bytes rows no catalog row holds; no reader is "
             "served them, and the next pass sweeps a restored one again"
+        ),
+    ),
+    # Each document's label head, written again after a delete of loom.documents rows.
+    "knowledge.label_heads": PathRule(
+        "housekeeping",
+        frozenset({"loom.document_label_heads"}),
+        # after the deletes of a restore that takes itself back, a document purge and a
+        # purge of named revisions, whichever op, worker or command runs them
+        ("op", "worker", "cli"),
+        reason=(
+            "writes each document's label head again from the newest row loom.documents still "
+            "holds, after a delete there that no view sees; no reader is served it"
         ),
     ),
     # The `knowledge_chunk_terms` pass: its orphan step and its answer to a reset.

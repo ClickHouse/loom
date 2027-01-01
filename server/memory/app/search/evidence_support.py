@@ -3,12 +3,13 @@ key (memory.backlinks)."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any
 
 from server.core import label_scope, request_work
-from server.core.ch import get_client
-from server.core.naming import target_of, target_sql
+from server.core.ch import decision_reads, get_client, sequential_reads
+from server.core.naming import is_shadow, target_of, target_sql
 from server.core.repo_base import _CHClient
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -32,6 +33,23 @@ from server.memory.domain.search_types import hit_row, is_shared_row
 # conversation chunk (`chunk:<session>:<n>`) and a current-state observation
 # (`observation:<attr>`). Both read the identity of a row, so `names_memory` holds.
 _KEYED_APART = frozenset({"chunk", "observation"})
+
+
+@contextmanager
+def _counted_reads(linked: Sequence[str]) -> Iterator[None]:
+    """The read of a count of the links stored under the names `linked`: at sequential
+    consistency with the decision settings when one of them is a derived shadow, as the
+    readers that serve the links' turns read (docs/architecture/labels.md). A write that
+    stores a memory's id in its shadow under a label admitting more readers retires the
+    links there first (`apart_turns.retire_links_of`), and a replica that trails the
+    retirement would count them beside that version. A retirement tombstones links under a
+    shadow's name alone, so a count under targets alone reads plainly and costs no sync.
+    `linked` comes of the rows a caller is served or the sets its labels read."""
+    if not any(is_shadow(name) for name in linked):
+        yield
+        return
+    with sequential_reads(), decision_reads():
+        yield
 
 
 def _served_sql(
@@ -141,7 +159,8 @@ async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any])
     and bytes it reads grow with a row at a hit's key the caller is not served and with its
     links. Before it is sent, the request's store figures are held back by the scope it
     reads under (`request_work.withhold_store_parts_under`): always where its condition
-    reads a label column, else where the org may hold a labelled row."""
+    reads a label column, else where the org may hold a labelled row. It reads as
+    `_counted_reads` says."""
     named: list[Any] = []
     copies: set[tuple[str, str]] = set()
     for hit in hits:
@@ -167,10 +186,13 @@ async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any])
     await request_work.withhold_store_parts_under(input.org, labels)
     from server.observability.otel import traced
 
-    with traced(
-        "ch.query.memory_belief_sources",
-        op="evidence_support",
-        keys=len(names) + len(copies),
+    with (
+        traced(
+            "ch.query.memory_belief_sources",
+            op="evidence_support",
+            keys=len(names) + len(copies),
+        ),
+        _counted_reads(params["linked"]),
     ):
         rows = await get_client().query_all(sql, params=params)
     return int(rows[0]["n"]) if rows else 0
@@ -185,7 +207,7 @@ async def key_support_count(org: str, namespace: str, memory_key: str, *, ch: _C
     shadow. The read prunes by the names and judges the versions after, so the rows it reads
     grow with a version at the key the request is not served: it holds the request's store
     figures back by its scope (`request_work.scope_and_withhold`). A label scope that
-    cannot be read raises before any statement is sent."""
+    cannot be read raises before any statement is sent. It reads as `_counted_reads` says."""
     labels = await request_work.scope_and_withhold(org, [namespace])
     names = terms_names(labels)
     params: dict[str, Any] = {
@@ -194,5 +216,6 @@ async def key_support_count(org: str, namespace: str, memory_key: str, *, ch: _C
     }
     in_scope = scope_and(request_scope(), params)
     sql = fill_terms(_key_support_sql(key_term(memory_key, params), in_scope), labels, params)
-    rows = await ch.query_all(sql, params=params)
+    with _counted_reads(params["linked"]):
+        rows = await ch.query_all(sql, params=params)
     return int(rows[0]["n"]) if rows else 0

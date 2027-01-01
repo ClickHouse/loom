@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
@@ -49,10 +49,14 @@ class _Label:
 
 
 async def _label(params: dict[str, Any], org: str, namespace: str) -> _Label:
-    """`_Label` of the request's scope over `namespace`, its values bound in `params`."""
-    names, key = await label_scope.terms(
-        params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    """`_Label` of the request's scope over `namespace`, its values bound in `params`. Each
+    read that takes it scans the namespace's rows by its names, so the request's store
+    figures are held back by the scope (`request_work.withhold_store_parts_under`) before
+    it is built."""
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    key = label_scope.key_sql(label, params, table="loom.memory")
     return _Label(
         live=f"FROM loom.memory FINAL WHERE org = {{org:String}} AND {names} "
         "AND tombstoned_at IS NULL",
@@ -386,14 +390,16 @@ async def row_identities(
     ch: _CHClient | None = None,
 ) -> dict[str, tuple[str, str, str, str]]:
     """memory_id -> (agent, user_id, session_id, memory_key) of the rows `ids` names in
-    the caller's read scope; a caller sends the samples it cites, at most a few hundred."""
+    the caller's read scope; a caller sends the samples it cites, at most a few hundred. An
+    id is no prefix of the sort key, so the read scans the namespace by its names and holds
+    the request's store figures back by its scope (`request_work.withhold_store_parts_under`)."""
     if not ids:
         return {}
     unique = sorted(set(ids))
     params: dict[str, Any] = {"org": org, "ids": unique, "lim": len(unique)}
-    names = await label_scope.where(
-        params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT toString(memory_id) AS id, {_IDENTITY} FROM loom.memory FINAL

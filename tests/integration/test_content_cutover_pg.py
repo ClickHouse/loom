@@ -340,11 +340,12 @@ async def _versions(entry: Entry, table: str) -> dict[tuple[bytes, int], int]:
     return {(bytes(r["doc_key"]), int(r["content_version"])): int(r["n"]) for r in rows}
 
 
-async def _posted(entry: Entry) -> set[tuple[int, int]]:
-    """The `(doc_key8, content_version)` pairs the shard holds postings of."""
+async def _posted(entry: Entry, table: str = "postings") -> set[tuple[int, int]]:
+    """The `(doc_key8, content_version)` pairs the shard holds rows of `table` of, `postings`
+    or `pair_postings`."""
     rows = await _shard_rows(
         entry,
-        "SELECT DISTINCT doc_key8, content_version FROM postings "
+        f"SELECT DISTINCT doc_key8, content_version FROM {table} "
         "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
     )
     return {(int(r["doc_key8"]), int(r["content_version"])) for r in rows}
@@ -579,7 +580,8 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
     copied = {(doc_address("doc://b-kept"), v)}
     for table in ("heads", "segments", "vectors", "chunk_terms"):
         assert set(await _versions(entry, table)) == copied, table
-    assert await _posted(entry) == {(doc_key8(k), cv) for k, cv in copied}
+    for table in ("postings", "pair_postings"):
+        assert await _posted(entry, table) == {(doc_key8(k), cv) for k, cv in copied}, table
     assert await _versions(entry, "embed_queue") == {}
     assert await _versions(entry, "vector_codes") == {}
 

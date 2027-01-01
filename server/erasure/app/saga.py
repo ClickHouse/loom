@@ -38,6 +38,8 @@ from server.core.errors import (
     ErasureUnfinished,
     GovernanceOutboxUnavailable,
     HoldsUnreadableError,
+    MoveHoldsWriters,
+    NamespaceRestoring,
     caller_text,
 )
 from server.core.governance_fields import FiledOn
@@ -134,7 +136,9 @@ def _gives_back_attempt(e: BaseException) -> bool:
     while the erasure's ledger row is open every intake send of its scope refuses at its
     policy read, so no new one appears. Nor does a step that could not read the legal
     holds of its scope (`HoldsUnreadableError`): an outage never abandons a deletion. Nor
-    does a user saga's hypothesis status step that waits for another unfinished erasure
+    does a step refused while a namespace is being restored (`NamespaceRestoring`): a
+    restore ends, or waits for an operator, so it never abandons a deletion. Nor does a user
+    saga's hypothesis status step that waits for another unfinished erasure
     (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. Nor
     does a step whose write another unfinished erasure holds back (`ErasureUnfinished`, a
     speaker rewrite in a namespace under erasure): no namespace, list or session step
@@ -144,13 +148,19 @@ def _gives_back_attempt(e: BaseException) -> bool:
     person erasure's step whose removal found a document written after the removal read
     it (`SpeakerDocumentsWrittenSince`), or a head ClickHouse does not hold
     (`SpeakerHeadsUnpublished`), counts: the next attempt reads the address again, a
-    writer may write it at every attempt, and only a reconcile ends the second."""
+    writer may write it at every attempt, and only a reconcile ends the second.
+    A content page whose writers a move holds (`MoveHoldsWriters`) does not count: the
+    move's leases go back at its flip or as it fails, or expire with its process, and a
+    split holds them for its range's `term_df` recount, up to an hour, longer than the
+    attempts last."""
     cause = getattr(e, "cause", None)
     if isinstance(cause, StepClaimBusy) and cause.by_erasure:
         return True
     if isinstance(cause, (WaitsForErasure, ErasureUnfinished)):
         return True
     if isinstance(e, HoldsUnreadableError) or isinstance(cause, HoldsUnreadableError):
+        return True
+    if isinstance(cause, (NamespaceRestoring, MoveHoldsWriters)):
         return True
     if isinstance(cause, CleanupProgressed):
         return True

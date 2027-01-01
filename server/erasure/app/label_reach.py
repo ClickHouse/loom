@@ -189,13 +189,9 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
     counted: an episode, which a version that stays may still carry, and a row the plan
     leaves, which the step records for `outside`. Nothing without a plan. Decision
     statements."""
-    plan = json.loads(str(row.get("detail") or "{}")).get(PLAN_KEY)
-    names = label_names(namespace)
-    if plan is None or not names:
-        return {}
     out: dict[str, int] = {}
     with decision_reads():
-        passes = await _by_plan(org, names, plan)
+        passes = await _planned(org, namespace, row)
         for n, r, admitted in passes:
             if admitted == []:
                 continue
@@ -218,6 +214,32 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
                 key = f"{REACHED_RESIDUE}{table}"
                 out[key] = out.get(key, 0) + count
     return out
+
+
+async def admitted_reach(
+    org: str, namespace: str | Sequence[str], row: Mapping[str, object]
+) -> list[tuple[str, labels.Reached, list[int] | None]]:
+    """Each namespace the erased label names of the scope reach whose rows the request's
+    plan admits, with what it holds of them and the label set ids the plan admits there
+    (None: every one, under an org-wide plan), read as the step reads them (`_by_plan`).
+    Empty without a plan."""
+    return [
+        (n, r, admitted) for n, r, admitted in await _planned(org, namespace, row) if admitted != []
+    ]
+
+
+async def _planned(
+    org: str, namespace: str | Sequence[str], row: Mapping[str, object]
+) -> list[tuple[str, labels.Reached, list[int] | None]]:
+    """Each namespace the erased label names of the scope reach, with what it holds of them
+    and the label set ids the request's plan admits there, empty for none (`_by_plan`), so
+    a shadow's pass finds its target's reach whatever the plan admits there. Empty without
+    a plan."""
+    plan = json.loads(str(row.get("detail") or "{}")).get(PLAN_KEY)
+    names = label_names(namespace)
+    if plan is None or not names:
+        return []
+    return await _by_plan(org, names, plan)
 
 
 async def _by_plan(
@@ -344,7 +366,8 @@ async def _kept(
     memory that stays still cites: one whose live link names it, which a key the step
     takes holds, and one a link held for retry names (`held`): one of the target's own
     rows (None), whose retry links whatever row each of its keys then holds, and one of
-    rows stored apart that names a memory of the shadow that stays, which its retry links.
+    rows stored apart whose retry links a memory of the shadow that stays to that turn
+    (`projection_failures.held_link_turns`).
     A memory stays while the authority holds it, a tombstoned one too, and the step does
     not take it; one the authority no longer holds is gone, and its retry gives it up.
     Under the Postgres authority, whose heads are the memories, that is a head left after

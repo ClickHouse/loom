@@ -1134,11 +1134,16 @@ async def list_selection(
 async def review_counts(org: str, namespaces: Sequence[str]) -> dict[str, tuple[int, int]]:
     """namespace -> (its effective-open drafts, its open marks), 0 for none, for each of
     `namespaces`: what waits for a person who publishes there. One grouped read of each
-    table, side by side; the caller decided who may read the counts."""
+    table, side by side, each counting only what the request's label condition serves
+    under the namespaces' own names, and neither at a document one withhold read for both
+    leaves out (`copy_freshness.withheld`); the caller decided who may read the counts,
+    and a failed read, one of the label state included, raises."""
     if not namespaces:
         return {}
+    held = await copy_freshness.withheld(org, sorted(set(namespaces)))
     drafts_by, marks_by = await asyncio.gather(
-        waiting_counts(org, namespaces), document_marks.namespace_open_counts(org, namespaces)
+        waiting_counts(org, namespaces, held=held),
+        document_marks.namespace_open_counts(org, namespaces, exclude=held.sql),
     )
     return {ns: (drafts_by[ns][0], marks_by.get(ns, 0)) for ns in namespaces}
 

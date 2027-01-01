@@ -71,6 +71,7 @@ from server.knowledge.domain.owed_originals import INGESTION_SHAS
 # rows (the cost: docs/architecture/legal-holds.md#erasures-and-legal-holds).
 ADDRESS_TABLES: tuple[str, ...] = (
     "loom.documents",
+    "loom.document_label_heads",
     "loom.chunks",
     "loom.chunk_terms",
     "loom.chunk_ivf",

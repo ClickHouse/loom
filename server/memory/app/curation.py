@@ -787,9 +787,10 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     """Version history of one memory_key, newest-first, including
     tombstoned/redacted rows — the audit trail. Read from the append-only mirror
     loom.memory_versions; the RMT rows in loom.memory are not a history — a merge keeps only
-    the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows,
-    a write that answered at its commit among them, reads sequentially when the barrier
-    says so, and leaves out the versions the authority lost (`_lost_versions`).
+    the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows
+    that the caller's label scope admits, a write that answered at its commit among them,
+    reads sequentially when the barrier says so, and leaves out the versions the authority
+    lost (`_lost_versions`).
 
     `since` and `until` keep the revisions recorded in that period, and `cursor`
     continues below the last revision the page before covered. Every page passes the
@@ -875,7 +876,10 @@ async def _memory_history(
         user_id=input.user_id,
         session_id=input.session_id,
     )
-    sequential = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    sequential = await pg_validation.admit(
+        input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, scope=scope
+    )
     reach = input.limit
     lost: list[tuple[str, int]] = []
     while True:
@@ -1852,7 +1856,7 @@ async def _kept_set_chunks(
     if not pg.enabled():
         return None
     ident = (namespace, agent, user_id, key)
-    heads = (await pg_memory.chunk_heads(org, [ident], servable=False)).get(ident, [])
+    heads = (await pg_memory.chunk_heads(org, [ident], servable=False))[0].get(ident, [])
     if not heads:
         return []
     reach = await memory_repo.set_chunk_count(org, namespace, agent, user_id, key)
@@ -1870,8 +1874,15 @@ async def _live_link_inputs(org: str, head: MemoryRow | None) -> str:
     from server.memory.app.code_link_reads import inputs_now
     from server.memory.store import code_links
 
-    # in the head shape the link worker hashes, so the two can only agree
-    rows = await code_links.memory_heads(org, [head.memory_id]) if head is not None else []
+    if head is None:
+        return ""
+    # in the head shape the link worker hashes, so the two can only agree; where it is stored
+    at = (head.namespace, str(head.memory_id))
+    rows = [
+        h
+        for h in await code_links.memory_heads(org, [head.memory_id])
+        if code_links.stored_at(h) == at
+    ]
     return inputs_now(org, rows[0]) if rows else ""
 
 

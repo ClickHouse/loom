@@ -25,8 +25,11 @@ from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import mint_token, verify_token
 from server.core import org_admins
 from server.core.errors import (
+    BACKEND_NOT_NOW,
     AuthInsufficientError,
+    BackendTimeoutError,
     BackendUnavailableError,
+    LoomServerError,
     NamespaceNotFoundError,
     NotFoundError,
     OverloadedError,
@@ -413,6 +416,7 @@ def test_a_restricted_namespace_from_the_window_names_each_spelling(steps) -> No
     with pytest.raises(AuthInsufficientError, match=new) as e:
         _remove()
     assert e.value.message.endswith(f"then {_RESEND}")
+    assert (e.value.extra["erasure_ids"], e.value.extra["released"]) == (["e-own"], _OWN)
     assert steps.changes()[-1] == ("grants.revoke", "kim@acme.example")
     steps.hidden = set()
     assert _remove("kim").subjects == ["kim"]
@@ -491,8 +495,10 @@ def test_a_failed_release_in_the_second_round_names_each_spelling(steps, monkeyp
         None,
         ClassificationUnavailable("the repository registry could not be read"),
         BackendUnavailableError("the grant map could not be read"),
+        OverloadedError("every pooled connection was busy", retry_after_s=5),
+        BackendTimeoutError("the label state read ran past its deadline"),
     ],
-    ids=["undecided", "repository registry", "grant map"],
+    ids=["undecided", "repository registry", "grant map", "overloaded", "timed out"],
 )
 def test_a_read_check_from_the_window_that_fails_names_each_spelling(
     steps, monkeypatch, caplog, unread
@@ -502,8 +508,9 @@ def test_a_read_check_from_the_window_that_fails_names_each_spelling(
     erasure and names a removal for each spelling, and the removal of the email erases and
     releases it. Fails when the 503 says only to retry, or is the store's error as it is,
     since a removal of kim no longer reaches it, when it carries no `removal_unfinished`,
-    whose words the dashboard shows as they are, or when the log loses the store's error the
-    503 drops."""
+    whose words the dashboard shows as they are, when the log loses the store's error the
+    503 drops, which a busy pool or a read past its deadline is too, or when the 503 drops
+    the wait a busy pool asks for."""
     new = "personal-kim-abc123"
     steps.made = [(new, "kim@acme.example")]
     shows = person_remove.org_wide_read_shows
@@ -520,8 +527,9 @@ def test_a_read_check_from_the_window_that_fails_names_each_spelling(
         _remove()
     assert e.value.message.endswith(f"; {_RESEND}")
     assert e.value.extra.get("reason") == "removal_unfinished"
+    assert e.value.extra["retry_after_s"] == (5 if isinstance(unread, OverloadedError) else 1)
     assert steps.changes()[-1] == ("grants.revoke", "kim@acme.example")
-    if isinstance(unread, BackendUnavailableError):
+    if isinstance(unread, BACKEND_NOT_NOW):
         assert any(r.exc_info and r.exc_info[1] is unread for r in caplog.records)
     monkeypatch.setattr(person_remove, "org_wide_read_shows", shows)
     steps.calls.clear()
@@ -560,6 +568,7 @@ def test_a_second_read_that_fails_names_each_spelling(steps, monkeypatch, store,
         f"did not finish: {_RESEND}"
     )
     assert e.value.extra.get("reason") == "removal_unfinished"
+    assert (e.value.extra["erasure_ids"], e.value.extra["released"]) == (["e-own"], _OWN)
     assert [c[1] for c in steps.calls if c[0] == "release"] == _OWN
     monkeypatch.setattr(store, read, real)
     assert _remove("kim").subjects == ["kim"]
@@ -666,8 +675,42 @@ def test_a_release_that_fails_still_ends_a_sign_in_before_it(steps, monkeypatch)
     )
     assert "/v1/admin/claim_release" in e.value.message
     assert e.value.extra.get("reason") == "removal_unfinished"
+    assert e.value.extra["erasure_ids"] == ["e-own"]
+    assert e.value.extra["released"] == ["personal-kim"]
     assert steps.changes()[-2:] == [("release", "kim"), ("revoke", tuple(_KIM), "human:boss")]
     assert steps.names().count("revoke") == 2
+
+
+def test_an_account_release_cut_off_after_its_rewrite_names_each_spelling(
+    steps, monkeypatch
+) -> None:
+    """The release of kim's account rewrote the row, which untied her email from her, then
+    failed, and a token she got after the first revocation was given
+    `personal-kim-abc123` under her email before it. The 503 names a removal for each
+    spelling: a resend of kim finds only `team-docs`, and the removal of the email erases
+    and releases the namespace. Fails when the 503 says only to send the removal again,
+    which never reaches it."""
+    new = "personal-kim-abc123"
+    steps.made = [(new, "kim@acme.example")]
+    release = person_remove.release_claim
+
+    async def release_claim(*, org: str, namespace: str, **kw: Any) -> Any:
+        released = await release(org=org, namespace=namespace, **kw)
+        if namespace == "kim":
+            raise BackendUnavailableError("the wait for the revocation timed out")
+        return released
+
+    monkeypatch.setattr(person_remove, "release_claim", release_claim)
+    with pytest.raises(BackendUnavailableError) as e:
+        _remove()
+    assert e.value.message.startswith(
+        f"the release of 'kim' in org 'acme' did not finish: {_RESEND}, and unless"
+    )
+    out = _remove("kim")
+    assert (out.subjects, out.erased_namespaces, out.released) == (["kim"], [], [])
+    assert out.shared_owned == ["team-docs"]
+    out = _remove("kim@acme.example")
+    assert out.erased_namespaces == out.released == [new]
 
 
 def test_a_last_revocation_that_fails_names_who_ends_the_tokens(steps, monkeypatch) -> None:
@@ -842,6 +885,8 @@ def test_a_failed_release_goes_out_not_retryable(steps, monkeypatch) -> None:
     assert (body["code"], body["retryable"]) == ("BACKEND_UNAVAILABLE", False)
     assert body["reason"] == "removal_unfinished"
     assert "/v1/admin/claim_release" in body["message"]
+    # What the removal finished before it stopped: the erasure, and no release.
+    assert (body["erasure_ids"], body["released"]) == (["e-own"], [])
 
 
 def test_an_address_only_an_unverified_email_ties_reaches_no_one(steps: _Steps) -> None:
@@ -1017,6 +1062,9 @@ def test_an_erasure_that_did_not_complete_releases_nothing(steps, status, erasur
     assert e.value.extra.get("reason") == "erasure_unfinished"
     assert erasure_id in str(e.value) and status in str(e.value)
     assert "release" not in steps.names()
+    # The erasures that completed before it, which the message does not name.
+    done = ["e-own"] if erasure_id == "e-rows" else []
+    assert (e.value.extra["erasure_ids"], e.value.extra["released"]) == (done, [])
     if erasure_id == "e-own":
         assert "erase_user" not in steps.names()
 
@@ -1040,6 +1088,78 @@ def test_an_erasure_that_fails_before_it_answers_releases_nothing(steps, monkeyp
     assert "release" not in steps.names()
 
 
+def test_an_erasure_that_fails_keeps_its_operation_and_outcome(steps, monkeypatch, caplog) -> None:
+    """The erasure fails on a store that may have taken its write: the 503 keeps the
+    cause's `operation`, `outcome_unknown` and wait beside the removal's own reason, and the
+    log keeps the cause's reason. Fails when it drops them, which leaves a client no way to
+    tell the outcome is unknown."""
+
+    async def erase_namespaces(org: str, names: list[str], **kw: Any) -> Any:
+        raise BackendUnavailableError(
+            "the registry write was cut off",
+            operation="code_repos",
+            outcome_unknown=True,
+            retry_after_s=5,
+            reason="registry_unconfirmed",
+        )
+
+    monkeypatch.setattr(namespace_purge, "erase_namespaces", erase_namespaces)
+    with pytest.raises(BackendUnavailableError) as e:
+        _remove()
+    detail = e.value.to_detail()
+    assert detail["operation"] == "code_repos" and detail["outcome_unknown"] is True
+    assert detail["retry_after_s"] == 5 and detail["reason"] == "removal_unfinished"
+    assert any("registry_unconfirmed" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("failure", "kept"),
+    [
+        (RuntimeError("the driver lost its connection"), ("", False, 1)),
+        (
+            BackendUnavailableError(
+                "ClickHouse is unavailable; check /v1/health and the server logs, then "
+                "restart it with `loom up`.",
+                operation="insert",
+                outcome_unknown=True,
+                retry_after_s=5,
+            ),
+            ("insert", True, 5),
+        ),
+        (OverloadedError("every pooled connection was busy", retry_after_s=30), ("", False, 30)),
+        (PreconditionFailedError("release the accounts first", reason="too_many_spellings"), None),
+    ],
+    ids=["driver error", "store outage", "overloaded", "refusal"],
+)
+def test_a_user_erasure_that_fails_names_what_finished(steps, monkeypatch, failure, kept) -> None:
+    """The `erase_rows` erasure fails before it answers, after the erasure of kim's own
+    namespaces completed: nothing is released and the error names `e-own`. A driver error
+    or a store's 503 answers 503 asking for the removal again, with the cause's
+    `operation`, `outcome_unknown` and wait, as the namespace erasure's does; a refusal goes
+    out as it is, since its words name its own remedy. Fails when the driver error goes out
+    as a 500, the store's 503 as it is, asking to restart the server, or the refusal's words
+    are replaced by a resend that meets it again."""
+
+    async def erase_user(org: str, user_id: str, *, requester: str) -> Any:
+        raise failure
+
+    monkeypatch.setattr(erasure, "erase_user", erase_user)
+    with pytest.raises(LoomServerError) as e:
+        _remove(erase_rows=True)
+    if kept is None:
+        assert e.value is failure
+    else:
+        assert e.value.message == (
+            "the erasure of what was filed under 'kim' as an end user failed before it "
+            "answered, so the release after it did not run: send the removal again"
+        )
+        detail = e.value.to_detail()
+        assert (detail["code"], detail["reason"]) == ("BACKEND_UNAVAILABLE", "removal_unfinished")
+        assert (detail["operation"], detail["outcome_unknown"], detail["retry_after_s"]) == kept
+    assert (e.value.extra["erasure_ids"], e.value.extra["released"]) == (["e-own"], [])
+    assert "release" not in steps.names()
+
+
 def test_a_dry_run_answers_what_it_would_do_and_changes_nothing(steps: _Steps) -> None:
     """The dashboard's confirmation lists the namespaces before anything is erased."""
     out = _remove(dry_run=True)
@@ -1052,6 +1172,46 @@ def test_a_dry_run_answers_what_it_would_do_and_changes_nothing(steps: _Steps) -
     steps.admins = {"kim"}
     with pytest.raises(PreconditionFailedError):
         _remove(dry_run=True)
+
+
+@pytest.mark.parametrize(
+    ("unread", "wait"),
+    [
+        (None, 1),
+        (ClassificationUnavailable("the repository registry could not be read"), 1),
+        (OverloadedError("every pooled connection was busy", retry_after_s=5), 5),
+    ],
+    ids=["undecided", "repository registry", "overloaded"],
+)
+def test_a_dry_run_whose_read_check_fails_answers_as_a_read(
+    steps, monkeypatch, unread, wait
+) -> None:
+    """A dry run changed nothing, so a read check that could not be read answers a 503 a
+    client may resend, with no reason, no removal to send again and the wait a busy pool
+    asks for. Fails when it carries `removal_unfinished` or asks to send the removal again,
+    which the dashboard shows before any removal was sent, or when it asks a client to
+    resend into a busy pool after 1 s."""
+
+    async def undecided(gate: Any, ns: str) -> bool | None:
+        if unread is not None:
+            raise unread
+        return None
+
+    monkeypatch.setattr(person_remove, "org_wide_read_shows", undecided)
+    with pytest.raises(BackendUnavailableError) as e:
+        _remove(dry_run=True)
+    assert "again" not in e.value.message
+    assert "reason" not in e.value.extra and e.value.extra["retryable"] is True
+    assert e.value.extra["retry_after_s"] == wait
+    assert steps.changes() == []
+
+
+def test_a_dry_run_of_a_restricted_namespace_asks_for_a_grant_alone(steps) -> None:
+    """Fails when the dry run's 403 asks to send a removal that was never sent."""
+    steps.hidden = {"personal-kim"}
+    with pytest.raises(AuthInsufficientError, match="personal-kim") as e:
+        _remove(dry_run=True)
+    assert e.value.message.endswith("grant yourself access to it first")
 
 
 @pytest.mark.parametrize("erase_rows", [False, True])

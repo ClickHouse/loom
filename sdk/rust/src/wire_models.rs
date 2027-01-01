@@ -6132,6 +6132,8 @@ pub enum GapKind {
     Code,
     #[serde(rename = "tracker")]
     Tracker,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6153,6 +6155,10 @@ pub enum GapReason {
     BelowPrecision,
     #[serde(rename = "todays")]
     Todays,
+    #[serde(rename = "access_unchecked")]
+    AccessUnchecked,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54027,6 +54033,8 @@ pub struct ErasureListRow {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_list_row_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_list_row_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_erasure_list_row_reference")]
     pub reference: String,
     #[serde(default = "default_erasure_list_row_documents_rewritten")]
@@ -54286,6 +54294,8 @@ pub struct ErasureRequestOutput {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_request_output_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_request_output_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_erasure_request_output_purge")]
     pub purge: bool,
     #[serde(default = "default_erasure_request_output_failure_reason")]
@@ -55406,6 +55416,8 @@ pub struct ErasureStatusOutput {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_status_output_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_status_output_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_erasure_status_output_reference")]
     pub reference: String,
     #[serde(default = "default_erasure_status_output_documents_rewritten")]
@@ -62827,6 +62839,8 @@ pub struct KnowledgeBulkEntryOutcome {
     pub conflict: bool,
     #[serde(default = "default_knowledge_bulk_entry_outcome_current")]
     pub current: Option<DocumentCurrent>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_note")]
+    pub note: String,
     #[serde(default = "default_knowledge_bulk_entry_outcome_refused")]
     pub refused: Option<KnowledgeEntryRefusal>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_draft_id")]

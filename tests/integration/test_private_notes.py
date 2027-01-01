@@ -11,6 +11,7 @@ LOOM_CH_HOST."""
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from typing import Any
@@ -153,10 +154,12 @@ class _Team:
         )
 
     async def landed(self, namespace: str) -> None:
-        """Wait until ClickHouse has every memory `namespace` committed in Postgres."""
+        """Wait until ClickHouse has every memory `namespace` committed in Postgres. The
+        lanes of a busy server can take longer than a request would wait."""
         if pg.enabled():
             committed = await pg_memory.generation(self.org, namespace)
-            await pg_admission.wait_searchable(self.org, namespace, committed)
+            deadline = time.monotonic() + 60
+            await pg_admission.wait_searchable(self.org, namespace, committed, deadline=deadline)
 
     async def held(self, namespace: str = TEAM) -> dict[str, int]:
         """How many rows each table holds for `namespace`, once every write has landed."""

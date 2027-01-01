@@ -1549,7 +1549,7 @@ The report's `coverage` lists the rules that ran (`rules_run`) and those that co
 (`rules_skipped`, also in `skipped` with the reason). Both name the evidence read
 (`evidence`) and, for `namespace.audit`, its summary reads, which most findings are
 measured against, and under the Postgres authority `projection`, the wait for ClickHouse
-to publish what the namespace committed
+to publish what the namespace committed that the caller's label scope admits
 ([storage authority](../architecture/storage-authority.md)). Under the Postgres
 authority `rules_skipped` also names `samples` when Postgres did not answer which
 sampled keys the authority holds; every sample read from the memory tables is then left
@@ -2330,7 +2330,13 @@ The `stale_section` kind lists the namespace's document sections with an open ma
 alarms: code the section is anchored to changed, moved or went, or a document it was
 built from changed ([living documents](./living-documents.md#the-stale-list)). A mark
 whose open parts are all back to the text the section was written against is not listed.
-Every viewer is listed the same sections, the oldest mark first. Each one is an entry:
+Only the marks of the namespace's own documents that your labels let you read are counted
+and listed: a document that carries a removal you do not hold is left out as if it held
+no mark, and when your removals could not be read, so is every document carrying a removal
+entry you do not hold.
+A labelled document's marks, stored in the namespace's derived shadow, are listed by the
+stale list of `knowledge.list`, not here. Viewers whose labels read the same documents are
+listed the same sections, the oldest mark first. Each one is an entry:
 its `target_key` is the document's address, `ref` the mark's id, `state` the mark's
 worst state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
 `knowledge.get`'s `stale_sections` names it (at most 120 characters), or
@@ -3068,8 +3074,8 @@ are refused. It changes nothing it reads and gives no recall credit. Like
   between the listing and the citation read have no hash. `complete` is false when
   the listing holds fewer rows than the view, the view's counts could not be read, or,
   under the Postgres authority, ClickHouse could not be shown to hold what the
-  namespace committed: the wait ran out or Postgres did not answer (`skipped` names
-  `projection`).
+  namespace committed that the caller's label scope admits: the wait ran out or
+  Postgres did not answer (`skipped` names `projection`).
 - **`activity`**: the calls the ledger files under the subject per operation in
   `window_seconds` (default 7 days), attempted and succeeded, without worker rows or the
   calls of the dashboard, the assistant and the command line's inspection commands. The ledger files a call under the `agent`,

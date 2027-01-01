@@ -65,7 +65,12 @@ WRITERS = {
 _HELPERS = {"insert_admin_grant", "grant_self_admin"}
 # Reads that take a WHERE fragment on the grants table, which never names the table, as
 # (receiver, function): the Postgres head's and the grant store's own.
-_WHERE_READS = {("pg_grants", "exists"), ("pg_grants", "count"), ("", "_pg_state")}
+_WHERE_READS = {
+    ("pg_grants", "exists"),
+    ("pg_grants", "count"),
+    ("pg_grants", "subjects"),
+    ("", "_pg_state"),
+}
 
 # Writes of the table outside the store, each in a function that refuses an undecided row
 # first, or reached only through one that does.
@@ -149,6 +154,7 @@ def test_every_read_of_unrevoked_grants_folds_the_expiry_or_says_why_not() -> No
     [
         'pg_grants.exists("org = $1 AND revoked_at IS NULL", org)',
         'pg_grants.count("org = $1 AND revoked_at IS NULL", org)',
+        'pg_grants.subjects("org = $1 AND revoked_at IS NULL", org)',
         '_pg_state(org, ns, who, "revoked_at IS NULL")',
     ],
 )

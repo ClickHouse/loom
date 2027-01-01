@@ -2064,6 +2064,9 @@ _UNNOTED_CALLERS = {
     ("server/auth/namespace_labels.py", "reach"): (
         "the reach `declassifies` asks for `/v1/whoami`, a route that is no op and stores no answer"
     ),
+    ("server/auth/routes.py", "whoami"): (
+        "reports the token's org reach on a route that stores no answer"
+    ),
     ("server/auth/sharing.py", "holds_own_grant"): (
         "answers `/v1/whoami`, a route that is no op and stores no answer"
     ),
@@ -2144,11 +2147,13 @@ _UNNOTED_CALLERS = {
         "decides which shadow rows a read shows (`_admission`), not a namespace the call acts "
         "on, and keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
     ),
-    ("server/auth/namespace_labels.py", "_apart_from_request"): (
+    ("server/auth/namespace_labels.py", "apart_from_request"): (
         "builds the scope a write's citation reads a cited namespace's shadow under "
-        "(`citing`), which decides which cited rows the write's label takes, not a "
-        "namespace the call acts on, and keeps none of its checks (`handler_checks_unnoted`), "
-        "so none depends on a cited head the writer may not read; it admits nobody"
+        "(`citing`), which decides which cited rows the write's label takes, and the scopes "
+        "of search validation's private read (`pg_validation._read_apart`), which decide "
+        "which hits fill the places of hidden ones, not a namespace the call acts on, and "
+        "keeps none of their checks (`handler_checks_unnoted`), so none depends on a row the "
+        "caller may not read; it admits nobody"
     ),
     ("server/insights/app/audit_pages.py", "decided"): (
         "decides which of the rows an audit page reads it serves, not a namespace the call "
@@ -2217,6 +2222,7 @@ _UNNOTED_CALLERS = {
     ("server/erasure/app/handlers.py", "_list_scope"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "_reads_unnamed"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "handle_erasure_request"): _OWN_ROLE,
+    ("server/erasure/app/hold_waits.py", "_withheld"): _OWN_ROLE,
     ("server/erasure/app/hold_waits.py", "admin_namespaces"): _OWN_ROLE,
     ("server/erasure/app/hold_waits.py", "hold_fields"): _OWN_ROLE,
     ("server/erasure/app/hold_waits.py", "holds_partial"): _OWN_ROLE,

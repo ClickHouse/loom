@@ -31,9 +31,10 @@ while its kept buckets take writes, its originals go with the documents that nam
 narrowed document admits the same callers on the target, and once its drop was claimed a
 restore of the target does not set it back; each shard a split spans comes back from its
 backup with its buckets alone; an erasure of a spread namespace reaches every shard it
-spans; and a user erasure between a split's flip and its drop, and the release leg's run of
-its waits, decide each moved document on the target, a step that read the directory before
-the flip by running again
+spans; a user erasure during a split's pause runs again without counting its attempt and
+ends the user's versions after the flip; and a user erasure between a split's flip and its
+drop, and the release leg's run of its waits, decide each moved document on the target, a
+step that read the directory before the flip by running again
 (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard)."""
 
 from __future__ import annotations
@@ -52,10 +53,10 @@ import pytest
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory, content_placement, leases, pg
 from server.core.content_directory import ShardRange, ShardRefused
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, MoveHoldsWriters
 from server.core.schema import content_migrate
 from server.embedding import content as content_embedding
-from server.erasure.app import content_masking, org_delete_content
+from server.erasure.app import content_masking, org_delete_content, saga, saga_steps
 from server.erasure.store import org_deletions
 from server.erasure.store.org_deletions import CONTENT_KEYS, CONTENT_SHARDS
 from server.knowledge.app import (
@@ -76,6 +77,7 @@ from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.access_groups import list_group, namespace_group, principals
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.content_batch import Embedded, Entry, Op, StoredHead
+from server.knowledge.domain.content_postings import term_id
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.legal_holds import Target
 from server.knowledge.domain.segments import Segment
@@ -323,17 +325,13 @@ async def test_the_postings_go_in_ranges_of_a_bound_number_of_rows_whatever_thei
 ) -> None:
     """Every chunk has a posting of the corpus term, 0, and these documents share their
     words too: a range ends at the key the bound's rows reach, inside a term as well, of
-    `postings` and of `pair_postings` alike. The pair rows are the postings' with each term
-    one more, so a pair range bounded or copied from `postings` lands other rows."""
+    `postings` and of `pair_postings` alike, whose five rows are one pair's here: a pair
+    range bounded or copied from `postings` lands other rows."""
     org = unique_org("cm-terms")
     source, target = shards.pooled
     entry = await directory_cases.place(org, "docs", source)
     docs = [_write(entry, f"doc://ann/{i}", f"shared words {i}") for i in range(5)]
     assert await cw.submit(entry, docs) == [None] * 5
-    c = await content_directory.writer_client(source)
-    params = {"org_id": entry.org_id, "ns_id": entry.ns_id}
-    pairs = "SELECT * REPLACE (term + 1 AS term) FROM postings"
-    await c.execute(f"INSERT INTO pair_postings {pairs} WHERE {_NS}", params)
     copied: list[int] = []
     copy = content_moves.copy_postings
 
@@ -353,7 +351,8 @@ async def test_the_postings_go_in_ranges_of_a_bound_number_of_rows_whatever_thei
 
     held = await _rows(source, entry)
     assert sum(r["term"] == 0 for r in held["postings"]) == 5
-    assert sum(r["term"] == 1 for r in held["pair_postings"]) == 5
+    # One pair a document, "shared words": the digit is no term.
+    assert [r["term"] for r in held["pair_postings"]] == [term_id("shared words")] * 5
     assert not {r["term"] for r in held["pair_postings"]} & {r["term"] for r in held["postings"]}
     # No range holds more than the bound's 2 rows: each document has one chunk, so no two
     # rows share a key, and the corpus term's 5 rows take several ranges.
@@ -402,10 +401,48 @@ async def test_a_write_between_the_postings_ranges_copies_reaches_the_target(
     assert report.step == "dropping" and len(written) > 1
     assert served is not None
     moved = await _rows(target, entry)
-    assert moved["postings"] == served["postings"] and moved["heads"] == served["heads"]
+    for table in ("postings", "pair_postings", "heads"):
+        assert moved[table] == served[table], table
     after = await _now(org, "docs")
     for uri in written:
         assert (await _current(target, after, uri)).state == "live"
+
+
+async def test_a_range_with_more_rows_of_a_key_than_the_checks_attempts_copies_them_all(
+    shards: Shards, backed_up: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each batch inserts its group's `access_groups` row again under one key. With no merge
+    on either shard, one range holds three of them, more than the check's one attempt + 1:
+    the range's first copy takes them all, where a copy that kept one a key never passed."""
+    org = unique_org("cm-key")
+    source, target = shards.pooled
+    entry = await directory_cases.place(org, "docs", source)
+    monkeypatch.setattr(settings, "content_move_check_attempts", 1)
+    # Spans count from the epoch, so a day's ends at midnight: one of 10**9 s holds the run.
+    span_s = 10**9
+    monkeypatch.setattr(settings, "content_move_range_seconds", span_s)
+    params = {"org_id": entry.org_id, "ns_id": entry.ns_id}
+    clients = [await content_directory.writer_client(s) for s in (source, target)]
+    for c in clients:
+        await c.execute("SYSTEM STOP MERGES access_groups")
+    try:
+        # A document a batch, all in one writer bucket: the key holds the bucket.
+        for i, uri in enumerate(_in_bucket(0, entry.writer_buckets, "key", 3)):
+            assert await cw.submit(entry, [_write(entry, uri, f"notes {i}")]) == [None]
+        held = await clients[0].query_all(f"SELECT * FROM access_groups WHERE {_NS}", params)
+        assert len(held) == 3
+        assert len({(r["access_group"], r["bucket"]) for r in held}) == 1
+        spans = await content_moves.spans(
+            clients[0], "access_groups", entry.org_id, entry.ns_id, span_s, None, None
+        )
+        assert len(spans) == 1
+        report = await content_move.move(org, "docs", target)
+        assert report.step == "dropping" and report.copied_again == 0
+        moved = await clients[1].query_all(f"SELECT * FROM access_groups WHERE {_NS}", params)
+        assert sorted(moved, key=repr) == sorted(held, key=repr)
+    finally:
+        for c in clients:
+            await c.execute("SYSTEM START MERGES access_groups")
 
 
 @pytest.mark.parametrize("split", [False, True])
@@ -2023,6 +2060,49 @@ async def test_an_erasure_of_a_spread_namespace_reaches_every_shard_it_spans(
         client = await content_directory.writer_client(shard)
         held = await restore_store.held_pairs(client, content_masking.DROPPED_TABLES)
         assert (split.org_id, split.ns_id) not in held, shard
+
+
+async def test_a_user_erasure_met_by_a_splits_pause_runs_again_without_counting_its_attempt(
+    shards: Shards, backed_up: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user's erasure during a split's recount, under the moved buckets' leases, writes
+    nothing and fails with MoveHoldsWriters, whose attempt the saga gives back; once the
+    split flips, it ends the user's versions on the shard of each one's bucket."""
+    org = shards.dedicated_org
+    a = shards.pooled[0]
+    uris = _one_a_bucket(4)
+    await directory_cases.place(org, "docs", a)
+    await cw.change_buckets(org, "docs", 4)
+    entry = await _now(org, "docs")
+    # Bob wrote the documents of buckets 0 and 3, a kept and a moved one; ann the others.
+    users = ("bob", "ann", "ann", "bob")
+    writes = [
+        _write(entry, u, f"notes {i}", user)
+        for i, (u, user) in enumerate(zip(uris, users, strict=True))
+    ]
+    assert await cw.submit(entry, writes) == [None] * 4
+    met: list[MoveHoldsWriters] = []
+    recount = content_move._recount
+
+    async def erased_meanwhile(run: Any) -> None:
+        with pytest.raises(MoveHoldsWriters) as e:
+            await content_erasure.erase_user(org, "bob", ["bob"])
+        met.append(e.value)
+        await recount(run)
+
+    monkeypatch.setattr(content_move, "_recount", erased_meanwhile)
+    assert (await content_move.move(org, "docs", buckets=(2, 3))).step == "dropped"
+
+    [refused] = met
+    step = saga_steps.ErasureStepError("content_shards.erase_by_user", refused)
+    assert saga._gives_back_attempt(step)
+    split = await _now(org, "docs")
+    for uri in uris:
+        assert await _newest_state(split.shard_of(doc_address(uri)), split, uri) == "live"
+    assert await content_erasure.erase_user(org, "bob", ["bob"]) == 2
+    for uri, user in zip(uris, users, strict=True):
+        shard = split.shard_of(doc_address(uri))
+        assert await _newest_state(shard, split, uri) == ("erased" if user == "bob" else "live")
 
 
 async def _waits(shard: int, entry: content_directory.Entry) -> dict[tuple[int, bytes], int]:

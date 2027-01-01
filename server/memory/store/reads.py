@@ -763,7 +763,7 @@ async def live_heads(
     takes every namespace's heads of the ids, a shadow's and those of a namespace the
     caller cannot reach too, and builds the label scope of each namespace found holding
     one, so its caller runs it apart from the request and passes the request's org-wide
-    scope, built before, as `label` (`id_namespace._apart_read`). A read of `namespaces`
+    scope, built before, as `label` (`id_namespace.apart_read`). A read of `namespaces`
     holds the request's store figures back by its scope
     (`request_work.withhold_store_parts_under`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
@@ -2096,6 +2096,14 @@ async def key_heads_across_sessions(
     )
 
 
+# A live, accepted fact at a key, whoever holds it: the rows a proposal's fact guard refuses
+# beside (`key_holds_established_fact`), as `fact_ids_by_keys` and the reflection pass's pick
+# read them too.
+ESTABLISHED_FACT_SQL: Final = (
+    "tombstoned_at IS NULL AND status IN ('active', 'conflicted', 'duplicate')"
+)
+
+
 async def key_holds_established_fact(
     org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
 ) -> bool:
@@ -2118,7 +2126,7 @@ async def key_holds_established_fact(
         f"""
         SELECT 1 FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names} AND memory_key = {{key:String}}
-          AND tombstoned_at IS NULL AND status IN ('active', 'conflicted', 'duplicate')
+          AND {ESTABLISHED_FACT_SQL}
         LIMIT 1
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
@@ -2183,7 +2191,7 @@ async def fact_ids_by_keys(
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND (memory_key IN {{keys:Array(String)}}{_SIBLING_LEG if families else ""})
-          AND tombstoned_at IS NULL AND status IN ('active', 'conflicted', 'duplicate')
+          AND {ESTABLISHED_FACT_SQL}
         GROUP BY memory_key
         LIMIT {{n:UInt32}}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}

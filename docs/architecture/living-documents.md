@@ -858,7 +858,8 @@ two reads the namespaces the first five unknown bare keys of the parse record ma
 named in (`decision_mark_reads.namespace_hints`). Two kinds of entry read past round
 two: a key that left superseded reads its successor's key and then, when the reader may
 read the key's own view, the successor's view, one after the other, and an unknown bare
-key reads the namespaces that hold it, then checks up to 10 of them one after another. A
+key reads the namespaces that hold it, then checks up to 100 of them in name order, 4 at
+a time, until it has named 3 or its deadline passes, and checks each it named again. A
 get whose answer cuts its frontmatter makes a third read after round two when one of the
 first five unknown bare keys the frontmatter it serves declares is not among those round
 two looked up, as when the cut text declares one of round two's five: it reads those of
@@ -1515,40 +1516,57 @@ document, grouped under `FINAL`, its oldest alarm (or opening), whether every op
 sorts last, and a keyset of `(sorts_last, since, namespace, source_uri)` in `HAVING`. The
 page's rows are then read at their addresses (`documents.list_rows_at`), and a marked
 document with no live row is dropped, so a page can hold fewer rows than `limit` while a
-cursor follows it. The tag, date, `property_equals`, `exclude_replaced` and withhold
-filters reach that statement as a term over the two key columns
-(`documents.documents_term`), built only when one is set, from the clauses the list by
-time uses, so each keeps the same documents in either order. A list's cursor is bound to
-the org, its order and its namespaces (`encode_bound_cursor`), and a `repo` list's to the
-repository alone: its namespaces are derived and gated again on every page, so one that
-gains its first open mark in the repository or loses its last between two pages leaves
-the keyset valid. A stale or `mine` list never reads the mirrored leg: it pages a
-namespace's own documents by their open marks or stewardship items, and a source's copy
-carries its marks where it is read (hits, `knowledge.get`, `knowledge.outline`, a plain
-list's row), keyed by the address it is stored at (`list_living.stored_at` on a list
-row). `mine` keeps the documents whose stewardship item the caller is responsible for, by
-the derivation `stewardship.list` uses, and fails the list when a namespace's items
-cannot be derived, never serving a cut list as whole. A stale list derives the same items
-after its rows are read, for the namespaces on the page alone, to fill `steward` and
-`responsible`, which degrade (`stewards_unread`) when a namespace's items cannot be
-derived or it holds more than one read derives. The stale page and the `stale` filter
-run under the caller-shaped ceilings (`list_living.stale_shaped`): each reads the
-namespaces' open set and, over a derived shadow, the episodes of its open rows, those the
-caller is not served included, so an open set past the ceilings fails the list with a 422
-that says how to narrow it, rather than answering otherwise.
+cursor follows it. In an org that may hold a labelled row the page keeps a deleted
+document only where its address is judged by it across the namespace and its derived
+shadow (`documents.judged_and`, `documents.outranked_and`), so the tombstone a labelled
+write left when it moved the document into the shadow takes no place on the page while the
+marks it held are still open ([labels](labels.md#reading-a-shadow)). The tag, date,
+`property_equals`, `exclude_replaced` and withhold filters reach that statement as a term
+over the two key columns (`documents.documents_term`), built only when one is set, from
+the clauses the list by time uses, so each keeps the same documents in either order. A
+list's cursor is bound to the org, its order and its namespaces (`encode_bound_cursor`),
+and a `repo` list's to the repository alone: its namespaces are derived and gated again on
+every page, so one that gains its first open mark in the repository or loses its last
+between two pages leaves the keyset valid. A stale or `mine` list never reads the mirrored
+leg: it pages a namespace's own documents by their open marks or stewardship items, and a
+source's copy carries its marks where it is read (hits, `knowledge.get`,
+`knowledge.outline`, a plain list's row), keyed by the address it is stored at
+(`list_living.stored_at` on a list row). `mine` keeps the documents whose stewardship item
+the caller is responsible for, by the derivation `stewardship.list` uses, and fails the
+list when a namespace's items cannot be derived, never serving a cut list as whole. A
+stale list derives the same items after its rows are read, for the namespaces on the page
+alone, to fill `steward` and `responsible`, which degrade (`stewards_unread`) when a
+namespace's items cannot be derived or it holds more than one read derives. The stale page
+and the `stale` filter run under the caller-shaped ceilings (`list_living.stale_shaped`):
+each reads the namespaces' open set and, over a derived shadow, the episodes of its open
+rows, and in an org that may hold a labelled row the page's judgement of a deleted
+document reads the document rows of the namespaces and their shadows at the addresses it
+judges, whatever their label. Those the caller is not served are included and count toward
+`max_rows_to_read`, so an open set past the ceilings fails the list with a 422 that says
+how to narrow it, rather than answering otherwise.
 
 **`repo`.** `code_readers.readable_repo` resolves it, and an unknown repository and one
 the caller cannot read are both `None`: the list reads nothing and answers one check
 state with reason `unknown`. A readable one is listed in the namespaces that may hold a
-mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces
-at a time without `FINAL`), each kept only when the caller reads it, before the cap of
-200, so unreadable namespaces never crowd out readable ones; a cut list notes
-`repo_namespaces_capped`, and a namespace whose check could not be verified is left out
-and noted as `identity: mark_namespaces_unverified`. Every repository filter
-(`document_marks._repo_term`) keeps a mark with an open part in the repository
-(`has(repo_ids, {repo})`), so a section open in two repositories lists under both, and a
-decision mark of one of the repository's own documents (`repo-doc:<id>:`), since a
-decision part names no repository.
+mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 names at a
+time without `FINAL`). A labelled document's marks are stored under its target's derived
+shadow, so a shadow's name on a page stands for its target. A name counts only when the
+caller reads its target, and then only when it holds such a mark the caller's label
+scope serves under that name (`document_marks.served_mark_namespaces`, at most 201 names
+a statement): a target's own name is judged only where the scope leaves out rows stored
+under it, and a shadow's name only where the scope reads a set of it. A namespace takes
+its place before the cap of 200 at the first of its names holding a served mark, so
+unreadable namespaces and those whose marks there are all on documents hidden from the
+caller never crowd out readable ones, a hidden mark under a namespace's own name does not
+move it, and a namespace whose only marks there sit in its shadow is listed for one the
+caller is served. A cut list notes `repo_namespaces_capped`, and a namespace whose check
+could not be verified is left out and noted as `identity: mark_namespaces_unverified`.
+Those pages read the open marks of namespaces the caller does not read, so the list
+holds its store figures back on every call ([labels](labels.md#reading-labelled-rows)).
+Every repository filter (`document_marks._repo_term`) keeps a mark with an open part in
+the repository (`has(repo_ids, {repo})`), so a section open in two repositories lists
+under both, and a decision mark of one of the repository's own documents
+(`repo-doc:<id>:`), since a decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
 check states of the repositories a stale list names whatever its rows. These are `repo`
@@ -1568,16 +1586,18 @@ by state and channel in every trunk its records are scoped to and in `''` (one s
 with `GROUPING SETS`), whether or not the caller reads those repositories: the totals
 name none. Its `repositories` lists only the scope repositories the caller reads (the
 two sections share one read of the scope), each with its open code marks in the
-namespaces the caller reads that hold one and a 30-day trend: the open count now, worked
-back day by day through that repository's own `opened` and `closed` event rows. The
-trend reads those namespaces and the ones in which a mark opened or closed during the 30
-days (`document_marks.event_namespaces_page`, one key range of the events), gated and
-capped as `repo`'s are, so marks that all closed in the 30 days still show the days they
-closed. `namespace.worklist`'s `stale_section` kind counts the alarming open marks
-(`returned_only = 0`) up to 1,000 and lists the oldest, with the section's address and
-no code detail, so every viewer is listed the same sections. Both statements leave the
-withheld copies out (`copy_freshness.Withheld.sql`), so their marks take no place of the
-count or the page.
+namespaces the caller reads that hold one, found as `repo`'s are but with no judgement
+by the caller's label scope, and a 30-day trend: the open count now, worked back day by
+day through that repository's own `opened` and `closed` event rows. The trend reads
+those namespaces and the ones in which a mark opened or closed during the 30 days
+(`document_marks.event_namespaces_page`, one key range of the events), each kept only
+when the caller reads it, before the same cap of 200, so marks that all closed in the 30
+days still show the days they closed. Both reads hold the request's store figures back
+([labels](labels.md#reading-labelled-rows)). `namespace.worklist`'s `stale_section`
+kind counts the alarming open marks (`returned_only = 0`) up to 1,000 and lists the
+oldest, with the section's address and no code detail, so every viewer is listed the
+same sections. Both statements leave the withheld copies out
+(`copy_freshness.Withheld.sql`), so their marks take no place of the count or the page.
 `stewardship.list` counts each document item's open marks in one statement, and
 `stewardship.get`, `stewardship.assign` and `stewardship.review` count their document's
 with the same read, so every stewardship answer's document item carries `open_marks`.
