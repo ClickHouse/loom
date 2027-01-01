@@ -8,13 +8,15 @@ import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.core import request_work
+from server.core import leases, request_work, rmt_carry
 from server.core.errors import AuthInsufficientError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
+from server.knowledge.app import source_claims
 from server.memory.app import decision_targets as dt
 from server.memory.app import upstream
 from server.memory.domain.decision_digest import claims_digest, outcome_digest
@@ -26,7 +28,10 @@ from server.observability.event_args import request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
 from server.transport.http import server_timing_header
+from tests.unit import source_claims_fake
+from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as, principal
+from tests.unit.source_claims_fake import FakeLeases
 
 T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 NOW = T0 + timedelta(days=1)
@@ -669,18 +674,146 @@ async def test_unknown_bare_key_names_three_readable_namespaces(store: Store) ->
     assert found[(NS, D2)] == dt.Resolution("unknown")
 
 
-async def test_a_hint_checks_its_candidates_past_the_home_namespace(store: Store) -> None:
-    held = [f"n{i:02}" for i in range(dt._HINT_CANDIDATES + 5)]
+async def test_a_hint_walks_its_holders_past_the_home_namespace_up_to_its_bound(
+    store: Store,
+) -> None:
+    held = [f"n{i:03}" for i in range(dt._HINT_HOLDERS_MAX + 5)]
     store.holders[D] = [NS, *held]
     store.rows = {ns: {D: [ScopedRow("-", "-", "human:ann", 1, ns == held[-1])]} for ns in held}
-    store.rows[held[dt._HINT_CANDIDATES - 1]] = {D: [ScopedRow("-", "-", "human:ann", 1, True)]}
+    store.rows[held[dt._HINT_HOLDERS_MAX - 1]] = {D: [ScopedRow("-", "-", "human:ann", 1, True)]}
 
     async def reads(ns: str) -> bool:
         return True
 
     found = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads)
-    # The last candidate checked holds a live row; a holder past the candidates is never read.
-    assert found == {D: (held[dt._HINT_CANDIDATES - 1],)}
+    # The last holder walked holds a live row; a holder past the bound is never read.
+    assert found == {D: (held[dt._HINT_HOLDERS_MAX - 1],)}
+
+
+async def test_a_hint_stops_walking_once_it_has_named_three(store: Store) -> None:
+    """The walk's first batch names 3 holders, so it walks no further: the holder at place 9,
+    two batches later, is never checked, though it holds a live row the caller reads."""
+    held = [f"n{i:02}" for i in range(1, 3 * dt._HINT_HOLDERS_AT_ONCE + 1)]
+    late = held[2 * dt._HINT_HOLDERS_AT_ONCE]
+    store.holders[D] = held
+    store.rows = {ns: {D: [ScopedRow("-", "-", "human:ann", 1, True)]} for ns in [*held[:3], late]}
+    asked: list[str] = []
+
+    async def reads(ns: str) -> bool:
+        asked.append(ns)
+        return True
+
+    found = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads)
+    assert found == {D: tuple(held[:3])}
+    assert late == "n09" and late not in asked
+
+
+def _on_clock(monkeypatch: pytest.MonkeyPatch, clock: ManualClock, *modules: Any) -> None:
+    """The walk's deadline (`decision_targets`) and each of `modules` read `clock`, the
+    clock the test's loop runs on (`pg_clock`), which moves only while every task waits."""
+    for module in (dt, *modules):
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=clock.monotonic))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("wait_s", [0.1, 1.2], ids=["shed", "slow"])
+async def test_a_hint_pass_under_a_source_claim_ends_inside_the_claims_block(
+    store: Store, monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock, wait_s: float
+) -> None:
+    """Five keys, each held by 100 namespaces: the first holds a live row the writer reads,
+    the reads of the rest of the first batch fail at once, and those past it fail after
+    `wait_s`, short as under load shedding or longer than what the claim leaves past the
+    walk's deadline, so a walk of all of them outlasts the claim's 2 s block. Under the
+    source's claim the walk stops `_HINT_CLAIM_RESERVE_S` before the block ends, cutting
+    the reads under way: the pass ends inside the block, each of the four keys walked first
+    names the holder it finished reading, and the fifth, whose walk would start past that
+    point, names none: the time spent on the holders of the keys before it keeps it from
+    naming one. The claim, its block and the walk run on the loop's manual clock, so the
+    pass ends exactly at the walk's deadline, 1.5 s into the block."""
+    _on_clock(monkeypatch, pg_clock, leases, rmt_carry, source_claims_fake)
+    claims = FakeLeases.install(monkeypatch)
+    claims.real_ttl_s = 5.0  # a block of 2 s
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.0)
+    monkeypatch.setattr(dt, "_HINT_CLAIM_RESERVE_S", 0.5)
+    keys = [D, D2, D3, D4, "decision:" + "e" * 16]
+    first, held = "n000", [f"n{i:03}" for i in range(100)]
+    slow = set(held[dt._HINT_HOLDERS_AT_ONCE :])
+    store.holders = dict.fromkeys(keys, held)
+    store.rows = {first: {k: [ScopedRow("-", "-", "human:ann", 1, True)] for k in keys}}
+    rows_in_scope = store.rows_in_scope
+
+    async def shed(org: str, namespace: str, keys: list[str], **kw: Any) -> Any:
+        if namespace != first:
+            await asyncio.sleep(wait_s if namespace in slow else 0)
+            raise ConnectionError("no connection within the pool wait")
+        return await rows_in_scope(org, namespace, keys, **kw)
+
+    async def reads(ns: str) -> bool:
+        return True
+
+    monkeypatch.setattr(records, "decision_rows_in_scope", shed)
+    began = pg_clock.t
+    async with source_claims.holding_source("o", NS, "kb://doc.md"):
+        found = await dt.namespace_hints("o", keys, home_ns=NS, may_read_ns=reads)
+    assert pg_clock.t - began == pytest.approx(1.5)
+    assert found == dict.fromkeys(keys[:4], (first,)) | {keys[4]: ()}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_holder_cut_at_the_deadline_drops_none_its_batch_finished(
+    store: Store, monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock
+) -> None:
+    """APART sorts before PEER in the walk's first batch, and its read runs past the walk's
+    deadline, while PEER's finishes at once. The deadline cuts APART's read alone: the hint
+    names PEER, as it does with no record at APART, and the pass ends at the deadline, on
+    the loop's manual clock."""
+    _on_clock(monkeypatch, pg_clock)
+    monkeypatch.setattr(dt, "_HINT_WALK_S", 0.3)
+    hidden, peer = "apart", "peer"
+    store.rows = {peer: {D: [ScopedRow("-", "-", "human:ann", 1, True)]}}
+    rows_in_scope = store.rows_in_scope
+
+    async def slow(org: str, namespace: str, keys: list[str], **kw: Any) -> Any:
+        if namespace == hidden:
+            await asyncio.sleep(5)
+        return await rows_in_scope(org, namespace, keys, **kw)
+
+    async def reads(ns: str) -> bool:
+        return True
+
+    monkeypatch.setattr(records, "decision_rows_in_scope", slow)
+    got, took = {}, {}
+    for case, holders in {"alone": [peer], "beside": [hidden, peer]}.items():
+        store.holders[D] = holders
+        began = pg_clock.t
+        got[case] = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads)
+        took[case] = pg_clock.t - began
+    assert got["beside"] == got["alone"] == {D: (peer,)}
+    assert took == {"alone": 0.0, "beside": pytest.approx(0.3)}
+
+
+@pytest.mark.parametrize("hidden_by", ["reach", "read scope"])
+async def test_holders_a_hint_does_not_name_take_no_place_of_one_it_names(
+    store: Store, hidden_by: str
+) -> None:
+    """12 holders sort before PEER, more than a walk of the first 10 would check, over three
+    of the walk's batches: each a namespace the caller cannot reach or one whose only row
+    at the key is another user's, outside the caller's read scope. The hint names PEER past
+    them, as it does with none of them: no row the caller cannot read keeps it from naming
+    a namespace it reads."""
+    peer, hidden = "peer", [f"a{i:03}" for i in range(12)]
+    store.rows[peer] = {D: [ScopedRow("A", "-", "human:ann", 1, True)]}
+    for ns in hidden:
+        store.rows[ns] = {D: [ScopedRow("B", "-", "human:bob", 1, True)]}
+
+    async def reads(ns: str) -> bool:
+        return ns == peer or (hidden_by == "read scope" and ns in hidden)
+
+    got = {}
+    for case, holders in {"alone": [peer, NS], "beside": [*hidden, peer, NS]}.items():
+        store.holders[D] = holders
+        got[case] = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads, scope=OWN_A)
+    assert got["beside"] == got["alone"] == {D: (peer,)}
 
 
 async def test_namespace_hints_alone(store: Store) -> None:
