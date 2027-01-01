@@ -37506,7 +37506,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_key_holders.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1405. **The stale list's `stale_since` page leaves out a moved document's tombstone**
+1406. **The stale list's `stale_since` page leaves out a moved document's tombstone**
       (no migration, no setting, no wire field; no stored row changes shape;
       `document_marks.stale_page`, `documents.documents_term`, `documents.judged_and`,
       `documents.outranked_and`). A labelled write that moved a document into the derived
