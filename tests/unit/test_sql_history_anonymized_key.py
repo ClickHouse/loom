@@ -176,7 +176,8 @@ ROWS = [
     _text("scrubbed", 1),
     _redaction("scrubbed", 2),
     _text("rejected", 1),
-    _shell("rejected", 2, status="rejected"),
+    _text("rejected", 2, status="rejected"),
+    _shell("rejected", 3, status="rejected"),
 ]
 
 Row = tuple[str, str, int, str | None, str, str | None]
