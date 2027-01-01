@@ -274,6 +274,31 @@ def test_the_window_cause_is_a_providers_terms() -> None:
             "pinned",
             Verdict("keep", "retention", "pinned"),
         ),
+        # A restore after a retire, one document back since: the own edges stay `retired`
+        # (R7 needs every own document gone), and the restore they mark keeps the row under
+        # the mark, with or without a reason on the row.
+        (
+            "R8 keeps a retired edge's restore over a pin",
+            head(),
+            [
+                edge(state="retired", cause="deleted", **GONE),
+                edge(state="retired", cause="deleted"),
+                edge(cause="retention", memory_id=EARLIER, **GONE),
+            ],
+            "pinned",
+            Verdict("keep", "retention", "restored"),
+        ),
+        (
+            "R8 keeps a retired edge's restore with no reason on the row",
+            head(),
+            [
+                edge(state="retired", cause="deleted", **GONE),
+                edge(state="retired", cause="deleted"),
+                edge(cause="retention", memory_id=EARLIER, **GONE),
+            ],
+            "",
+            Verdict("keep", "retention", "restored"),
+        ),
         (
             "R8 while one of a restore's documents is gone",
             head(),

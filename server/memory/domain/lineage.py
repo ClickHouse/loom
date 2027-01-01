@@ -832,9 +832,10 @@ def _served(
 ) -> Verdict:
     """R7-R13: a served head. A person's restore freezes the row only while an own
     document is gone: once every one is live the row answers to them again, so R11
-    releases its edges, or under the mark R9 purges it. While one is gone, R8 keeps a
-    restore an own edge marks (`marks_restore`) over a reason the row took since (a pin,
-    an attestation, an edit, an outcome), as a version plan does
+    releases its edges, or under the mark R9 purges it. While one is gone, a restore an
+    own edge marks (`marks_restore`), a `retired` one's included, keeps the row by R8 with
+    or without a reason on the row, and over a reason the row took since (a pin, an
+    attestation, an edit, an outcome), as a version plan does
     (`decision_cascade_acts._active_frozen`): the frozen rule reads that reason from the
     row on every pass, and the restore only from the edges, so the row stays once it is
     undone. Under a provider's terms (`terms`) neither keep applies: the terms bound every
@@ -844,8 +845,8 @@ def _served(
         return Verdict("keep", cause, RESTORED)  # R7: a person restored the row
     if frozen == RESTORED and live:
         frozen = ""
-    if not terms and frozen and (gone or m):
-        restored = not live and any(marks_restore(e) for e in own)
+    restored = not live and any(marks_restore(e) for e in own)
+    if not terms and (frozen or restored) and (gone or m):
         return Verdict("keep", cause, RESTORED if restored else frozen)  # R8
     if (not frozen or terms) and ((gone and p) or m):
         return Verdict("delete", cause)  # R9

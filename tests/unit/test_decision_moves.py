@@ -1422,6 +1422,22 @@ def test_the_dry_run_counts_from_lineage(lineage: _Lineage) -> None:
     assert got == decision_moves.MoveCounts(move=4, retire=3)
 
 
+def test_a_decision_a_person_restored_is_judged_frozen_whichever_edge_comes_first(
+    lineage: _Lineage,
+) -> None:
+    """A decision a person restored, one own edge kept for the restore and another, before
+    it, kept for a version a person attested. Fails when the move's judgement reads the
+    frozen rule over the first kept edge alone: the restored decision is judged with no
+    frozen reason, which a widening retires rather than moves."""
+    r = _decision(lineage, "restored", author=SYNC_WORKER_ACTOR)
+    lineage.edges["restored"] = [
+        _edge(r, state="kept", cause="deleted", kept_by="attested"),
+        _edge(r, f"page-2#{SOURCE_ID}", state="kept", cause="deleted", kept_by="restored"),
+    ]
+    judged = asyncio.run(decision_moves._judge(ORG, DOCS, ["restored"]))
+    assert judged["restored"].frozen == "restored"
+
+
 def test_a_narrowing_preview_counts_as_the_dry_run_and_lists_what_it_splits(
     lineage: _Lineage,
 ) -> None:

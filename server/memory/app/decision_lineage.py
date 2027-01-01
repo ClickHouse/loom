@@ -396,10 +396,12 @@ async def _frozen_alone(
 ) -> dict[MemoryKey, bool]:
     """key → whether its row is frozen, for each key of `mined` (its edges to the `called`
     documents) that a removal of those documents decides: a served head whose edges there
-    are all its own and that no live document outside the call holds. A key whose author
-    was not read is absent."""
+    are all its own and that no live document outside the call holds. A restore is read
+    from any of the row's own edges, at a document in the call or not (`restore_edge`).
+    A key whose author was not read is absent."""
     standing = {k: row for k, row in heads.items() if k in mined and served(row)}
-    elsewhere = await _live_elsewhere(org, doc_namespace, called, standing)
+    every = await store.edges_of_decisions(org, list(standing)) if standing else {}
+    elsewhere = await _live_elsewhere(org, doc_namespace, called, standing, every)
     by_ns: dict[str, list[MemoryRow]] = defaultdict(list)
     for k, row in standing.items():
         if k not in elsewhere and all(e.memory_id == row.memory_id for e in mined[k]):
@@ -414,7 +416,8 @@ async def _frozen_alone(
             if author is None:
                 continue
             k = memory_key_of(row)
-            out[k] = frozen_by(row, restore_edge(mined[k]), content_author=author) != ""
+            own = own_edges(row.memory_id, every.get(k, []))
+            out[k] = frozen_by(row, restore_edge(own), content_author=author) != ""
     return out
 
 
@@ -423,16 +426,20 @@ def _in_call(edge: LineageEdge, doc_namespace: str, called: set[str]) -> bool:
 
 
 async def _live_elsewhere(
-    org: str, doc_namespace: str, called: set[str], heads: Mapping[MemoryKey, MemoryRow]
+    org: str,
+    doc_namespace: str,
+    called: set[str],
+    heads: Mapping[MemoryKey, MemoryRow],
+    every: Mapping[MemoryKey, Sequence[LineageEdge]],
 ) -> set[MemoryKey]:
-    """The keys whose row also cites a live document outside the call, or a merged PR's
-    description (`decision_causes.is_pr_description`). The documents are read under the
-    caller's label condition (`document_state.admitted_head_facts`): a document the
-    caller's labels hide reads as an address with no row, so a count never tells whether
-    it is live. A withheld copy counts as stored, as the cascade keeps it."""
+    """The keys of `heads` whose row also cites a live document outside the call, or a
+    merged PR's description (`decision_causes.is_pr_description`), read from `every`, each
+    key's edges. The documents are read under the caller's label condition
+    (`document_state.admitted_head_facts`): a document the caller's labels hide reads as
+    an address with no row, so a count never tells whether it is live. A withheld copy
+    counts as stored, as the cascade keeps it."""
     if not heads:
         return set()
-    every = await store.edges_of_decisions(org, list(heads))
     other: dict[MemoryKey, list[DocRef]] = {}
     for k, edges in every.items():
         refs = [

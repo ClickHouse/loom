@@ -320,9 +320,10 @@ async def test_a_rewrite_over_a_version_stamped_since_lands_nothing(tmp_path: Pa
 
 
 class _Removal:
-    """Edges of documents, rows, authors and heads for `removal_effects`."""
+    """Edges of documents, rows, authors and heads for `removal_effects`; with `restored`,
+    a decision a person restored too, whose edge at the gone `gone.md` records it."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, restored: bool = False) -> None:
         rows = {
             "unfrozen": _row("decision:unfrozen"),
             "pinned": _row("decision:pinned", pinned=True),
@@ -330,16 +331,21 @@ class _Removal:
             "hidden": _row("decision:hidden", namespace="secret"),
             "unknown": _row("decision:unknown"),
         }
+        if restored:
+            rows["restored"] = _row("decision:restored")
         self.rows = {decision_lineage.memory_key_of(r): r for r in rows.values()}
         doc_edges = [_edge(r) for r in rows.values()]
-        other = _edge(rows["elsewhere"], "b.md")
+        others = [_edge(rows["elsewhere"], "b.md")]
+        if restored:
+            kept = dict(state="kept", cause="deleted", kept_by="restored")
+            others.append(_edge(rows["restored"], "gone.md", **kept))
 
         async def edges_of_documents(org: str, dns: str, uris: Any, **kw: Any) -> Any:
             return [e for e in doc_edges if e.source_uri in uris]
 
         async def edges_of_decisions(org: str, keys: Any, **kw: Any) -> Any:
             out: dict[Any, list[LineageEdge]] = {}
-            for e in [*doc_edges, other]:
+            for e in [*doc_edges, *others]:
                 if e.key in keys:
                     out.setdefault(e.key, []).append(e)
             return out
@@ -371,6 +377,18 @@ async def test_removal_effects_count_what_a_removal_would_do(
     _Removal(monkeypatch)
     got = await decision_lineage.removal_effects("o", "docs", ["a.md", "c.md"])
     assert got == {"a.md": (1, 1), "c.md": (0, 0)}
+
+
+async def test_removal_effects_count_a_restore_another_document_s_edge_records_as_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision a person restored while gone.md is gone, whose edge there records the
+    restore, is kept by the cascade once a.md goes too (R8). Fails when the preview reads
+    the frozen rule over the edges at a.md alone and counts it among those a removal
+    retires."""
+    _Removal(monkeypatch, restored=True)
+    got = await decision_lineage.removal_effects("o", "docs", ["a.md"])
+    assert got == {"a.md": (1, 2)}
 
 
 async def test_removal_effects_name_at_most_a_thousand_documents() -> None:
@@ -609,9 +627,6 @@ async def test_pr_edges_count_as_live_elsewhere(monkeypatch: pytest.MonkeyPatch)
     }
     recorded: list[str] = []
 
-    async def edges_of_decisions(org: str, keys: Any, **kw: Any) -> Any:
-        return {k: edges[k] for k in keys}
-
     async def head_facts(org: str, ns: str, uris: Any) -> dict[str, HeadFacts]:
         deleted = HeadFacts(1, True, None, "-", "d", 1, {}, ())
         return {u: deleted for u in uris if u in ("gone.md", stored)}
@@ -621,10 +636,9 @@ async def test_pr_edges_count_as_live_elsewhere(monkeypatch: pytest.MonkeyPatch)
         record = Removal("r1", "privacy", "retention", "purged", "", "", None, (), "")
         return {purged: [record]} if purged in uris else {}
 
-    monkeypatch.setattr(decision_sources, "edges_of_decisions", edges_of_decisions)
     monkeypatch.setattr(document_state, "head_facts", head_facts)
     monkeypatch.setattr(document_removals, "removed_records_of", removed_records_of)
-    got = await decision_lineage._live_elsewhere("o", "docs", {"a.md"}, heads)
+    got = await decision_lineage._live_elsewhere("o", "docs", {"a.md"}, heads, edges)
     assert got == {decision_lineage.memory_key_of(rows["pr"])}
     assert sorted(recorded) == [pr, purged]
 
