@@ -173,6 +173,8 @@ _CALLERS = {
     "sends nothing",
     "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
     "ClickHouse deletes their links",
+    "server/memory/app/evidence_reads.py": "the key's head and the source heads "
+    "`memory.evidence` serves; sends nothing",
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",
     "server/memory/app/graph_holders.py": "a fence's head only decides whether committed "
     "rows still stand (storage-authority.md)",
