@@ -936,6 +936,52 @@ flowchart TD
   asked for, one the recovery worker abandoned included; another person's it shows to an
   org admin alone. An `erasure.request` refused because every long Postgres session of the
   process is in use (503 `OVERLOADED`) recorded nothing: send it again.
+- **Every replica, before a step is recorded.** A self-hosted replicated replica reports
+  its own progress on a mutation, and a read it serves holds the rows until it has
+  applied it. So a step reads `system.mutations` on every server of the cluster, the one
+  a Replicated database is named after, else `LOOM_CH_CLUSTER` where it lists more than
+  one server. The mutation is done once each of them lists it done, and a failure any of
+  them reports counts. On ClickHouse Cloud every replica lists the one shared mutation,
+  and the step asks each replica too. A statement a step sends with `mutations_sync = 2`
+  or `lightweight_deletes_sync = 2` is waited on by ClickHouse on every replica. A step's
+  partition drop answers once every replica has dropped the partition (`alter_sync = 2`),
+  and the step picks the partitions to drop from every replica's listing. A step run
+  again counts on one replica and can find nothing left to delete while another replica
+  still applies its first run's delete. So before the census the saga waits until every
+  replica lists each delete the saga sent done, for up to 5 minutes, or
+  `LOOM_ERASURE_MUTATION_WAIT_S` when shorter. A released hold's run of its documents
+  waits the same way before it counts them, and `loom reconcile` before its census, a
+  person erasure's replay included.
+- **A replica outage never abandons an erasure.** A replica that does not answer fails
+  the attempt without counting it, and the recovery worker runs the saga again once the
+  replica answers. So does a partition drop while a replica is inactive: it waits for
+  the active replicas alone, and the inactive one applies it once it is back.
+  Inside the recovery pass, each wait Loom polls for a delete, a step's own and the
+  census's, ends a minute before the pass's deadline, a wait cut there counts no attempt
+  either, and the pass starts no saga in that last minute, which it keeps for its
+  terminal rows and its alerts' readings. A released hold's run of its documents stops at
+  its share of its pass and leaves the documents waiting. A wait that runs out its own
+  limit counts the attempt. A replica that refuses the read, as when its remote user
+  lacks the grant the
+  [deployment guide](../../operations/deployment.md#replicated-mergetree-tables) sets up,
+  counts it, and so does one that accepts the read and then hangs until the read's own
+  deadline. Such a saga ends abandoned after its attempts
+  ([abandoned sagas](#abandoned-sagas)): fix the cause, then resume it with
+  `loom erasure-re-verify --resume`.
+- **A replica that lost its Keeper session** still answers reads but applies no new
+  delete, and its replica is inactive. Either outcome can follow. A step that waits for
+  it reaches the pass's cut, since a step's own limit (an hour by default) outlasts the
+  pass, and its attempt is given back; a partition drop's attempt is given back too. A
+  step run again that counts nothing left on a replica that applied the delete sends
+  nothing, and the census then waits for the inactive replica: inside an erasure's
+  quorum writes a synchronous statement's wait accepts the active replicas, but the
+  census waits for every replica, and a census wait that runs out its 5 minutes counts,
+  so such a saga can end abandoned after its attempts. The fix is the same either way:
+  bring the replica back, or drop it from the Replicated database or the
+  `LOOM_CH_CLUSTER` cluster definition, then resume an abandoned saga with
+  `loom erasure-re-verify --resume`; the recovery worker runs the others again. A
+  replica that never comes back holds every erasure, and `LoomErasureBehind` fires once a
+  saga stays failed for 15 minutes or one has been in progress for a day.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),
@@ -1929,9 +1975,9 @@ other work, and for one in progress past a day
 
 ClickHouse retries a mutation that fails and keeps it queued. The step waiting on it
 fails with `MutationFailed` in the saga's `failure_reason` after three polls in a row
-report a failure, and the server log names the mutation and its reason. A poll that
-reports a part out of memory (code 241, `MEMORY_LIMIT_EXCEEDED`) is left out of the
-three: ClickHouse retries such a part once the server has room, so the step keeps
+report a failure on any replica, and the server log names the mutation and its reason.
+A poll that reports a part out of memory (code 241, `MEMORY_LIMIT_EXCEEDED`) is left out
+of the three: ClickHouse retries such a part once the server has room, so the step keeps
 waiting. Polls that report any failure for 45 seconds in a row fail the step with
 `MutationFailed` too. That is under any `erasure_recovery` pass deadline, so the worker
 counts the attempt and goes on to the next saga. A step still waiting at
@@ -1946,6 +1992,9 @@ its cause (`loom` is your `LOOM_CH_DATABASE`):
 SELECT table, mutation_id, latest_fail_reason FROM system.mutations
 WHERE database = 'loom' AND NOT is_done AND latest_fail_reason != ''
 ```
+
+On a self-hosted replicated cluster each replica lists its own failures: read
+`clusterAllReplicas('<cluster>', system.mutations)` and add `hostName()` to see them all.
 
 Fix the cause; ClickHouse's next retry finishes the mutation, and the saga's next run
 finds nothing left to rewrite. `erasure_recovery` runs the saga again while it has
