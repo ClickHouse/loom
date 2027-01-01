@@ -5,7 +5,8 @@ caller's label condition admits that version and it is no tombstone. A shadow me
 links are read under the shadow and under the target, where the earlier versions of a
 memory revised under a label keep theirs. `loom.memory_belief_sources` has no identity or
 label column, so a link of another row of the key that the caller is not served adds
-nothing. The other reads of the answer are stubbed; the count runs on clickhouse-local."""
+nothing, and neither does a link a write retired, on a replica that trails the retirement.
+The other reads of the answer are stubbed; the count runs on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ from tests.unit.test_evidence_support_readable import (
     SHADOW,
     TABLES,
     UNREAD,
+    TrailingReplica,
     _link,
     _memory,
     _turn,
@@ -71,7 +73,7 @@ async def _withheld(*_: Any, **__: Any) -> bool:
     return True
 
 
-async def _evidence_count(monkeypatch: pytest.MonkeyPatch, ch: RecordedCH) -> int:
+async def _evidence_count(monkeypatch: pytest.MonkeyPatch, ch: RecordedCH | TrailingReplica) -> int:
     """`evidence_count` of `memory.backlinks` of `home`, a key the caller is served, with
     every read but the count answering nothing."""
     from server.memory.app import graph_support
@@ -350,3 +352,41 @@ async def test_a_label_scope_that_cannot_load_refuses_the_count_before_any_state
     with pytest.raises(TimeoutError):
         await _evidence_count(monkeypatch, ch)
     assert ch.answers == []
+
+
+# Alice's row of `home` stored in the shadow under a set the caller does not read, linked to
+# the turn its capture stored beside it, and the version a write then stored at its id under
+# the set the caller reads, after it retired the link (`apart_turns.retire_links`).
+WIDENED = (
+    _memory(SHADOW, "alice", "home", HOME_LABELLED, UNREAD),
+    _link(SHADOW, "home", HOME_LABELLED, 3),
+    _turn(SHADOW, 3),
+    _memory(SHADOW, "alice", "home", HOME_LABELLED, READ, version=2),
+)
+RETIREMENT = _link(SHADOW, "home", HOME_LABELLED, 3, tombstoned=True)
+
+
+async def test_a_replica_that_trails_a_link_s_retirement_counts_no_retired_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replica holds the version that admits the caller and not yet the retirement written
+    before it, so a plain read there counts the retired link's turn, which the caller's
+    labels never read. The count reads at sequential consistency, which waits for the
+    retirement, and counts none. Fails when the count reads plainly."""
+    _labels(monkeypatch)
+    replicas = TrailingReplica((*TABLES, *WIDENED), (*TABLES, *WIDENED, RETIREMENT))
+    assert await _evidence_count(monkeypatch, replicas.behind) == 1
+    assert await _evidence_count(monkeypatch, replicas) == 0
+    assert len(replicas.caught_up.answers) == 1
+
+
+async def test_a_caller_that_reads_no_shadow_counts_plainly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retirement tombstones links under a derived shadow's name alone, so the count of a
+    caller whose labels read no set of the shadow reads the target's links plainly and
+    waits for no replica. Fails when every count reads at sequential consistency."""
+    _labels(monkeypatch, LabelScope(targets=(NS,)))
+    replicas = TrailingReplica((*TABLES, *ALICE_ROWS), (*TABLES, *ALICE_ROWS))
+    assert await _evidence_count(monkeypatch, replicas) == 2
+    assert (len(replicas.behind.answers), len(replicas.caught_up.answers)) == (1, 0)
