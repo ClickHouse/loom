@@ -80,7 +80,7 @@ from server.core import (
 )
 from server.core.ch_errors import is_throw_if_refusal, retry_may_pass
 from server.core.content_directory import WRITER_LEASE
-from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.errors import BackendUnavailableError, LoomServerError, NamespaceRestoring
 from server.knowledge.app import (
     content_quotas,
     content_vectors,
@@ -134,7 +134,7 @@ LEASE_KINDS: Final = ("content-writer",)
 SHUTDOWN_RELEASE_S: Final = 10.0
 # The writer's own answers, which `_unsent` passes as they are though their class is a
 # store failure's: the lease's refusal, and a placement refusal or a restoring namespace.
-_OWN_ANSWERS: Final = (WriterStarting, NamespaceMoved, content_directory.NamespaceRestoring)
+_OWN_ANSWERS: Final = (WriterStarting, NamespaceMoved, NamespaceRestoring)
 
 
 class NotHolder(Exception):

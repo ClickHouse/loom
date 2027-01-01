@@ -40,7 +40,9 @@ the request finds a live mirror for [per-item
 decisions](../architecture/decision-lineage.md#per-item-decisions) outside a private check
 or a lookup such as `memory.get_by_id` clears the row's namespace to report a missing ID.
 Loom also omits them for `audit.list` when the filters allow `memory.sensitive_read`, even
-if the page is empty, for `memory.list` with `instruction_state` and for
+if the page is empty, always for `memory.change_requests`, `memory.change_request_decide`,
+`memory.suggest_change` and `namespace.worklist` when it counts the `change_request` kind,
+which read asks the caller may not be shown, for `memory.list` with `instruction_state` and for
 `memory.instructions_sync`, whose statements depend on instruction-file refs of memories the
 caller is not served, for `memory.instructions_plan`, whose statements depend on rules the
 caller is not served, for `memory.delete_version` when the key moved on after the caller's
