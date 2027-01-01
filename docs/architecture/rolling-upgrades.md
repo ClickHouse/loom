@@ -38777,6 +38777,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_promote_refuses_anonymize_timer.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1443. **`sql_v1_memory_history` withholds the value and the hash of every version of a
+      key at or below the newest version an `anonymize` expiry wrote**
+      (`560_sql_history_anonymized_keys.sql`, which replaces one view and stores nothing;
+      no setting; no wire field added or removed; no stored row changes shape). The
+      migration replaces the view with the same columns, sources, scope and filters. Its
+      `value` and `content_sha256` are NULL, with `value_withheld` `redacted`, on every
+      version of a key at or below the key's newest version whose `redaction_reason`
+      starts with `expired:anonymize`, the prefix the expiry stamps on the version it
+      writes, as `memory.history` lists such a version on either build; a version written
+      after the expiry is served as any other. Every SQL user reads the replaced view
+      from the moment the migration applies, whichever build serves, and a grant on the
+      view stays. No build parses the view or states it outside its migration
+      (`mode_views` holds `sql_v1_conversations` alone): a server reads it only in the
+      Postgres authority's login check (`sql_surface_pg.view_counts`), which counts its
+      rows. Both builds read the same stored rows, so a rollback needs no step: N-1's SQL
+      users read N's view. `tests/unit/test_sql_history_anonymized_key.py` checks the
+      view; the mixed-version gate does not check this rule.
+
 1443. **`knowledge.source.consolidate` answers its counts, and the outcomes and refusals
       they decide, only to a caller whose labels hide no copy in the namespaces it
       counts** (no migration, no setting, no stored form; on the wire the answer gains
