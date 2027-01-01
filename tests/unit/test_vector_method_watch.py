@@ -1333,7 +1333,7 @@ def test_the_gauge_levels_lapse_once_no_pass_completes(
     run(world)
     found = thresholds.levels()
     assert found is not None and found.share["memory", "codes_first"] == 0.92
-    later = found.at + thresholds.FRESH_S
+    later = found.at + thresholds.FRESH_S + 1  # past the rounding of the sum
     monkeypatch.setattr(thresholds.time, "monotonic", lambda: later)
     assert thresholds.levels() is None
 

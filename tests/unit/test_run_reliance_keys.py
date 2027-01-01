@@ -663,3 +663,46 @@ def test_run_reliance_waits_once_for_every_namespace_it_reads_and_their_shadows(
         out, *_ = _answered(h, _NoLogs(), run_id="r1", namespaces=["team"])
     assert _listed(out) == [("team", "ci:a", "returned"), ("n", "docs://guide", "returned")]
     assert waits == [["n", "n~derived", "team", "team~derived"]]
+
+
+def test_run_reliance_judges_no_key_of_a_namespace_the_scope_it_waited_under_may_narrow(
+    ledger, monkeypatch
+) -> None:
+    """Fails when run.reliance lists a per-item decision's key of a namespace whose own
+    scope keeps every row while the scope its wait followed, loaded once over every
+    namespace the call names, may leave rows of it out (here an entry that lapsed between
+    the two loads): the wait skipped the revisions that scope does not admit, an owed
+    tombstone at the key among them, so ClickHouse still holds the key's old row live, and
+    the live-row check would serve the key. A namespace both scopes read whole is judged
+    as before."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.memory import store as memory_repo
+    from server.memory.app.search import pg_validation
+
+    fake, _, h = ledger
+    waited = LabelScope(targets=("n", "team"), unheld={"n": ("src#1:everyone",)})
+    assert not label_scope.keeps_every_row(waited, "n")
+    assert label_scope.keeps_every_row(waited, "team")
+
+    async def caller_scope(org: str, namespaces: Any) -> LabelScope:
+        return waited
+
+    async def admit(*_: Any, **__: Any) -> bool:
+        return False
+
+    async def old_row_live(org: str, namespace: str, keys: Any, **_: Any) -> list[Any]:
+        return [{"memory_key": k, "tombstoned_at": None} for k in keys]
+
+    monkeypatch.setattr(pg_validation, "caller_scope", caller_scope)
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
+    monkeypatch.setattr(memory_repo, "rows_at_keys", old_row_live)
+    _stored(
+        fake,
+        _report_row([], [], [], []),
+        [_item(ITEM, 1), _item("ci:a", 2, namespace="team"), DOC],
+    )
+    with _readable(h, "team"):
+        out, *_ = _answered(h, _NoLogs(), run_id="r1", namespaces=["team"])
+    assert _listed(out) == [("team", "ci:a", "returned"), ("n", "docs://guide", "returned")]

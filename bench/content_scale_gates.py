@@ -682,17 +682,16 @@ def get(results: Results, model: Model) -> GateResult:
 
 # --- the vector leg -----------------------------------------------------------------------
 def vector_growth(results: Results, model: Model) -> GateResult:
-    """The rows the IVF path scans for recall 0.95 grow no faster than the planning line
-    on partitions of `PARTS` parts; recall across a namespace's shards equals a lone
-    slice's within noise; recall after 30 simulated days of inserts stays within
-    `DRIFT_MAX` of fresh centres. Every rung prices the model again from its rows."""
+    """The rows the IVF path scans for recall 0.95 grow no faster than the planning line;
+    recall across a namespace's shards equals a lone slice's within noise; recall after 30
+    simulated days of inserts stays within `DRIFT_MAX` of fresh centres. Every rung prices
+    the model again from its rows. The rig writes the section. The stack's most parts a
+    partition after the load, from the run's `vector_layout` section, are recorded beside
+    it, as a hosted rung records its own (`hosted_vector_growth`)."""
     section = results.get("vector_growth") or {}
-    parts = section.get("parts_per_partition")
-    layout = (
-        _missing("parts a partition")
-        if parts is None
-        else _check("parts a partition", parts == PARTS, f"{parts} against {PARTS}")
-    )
+    parts = (results.get("vector_layout") or {}).get("parts_per_partition")
+    name = "parts a partition"
+    layout = _missing(name) if parts is None else Check(name, "recorded", f"{parts} after the load")
     checks, then = _growth(section, model, layout)
     return outcome("vector_growth", checks, then)
 

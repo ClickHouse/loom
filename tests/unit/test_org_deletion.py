@@ -712,6 +712,16 @@ async def test_with_no_router_a_deleting_org_is_never_active_again_and_its_name_
         )
 
 
+async def test_with_no_router_the_close_of_an_org_not_deleting_names_its_state(
+    deleting: _Table,
+) -> None:
+    before = dict(deleting.row)
+    with pytest.raises(PreconditionFailedError, match="is active, not deleting") as refused:
+        await local_orgs.mark_deleted("acme")
+    assert refused.value.extra["reason"] == "state"
+    assert deleting.row == before
+
+
 async def test_with_no_router_org_delete_runs_through_the_handler(
     deleting: _Table, local: _Reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:

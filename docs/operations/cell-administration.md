@@ -444,7 +444,8 @@ The writer runs two replicas so that replacing or upgrading one never stops its 
 writes. With one replica lost, writes continue, and merges, masking passes and compaction
 run slower until it returns. Inserts take little of the writer's CPU; the erasure compaction
 and the masking passes take most of it. At the load a hosted cell is sized for, a warehouse
-of four shards of about a billion chunks each takes about 6 vCPU a replica, 12 for the pair.
+of four shards of about a billion chunks each takes about 8 vCPU a replica, 16 for the two,
+with each chunk's kept-term pairs written beside its postings.
 
 Size a replica's memory apart from its CPU, and take the larger of the two. Every replica of
 either service holds the primary index of each part it has loaded ([content

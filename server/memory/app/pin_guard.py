@@ -97,8 +97,9 @@ def _written(
 ) -> WrittenLabel:
     """The label set `label_set_id` naming `entries` as the pin guard of a row stored with
     it judges it (`conflict_candidates.pinned_key_holders`): `unattended` for a write with
-    no caller. `items_read`: whether every item it carries admits the caller, as the
-    request's settlement of them found (`written_label`; a share's,
+    no caller, which is told of every pinned row it finds but where it is judged as no
+    principal (`label_scope.judging`). `items_read`: whether every item it carries admits
+    the caller, as the request's settlement of them found (`written_label`; a share's,
     `share.Share.items_read`); None for a label no check of this request answers, the one
     a restore or an update that keeps its row's label writes."""
     return WrittenLabel(

@@ -165,8 +165,9 @@ async def notes_for_rows(
     a derived shadow under the shadow's target (`RowRef.under_target`). `with_others`
     also counts other writers' rows at the same keys (`RowNotes.others`). A namespace
     whose rows answered unknown for a Postgres head ClickHouse lacked is read again once
-    the writes of the namespace and its derived shadow, where a labelled head is owed, are
-    published, waited for up to LOOM_PG_PROJECTION_WAIT_MS. Never raises."""
+    the writes of the namespace and its derived shadow, where a labelled head is owed, that
+    the caller's label scope admits are published, waited for up to
+    LOOM_PG_PROJECTION_WAIT_MS. Never raises."""
     # Each row under its target, and the rows as the caller named them it answers for.
     served_as: dict[RowRef, list[RowRef]] = {}
     for ref in dict.fromkeys(rows):
@@ -226,13 +227,15 @@ async def _read_notes(
 
 
 async def _published(org: str, namespaces: list[str]) -> bool:
-    """Whether ClickHouse came to hold every memory row `namespaces` committed, waited for
-    up to LOOM_PG_PROJECTION_WAIT_MS as `memory.list` waits (`pg_validation.admit`)."""
+    """Whether ClickHouse came to hold every memory row `namespaces` committed that the
+    caller's label scope admits, waited for up to LOOM_PG_PROJECTION_WAIT_MS as
+    `memory.list` waits (`pg_validation.admit`)."""
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
     try:
-        await pg_validation.admit(org, namespaces, owed=pg_memory.MEMORY_ROW)
+        scope = await pg_validation.caller_scope(org, namespaces)
+        await pg_validation.admit(org, namespaces, owed=pg_memory.MEMORY_ROW, scope=scope)
     except Exception as e:  # noqa: BLE001 — an unpublished upstream answers unknown
         log.debug("upstream notes: writes not published: %s", type(e).__name__)
         return False
