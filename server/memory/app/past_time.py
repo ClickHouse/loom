@@ -478,14 +478,18 @@ def judge(
         return absent("pending", verdict="pending")
     # A full page may leave versions below it unread: the answer can be cut. The page
     # counts the versions the request may read (`store.versions_at`), so a hidden one
-    # neither fills it nor marks it cut.
-    truncated = len(readable) >= store.VERSIONS_PER_KEY
+    # neither fills it nor marks it cut, until the name's rows reach the most a read
+    # returns (`store.LIST_ROWS_MAX`): those hold its newest `VERSIONS_PER_KEY` rows, so
+    # a page cut there holds no version that decides among them, and neither would a
+    # read of the newest `VERSIONS_PER_KEY` rows whatever their labels.
+    truncated = len(readable) >= store.VERSIONS_PER_KEY or len(rows) >= store.LIST_ROWS_MAX
     # A version of an earlier life of the key that the window has removed. Within a
     # life `created_at` does not rise as the version falls, so when the window has
-    # removed the lowest readable version read it has removed every unread one below
-    # it, and the page is not cut. A restored snapshot can carry an older `created_at`
-    # at a newer version; the answer there is still `not_retained`, which serves nothing.
-    if truncated and aged_out(min(readable, key=lambda r: r.version).created_at, window, now):
+    # removed the lowest version read it has removed every unread one below it, and
+    # the page is not cut. A page cut at its readable versions ends at the lowest of
+    # them. A restored snapshot can carry an older `created_at` at a newer version; the
+    # answer there is still `not_retained`, which serves nothing.
+    if truncated and aged_out(min(rows, key=lambda r: r.version).created_at, window, now):
         truncated = False
     rows = [r for r in rows if not aged_out(r.created_at, window, now)]
     readable = [r for r in readable if not aged_out(r.created_at, window, now)]
@@ -1294,9 +1298,9 @@ def _holds(rows: Sequence[MemoryRow], label: LabelScope) -> bool:
     so, and a read with no time field takes the caller's own head only where the label
     scope admits it: an identity whose newest version under each name is one the request
     may not read holds nothing, whatever older version it may read, and a read by key
-    widens past it. `rows` are, under each name, its newest `store.VERSIONS_PER_KEY`
-    versions the request may read, with the hidden ones above the lowest of them, so each
-    name's newest version is among them."""
+    widens past it. `rows` are, under each name, its newest versions down to its
+    `store.VERSIONS_PER_KEY`-th one the request may read, at most `store.LIST_ROWS_MAX`
+    rows, so each name's newest version is among them."""
     newest: dict[str, MemoryRow] = {}
     for r in rows:
         if r.namespace not in newest or r.version > newest[r.namespace].version:
@@ -1343,14 +1347,8 @@ async def _content(
     ids = {k: (agent, user_id, session_id, k) for k in memory_keys}
     record_ns = instants.record_ns
 
-    # The reads of the asked identities and of those a read widens to share one budget:
-    # each key brings at most a page under each name of each.
-    budget = store.RowBudget.of(2 * store.NAMES_PER_KEY * len(memory_keys))
-
     async def versions_of(keys: Iterable[KeyId]) -> dict[KeyId, list[MemoryRow]]:
-        return await store.versions_at(
-            org, namespace, list(keys), record_ns, scope=scope, budget=budget
-        )
+        return await store.versions_at(org, namespace, list(keys), record_ns, scope=scope)
 
     if agent == "*":
         user, session = (named(v, wildcard=True) for v in (user_id, session_id))
@@ -1738,14 +1736,9 @@ async def read_versions(
     scope = request_scope()
     ids = list(dict.fromkeys(key for key, _ in asked))
     highest = max((version for _, version in asked), default=0)
-    # Each version asked brings at most a page under each name of the versions the
-    # request may read, so the read's budget is sized by them.
-    budget = store.RowBudget.of(store.NAMES_PER_KEY * len(asked))
     with sequential_reads():
         asked_rows = (
-            await store.versions_naming(
-                org, namespace, asked, whole=set(asked) - bare, scope=scope, budget=budget
-            )
+            await store.versions_naming(org, namespace, asked, whole=set(asked) - bare, scope=scope)
             if asked
             else {}
         )
@@ -1785,12 +1778,10 @@ _NARROW_LIST = "a prefix, an agent, a user or a session"
 _FURTHER_READ_GROWTH = 4
 # The most keys a page names in one statement, judges at once and walks at once: above
 # the first read of the largest page memory.list takes.
-# not a setting: bounds the versions one walk holds in this process: `VERSIONS_PER_KEY` a
-# key under each name that the request may read, so twice that for a key the target and
-# its shadow both hold, with the hidden ones above the lowest of them, and at most
-# `store.LIST_ROWS_MAX` rows for each list of a key under a name over all the walk's
-# statements, twice what a walk of full readable lists holds, past which the walk is
-# refused as too broad (`store.RowBudget`)
+# not a setting: bounds the versions one walk holds in this process: under each name a
+# key is held under, its newest versions down to its `VERSIONS_PER_KEY`-th one the request
+# may read, at most `store.LIST_ROWS_MAX` rows, so twice that for a key the target and its
+# shadow both hold
 _READ_KEYS_MAX = store.WALK_KEYS_MAX
 # The most keys one page judges and does not list: as many as the largest page lists.
 # A key the guards drop is not counted, so a dropped key moves no page's end.

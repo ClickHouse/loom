@@ -557,24 +557,16 @@ def _is_caller_cap(e: BaseException) -> bool:
     return code in _CALLER_CAP_CODES
 
 
-def breadth_refusal(narrow: str = _NARROW) -> Exception:
-    """The 422 of a read past a ceiling of one request: the request's breadth, not a
-    server fault. It says to narrow the request as the active `caller_shaped()` block
-    says, and outside one as `narrow` says."""
-    from server.core.errors import ValidationError
-
-    hint = _narrow_var.get() if caller_shaped_var.get() else narrow
-    return ValidationError(
-        "the query needs more rows, time or memory than this deployment allows one "
-        f"request; narrow it ({hint})"
-    )
-
-
 def _raise_if_caller_cap(e: BaseException) -> None:
     """A caller-shaped read that hit its row, time or memory cap is the request's
     breadth, not a server fault: a 422 that says how to narrow it."""
     if caller_shaped_var.get() and _is_caller_cap(e):
-        raise breadth_refusal() from None
+        from server.core.errors import ValidationError
+
+        raise ValidationError(
+            "the query needs more rows, time or memory than this deployment allows one "
+            f"request; narrow it ({_narrow_var.get()})"
+        ) from None
 
 
 # Read-your-writes for whole read paths. The point lookups append `SETTINGS
