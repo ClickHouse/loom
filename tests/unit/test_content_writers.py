@@ -17,7 +17,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -79,6 +79,7 @@ from server.knowledge.domain.content_seal import (
     place,
     subkeys,
     unseal,
+    unwrap,
     wrap,
 )
 from server.knowledge.domain.content_vectors import sign_code
@@ -457,6 +458,7 @@ def test_the_payload_and_the_wire_keep_every_value() -> None:
     rows = {
         "segments": [{"doc_key": KEY, "content_version": 5, "enc": b"\x00\xff", "chunk": 0}],
         "heads": [{"source_id": DIRECT, "hidden_visible_at": datetime(2026, 1, 2, 3)}],
+        "document_mark_events": [{"day": date(2026, 1, 2), "mark_id": DIRECT}],
         "vector_codes": [{"code": [1]}],
     }
     back = cb.rows_of(cb.payload(rows))
@@ -832,6 +834,74 @@ async def test_a_carry_writes_its_rows_for_its_version_and_logs_them_with_no_hea
     [log] = _logs(fakes)
     assert (log.kind, log.head_version) == ("batch", cb.head_version(2, 1))
     assert cb.rows_of(log.payload) == {"held_keys": [row]}
+
+
+async def test_a_carry_seals_each_sealed_column_under_its_versions_key_at_its_row(
+    fakes: _Fakes,
+) -> None:
+    """A per-document row's sealed columns, held plain by the entry, are sealed under the
+    stored version's document key at a place that names the row's key, so a value opens in
+    no other row; its plain columns stay as they are."""
+    wrap_key, _ = subkeys(fakes.key)
+    document = DocumentKey(os.urandom(32))
+    fakes.heads = [_head(100, cb.head_version(1, 1), wrapped_key=wrap(wrap_key, document))]
+    parse = {"sections_enc": '[{"path": ["Intro"]}]', "parser": "markdown", "version": 3}
+    mark = {"cause": "code", "mark_id": uuid.UUID(int=9), "parts_enc": ["a"], "version": 3}
+    carry = Entry(
+        URI,
+        Op.CARRY,
+        content_version=100,
+        rows={"document_parses": (parse,), "document_marks": (mark,)},
+    )
+    assert await cw.run(_bucket(), [carry]) == [None]
+    inserted = _inserted(fakes)
+    [stored] = inserted["document_parses"]
+    assert stored["parser"] == "markdown" and stored["sections_enc"] != parse["sections_enc"]
+    at = place("document_parses", "sections_enc", 7, NS_ID, KEY, 100)
+    assert unseal(stored["sections_enc"], document, at) == parse["sections_enc"]
+    [marked] = inserted["document_marks"]
+    at = place("document_marks", "parts_enc", 7, NS_ID, KEY, 100, "code", str(uuid.UUID(int=9)))
+    assert unseal(marked["parts_enc"], document, at) == ["a"]
+    with pytest.raises(SealBroken):
+        unseal(
+            marked["parts_enc"], document, place("document_marks", "parts_enc", 7, NS_ID, KEY, 100)
+        )
+    # The batch log carries the rows as sealed, which a replay inserts as they are.
+    [log] = _logs(fakes)
+    assert cb.rows_of(log.payload)["document_parses"] == [stored]
+
+
+async def test_a_write_seals_its_carried_rows_under_its_new_versions_key(fakes: _Fakes) -> None:
+    turn = {"revision": 1, "topic_enc": "standup", "kind": "transcript", "version": 1}
+    assert await cw.run(_bucket(), [_write(rows={"discussion_turns": (turn,)})]) == [None]
+    inserted = _inserted(fakes)
+    [head] = inserted["heads"]
+    [stored] = inserted["discussion_turns"]
+    wrap_key, _ = subkeys(fakes.key)
+    document = unwrap(wrap_key, head["wrapped_key"])
+    version = head["content_version"]
+    assert (stored["doc_key"], stored["content_version"]) == (KEY, version)
+    at = place("discussion_turns", "topic_enc", 7, NS_ID, KEY, version, 1)
+    assert unseal(stored["topic_enc"], document, at) == "standup"
+
+
+async def test_a_carry_of_sealed_rows_whose_key_is_gone_is_refused_as_erased(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1), wrapped_key=b"w")]
+
+    async def keys_without_reads(_c: Any, _org: str, addresses: Any, refs: Any, _ns: str) -> Any:
+        return source_keys.BatchKeys({a: (1, fakes.key) for a in addresses}, {}, [])
+
+    monkeypatch.setattr(source_keys, "batch_keys", keys_without_reads)
+    sealed = Entry(
+        URI, Op.CARRY, content_version=100, rows={"document_parses": ({"sections_enc": "s"},)}
+    )
+    plain = Entry(URI, Op.CARRY, content_version=100, rows={"datasets": ({"dataset_id": "d"},)})
+    assert await cw.run(_bucket(), [sealed, plain]) == [Refusal.ERASED, None]
+    assert "document_parses" not in _inserted(fakes)
+    [dataset] = _inserted(fakes)["datasets"]
+    assert (dataset["doc_key"], dataset["content_version"]) == (KEY, 100)
 
 
 async def test_an_operation_writes_a_batch_in_an_epoch_it_opens_under_its_own_lease(

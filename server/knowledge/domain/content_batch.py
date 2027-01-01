@@ -4,9 +4,10 @@ Pure: no I/O.
 A batch is a list of entries, each a change to one document of the writer's bucket: a new
 content version, a head change that keeps its content (a narrowing, `hidden_visible`, a
 label), a deletion, a restore, a take-back, an erasure, or rows of the per-document tables
-for a stored version alone (a carry). Each entry names the head it was built on (`over`) and
-the versions it carries columns from (`built_from`), and the batch checks both against the
-heads it reads before it writes anything (`check`), as main's commit checks its writer's
+for a stored version alone (a carry), whose sealed columns the writer seals under the
+version's document key (`seal_carried`). Each entry names the head it was built on (`over`)
+and the versions it carries columns from (`built_from`), and the batch checks both against
+the heads it reads before it writes anything (`check`), as main's commit checks its writer's
 read. It also inserts the vectors the embedder returned for the bucket's documents
 (`Embedded`), each only while its version's head is `live` (`landing`). Its rows are
 inserted in a fixed order (`INSERT_ORDER`): the batch log first, every row a version needs,
@@ -23,7 +24,7 @@ import math
 import time
 from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Final
@@ -33,7 +34,7 @@ from server.core.vectors.prefix import CONTENT_DIMS, parse_prefix_label
 from server.erasure.domain import scopes
 from server.knowledge.domain.access_groups import GROUP_ZERO, Group, Member
 from server.knowledge.domain.content_postings import CORPUS_TERM, Chunk, Posting, posting_rows
-from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.knowledge.domain.content_seal import DIRECT, DocumentKey, doc_address, place, seal
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.segments import Segment, window_text
@@ -56,7 +57,25 @@ BEFORE_HEADS: Final = (
     "postings",
     "pair_postings",
     "term_df",
+    "datasets",
     "dataset_rows",
+    "discussion_turns",
+    "document_parses",
+    "document_anchors",
+    "document_facets",
+    "document_facet_items",
+    "document_links",
+    "document_link_targets",
+    "document_marks",
+    "document_mark_events",
+    "document_open_marks",
+    "item_derivations",
+    "knowledge_held_items",
+    "item_links",
+    "item_link_ends",
+    "address_aliases",
+    "address_alias_owners",
+    "link_audit_labels",
     "embed_queue",
     "access_groups",
     "access_members",
@@ -249,17 +268,87 @@ ERASED_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
     }
 )
 
-# The per-document tables whose rows an entry carries, a write's or a carry's (a dataset's
-# rows, a hold's kept key and wait, an upload's sealed original), each with the version
-# columns the writer fills in for the version it writes or carries them for.
+# The cell's per-document tables whose rows of a content document its shard holds
+# (`census.CONTENT_MOVED`), each with its sort key after (org_id, ns_id), which places the
+# values its sealed columns hold (`seal_carried`) and which a replay finds a row by
+# (tests/unit/test_content_replay.py checks them against schemas/content_schema.sql).
+PER_DOCUMENT: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        "datasets": ("doc_key", "content_version", "dataset_id"),
+        "dataset_rows": ("doc_key", "content_version", "dataset_id", "snapshot_id", "row_id"),
+        "discussion_turns": ("doc_key", "revision"),
+        "document_parses": ("doc_key",),
+        "document_anchors": ("code_namespace", "path", "qualified_name", "doc_key", "anchor_key"),
+        "document_facets": ("field", "value", "doc_key"),
+        "document_facet_items": ("doc_key", "field", "value"),
+        "document_links": ("doc_key", "kind", "edge_id"),
+        "document_link_targets": ("target_namespace", "target_key", "kind", "doc_key", "edge_id"),
+        "document_marks": ("doc_key", "cause", "mark_id"),
+        "document_mark_events": ("repo_id", "day", "doc_key", "mark_id"),
+        "document_open_marks": ("doc_key", "section_key", "cause"),
+        "item_derivations": ("doc_key",),
+        "knowledge_held_items": ("doc_key", "match_hmac"),
+        "item_links": ("doc_key", "asserter", "relation", "to_key", "from_key"),
+        "item_link_ends": ("end_key", "relation", "direction", "other_key", "doc_key", "asserter"),
+        "address_aliases": ("alias_key", "canonical_address", "doc_key"),
+        "address_alias_owners": ("doc_key", "alias_key", "canonical_address"),
+        "link_audit_labels": ("source_name", "extractor_id", "extractor_version", "sample_id"),
+    }
+)
+# A per-document table's column that holds the document's text or a participant, sealed
+# under the document key, ends so; an entry holds its value plain.
+SEALED_SUFFIX: Final = "_enc"
+
+# The tables whose rows an entry carries, a write's or a carry's (the per-document tables, a
+# hold's kept key and wait, an upload's sealed original), each with the version columns the
+# writer fills in for the version it writes or carries them for.
 CARRIED: Final = MappingProxyType(
     {
-        "dataset_rows": ("doc_key", "content_version"),
+        **dict.fromkeys(PER_DOCUMENT, ("doc_key", "content_version")),
         "held_keys": ("doc_key", "content_version"),
         "hold_waits": ("doc_key",),
         "document_blobs": (),
     }
 )
+
+
+def _key_part(value: Any) -> int | str | bytes:
+    """A sort key value as a sealed value's place takes it: a UUID and a day as text."""
+    if isinstance(value, int | str | bytes):
+        return value
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    raise TypeError(f"a sort key column holds a {type(value).__name__}")
+
+
+def seals(table: str, row: Mapping[str, Any]) -> bool:
+    """Whether `row` of `table` holds a column the writer seals."""
+    return table in PER_DOCUMENT and any(c.endswith(SEALED_SUFFIX) for c in row)
+
+
+def seal_carried(
+    table: str, row: Mapping[str, Any], key: DocumentKey | None, org_id: int, ns_id: int
+) -> dict[str, Any]:
+    """`row` of `table`, its version's columns filled in, as its shard stores it: each
+    sealed column of a per-document table, which an entry holds plain, sealed under its
+    version's document key `key` at its own place, the row's ids, document and version and
+    the rest of its sort key (`PER_DOCUMENT`), so it opens in no other row. ValueError for a
+    row with a sealed column and no key."""
+    if not seals(table, row):
+        return dict(row)
+    if key is None:
+        raise ValueError(f"a {table} row seals its text under its version's document key")
+    rest = [
+        _key_part(row[c]) for c in PER_DOCUMENT[table] if c not in ("doc_key", "content_version")
+    ]
+    doc_key, version = bytes(row["doc_key"]), int(row["content_version"])
+    out = dict(row)
+    for c, value in row.items():
+        if c.endswith(SEALED_SUFFIX):
+            out[c] = seal(value, key, place(table, c, org_id, ns_id, doc_key, version, *rest))
+    return out
 
 
 def head_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -669,6 +758,8 @@ def _plain(value: Any) -> Any:
         return {"u": str(value)}
     if isinstance(value, datetime):
         return {"t": value.isoformat()}
+    if isinstance(value, date):
+        return {"day": value.isoformat()}
     if isinstance(value, (list, tuple)):
         return [_plain(v) for v in value]
     if isinstance(value, dict):
@@ -686,6 +777,8 @@ def _value(value: Any) -> Any:
             return UUID(value["u"])
         if "t" in value:
             return datetime.fromisoformat(value["t"])
+        if "day" in value:
+            return date.fromisoformat(value["day"])
         return {k: _value(v) for k, v in value["d"].items()}
     return value
 

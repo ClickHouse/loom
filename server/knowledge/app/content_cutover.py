@@ -62,8 +62,6 @@ from server.knowledge.domain.access_groups import (
     Group,
     bitmap_rows,
     intern,
-    list_group,
-    namespace_group,
 )
 from server.knowledge.domain.access_list import from_json
 from server.knowledge.domain.chunking import embedding_text
@@ -250,15 +248,6 @@ async def _copy_documents(c: ch.ContentShardClient, entry: Entry, expected: Expe
     expected.documents = await store.head_count(entry.org, entry.namespace)
 
 
-def _group(ns_id: int, source_id: UUID, row: Mapping[str, Any], classified: bool) -> Group:
-    """The access group of a document: its source's list's for a mirrored copy, else its
-    source's namespace-wide group."""
-    access = str(row.get("access_json") or "")
-    if not access:
-        return namespace_group(ns_id, source_id)
-    return list_group(ns_id, source_id, from_json(access), classified=classified)
-
-
 @dataclass
 class _Page:
     """A page's or one document's rows by table, and the namespace's identity they carry."""
@@ -317,7 +306,7 @@ async def _copy_page(
     doc_groups = {}
     for h in page:
         source_id, classified = addressed[h.source_uri]
-        doc_groups[h.source_uri] = _group(entry.ns_id, source_id, h.row, classified)
+        doc_groups[h.source_uri] = cc.document_group(entry.ns_id, source_id, h.row, classified)
     indexes = _intern(out, groups, list(doc_groups.values()))
     left_out = []
     for h in page:
