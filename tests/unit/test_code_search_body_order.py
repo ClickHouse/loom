@@ -6,6 +6,8 @@ from typing import Any, cast
 
 import pytest
 
+from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.code.app import search_fanout, search_memo
 from server.code.app.search import search
 from server.code.app.search.function_question import called_body
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
@@ -115,6 +117,8 @@ def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> Non
         "How does this work in src/flow.ts with ops.compose(x)?",
         "How does the Runner constructor use ops.compose(x)?",
         "What happens when I call ops.compose(x) from the build() method?",
+        "How does ops.build handle an exception from ops.compose(x)?",
+        "How does `build` handle an exception from ops.compose(x)?",
         "Where does ops.compose(x) run?",
     ],
 )
@@ -122,7 +126,60 @@ def test_another_target_keeps_ordinary_body_order(query: str) -> None:
     assert called_body(query, [_body("ops::build"), _body("ops::compose")]) is None
 
 
-@pytest.mark.parametrize("case", ["overload", "test", "skeleton", "elided", "namespace", "method"])
+@pytest.mark.parametrize("path", ["spec/ops_spec.rb", "src/OpsTests.cs"])
+def test_an_explicit_request_for_tests_keeps_their_source(path: str) -> None:
+    rows = [_body("suite::setup", path=path), _body("ops::compose")]
+    assert called_body("Which tests cover ops.compose(x)?", rows) is None
+    rows[1].path = path
+    assert called_body("How does ops.compose(x) work?", rows) is None
+
+
+async def test_a_member_keeps_the_body_that_can_reach_the_joined_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", False)
+    query = "What does ops.compose(clean, save) pass to the last function?"
+    full, _, _ = await _find(query, token_budget=0)
+    card = budget_units(full, 0, bodies="none")[0][0]
+    cap = sum(
+        estimate_unit_tokens(u.model_copy(update={"namespace": ns}))
+        for u, ns in ((full[0], "code-a"), (card, "code-b"))
+    )
+    assert cap < sum(map(estimate_unit_tokens, full))
+    inp = CodeSearchInput(
+        query=query, top_k=2, bodies="auto", token_budget=cap, namespaces=["code-a", "code-b"]
+    )
+    keys = {}
+
+    def memo_key(request: CodeSearchInput) -> str:
+        return search_memo.key_for(
+            request,
+            embedding_model="steps",
+            rerank="none",
+            token_budget=cap,
+            recent_dirs=[],
+            thresholds=(0.0, 0.0, 0.0),
+        )
+
+    async def single(request: CodeSearchInput) -> CodeSearchOutput:
+        keys[request.namespace] = memo_key(request)
+        page, _, _ = await _find(query, token_budget=cap)
+        return CodeSearchOutput.model_construct(results=page, abstain=False)
+
+    answered, dropped = await search_fanout.run_all(inp, inp.namespaces, single, timeout_ms=3000)
+    assert not dropped
+    joined = search_fanout.interleave(answered, inp.namespaces, inp.top_k)
+    page, cost = search_fanout.budget(joined, inp)
+    assert [u.unit_id for u in page] == ["first", "first"]
+    assert [bool(u.body) for u in page] == [True, False]
+    assert cost == cap
+    for ns in inp.namespaces:
+        assert keys[ns] != memo_key(inp.model_copy(update={"namespace": ns, "namespaces": []}))
+
+
+@pytest.mark.parametrize(
+    "case", ["overload", "test", "skeleton", "elided", "namespace", "method", "tail"]
+)
 def test_an_uncertain_target_cannot_displace_another_body(case: str) -> None:
     rows = [_body("ops::build"), _body("ops::compose")]
     if case == "overload":
@@ -133,6 +190,8 @@ def test_an_uncertain_target_cannot_displace_another_body(case: str) -> None:
         rows[1].kind = "class_skeleton"
     if case == "elided":
         rows[1].elided = True
+    if case == "tail":
+        rows[1].body = "# … continued from def compose(first, last):\n    return last\n"
     if case == "namespace":
         rows[0].namespace = "elsewhere"
     if case == "method":

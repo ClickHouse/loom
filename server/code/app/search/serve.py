@@ -119,11 +119,13 @@ async def _serve_page(
             result.history = history_section
     with code_span("search.bodies", route=result.route):
         from server.code.app.search.function_question import called_body
+        from server.code.app.search_fanout import FANOUT_MEMBER
 
         prefer = (
             question
             and bodies == "auto"
             and token_budget
+            and not FANOUT_MEMBER.get()
             and not result.page_offset
             and not constrained
             and not st.reranked

@@ -7,8 +7,10 @@ import re
 from server.code.app.answer_excerpts import asks_for_named_callers, called_names, named_targets
 from server.code.app.search.priors import _noise_path, asks_for_implementation, query_names_file
 from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
+from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.units import CodeUnit
 from server.settings import settings
 
@@ -25,7 +27,7 @@ _LOCATION = re.compile(
 )
 _TEST_CONTEXT = re.compile(r"\b(?:test|testing)\b", re.I)
 _TEST_REQUEST = re.compile(
-    r"\b(?:write|writing|list|show|find|locate|add|create|update|provide|generate)\s+"
+    r"\b(?:write|writing|list|show|find|locate|add|create|update|provide|generate|what|which)\s+"
     r"(?:\w+\s+){0,3}tests?\b",
     re.I,
 )
@@ -208,11 +210,11 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         return None
     symbols = [unnumbered(u.symbol) for u in units]
     targets = named_targets(query, symbols)
-    calls = called_names(query) & targets.keys()
     matches = [
         i
         for i, symbol in enumerate(symbols)
-        if (name := bare_name(symbol)) in calls and (not targets[name] or symbol in targets[name])
+        if (owners := targets.get(bare_name(symbol))) is not None
+        and (not owners or symbol in owners)
     ]
     if len(matches) != 1 or not (index := matches[0]):
         return None
@@ -223,10 +225,13 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
     if (
         unit.kind != "function"
         or not unit.body
+        or name not in called_names(query)
+        or unit.body.startswith(continuation_prefixes())
         or unit.elided
         or unit.granularity != "unit"
         or (not targets[name] and unit.symbol.count("::") > 1)
         or _noise_path(unit.path, prose=True)
+        or is_test_unit_path(unit.path)
         or _asks_for_its_callers(query)
         or asks_for_named_callers(query, name)
     ):
@@ -234,7 +239,7 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
     # A word like "pipeline" can name either a program or its tests. Keep
     # test code unless only outlines compete with a call to an explicit owner.
     if not asks_for_implementation(query):
-        extra = [u for u in units if _noise_path(u.path, prose=True)]
+        extra = [u for u in units if _noise_path(u.path, prose=True) or is_test_unit_path(u.path)]
         if extra and not (
             targets[name]
             and all(u.kind == "class_skeleton" for u in extra)
