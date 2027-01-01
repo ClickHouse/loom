@@ -827,33 +827,27 @@ def _factory_scope(modules: list[str], entry: CodeUnit, trait: str) -> bool:
 
 
 def _other_receiver(
-    hits: list[CodeUnit], words: set[str], owner: str, trait: str, name: str
+    hits: list[CodeUnit], words: set[str], prose: str, owner: str, traits: set[str]
 ) -> bool:
-    # A named type, its impl and its method can rank independently.
+    # An explicit receiver can be absent from the ranking altogether.
+    explicit = re.findall(r"\bon (?:a |an |the |my )?(?:\w+::)*([A-Z]\w*)\b", prose)
+    if set(explicit) - {owner}:
+        return True
+    candidates = words - traits - {owner}
+    # A type may inherit the requested method. Any one of its other
+    # methods can be the only ranked evidence of that receiver.
     for unit in hits:
         if not unit.path.endswith(".rs"):
             continue
         scope, _, member = unnumbered(unit.symbol).rpartition("::")
-        if (
-            member in words
-            and member not in {owner, trait}
-            and _outline(unit, r"\s*(?:pub(?:\(\w+\))? )?(?:struct|enum|union)\b")
+        if member in candidates and _outline(
+            unit, r"\s*(?:pub(?:\(\w+\))? )?(?:struct|enum|union)\b"
         ):
             return True
         other = scope.rpartition("::")[2]
-        if other in {owner, trait} or other not in words:
-            continue
-        if unit.kind == "function" and member == name:
-            return True
-        if (
-            unit.kind == "class_skeleton"
-            and member.startswith("impl")
-            and (
-                member == f"impl {trait}"
-                or unit.elided
-                or len(unit.body) > MAX_BODY_CHARS
-                or re.search(rf"\bfn\s+{name}\b", _INERT.sub(" ", unit.body))
-            )
+        if other in candidates and (
+            (unit.kind == "function" and other[:1].isupper())
+            or (unit.kind == "class_skeleton" and member.startswith("impl"))
         ):
             return True
     return False
@@ -895,7 +889,7 @@ def _adapters(
     for i, parts in enumerate(names[1:], 1):
         # A trait qualifies the method, but does not fix the receiver.
         role = parts[0] if len(parts) == 2 else trait
-        if _other_receiver(hits, words, shape.owner, role, parts[-1]):
+        if _other_receiver(hits, words, prose, shape.owner, {trait, role}):
             return None
         default = pool.one(f"{trait}::{parts[-1]}", first.path)
         method = _adapter_member(pool, shape, trait, parts, default)
