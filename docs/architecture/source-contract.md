@@ -721,11 +721,11 @@ deletes its advice. Only the leg and an admin's mode change write advice; a card
 never does.
 
 The card's `mode_advice` holds the newest generation's moves that still apply, with
-`computed_at` the time their figures were read: a move shows while its data set is read
-at the move's `current` rung and its `to` is a rung the admin may set now. A move's `signals` go to a namespace or platform admin alone, since
-they include spend, and `applicable` is true for a caller with the namespace's admin
-grant, the check `knowledge.source.update` makes. An admin applies a move by sending its
-`to` unchanged, which `RungChoice` takes as it is:
+`computed_at` the time their figures were read: a move shows while its data set is read at
+the move's `current` rung and its `to` is a rung the admin may set now. A move's `signals`
+go to a namespace admin alone, since they include spend, and `applicable` is true for a
+caller with the namespace's admin grant, the check `knowledge.source.update` makes. An admin
+applies a move by sending its `to` unchanged, which `RungChoice` takes as it is:
 
 ```bash
 loom call knowledge.source.update namespace=support name=team-wiki \

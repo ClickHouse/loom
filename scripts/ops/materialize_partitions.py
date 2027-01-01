@@ -1,5 +1,5 @@
-"""Build MATERIALIZED columns and text indexes into a table's existing parts,
-one partition at a time.
+"""Build MATERIALIZED columns, text indexes and bloom filter indexes into a
+table's existing parts, one partition at a time.
 
 A migration that adds a MATERIALIZED column or a skip index changes only the
 metadata: inserts and merges write it into every new part, and the parts
@@ -29,17 +29,22 @@ in partition order (the oldest month first for a monthly key):
    mutation yet: the run waits up to `--settle-s` for it to be listed, then
    stops, and also stops when it goes unlisted that long (a KILL MUTATION).
 3. Check every active part of the partition now stores each column
-   (system.parts_columns) and each index (a lookup of a token no row holds
-   keeps no part that has the index, `server.core.schema.build_check`),
-   checking again for up to `--settle-s`, since a replica can serve the old
-   parts for a few seconds after the mutation is done. A build issued right
-   after its `ADD INDEX` can write nothing on ClickHouse Cloud, so a
-   partition still missing something gets the mutation once more, then fails
-   the run.
+   (system.parts_columns) and each index (a lookup of a value no row holds
+   keeps no granule of a part that has the index, bar a bloom filter's false
+   positives, `server.core.schema.build_check`), checking again for up to
+   `--settle-s`, since a replica can serve the old parts for a few seconds
+   after the mutation is done. A build issued right after its `ADD INDEX` can
+   write nothing on ClickHouse Cloud, so a partition still missing something
+   gets the mutation once more, then fails the run.
 
 A rerun skips the finished partitions and waits for a partition's mutation
 that a stopped run left running instead of issuing another, so the run can
-be stopped (Ctrl-C) and started again. Only text indexes are checked.
+be stopped (Ctrl-C) and started again. An index is a text index or a bloom
+filter on a String column; the run refuses any other. A bloom filter is probed
+a part at a time, and a mutation (an erasure step) renames every part it
+applies to, so a probe can find no part: the plan and the check then list the
+partition's parts again every `--poll-s` for up to `--settle-s`, and count a
+part still not found as lacking the index.
 
 Exit codes: 0 done or nothing to do, 3 refused, 4 needs `--yes`,
 7 a partition still misses something, 8 a mutation failed or was not listed.
@@ -69,7 +74,8 @@ from server.core.schema.table_rebuild import (
 )
 
 MUTATION_FAILED = 8
-_PARTITION_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+# Matched whole (`fullmatch`): `$` also matches before a final newline.
+_PARTITION_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class Refused(Exception):
@@ -82,6 +88,7 @@ class Build:
         self.table = args.table
         self.columns: list[str] = args.column or []
         self.indexes: dict[str, str] = {}
+        self.blooms: dict[str, str] = {}
         materialized = {
             name
             for (name,) in self.q(
@@ -94,19 +101,40 @@ class Build:
             if c not in materialized:
                 raise Refused(f"loom.{self.table} has no MATERIALIZED column {c}")
         text = dict(self.q(bc.TEXT_INDEXES_SQL, table=self.table))
+        bloom = dict(self.q(bc.BLOOM_INDEXES_SQL, table=self.table))
         for i in args.index or []:
-            if i not in text:
-                raise Refused(f"loom.{self.table} has no text index {i}")
-            self.indexes[i] = str(text[i])
-        if not self.columns and not self.indexes:
+            if i in text:
+                self.indexes[i] = str(text[i])
+            elif i in bloom:
+                self.blooms[i] = str(bloom[i])
+            else:
+                raise Refused(
+                    f"loom.{self.table} has no text index or bloom filter index "
+                    f"on a String column named {i}"
+                )
+        if not self.columns and not self.indexes and not self.blooms:
             raise Refused("name at least one --column or --index")
+        # A bloom filter's probe names its column and leaves the table's other indexes out.
+        names = [str(n) for (n,) in self.q(bc.INDEX_NAMES_SQL, table=self.table)]
+        self.others = {i: [n for n in names if n != i] for i in self.blooms}
+        for i, column in self.blooms.items():
+            for name in (column, *self.others[i]):
+                if not bc.NAME.fullmatch(name):
+                    raise Refused(f"loom.{self.table}: {name!r} cannot go into the probe of {i}")
+        # (part, index) pairs whose part a probe found with the index. A part's name is
+        # never reused for other contents, so a later poll or pass skips them.
+        self.has_index: set[tuple[str, str]] = set()
 
     def q(self, sql: str, **params: Any) -> list[Any]:
         return list(self.ch.query(sql, parameters=params, settings=CONSISTENT).result_rows)
 
-    def missing(self, only: str | None = None) -> dict[str, list[str]]:
+    def missing(
+        self, only: str | None = None, *, until: float | None = None
+    ) -> dict[str, list[str]]:
         """partition -> the columns and indexes some of its active parts lack,
-        in every partition, or in `only` when it is given."""
+        in every partition, or in `only` when it is given. A part a bloom
+        filter's probe does not find is looked for again until `until`, or for
+        --settle-s (`lacks`)."""
         parts = {str(p): int(n) for p, n in self.q(bc.PARTS_SQL, table=self.table)}
         if only is not None:
             parts = {p: n for p, n in parts.items() if p == only}
@@ -120,13 +148,68 @@ class Build:
                 plan = "\n".join(str(r[0]) for r in self.q(sql, partition=partition))
                 if bc.parts_lacking_index(plan, name):
                     out.setdefault(partition, []).append(name)
+        if self.blooms:
+            listed: dict[str, list[str]] = {}
+            for partition, part in self.q(bc.PART_NAMES_SQL, table=self.table):
+                listed.setdefault(str(partition), []).append(str(part))
+            for partition, part_names in listed.items():
+                if partition not in parts:
+                    continue
+                for name in self.blooms:
+                    if name not in out.get(partition, []) and self.lacks(
+                        partition, part_names, name, until
+                    ):
+                        out.setdefault(partition, []).append(name)
         return out
+
+    def lacks(self, partition: str, parts: list[str], name: str, until: float | None) -> bool:
+        """Whether a part of `partition`, listed as `parts`, lacks the bloom
+        filter index `name`. A part the probe does not find, which a merge or a
+        mutation (an erasure step's) replaced or the answering replica has not
+        loaded, sends the check back to the partition's parts, listed again every
+        --poll-s until `until`, or for --settle-s from the first such part; a
+        part still not found then counts as lacking the index. A part found to
+        have it is not probed again (`has_index`)."""
+        deadline = until
+        while True:
+            unseen = False
+            for part in parts:
+                if (part, name) in self.has_index:
+                    continue
+                whole = self.kept_whole(part, name)
+                if whole:
+                    return True
+                if whole is None:
+                    unseen = True
+                else:
+                    self.has_index.add((part, name))
+            if not unseen:
+                return False
+            if deadline is None:
+                deadline = time.monotonic() + self.args.settle_s
+            if time.monotonic() >= deadline:
+                return True
+            time.sleep(self.args.poll_s)
+            rows = self.q(bc.PARTITION_PART_NAMES_SQL, table=self.table, partition=partition)
+            parts = [str(p) for (p,) in rows]
+
+    def kept_whole(self, part: str, name: str) -> bool | None:
+        """Whether each of `bc.BLOOM_PROBES` lookups of a fresh value kept every
+        granule of `part`, so it lacks the index `name`; None when the probe does
+        not find the part."""
+        for _ in range(bc.BLOOM_PROBES):
+            sql = bc.bloom_probe_sql(f"loom.{self.table}", self.blooms[name], self.others[name])
+            plan = "\n".join(str(r[0]) for r in self.q(sql, part=part))
+            whole = bc.part_kept_whole(plan, name)
+            if not whole:
+                return whole
+        return True
 
     def materialize(self, partition: str, names: list[str]) -> str:
         """Issue one mutation building `names` in `partition` and wait for it,
         or wait for the partition's mutation a stopped run left running; the
         failure reason, or ''."""
-        if not _PARTITION_ID.match(partition):
+        if not _PARTITION_ID.fullmatch(partition):
             raise Refused(f"unexpected partition id {partition!r}")
         listed = self.mutations(partition)
         running = sorted(m for m, (done, _) in listed.items() if not done)
@@ -183,7 +266,7 @@ class Build:
         parts for a few seconds after the mutation is done."""
         deadline = time.monotonic() + self.args.settle_s
         while True:
-            names = self.missing(partition).get(partition, [])
+            names = self.missing(partition, until=deadline).get(partition, [])
             if not names or time.monotonic() >= deadline:
                 return names
             time.sleep(self.args.poll_s)
@@ -239,7 +322,11 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     )
     ap.add_argument("--table", required=True, help="table name without the database")
     ap.add_argument("--column", action="append", help="a MATERIALIZED column to build")
-    ap.add_argument("--index", action="append", help="a text index to build")
+    ap.add_argument(
+        "--index",
+        action="append",
+        help="a text index, or a bloom filter index on a String column, to build",
+    )
     ap.add_argument("--yes", action="store_true", help="build what the plan prints")
     ap.add_argument(
         "--poll-s",

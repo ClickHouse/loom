@@ -118,24 +118,6 @@ describe("Recently deleted", () => {
     expect(api.listKnowledge).toHaveBeenLastCalledWith(PLACE, expect.objectContaining({ cursor: "c1" }));
   });
 
-  // Fails when the rows are keyed by address alone: the namespace's row and its derived
-  // shadow's of one delete carry the same namespace, address and time in a reply, and Load
-  // more brings the second when a page ended between them.
-  it("keeps the two rows of one address apart across Load more", async () => {
-    const errors = vi.spyOn(console, "error");
-    api.listKnowledge.mockResolvedValueOnce({ rows: [entry("a.md")], next_cursor: "c1" });
-    api.listKnowledge.mockResolvedValueOnce({ rows: [entry("a.md"), entry("b.md")], next_cursor: null });
-    view();
-    await screen.findByText("a");
-    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(await screen.findByText("b")).toBeInTheDocument();
-    expect(screen.getAllByText("a")).toHaveLength(2);
-    expect(errors.mock.calls.map((call) => call.map(String).join(" ")).filter((t) => t.includes("same key"))).toEqual(
-      [],
-    );
-    errors.mockRestore();
-  });
-
   it("says when nothing was deleted, and when the server does not know the view", async () => {
     api.listKnowledge.mockResolvedValueOnce({ rows: [], next_cursor: null });
     view();

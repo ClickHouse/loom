@@ -9,14 +9,15 @@ from collections.abc import Collection, Sequence
 
 from server.code.domain.author_text import TEXT_COLUMNS
 from server.core.ch import decision_settings, sequential_reads
+from server.core.ch_params import spelled
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import delete_counted
 from server.erasure.store.steps_principals import NEW_VERSION, rewrite_live_rows
 
 _SCOPE = "org = {org:String} AND namespace IN {ns:Array(String)}"
-_AUTHORED = f"{_SCOPE} AND lowerUTF8(author) IN {{logins:Array(String)}}"
+_AUTHORED = f"{_SCOPE} AND {spelled('author', 'logins')}"
 _ONE = "org = {org:String} AND namespace = {one:String}"
-_MINE = f"{_ONE} AND lowerUTF8(author) IN {{logins:Array(String)}}"
+_MINE = f"{_ONE} AND {spelled('author', 'logins')}"
 _READS = "loom.code_pr_decision_reads"
 CHANGES_PAGE = 1_000  # not a setting: change numbers one read lists and one statement binds
 # The tables whose rows name their author, as `lineage` reads them.

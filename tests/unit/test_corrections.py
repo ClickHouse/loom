@@ -1583,6 +1583,12 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() 
     assert "FINAL" not in sql and "select_sequential_consistency = 1" in sql
     assert (params["org"], params["lk_n"], params["ids"]) == (ORG, [NS], ids)
     assert params["ls_t0"] == NS and "HAVING (namespace = {ls_t0:String})" in sql
+    # One entry an id, the first in the order a read by id picks among an id's rows under
+    # two keys; `test_reads_by_id_version_tie_local_ch.py` holds the pick on the table.
+    assert " ".join(sql.split()).endswith(
+        "HAVING (namespace = {ls_t0:String}) ORDER BY deleted, max(version) DESC, namespace"
+        " LIMIT 1 BY memory_id SETTINGS select_sequential_consistency = 1"
+    )
 
 
 def test_the_live_versions_send_no_postgres_statement_on_clickhouse_alone(
@@ -1779,7 +1785,7 @@ async def test_an_accept_the_single_user_makes_says_so_in_each_audit_row(
     item = {"item": "i1", "target": {"memory_key": "definition/returns"}}
     written = SimpleNamespace(memory_id="m1", version=1, content_sha256="b" * 64)
     await corrections_apply._promote(row, item, written)
-    await corrections_apply._resolve(row, {"report_id": "r1", "version": 1}, 2)
+    await corrections_apply._resolve(row, {"report_id": "r1", "version": 1}, revision=2)
     rows += emitted
     assert [r.get("single_user", False) for r in rows] == [single_user] * 3
 

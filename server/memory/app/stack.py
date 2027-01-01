@@ -7,14 +7,13 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
 import server.memory.store as memory_repo
+from server.auth.fail_closed import private_answer
 from server.core import label_scope, scan_slots, usage_counters
 from server.core.ch import get_client
-from server.core.diagnostics import private_work
 from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -390,8 +389,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         params, org=input.org, targets=[input.namespace], table="loom.memory"
     )
     # The pick orders by the score as last folded, from this writer's rows of the fold's
-    # table (by `ns`: it holds no label column); the rows served are raised to their usage
-    # totals.
+    # table, each row's own memory's under the name it is stored in; the rows served are
+    # raised to their usage totals.
     usage = usage_counters.folded_join("agent = {agent:String} AND user_id = {uid:String}")
     where = f"""
         WHERE org = {{org:String}}
@@ -667,7 +666,7 @@ class CheckedStack:
         return self.output
 
     async def current(self) -> MemoryStackOutput:
-        with private_work() if self.marked else nullcontext():
+        with private_answer(self.marked):
             if self._knowledge is not None:
                 await self._knowledge.current()
             return self.output
@@ -681,7 +680,7 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
     if input.org != plan.org:
         raise ValueError("document read scope changed")
     input = input.model_copy(deep=True)
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         # a build that raises serves nothing, and takes its notes with it
         with degradations.scoped() as noted:
             ch = get_client()

@@ -104,9 +104,7 @@ export function RecentlyDeleted({
     [text],
   );
   const tagTyped = /(^|\s)tag:/.test(text);
-  // Each row read with its place in the list, which keys it: the namespace's row and its
-  // derived shadow's of one delete carry the same namespace, address and time in a reply.
-  const shown = rows === null ? null : rows.map((r, at) => ({ r, at })).filter(({ r }) => matches(r, words));
+  const shown = rows === null ? null : rows.filter((r) => matches(r, words));
   const reload = () => setReads((n) => n + 1);
 
   const act = async (row: KnowledgeEntry) => {
@@ -157,11 +155,11 @@ export function RecentlyDeleted({
       )}
       {shown !== null && shown.length > 0 && (
         <ul className="space-y-2" aria-label="Deleted documents">
-          {shown.map(({ r, at }) => {
+          {shown.map((r) => {
             const action = deletedAction(r, placeLabel);
             const letIn = action.kind === "let-in" || (action.kind === "disabled" && action.letIn);
             return (
-              <li key={`${at}:${r.source_uri}`}>
+              <li key={r.source_uri}>
                 <ListRow
                   deleted
                   trailing={

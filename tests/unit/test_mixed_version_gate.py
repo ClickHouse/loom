@@ -18,6 +18,59 @@ from scripts.gates import mixed_version
 from tests.unit.clock_fake import ManualClock
 
 
+@pytest.mark.parametrize(
+    "accepted", [None, ("N-1", "knowledge.source.list"), ("N", "knowledge.source.inspect")]
+)
+def test_private_channel_reads_require_a_namespace_role(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accepted: tuple[str, str] | None
+) -> None:
+    """Both builds must refuse the operator even when neither answer names a channel."""
+    from server.knowledge.store import mirrors, sources
+
+    path = tmp_path / "server/knowledge/domain/sources.py"
+    path.parent.mkdir(parents=True)
+    path.write_text("def private_slack(): ...\n")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    seen: set[tuple[str, str]] = set()
+
+    async def stored(*args: object, **kwargs: object) -> None:
+        pass
+
+    def shown(build: str, op: str, body: dict[str, Any], role: str) -> dict[str, Any]:
+        assert role in {"admin", "viewer"}
+        channels = [{"id": "C0MIXED01"}] if role == "admin" else []
+        source = {"name": "gate-private-chat", "channels": channels}
+        return {"sources": [source]} if op == "knowledge.source.list" else source
+
+    def answer(build: str, op: str, body: dict[str, Any], role: str) -> tuple[int, dict[str, Any]]:
+        assert role == "platform_admin"
+        seen.add((build, op))
+        if (build, op) == accepted:
+            return 200, {}
+        return 403, {"detail": {"code": "AUTH_INSUFFICIENT"}}
+
+    for store, name in (
+        (sources, "insert_source"),
+        (sources, "write_state"),
+        (mirrors, "add_mirror"),
+        (mirrors, "record_listing"),
+        (mirrors, "forget_mirrors"),
+    ):
+        monkeypatch.setattr(store, name, stored)
+    monkeypatch.setattr(mixed_version, "mint", lambda org, ns, role="admin", *args, **kwargs: role)
+    monkeypatch.setattr(scenario, "call", shown)
+    monkeypatch.setattr(scenario, "post_as", answer)
+    scenario.private_channels_across()
+    assert seen == {
+        (build, op)
+        for build in scenario.builds
+        for op in ("knowledge.source.list", "knowledge.source.inspect")
+    }
+    assert len(scenario.failures) == int(accepted is not None)
+
+
 def test_without_docker_the_gate_skips_with_exit_0(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

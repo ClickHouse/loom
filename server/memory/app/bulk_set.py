@@ -201,7 +201,12 @@ async def _kept_scope_holders(
         if fact_scope.is_scoped(row.tags) and not states_scope:
             kept.add((e.memory_key, fact_scope.scope_id(row.tags, row.session_id)))
     return await conflict_candidates.pinned_key_holders(
-        ch, writer, {key for key, _ in kept}, {scope for _, scope in kept}, others=True
+        ch,
+        writer,
+        {key for key, _ in kept},
+        {scope for _, scope in kept},
+        others=True,
+        held_now=pin_guard.entries_held,
     )
 
 
@@ -219,7 +224,9 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     key under its other name too: one whose place there a memory a person stands behind
     holds (`protection.held_apart`) is skipped as one held here is. An append reads each
     key under both names, the target's and its derived shadow's, since a head under either
-    refuses it (`_require_whole_append`)."""
+    refuses it (`_require_whole_append`). The pinned rows are the target's alone, those of
+    an unlabelled row (`conflict_candidates.pinned_key_holders`): the batch stores no
+    labelled row, which `bulk_labels.write_labelled` writes alone as memory.set does."""
     import server.memory.store as memory_repo
 
     writer = identity_of(input)
@@ -246,6 +253,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
                 {e.memory_key for e in input.entries if judged or not e.pinned},
                 {fact_scope.scope_id(e.tags or (), input.session_id) for e in input.entries},
                 others=True,
+                held_now=pin_guard.entries_held,
             ),
         )
         held, state.pinned_holders = reads
@@ -369,12 +377,13 @@ async def _bulk_identity_dupes(
             }
             # Under own_session the keeper must be in the caller's session too.
             in_scope = scope_and(request_scope(), params)
-            # A row the caller's label scope leaves out is no keeper, as it is no peer of
-            # memory.set's conflict check: the entry lands and names no hidden key. Nor is
-            # a version a publication request lets in, which no write is judged beside.
-            label = label_scope.without_requested(
-                await label_scope.scope(input.org, [input.namespace])
+            # A keeper is a row the entry is judged beside (`label_scope.beside_write`).
+            label = label_scope.beside_write(
+                await label_scope.scope(input.org, [input.namespace]), 0
             )
+            # The reads below judge rows after reading them, the authority's check of the
+            # keepers found too (`_keepers_on_the_authority`): the scope decides first.
+            await request_work.withhold_store_parts_under(input.org, label)
             # The hash filter only narrows the keys: each key's newest version is
             # compared, so a superseded version not yet merged away is never a keeper.
             # The namespace names prune both reads; the label condition judges that
@@ -418,15 +427,11 @@ async def _bulk_identity_dupes(
                 ORDER BY head_sha, memory_key, session_id
                 SETTINGS select_sequential_consistency = 1
                 """
-            # A keeper is a row of the batch's own namespace: the entry is reinforced
-            # there, and a readable shadow's row carries labels the entry would not.
-            _rows = [
-                r
-                for r in await ch.query_all(
-                    label_scope.fill(sql, label, params, table="loom.memory"), params=params
-                )
-                if r["namespace"] == input.namespace
-            ]
+            # The condition reads the batch's own namespace alone, where the entry is
+            # reinforced: a shadow's row carries labels the entry would not.
+            _rows = await ch.query_all(
+                label_scope.fill(sql, label, params, table="loom.memory"), params=params
+            )
             if pg.enabled():
                 # Every keeper found is checked against its head on the authority; the
                 # same keeper wins whichever read found it (ClickHouse's order).
@@ -463,8 +468,7 @@ async def _keepers_on_the_authority(
     on the authority still has one of `statuses`, is not past its end, holds those bytes and
     is one the caller's label scope (`label`) admits: an entry is never dropped as a copy of
     a value rewritten, deleted or ended since, which ClickHouse may not hold yet, nor of a
-    row the caller cannot read. The heads are read whatever `label` admits, so it decides
-    the request's store figures first (`request_work.withhold_store_parts_under`)."""
+    row the caller cannot read."""
     keys = [
         (
             input.org,
@@ -476,7 +480,6 @@ async def _keepers_on_the_authority(
         )
         for r in rows
     ]
-    await request_work.withhold_store_parts_under(input.org, label)
     heads = await pg_memory.heads_by_keys(keys)
     return [
         # The authority's id, type and tags.
@@ -1119,6 +1122,7 @@ async def _commit_batch(
     recheck = _fresh_append_head if state.strict_append else _batch_recheck(state)
     first = state.memory_rows[0]
     writer = str(first["user_id"])
+    label = None
     if not entries:
         # No verdict to keep: only the heads and the policy the guards ran under, so a
         # batch of unsearchable rows, or only rows whose verdict reads no peer
@@ -1126,11 +1130,13 @@ async def _commit_batch(
         generations = pg_memory.policy_part(state.generations, first["org"])
         admission = Admission(generations=generations, recheck=recheck)
     else:
+        # The batch stores no labelled row: its verdicts read their peers as an unlabelled write.
+        label = await pg_admission.peer_scope(first["org"], first["namespace"], 0)
         admission = Admission(
             generations=dict(state.generations),
             recheck=recheck,
             gap_check=pg_admission.batch_gap_check(
-                entries, peer_ids=state.peer_ids, user_id=writer
+                entries, peer_ids=state.peer_ids, user_id=writer, label=label
             ),
         )
     if state.strict_append:
@@ -1153,6 +1159,8 @@ async def _commit_batch(
             if state.retry.passed() or isinstance(moved, PeerErased):
                 raise  # out of rounds, or a linked peer erased: back to the verdicts
             pg_admission.restart_on_policy(moved.generations)
+            # With no entry the admission holds the policy alone, whose move restarts it above.
+            assert label is not None
             # Not cleared on this process's vectors: measure the gap on ClickHouse's.
             clear = await pg_admission.gap_is_clear(
                 captured=admission.generations,
@@ -1162,6 +1170,7 @@ async def _commit_batch(
                 entries=entries,
                 peer_ids=state.peer_ids,
                 user_id=writer,
+                label=label,
                 deadline=deadline,
             )
             if clear is None:
@@ -2569,6 +2578,7 @@ async def _bulk_conflict_verdicts(
         async with sem:
             try:
                 out[idx] = await check_on_commit(
+                    unlabelled_verdict=True,
                     resolved_policy=policy,
                     resolved_threshold=floor[0] if floor else None,
                     resolved_duplicate_threshold=dup_threshold,
@@ -2606,13 +2616,27 @@ async def _audit_bulk_write(
     operation: str = "memory.bulk_set",
 ) -> None:
     """One hash-chained audit row per bulk write: keys, ids and content hashes ('' for
-    a `high` row; never text — set_from_messages carries raw conversation), the writer,
-    the verdict counts, the label fields of the stored entries a labelled write computed a
-    label for (`_entry_labels`) and the label of each stored row it names that is labelled
-    (`audit_label.subject_field`). Best-effort; never fails the write."""
+    a `high` row; never text — set_from_messages carries raw conversation) of the first
+    `labels.AUDITED_ENTRIES` stored rows, the writer, the verdict counts, the label fields
+    of those rows' entries a labelled write computed a label for (`_entry_labels`) and the
+    label of each stored row it counts that is labelled (`audit_label.subject_field`), so
+    the row is served only to a reader of every row its `count` counts. Best-effort; never
+    fails the write.
+
+    The row is listed to every reader of the namespace its rows' labels admit, while a
+    peer may carry a removal entry that lapses later or goes unread for a reader at list
+    time. So `merged` and `rejected_pinned`, whose entries no stored row records, name no
+    merge or refusal that turns on such a peer: the rows read that carry none reach
+    another verdict alone (`BulkVerdictPlan.file`), and that reader is told of the entry
+    as of one never sent. `duplicates` and `conflicted` count every stored duplicate and
+    conflict, whatever peer decided it: a reader served the row is served each counted
+    row's `status` or, for a proposal whose conflict mark landed (which keeps `proposed`),
+    its flag in `memory.proposals`' `flagged_total`. Its labels stay those of the rows it
+    wrote, so its writer is served it whatever the writer holds later."""
     from server.observability import audit as _audit
 
-    if not memory_rows and not plan.merged and not plan.rejected_pinned:
+    merged, rejected = plan.audited_merged, plan.audited_rejected_pinned
+    if not memory_rows and not merged and not rejected:
         return
     named = memory_rows[: labels.AUDITED_ENTRIES]
     try:
@@ -2630,14 +2654,14 @@ async def _audit_bulk_write(
                 "source_trace": (
                     str(memory_rows[0].get("source_trace") or "") if memory_rows else ""
                 ),
-                "merged": plan.merged[:50],
-                "rejected_pinned": plan.rejected_pinned[:50],
+                "merged": merged[:50],
+                "rejected_pinned": rejected[:50],
                 "duplicates": len(plan.duplicates),
                 "conflicted": len(plan.conflicted),
                 "unchecked": plan.unchecked,
                 **_entry_labels(input, named),
-                # The stored rows' labels, of the rows the subject names.
-                **audit_label.subject_field(*named),
+                # The labels of every stored row `count` counts, named or not.
+                **audit_label.subject_field(*memory_rows),
             },
         )
     except Exception as e:  # noqa: BLE001 — the write stands; logged

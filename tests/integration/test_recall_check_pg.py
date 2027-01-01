@@ -26,7 +26,7 @@ from server.knowledge.store.vector_codes import LegQuery
 from server.settings import settings
 from tests.integration._content_shards import Shards, vector_leg_search, writer_shards
 from tests.integration.test_content_writers_pg import _namespace
-from tests.integration.test_vector_leg_pg import _docs, _exact, _query, _scope
+from tests.integration.test_vector_leg_pg import _docs, _exact, _probed_in_part, _query, _scope
 from tests.integration.test_vector_training_pg import _train
 
 pytestmark = pytest.mark.asyncio
@@ -49,7 +49,7 @@ class _HourLater(datetime):
 
 @pytest.fixture(autouse=True)
 def _sampled(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Small trained slices read by their lists, trained only when a test says so
+    """Small trained slices read by some of their lists, trained only when a test says so
     (`_train`), every search sampled, and the samples' `metering` rows an hour after the
     training."""
     monkeypatch.setattr(cw, "_check_training", lambda _b, _shard: None)
@@ -59,6 +59,7 @@ def _sampled(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "content_list_rows", 8)
     monkeypatch.setattr(settings, "content_list_min_rows", 2)
     monkeypatch.setattr(settings, "content_training_check_seconds", 3600.0)
+    _probed_in_part(monkeypatch)
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.05)
     monkeypatch.setattr(settings, "content_recall_sample_share", 1.0)
     monkeypatch.setattr(content_metering, "datetime", _HourLater)

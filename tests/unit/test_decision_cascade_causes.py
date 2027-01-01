@@ -331,6 +331,32 @@ async def test_the_events_of_a_namespace_and_its_shadow_are_read_together(world:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("cited", [NS, shadow_of(NS)])
+@pytest.mark.asyncio
+async def test_the_syncs_delete_row_decides_the_cause_under_either_name(
+    monkeypatch: pytest.MonkeyPatch, cited: str
+) -> None:
+    """Fails when a document cited under the derived shadow reads its events in the shadow,
+    where no delete row is filed: the sync's delete, whose row is written in the namespace,
+    then answers `deleted` there and `store_retired` for the same document cited under the
+    namespace. Read through the server's events read and its statement on
+    clickhouse-local."""
+    ts = (T0 + timedelta(milliseconds=300)).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    subject = json.dumps({"source_uri": URI})
+    local = LocalCH(
+        ddl("audit_log"),
+        "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject) VALUES "
+        f"('{ts}', 'knowledge.delete', '{ORG}', '{NS}', '{SYNC_WORKER_ACTOR}', '{subject}')",
+    )
+    monkeypatch.setattr(deletions, "_default_client", lambda: local)
+    monkeypatch.setattr(decision_causes.pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "retention_documents_days", 0)
+    e = _edge(doc_namespace=cited)
+    got = await decision_causes.causes(ORG, [e], {e.address: _head()}, {})
+    assert got[("decision:k1", cited, URI)] == ("store_retired", None)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 @pytest.mark.parametrize(
     ("labelled", "want"), [(False, "deleted"), (True, "store_retired")], ids=["plain", "labelled"]
 )

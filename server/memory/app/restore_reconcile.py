@@ -70,18 +70,18 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     redacted: only a rewrite or delete of the key lets it run. After a Postgres restore the
     version may be the restored copy's live head again (the write that replaced it was
     lost): it is scrubbed in place, so its text is not served, and so is the plan item of
-    the correction that published it, which the restored copy may hold. That scrub runs
-    inside the removal path `memory.redact` (`curation.redaction_removal`), which writes
-    its record first, as the scrub of a version below the head does. A person erasure's
-    scrub of a version of a decision it keeps, and the decision cascade's of a version a
-    source removal purged, purge only the typed records that state the redacted text, as
-    when they were made: each judged every record of the decision by its own texts and
-    keeps the others as written. Their reasons are ones `memory.redact` refuses from a
-    caller; a caller's redaction stored with one by an earlier build, whose
-    `memory.redact` took them, is replayed by that rule too."""
+    the correction that published it, which the restored copy may hold; the operands of
+    its text are deleted. That scrub runs inside the removal path `memory.redact`
+    (`curation.redaction_removal`), which writes its record first, as the scrub of a
+    version below the head does. A person erasure's scrub of a version of a decision it
+    keeps, and the decision cascade's of a version a source removal purged, purge only the
+    typed records that state the redacted text, as when they were made: each judged every
+    record of the decision by its own texts and keeps the others as written. Their reasons
+    are ones `memory.redact` refuses from a caller; a caller's redaction stored with one by
+    an earlier build, whose `memory.redact` took them, is replayed by that rule too."""
     import server.memory.store as memory_repo
     from server.core.datetimes import naive_utc_now
-    from server.memory.app.curation import redact_version, redaction_removal
+    from server.memory.app.curation import purge_operands, redact_version, redaction_removal
     from server.memory.domain.delete_marks import correction_of
     from server.memory.domain.redaction_lineage import STATED_ONLY_REASONS
 
@@ -121,6 +121,9 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
         org, target.namespace, target.user_id, memory_id
     )
     async with redaction_removal(org, target, memory_id, version):
+        # The operands stated beside the head's text at the key: `memory.redact` refuses
+        # a live head, so this path deletes them, first, as the version scrub does.
+        await purge_operands(key, target.content_sha256, memory_id, version)
         await memory_repo.redact_versions(
             key,
             memory_id,
@@ -152,7 +155,9 @@ async def record_carried_removals(*, actor: str) -> int:
     for org, namespace, entry in await label_sets.carried_removals():
         by_target[(org, naming.target_of(namespace))].add(entry)
     for (org, target), entries in sorted(by_target.items()):
-        await labels.record_write(org, target, snapshot_rows.removals(entries), actor=actor)
+        # Stored rows carry them, an earlier incarnation's too.
+        label = snapshot_rows.removals(entries)
+        await labels.record_write(org, target, label, actor=actor, as_stored=True)
     return sum(len(entries) for entries in by_target.values())
 
 

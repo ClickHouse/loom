@@ -31,7 +31,8 @@ from fastapi import HTTPException
 
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
-from server.core import diagnostics, label_scope, naming, per_item_scope, pg
+from server.auth.namespace_labels import LabelStateUnavailable
+from server.core import diagnostics, label_scope, naming, per_item_scope, pg, request_work
 from server.core.errors import (
     AuthInsufficientError,
     DocumentLockedError,
@@ -43,6 +44,7 @@ from server.core.errors import (
 )
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.knowledge.api.models_knowledge import (
+    KnowledgeAddInput,
     KnowledgeDedupResolveInput,
     KnowledgeDedupResolveOutput,
     KnowledgeDeleteInput,
@@ -268,8 +270,9 @@ async def test_a_delete_served_no_document_retires_the_orphans_a_missing_one_wou
     hidden = await _delete()
     assert hidden.model_dump_json() == missing.model_dump_json()
     assert (hidden.deleted, hidden.chunks_tombstoned) == (orphans > 0, orphans)
+    # The missing document's steps answer first; the hidden document goes after them.
     retired = [f"orphans of {NS}"] if orphans else []
-    assert (world.acted, world.live) == ([SHADOW, *retired], {})
+    assert (world.acted, world.live) == ([*retired, SHADOW], {})
 
 
 async def test_a_hidden_document_under_the_target_holds_its_chunks(
@@ -349,8 +352,8 @@ async def test_a_head_stored_since_the_pair_read_that_the_caller_is_not_served_i
     request is not served as the address's pair serves it (`write_labels.served_by`): one
     of a label set it does not read, a kept version under the per-item mode `none`, a row
     of a set that carries items under that mode, or another person's kept version under
-    the mode `admitted`. The delete then runs as for a deleted head: it answers as none
-    and removes the other name's document. A head the request is served (a per-item row
+    the mode `admitted`. The delete then runs as for no document there: it answers as
+    none and removes the other name's document. A head the request is served (a per-item row
     under `admitted`, its person's own kept version) is deleted with the other name's
     document, or named in the guard's conflict, which removes nothing."""
     world.put(_doc(NS, 1))
@@ -817,6 +820,128 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     stored = store.documents[URI]
     assert stored.superseded_at is None and stored.doc_id == over_hidden.doc_id
     assert (stored.label_set_id, stored.auto_anchors_off) == (0, 0)
+
+
+def _removals_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's removals read failed (`summary_unread`): a row that carries any
+    removal entry is one its scope leaves out, and the scope is built all the same."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets, shadows={}, summary_unread=True, loaded={SHADOW: frozenset()}
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+@pytest.mark.parametrize(
+    ("namespace", "hidden", "unheld"),
+    [
+        pytest.param(SHADOW, {"label_set_id": LABELLED}, "", id="another-labels-document"),
+        pytest.param(NS, {"reach_removed": ["fin#0:x"]}, "fin#0:x", id="a-removed-document"),
+        pytest.param(NS, {"reach_removed": ["fin#0:x"]}, None, id="removals-unread"),
+    ],
+)
+async def test_an_add_over_a_document_its_caller_is_not_served_answers_as_a_first_add(
+    monkeypatch: pytest.MonkeyPatch, namespace: str, hidden: dict[str, Any], unheld: str | None
+) -> None:
+    """Fails when knowledge.add settles against, inherits from or answers with a document
+    at its address that its caller's label scope leaves out (another label's in the
+    shadow, one under a removal the caller lacks, or, while the removals cannot be read,
+    one that carries any removal entry): its answer differs from a first add's at an empty
+    address (`unchanged` for the same text), or its row carries that document's label or
+    settings, or when it reads the target's holds more times than that add does, each run
+    as one request (the read `_holds_kept` makes before the claim over a document the
+    caller is not served is the one the add makes whatever the address holds). That
+    document goes unserved, and the add's row lands above it: unread removals degrade the
+    scope, and the add goes ahead under it."""
+    from tests.unit.document_store_fake import DocumentWrites
+
+    store = DocumentWrites(monkeypatch)
+    removed: list[DocumentRow] = []
+    holds_read: list[str] = []
+    read_holds = legal_holds.held_set
+
+    async def held_set(org: str, target: str) -> Any:
+        holds_read.append(target)
+        return await read_holds(org, target)
+
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+
+    async def remove_unserved(org: str, doc: DocumentRow, **_: Any) -> None:
+        removed.append(doc)
+        gone = {"version": doc.version + 1, "superseded_at": SET_AT}
+        store.documents[doc.source_uri] = doc.model_copy(update=gone)
+
+    monkeypatch.setattr(writes, "_remove_unserved", remove_unserved)
+
+    def body(uri: str) -> KnowledgeAddInput:
+        return KnowledgeAddInput(
+            org=ORG, namespace=namespace, source_uri=uri, content="the same text", title="T"
+        )
+
+    _scope(monkeypatch, served=True)
+    await writes.handle_knowledge_add(body(URI))
+    held = store.documents[URI].model_copy(update={**hidden, "auto_anchors_off": 1})
+    store.documents[URI] = held
+    if unheld is None:
+        _removals_unread(monkeypatch)
+    else:
+        _scope(monkeypatch, served=False, unheld=unheld)
+    holds_read.clear()
+    with request_work.bind(request_work.RequestWork()):
+        over_hidden = await writes.handle_knowledge_add(body(URI))
+    read_over_hidden = list(holds_read)
+    holds_read.clear()
+    with request_work.bind(request_work.RequestWork()):
+        first = await writes.handle_knowledge_add(body("docs://other.md"))
+    assert read_over_hidden == holds_read != []
+    assert (over_hidden.outcome, over_hidden.revision) == ("published", held.revision + 1)
+    differ = {"doc_id", "source_uri", "revision"}
+    assert over_hidden.model_dump(exclude=differ) == first.model_dump(exclude=differ)
+    assert removed == [held]
+    stored = store.documents[URI]
+    assert stored.superseded_at is None and stored.doc_id == over_hidden.doc_id
+    assert (stored.label_set_id, stored.reach_removed, stored.auto_anchors_off) == (0, [], 0)
+
+
+async def test_an_add_whose_label_scope_cannot_be_built_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A grant read that fails refuses the add's scope (503 `label_state_unavailable`),
+    as it refuses an upsert's. Fails when the add stores a row, holds a draft or
+    resolves its links before that: nothing is read past the scope, and nothing is
+    written."""
+    from tests.unit.document_store_fake import DocumentWrites
+
+    store = DocumentWrites(monkeypatch)
+    _scope(monkeypatch, served=True)
+    body = KnowledgeAddInput(
+        org=ORG, namespace=NS, source_uri=URI, content="the first text", title="T"
+    )
+    await writes.handle_knowledge_add(body)
+    before = dict(store.documents)
+    done: list[str] = []
+
+    async def unread(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        raise LabelStateUnavailable("the grants could not be read")
+
+    async def resolve(*_: Any, **__: Any) -> Any:
+        done.append("links")
+
+    async def store_draft(**_: Any) -> Any:
+        done.append("draft")
+
+    monkeypatch.setattr(label_scope, "_loader", unread)
+    monkeypatch.setattr(writes.link_targets, "resolve", resolve)
+    monkeypatch.setattr(writes.drafts, "store_draft", store_draft)
+    with pytest.raises(LabelStateUnavailable) as refused:
+        await writes.handle_knowledge_add(body.model_copy(update={"content": "new text"}))
+    assert (refused.value.status_code, refused.value.extra["reason"]) == (
+        503,
+        "label_state_unavailable",
+    )
+    assert (done, store.documents) == ([], before)
 
 
 @pytest.mark.parametrize(
@@ -1546,7 +1671,7 @@ async def _upsert_sent(
         return pair
 
     monkeypatch.setattr(source_claims, "document_pair", paired)
-    with request_work.bind(request_work.RequestWork()):
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
         try:
             answer = (await writes.handle_knowledge_upsert_op(body)).model_dump()
         except LoomServerError as e:
@@ -1863,8 +1988,9 @@ async def test_a_hidden_document_under_the_other_name_goes_under_the_writes_own_
     which covers both names, before its row lands, deciding from the holds it read under
     the claim, and reads the other name there whatever it holds, whichever name it lands
     in: a write landing in the shadow over a target document carrying a removal entry the
-    request does not hold too. The removal itself is faked, so its own statements aside
-    both writes send, read and answer alike."""
+    request does not hold too. The removal itself is faked; it and the read of the other
+    name after it aside, which runs as private work, both writes send, read and answer
+    alike."""
     from server.memory.domain.labels import Pair
     from tests.unit.document_store_fake import DocumentWrites
 
@@ -1935,21 +2061,35 @@ async def test_a_hidden_document_under_the_other_name_goes_under_the_writes_own_
         routes = [("FROM loom.documents FINAL", target_rows)]
         answer, statements = await _upsert_sent(monkeypatch, pair, [], body(), routes)
         sent[case] = (answer, statements, list(store.log), store.claims.taken())
-        assert counted == ([True] if shadow else [])
+        # In the shadow, the target read again after a removal runs as private work.
+        assert counted == ([True] if shadow else []) + ([False] if shadow and pair.live else [])
     (empty, empty_sent, empty_log, empty_claims) = sent["empty"]
     (answer, hidden_sent, hidden_log, hidden_claims) = sent["hidden"]
     assert answer["outcome"] == empty["outcome"] == "published"
     assert {k: v for k, v in answer.items() if k != "doc_id"} == {
         k: v for k, v in empty.items() if k != "doc_id"
     }
+    if shadow:  # one statement more: the target read again after the removal (`counted`)
+        target_reads = [
+            i
+            for i, (_, sql, p) in enumerate(hidden_sent)
+            if "FROM loom.documents" in sql and (p or {}).get("ns") == NS
+        ]
+        del hidden_sent[target_reads[-1]]
     assert [(kind, sql) for kind, sql, _ in hidden_sent] == [
         (kind, sql) for kind, sql, _ in empty_sent
     ]
     assert _holds_reads(hidden_sent) == 2
     assert hidden_claims == empty_claims and len(empty_claims) == 1
-    assert [step for step in hidden_log if step != "removed"] == empty_log
+    # The removal, then the other name read again under the claim
+    # (`writes._remove_landed_over`), before the row: the target's from ClickHouse, the
+    # shadow's from the store.
+    removal = slice(hidden_log.index("removed"), hidden_log.index("row written"))
+    assert hidden_log[removal] == ["removed", "other read"] + (
+        [] if shadow else ["shadow read", "rows read"]
+    )
+    assert hidden_log[: removal.start] + hidden_log[removal.stop :] == empty_log
     assert empty_log.count("other read") == 1  # under the claim, whatever it holds
-    assert hidden_log.index("removed") < hidden_log.index("row written")
     ((doc, held),) = removed
     assert doc == hidden and held is not None  # the holds read under the claim decide
     landed = (apart if shadow else store.documents)[URI]

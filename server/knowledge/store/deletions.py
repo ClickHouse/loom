@@ -15,12 +15,10 @@ found the document already gone also writes.
 
 An address can hold a row under each name, each with its own tombstone. The names are the
 namespace and its derived shadow. A delete's row is written under the namespace and
-counts for the address under either name, since one delete removes both; the caller
-bounds it by the other row's later tombstone, so the other row's own delete does not
-count for it. A move's own row counts only for the name it names in `from_namespace`, so
-the move of one row never reads as the other's. Each candidate is answered with the
-labels its audit row carries (`audit_label.LABELS_SQL`), for the caller to keep only
-those it is served."""
+counts for the address under either name, since one delete removes both. A move's own row
+counts only for the name it names in `from_namespace`, so the move of one row never reads
+as the other's. Each candidate is answered with the labels its audit row carries
+(`audit_label.LABELS_SQL`), for the caller to keep only those it is served."""
 
 from __future__ import annotations
 
@@ -42,11 +40,10 @@ MOVE_ROW_SLACK: Final = timedelta(seconds=1)
 # under the same claims right after it: a later row may follow a move back and a delete
 MOVE_ROW_MAX: Final = timedelta(seconds=60)
 # not a setting: bounds the rows one key adds to a read of the audit log, and the docs
-# state it. A deleted row's candidate events, those inside its bound (`until`), are
-# answered one row per distinct label list they carry, the unlabelled list '' included;
-# a row whose candidates carry more lists than this reads as one with none. The count
-# takes every list, served or not; the bound follows the rows the caller is served.
-LABEL_SETS_MAX: Final = 8
+# state it. A deleted row's candidate events are answered one row per distinct label list
+# they carry, the unlabelled list '' included; a row whose candidates carry more lists
+# than this reads as one with none. The count takes every list, served or not.
+LABEL_LISTS_MAX: Final = 8
 
 _REMOVAL_EVENTS: Final = (
     """SELECT doc_namespace, src AS source_uri, labels,
@@ -73,8 +70,6 @@ FROM (
               0) AS pos,
            -- ms from the row's tombstone to the audit row
            toUnixTimestamp64Milli(ts) - {deleted_ms:Array(Int64)}[pos] AS lag,
-           -- the other row's later tombstone, in ms; 0 for none
-           {until_ms:Array(Int64)}[pos] AS cut,
            -- a move first, then the newest
            (kind = 'knowledge.move', at) AS rank
     FROM loom.audit_log
@@ -89,15 +84,13 @@ FROM (
 )
 WHERE pos > 0
   -- a move's own row from MOVE_ROW_SLACK before its tombstone, which the same process
-  -- wrote just before it, until MOVE_ROW_MAX after; a delete's from RETIREMENT_MATCH before
-  -- it until the other row's later tombstone, whose own delete row the same process wrote
-  -- after it
+  -- wrote just before it, until MOVE_ROW_MAX after; a delete's from RETIREMENT_MATCH before it
   AND if(kind = 'knowledge.move',
          lag BETWEEN -{move_slack_ms:Int64} AND {move_max_ms:Int64},
-         lag >= -{match_ms:Int64} AND (cut = 0 OR toUnixTimestamp64Milli(at) < cut))
+         lag >= -{match_ms:Int64})
 GROUP BY doc_namespace, src, labels
--- one set past LABEL_SETS_MAX tells the bound was passed
-LIMIT {sets:UInt32} BY doc_namespace, src
+-- one list past LABEL_LISTS_MAX tells the bound was passed
+LIMIT {lists:UInt32} BY doc_namespace, src
 LIMIT {lim:UInt32}"""
 )
 
@@ -107,24 +100,21 @@ async def removal_events(
     namespace: str,
     deleted_at: Mapping[tuple[str, str], datetime],
     *,
-    until: Mapping[tuple[str, str], datetime] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The `knowledge.move` row, else the newest `knowledge.delete` or
     `knowledge.bulk_delete` row, that counts for each deleted row's tombstone at
     `deleted_at[(name, address)]`, the address's row under `name`: `namespace` or its
-    derived shadow, for each label set such rows carry (`labels`, as
-    `audit_label.LABELS_SQL` reads it), at most one set past `LABEL_SETS_MAX` of a key,
+    derived shadow, for each label list such rows carry (`labels`, as
+    `audit_label.LABELS_SQL` reads it), at most one list past `LABEL_LISTS_MAX` of a key,
     which tells the bound was passed. Each with its key (`doc_namespace`, `source_uri`),
     its actor and time, and for a move the namespace it went to (`moved_to`, '' for a
-    delete). A delete's row of `namespace` counts for the address under both names, and
-    for a key of `until` only before that time; a move's own row only for the name it came
-    from."""
+    delete). A delete's row of `namespace` counts for the address under both names; a
+    move's own row only for the name it came from."""
     if not deleted_at:
         return []
     at = {k: as_aware_utc(t) for k, t in deleted_at.items()}
     ms = {k: int(t.timestamp() * 1000) for k, t in at.items()}
-    cut = {k: int(as_aware_utc(t).timestamp() * 1000) for k, t in (until or {}).items()}
     match_ms = int(RETIREMENT_MATCH.total_seconds() * 1000)
     move_slack_ms = int(MOVE_ROW_SLACK.total_seconds() * 1000)
     move_max_ms = int(MOVE_ROW_MAX.total_seconds() * 1000)
@@ -135,7 +125,6 @@ async def removal_events(
             ch_params.rendered_width(_key_id(k)),
             ch_params.rendered_width(k[1]),
             ch_params.rendered_width(ms[k]),
-            ch_params.rendered_width(cut.get(k, 0)),
         ),
     ):
         out += await (ch or _default_client()).query_all(
@@ -148,12 +137,11 @@ async def removal_events(
                 "ids": [_key_id(k) for k in part],
                 "uris": sorted({uri for _, uri in part}),
                 "deleted_ms": [ms[k] for k in part],
-                "until_ms": [cut.get(k, 0) for k in part],
                 "match_ms": match_ms,
                 "move_slack_ms": move_slack_ms,
                 "move_max_ms": move_max_ms,
-                "sets": LABEL_SETS_MAX + 1,
-                "lim": len(part) * (LABEL_SETS_MAX + 1),
+                "lists": LABEL_LISTS_MAX + 1,
+                "lim": len(part) * (LABEL_LISTS_MAX + 1),
             },
         )
     return out
@@ -162,8 +150,8 @@ async def removal_events(
 def _key_id(key: tuple[str, str]) -> str:
     """A key as one string, as the statement builds it from a row: its name's length in
     bytes (ClickHouse's `length`), ':', its name, then its address. The length keeps two
-    keys apart whatever their names hold; a lookup over strings is several times cheaper
-    than one over tuples."""
+    keys apart whatever their names hold; a lookup over strings is cheaper than one over
+    tuples."""
     name, uri = key
     return f"{len(name.encode())}:{name}{uri}"
 
@@ -239,4 +227,4 @@ async def retirements(
     )
 
 
-__all__ = ["LABEL_SETS_MAX", "RETIREMENTS_MAX", "moved_to", "removal_events", "retirements"]
+__all__ = ["LABEL_LISTS_MAX", "RETIREMENTS_MAX", "moved_to", "removal_events", "retirements"]

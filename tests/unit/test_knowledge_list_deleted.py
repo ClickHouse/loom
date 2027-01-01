@@ -7,15 +7,15 @@ from __future__ import annotations
 import base64
 import json
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.core import audit_label, label_scope, request_work
-from server.core.cursors import decode_bound_key, encode_bound_key, open_bound
+from server.core.cursors import decode_bound_key
 from server.core.errors import CursorOrderChangedError, ValidationError
+from server.core.naming import shadow_of
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import (
     copy_freshness,
@@ -25,6 +25,7 @@ from server.knowledge.app import (
     document_state,
 )
 from server.knowledge.app.document_state import RemovalEvent
+from server.knowledge.domain.deleted_reasons import RETIREMENT_MATCH
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import deletions, documents, source_exclusions
@@ -32,15 +33,13 @@ from server.knowledge.store import sources as source_store
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
 from server.observability import degradations
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 NOW = datetime.now(UTC).replace(microsecond=0)
+SHADOW = shadow_of("eng")
 AT = (NOW - timedelta(days=2)).replace(tzinfo=None)
-# The removal events, the page and the address read as the server runs them, kept before a
-# world fakes them.
+# The removal events as the server reads them, kept before a world fakes them.
 _READ_EVENTS = document_state.removal_events
-_READ_PAGE = documents.list_deleted
-_READ_ADDRESSES = documents.addresses_deleted_at
 
 
 def doc(
@@ -75,15 +74,13 @@ def doc(
     }
 
 
-def _place(row: dict[str, Any]) -> tuple[datetime, str, str]:
-    """A deleted row's place in the page's order, as a cursor bounds it."""
-    return row["deleted_at"], row["source_uri"], row["namespace"]
-
-
 class _World:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.rows: list[dict[str, Any]] = []
         self.records: dict[str, list[Removal]] = {}
+        # The records filed under the namespace's derived shadow, and the names read.
+        self.shadow_records: dict[str, list[Removal]] = {}
+        self.record_reads: list[str] = []
         self.events: dict[str, RemovalEvent] = {}
         self.sources: list[Any] = []
         self.lists: dict[str, Any] = {}
@@ -105,30 +102,23 @@ class _World:
         async def list_deleted(org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
             self.page_calls.append(kw)
             self.held.append(request_work.store_parts_withheld())
-            # the page's order: deletion, address, then the name, each descending
-            rows = sorted(self.rows, key=_place, reverse=True)
+            rows = sorted(self.rows, key=lambda r: (r["deleted_at"], r["source_uri"]), reverse=True)
             if kw["before"] is not None:
-                rows = [r for r in rows if _place(r) < kw["before"]]
+                rows = [r for r in rows if (r["deleted_at"], r["source_uri"]) < kw["before"]]
             return [dict(r) for r in rows[: kw["limit"]]]
-
-        async def addresses_deleted_at(org: str, ns: str, uris: Any, **kw: Any) -> Any:
-            # the address's newest tombstone, whichever page holds it, as the read has it
-            return {
-                u: max(r["deleted_at"] for r in self.rows if r["source_uri"] == u)
-                for u in uris
-                if any(r["source_uri"] == u for r in self.rows)
-            }
 
         async def records_of(org: str, ns: str, uris: Any) -> Any:
             self.held.append(request_work.store_parts_withheld())
             # the real read refuses more addresses than this
             assert len(set(uris)) <= document_removals.MAX_ADDRESSES
-            return {u: self.records[u] for u in uris if u in self.records}
+            self.record_reads.append(ns)
+            held = {"eng": self.records, SHADOW: self.shadow_records}.get(ns, {})
+            return {u: held[u] for u in uris if u in held}
 
         async def counts(org: str, ns: str, deleted: Any) -> Any:
             return {u: self.counts[u] for u in deleted if u in self.counts}
 
-        async def events(org: str, ns: str, deleted_at: Any, **kw: Any) -> Any:
+        async def events(org: str, ns: str, deleted_at: Any) -> Any:
             return {k: self.events[k[1]] for k in deleted_at if k[1] in self.events}
 
         async def list_sources(org: str, ns: str, **kw: Any) -> list[Any]:
@@ -147,7 +137,6 @@ class _World:
         monkeypatch.setattr(deleted_documents, "readable_namespaces", readable)
         monkeypatch.setattr(copy_freshness, "withheld", withheld)
         monkeypatch.setattr(documents, "list_deleted", list_deleted)
-        monkeypatch.setattr(documents, "addresses_deleted_at", addresses_deleted_at)
         monkeypatch.setattr(document_removals, "removed_records_of", records_of)
         monkeypatch.setattr(decision_lineage, "restorable_counts", counts)
         monkeypatch.setattr(document_state, "removal_events", events)
@@ -251,6 +240,31 @@ async def test_a_document_removed_for_privacy_is_not_listed(world: _World) -> No
     assert [r["source_uri"] for r in rows] == ["kept.md"]
 
 
+async def test_a_shadow_document_removed_for_privacy_is_not_listed(world: _World) -> None:
+    """Fails when a deleted document stored in the namespace's derived shadow, which the
+    page lists to a reader of its label, is listed once removed for privacy: its record is
+    filed under the name it is stored under, the shadow, as its tombstone, its purge and
+    its Postgres head are, and the page read the records under the namespace alone."""
+    world.rows = [
+        doc("gone.md", doc_id="d1", namespace=SHADOW),
+        doc("kept.md", doc_id="d2", namespace=SHADOW),
+        doc("old.md", doc_id="d3"),
+        doc("notes.md", doc_id="d4"),
+    ]
+    world.shadow_records = {"gone.md": [_privacy("gone.md", "d1")]}
+    world.records = {"old.md": [_privacy("old.md", "d3")]}
+    rows = (await world.page()).rows
+    assert sorted((r["namespace"], r["source_uri"]) for r in rows) == [
+        ("eng", "notes.md"),
+        (SHADOW, "kept.md"),
+    ]
+    # One read under each name the page holds; a page of the namespace's alone reads it.
+    assert sorted(world.record_reads) == ["eng", SHADOW]
+    world.rows, world.record_reads = [doc("notes.md")], []
+    await world.page()
+    assert world.record_reads == ["eng"]
+
+
 async def test_a_copy_its_active_source_excludes_reads_excluded(world: _World) -> None:
     world.rows = [doc("calls.md", tags=("source:board-calls", "source-kind:design_doc"))]
     world.sources = [SimpleNamespace(name="board-calls", source_id="s1")]
@@ -318,13 +332,13 @@ async def test_an_ordinary_lists_cursor_says_the_order_changed(
         await world.page(cursor="an-ordinary-cursor")
 
 
-# The scope a deleted-documents cursor of `eng` with no prefix is bound to, in either form.
+# The scope a deleted-documents cursor of `eng` with no prefix is bound to.
 _SCOPE = ["knowledge.list:deleted", "acme", "eng"]
 
 
 def _opened(cursor: str) -> Any:
-    """The position a sealed deleted-documents cursor of `eng` holds."""
-    return open_bound(deleted_documents._PURPOSE, _SCOPE, cursor)[0]
+    """The (deleted_at, address) a deleted-documents cursor of `eng` holds."""
+    return json.loads(decode_bound_key(cursor, _SCOPE))
 
 
 def _hidden(world: _World, *uris: str) -> None:
@@ -332,29 +346,44 @@ def _hidden(world: _World, *uris: str) -> None:
     world.records.update({u: [_privacy(u, f"id-{u}")] for u in uris})
 
 
-async def test_a_page_reads_past_a_row_removed_for_privacy_and_its_cursor_stands_at_a_row_served(
-    world: _World,
-) -> None:
-    """Fails when the page is cut before the privacy filter: a document removed for privacy
-    on the page leaves it short while its cursor says more follow, and the cursor stands at
-    the last row read, that document, whose address and deletion time a readable cursor
-    spells. The page reads on until it holds `limit` rows, and its cursor, sealed, stands
-    at the last row it serves."""
-    gone = AT - timedelta(minutes=1)
+# A document removed for privacy between two rows served.
+_GONE = AT - timedelta(minutes=1)
+_C_AT = AT - timedelta(minutes=2)
+
+
+def _one_removed(world: _World) -> None:
     world.rows = [
         doc("a.md"),
-        doc("drive/salary-review.docx", at=gone),
-        doc("c.md", at=AT - timedelta(minutes=2)),
+        doc("drive/salary-review.docx", at=_GONE),
+        doc("c.md", at=_C_AT),
         doc("d.md", at=AT - timedelta(minutes=3)),
     ]
     _hidden(world, "drive/salary-review.docx")
+
+
+async def test_a_page_reads_past_a_row_removed_for_privacy_to_a_full_page(world: _World) -> None:
+    """Fails when the page is cut before the privacy filter: a document removed for privacy
+    on the page leaves it short while its cursor says more follow. The page reads on until
+    it holds `limit` rows."""
+    _one_removed(world)
     first = await world.page(limit=2)
     assert [r["source_uri"] for r in first.rows] == ["a.md", "c.md"] and first.next_cursor
-    raw = base64.urlsafe_b64decode(first.next_cursor)
-    assert b"salary-review" not in raw and f"{gone:%Y-%m-%dT%H:%M}".encode() not in raw
-    assert _opened(first.next_cursor)[1:] == ["c.md", 0]
     second = await world.page(limit=2, cursor=first.next_cursor)
     assert [r["source_uri"] for r in second.rows] == ["d.md"] and second.next_cursor is None
+
+
+async def test_a_cursor_stands_at_a_row_served_not_at_one_removed_for_privacy(
+    world: _World,
+) -> None:
+    """Fails when the cursor is cut at the last row read: that can be a document removed
+    for privacy, whose address and deletion time the cursor spells to every reader of the
+    namespace. The cursor stands at the last row the page serves."""
+    _one_removed(world)
+    cursor = (await world.page(limit=2)).next_cursor
+    assert cursor
+    raw = base64.urlsafe_b64decode(cursor)
+    assert b"salary-review" not in raw and f"{_GONE:%Y-%m-%dT%H:%M}".encode() not in raw
+    assert _opened(cursor) == [_C_AT.replace(tzinfo=UTC).isoformat(), "c.md"]
 
 
 async def test_a_page_of_rows_removed_for_privacy_answers_a_full_page_or_none(
@@ -386,7 +415,7 @@ async def test_a_read_past_a_row_removed_for_privacy_reads_its_records_in_parts(
     _hidden(world, "hidden.md")
     page = await world.page(limit=500)
     assert [r["source_uri"] for r in page.rows] == [f"{i:04}.md" for i in range(500)]
-    assert _opened(page.next_cursor)[1:] == ["0499.md", 0]
+    assert page.next_cursor and _opened(page.next_cursor)[1] == "0499.md"
 
 
 async def test_a_row_removed_for_privacy_in_a_later_part_of_the_records_read_is_left_out(
@@ -405,25 +434,6 @@ async def test_a_row_removed_for_privacy_in_a_later_part_of_the_records_read_is_
     assert page.next_cursor is None
 
 
-async def test_a_trimmed_reply_that_ends_between_the_two_rows_of_one_delete_continues_with_the_second(
-    world: _World,
-) -> None:
-    """A reply cut after its first row (`_row_cursor`, the cursor of a trimmed reply's
-    next call) between the shadow's row and the namespace's at one address continues with
-    the namespace's row."""
-    world.rows = [doc("a.md", namespace="eng~derived"), doc("a.md")]
-    out = await deleted_documents.list_deleted(
-        KnowledgeListInput(org="acme", namespace="eng", deleted_only=True)
-    )
-    assert [(r.namespace, r.source_uri) for r in out.rows] == [
-        ("eng~derived", "a.md"),
-        ("eng", "a.md"),
-    ]
-    assert out._row_cursor is not None
-    rest = await world.page(cursor=out._row_cursor(0))
-    assert [(r["namespace"], r["source_uri"]) for r in rest.rows] == [("eng", "a.md")]
-
-
 @pytest.mark.parametrize("hidden", [True, False], ids=["a row hidden", "none hidden"])
 async def test_a_page_holds_its_store_figures_back(world: _World, hidden: bool) -> None:
     """Fails when a page reads with its store figures, at its first read or any after: the
@@ -437,22 +447,6 @@ async def test_a_page_holds_its_store_figures_back(world: _World, hidden: bool) 
     with request_work.bind(request_work.RequestWork()):
         await world.page(limit=1)
     assert world.held and all(world.held)
-
-
-async def test_a_cursor_tells_the_two_rows_apart_and_the_other_build_refuses_it(
-    world: _World,
-) -> None:
-    """The cursor of a page that ends on the derived shadow's row holds a flag for it,
-    never the shadow's name. A build that reads only the readable (deletion time, address)
-    form refuses it as one it did not issue, a 422, and does not take it for an ordinary
-    list's."""
-    world.rows = [doc("a.md", namespace="eng~derived"), doc("a.md")]
-    first = await world.page(limit=1)
-    assert [r["namespace"] for r in first.rows] == ["eng~derived"] and first.next_cursor
-    assert _opened(first.next_cursor) == [AT.replace(tzinfo=UTC).isoformat(), "a.md", 1]
-    with pytest.raises(ValidationError):
-        decode_bound_key(first.next_cursor, _SCOPE)
-    assert not document_reads.list_cursor_reads(first.next_cursor, "acme", ["eng"])
 
 
 async def test_the_page_reads_inside_the_restore_window(world: _World) -> None:
@@ -515,6 +509,121 @@ async def test_a_copy_past_its_sources_retention_says_so(
     assert not rows["young.md"]["past_retention"]
 
 
+def _audited(monkeypatch: pytest.MonkeyPatch, audit: list[tuple[str, RemovalEvent]]) -> None:
+    """The events read as `deletions.removal_events` takes them from `audit`, the audit rows
+    of calls at each address: a move from `MOVE_ROW_SLACK` before the row's tombstone
+    until `MOVE_ROW_MAX` after it, for the target's row, which each move here left, else
+    the newest delete from `RETIREMENT_MATCH` before it on. A delete's row is filed under
+    the namespace asked for and names no stored name, so a target's row and a shadow's row
+    at one address read the same delete rows."""
+
+    def counts(event: RemovalEvent, at: datetime) -> bool:
+        if event.event_type == "knowledge.move":
+            return at - deletions.MOVE_ROW_SLACK <= event.ts <= at + deletions.MOVE_ROW_MAX
+        return event.ts >= at - RETIREMENT_MATCH
+
+    async def events(org: str, ns: str, deleted_at: Any) -> Any:
+        assert ns == "eng"
+        out = {}
+        for (name, uri), at in deleted_at.items():
+            fits = [
+                e
+                for u, e in audit
+                if u == uri
+                and counts(e, at)
+                and (e.event_type != "knowledge.move" or name == "eng")
+            ]
+            if fits:
+                out[name, uri] = max(fits, key=lambda e: (e.event_type == "knowledge.move", e.ts))
+        return out
+
+    monkeypatch.setattr(document_state, "removal_events", events)
+
+
+async def test_a_target_row_and_a_shadow_row_at_one_address_each_take_their_own_event(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document moved from the target to `ops`, and one deleted by a person from its
+    derived shadow an hour later, at the same address: the target's row is `moved` and the
+    shadow's names the person whose delete removed it. Fails when the events are read
+    once for the address, at the older row's time: both rows take the move, which the
+    shadow's own time is past; and when they are read for each name but keyed by the
+    address: the shadow's read, the last, gives both rows bo's delete."""
+    at = AT.replace(tzinfo=UTC)
+    later = at + timedelta(hours=1)
+    _audited(
+        monkeypatch,
+        [
+            ("q4.md", RemovalEvent("knowledge.move", "human:ana", at, moved_to="ops")),
+            ("q4.md", RemovalEvent("knowledge.delete", "human:bo", later)),
+        ],
+    )
+    world.readable = {"ops"}
+    world.rows = [doc("q4.md"), doc("q4.md", at=AT + timedelta(hours=1), namespace=SHADOW)]
+    rows = {r["namespace"]: r for r in (await world.page()).rows}
+    target, shadow = rows["eng"], rows[SHADOW]
+    assert (target["deleted_reason"], target["moved_to"]) == ("moved", "ops")
+    assert (shadow["deleted_reason"], shadow["deleted_by"]) == ("person", "human:bo")
+
+
+async def test_the_older_of_two_deletes_at_one_address_names_no_one(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document deleted by bo from the derived shadow, and one deleted by ana from the
+    target an hour later, at the same address: the shadow's row, read from its own time,
+    finds ana's delete as the newest, which came at the target's deletion, so it names no
+    one rather than ana; the target's names ana. Fails when the older row keeps an event
+    of a later removal of the newer row."""
+    at = AT.replace(tzinfo=UTC)
+    earlier = at - timedelta(hours=1)
+    _audited(
+        monkeypatch,
+        [
+            ("q4.md", RemovalEvent("knowledge.delete", "human:bo", earlier)),
+            ("q4.md", RemovalEvent("knowledge.delete", "human:ana", at)),
+        ],
+    )
+    world.rows = [doc("q4.md"), doc("q4.md", at=AT - timedelta(hours=1), namespace=SHADOW)]
+    rows = {r["namespace"]: r for r in (await world.page()).rows}
+    target, shadow = rows["eng"], rows[SHADOW]
+    assert (target["deleted_reason"], target["deleted_by"]) == ("person", "human:ana")
+    assert (shadow["deleted_reason"], shadow["deleted_by"]) == ("", "")
+
+
+async def test_one_delete_of_both_rows_at_one_address_names_its_person_on_both(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One `knowledge.delete` by ana that removed the target's document and the shadow's at
+    one address, both tombstoned at its time, with its one audit row stamped then: both
+    rows name ana. Fails when the older row drops an event that came at the newer row's
+    deletion but within `RETIREMENT_MATCH` of its own, which is the same call's."""
+    at = AT.replace(tzinfo=UTC)
+    _audited(monkeypatch, [("q4.md", RemovalEvent("knowledge.delete", "human:ana", at))])
+    world.rows = [doc("q4.md"), doc("q4.md", namespace=SHADOW)]
+    rows = {r["namespace"]: r for r in (await world.page()).rows}
+    named = {ns: (r["deleted_reason"], r["deleted_by"]) for ns, r in rows.items()}
+    assert named == {"eng": ("person", "human:ana"), SHADOW: ("person", "human:ana")}
+
+
+async def test_a_shadow_row_at_a_target_rows_address_takes_none_of_its_retention(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy of a source whose retention has passed it, deleted from the target, and a
+    document deleted from its derived shadow at the same address: only the target's row
+    says it is past retention. Fails when the retention is keyed by the address alone:
+    the shadow's row takes the target's warning."""
+    _thirty_days(world, monkeypatch)
+    old = (NOW - timedelta(days=40)).isoformat()
+    world.rows = [
+        doc("q4.md", tags=("source:calls",)) | {"source_modified_at": old},
+        doc("q4.md", at=AT - timedelta(hours=1), namespace=SHADOW),
+    ]
+    rows = {r["namespace"]: r for r in (await world.page()).rows}
+    target, shadow = rows["eng"], rows[SHADOW]
+    assert (target["past_retention"], target["retention_days"]) == (True, 30)
+    assert not shadow["past_retention"]
+
+
 async def test_a_meetings_copy_is_past_retention_by_the_meetings_start(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -570,15 +679,23 @@ def _audit(
     )
 
 
+class _AuditCH(LocalCH):
+    """A `LocalCH` that answers an audit row's `ts` as a datetime, as the server's client
+    reads a `DateTime64` back, so the events read ranks rows by their time."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        rows = await super().query_all(sql, params, **kw)
+        return [r | {"ts": datetime.fromisoformat(r["ts"])} if "ts" in r else r for r in rows]
+
+
 def _logged(monkeypatch: pytest.MonkeyPatch, *rows: str) -> None:
     """The removal events read by the server's statement over `rows`, the whole audit log."""
-    local = LocalCH(ddl("audit_log"), *rows)
+    local = _AuditCH(ddl("audit_log"), *rows)
     monkeypatch.setattr(document_state, "removal_events", _READ_EVENTS)
     monkeypatch.setattr(deletions, "_default_client", lambda: local)
 
 
 _SQL = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-_MS = timedelta(milliseconds=300)
 
 
 def _why(rows: list[dict[str, Any]]) -> dict[str, tuple[str, str, str, int]]:
@@ -595,102 +712,7 @@ def _why(rows: list[dict[str, Any]]) -> dict[str, tuple[str, str, str, int]]:
     }
 
 
-@_SQL
-async def test_the_targets_row_and_the_shadows_row_each_read_their_own_removal(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the removal events are read by address over the namespace's row and its
-    derived shadow's: the older tombstone picks one event for both, so the shadow's row, a
-    labelled document a person deleted ten minutes after the namespace's document at its
-    address moved, reads as moved, by the mover, to where the other document went."""
-    later = AT + timedelta(minutes=10)
-    world.rows = [doc("q4.md"), doc("q4.md", namespace="eng~derived", at=later)]
-    world.readable = {"col-q3"}
-    _logged(
-        monkeypatch,
-        _audit(
-            AT + _MS,
-            "knowledge.move",
-            "col-q3",
-            {"from_namespace": "eng", "source_uris": ["q4.md"]},
-            "human:bo",
-        ),
-        _audit(later, "knowledge.delete", "eng", {"source_uri": "q4.md"}, "human:ana"),
-    )
-    assert _why((await world.page()).rows) == {
-        "eng": ("moved", "human:bo", "col-q3", 0),
-        "eng~derived": ("person", "human:ana", "", 0),
-    }
-
-
-@_SQL
-async def test_a_shadow_rows_move_is_its_own_and_leaves_the_targets_row_as_it_is(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the derived shadow's row never reads its own move, or reads it by
-    address: a declassification moved the shadow's document into the namespace, where a
-    person deleted it ten minutes later. The shadow's row then reads as deleted by that
-    person, not moved; read by address, the namespace's row would read as moved too, with
-    no decision to restore."""
-    later = AT + timedelta(minutes=10)
-    world.rows = [doc("plan.md", namespace="eng~derived"), doc("plan.md", at=later)]
-    world.counts = {
-        "plan.md": RestorableCounts(
-            retired=4, restorable=3, until=NOW + timedelta(days=12), ids=("m1",)
-        )
-    }
-    _logged(
-        monkeypatch,
-        _audit(
-            AT + _MS,
-            "knowledge.move",
-            "eng",
-            {"from_namespace": "eng~derived", "source_uris": ["plan.md"]},
-            "human:cy",
-        ),
-        _audit(later, "knowledge.delete", "eng", {"source_uri": "plan.md"}, "human:ana"),
-    )
-    assert _why((await world.page()).rows) == {
-        "eng": ("person", "human:ana", "", 3),
-        "eng~derived": ("moved", "human:cy", "eng", 0),
-    }
-
-
-@_SQL
-async def test_a_shadow_row_the_caller_is_not_served_tells_nothing_of_its_removal(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the derived shadow's moves are read for every address of a page that
-    holds a shadow row: the namespace's row then reads the move of the shadow's row at its
-    address, which the caller is not served, as its own."""
-    later = AT + timedelta(minutes=10)
-    world.rows = [doc("plan.md", at=later), doc("notes.md", namespace="eng~derived")]
-    world.counts = {
-        "plan.md": RestorableCounts(
-            retired=4, restorable=3, until=NOW + timedelta(days=12), ids=("m1",)
-        )
-    }
-    _logged(
-        monkeypatch,
-        _audit(later, "knowledge.delete", "eng", {"source_uri": "plan.md"}, "human:ana"),
-        # the move of the shadow's row at plan.md, which the caller is not served
-        _audit(
-            later + _MS,
-            "knowledge.move",
-            "eng",
-            {"from_namespace": "eng~derived", "source_uris": ["plan.md"]},
-            "human:cy",
-        ),
-        _audit(AT, "knowledge.delete", "eng", {"source_uri": "notes.md"}, "human:ana"),
-    )
-    rows = {(r["namespace"], r["source_uri"]): r for r in (await world.page()).rows}
-    assert _why([rows["eng", "plan.md"]]) == {"eng": ("person", "human:ana", "", 3)}
-    assert _why([rows["eng~derived", "notes.md"]]) == {
-        "eng~derived": ("person", "human:ana", "", 0)
-    }
-
-
-# The label the derived shadow's row carries, as an audit row of its delete stores it.
+# The label of a document in the derived shadow, as an audit row of its delete stores it.
 _LABELLED = [
     {
         "namespace": "eng~derived",
@@ -711,72 +733,55 @@ def _judged(monkeypatch: pytest.MonkeyPatch, *, admitted: bool) -> None:
     monkeypatch.setattr(audit_label, "served", served)
 
 
+def _bulk_delete(at: datetime) -> str:
+    """Bo's `knowledge.bulk_delete` of `a.md` and `b.md`, a labelled document stored in the
+    derived shadow: its one audit row names both addresses and carries b's label."""
+    return _audit(
+        at,
+        "knowledge.bulk_delete",
+        "eng",
+        {"source_uris": ["a.md", "b.md"], audit_label.FIELD: _LABELLED},
+        "human:bo",
+    )
+
+
 @_SQL
-async def test_a_delete_row_counts_for_a_row_only_until_the_other_rows_later_tombstone(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("admitted", "by"),
+    [(True, "human:bo"), (False, "human:ana")],
+    ids=["label served", "label not served"],
+)
+async def test_a_delete_row_whose_label_the_caller_is_not_served_counts_for_no_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch, admitted: bool, by: str
 ) -> None:
-    """Fails when a delete row counts for a row past the later tombstone of the other row
-    at its address: ana deleted the namespace's document, a labelled write stored one at
-    the address in the derived shadow since, and bo deleted that one ten minutes later.
-    The namespace's row then reads bo's delete, the newest of its address, and so it does
-    on a page of its own, after the page that holds the shadow's row."""
-    later = AT + timedelta(minutes=10)
-    world.rows = [doc("a.md"), doc("a.md", namespace="eng~derived", at=later)]
-    _judged(monkeypatch, admitted=True)
+    """Fails when the events read ignores the labels an audit row carries: ana deleted
+    `a.md`, and ten minutes later bo's bulk delete of `a.md` and the labelled `b.md` found
+    `a.md` gone and removed `b.md`. A writer outside b's label lists `a.md` and reads it as
+    deleted by bo, from an audit row `audit.list` withholds from them, and not by ana. A
+    writer served the label reads the newest delete of the rows it is served, bo's."""
+    world.rows = [doc("a.md")]
+    world.counts = {
+        "a.md": RestorableCounts(
+            retired=4, restorable=3, until=NOW + timedelta(days=12), ids=("m1",)
+        )
+    }
+    _judged(monkeypatch, admitted=admitted)
     _logged(
         monkeypatch,
         _audit(AT, "knowledge.delete", "eng", {"source_uri": "a.md"}, "human:ana"),
-        _audit(
-            later,
-            "knowledge.delete",
-            "eng",
-            {"source_uri": "a.md", audit_label.FIELD: _LABELLED},
-            "human:bo",
-        ),
+        _bulk_delete(AT + timedelta(minutes=10)),
     )
-    want = {"eng": ("person", "human:ana", "", 0), "eng~derived": ("person", "human:bo", "", 0)}
-    assert _why((await world.page()).rows) == want
-    first = await world.page(limit=1)
-    second = await world.page(limit=1, cursor=first.next_cursor)
-    assert _why([*first.rows, *second.rows]) == want
+    assert _why((await world.page()).rows) == {"eng": ("person", by, "", 3)}
 
 
 @_SQL
-async def test_a_row_a_labelled_write_removed_reads_no_later_delete_of_the_other_row(
+async def test_a_document_a_withheld_bulk_delete_removed_names_no_one(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the namespace's row, removed with no audit row of its own when a labelled
-    write stored a document at its address in the derived shadow, reads bo's delete of that
-    shadow document ten minutes later as its own."""
-    later = AT + timedelta(minutes=10)
-    world.rows = [doc("a.md"), doc("a.md", namespace="eng~derived", at=later)]
-    _judged(monkeypatch, admitted=True)
-    _logged(
-        monkeypatch,
-        _audit(
-            later,
-            "knowledge.delete",
-            "eng",
-            {"source_uri": "a.md", audit_label.FIELD: _LABELLED},
-            "human:bo",
-        ),
-    )
-    assert _why((await world.page()).rows) == {
-        "eng": ("", "", "", 0),
-        "eng~derived": ("person", "human:bo", "", 0),
-    }
-
-
-@_SQL
-async def test_a_delete_row_whose_label_the_caller_is_not_served_counts_for_no_row(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the events read ignores the labels an audit row carries: bo, whose label
-    scope admits the derived shadow's label, deleted the shadow's document at an address
-    whose namespace document ana had deleted. A writer outside that label, who lists the
-    namespace's row alone, reads it as deleted by bo, from an audit row `audit.list`
-    withholds from them, and not by ana."""
-    later = AT + timedelta(minutes=10)
+    """Fails when the events read ignores the labels an audit row carries: bo's bulk delete
+    removed `a.md` and the labelled `b.md`, and its one audit row carries b's label. A
+    writer outside that label lists `a.md` and reads it as deleted by bo, from an audit row
+    `audit.list` withholds from them; it reads no one, as if no delete had happened."""
     world.rows = [doc("a.md")]
     world.counts = {
         "a.md": RestorableCounts(
@@ -784,42 +789,26 @@ async def test_a_delete_row_whose_label_the_caller_is_not_served_counts_for_no_r
         )
     }
     _judged(monkeypatch, admitted=False)
-    _logged(
-        monkeypatch,
-        _audit(AT, "knowledge.delete", "eng", {"source_uri": "a.md"}, "human:ana"),
-        _audit(
-            later,
-            "knowledge.delete",
-            "eng",
-            {"source_uri": "a.md", audit_label.FIELD: _LABELLED},
-            "human:bo",
-        ),
-    )
-    assert _why((await world.page()).rows) == {"eng": ("person", "human:ana", "", 3)}
+    _logged(monkeypatch, _bulk_delete(AT + timedelta(milliseconds=300)))
+    assert _why((await world.page()).rows) == {"eng": ("", "", "", 3)}
 
 
 @_SQL
 @pytest.mark.parametrize("admitted", [True, False], ids=["label served", "label not served"])
-async def test_a_row_whose_events_carry_more_label_sets_than_the_bound_reads_none(
+async def test_a_row_whose_events_carry_more_label_lists_than_the_bound_reads_none(
     world: _World, monkeypatch: pytest.MonkeyPatch, admitted: bool
 ) -> None:
-    """Fails when a row whose candidate events carry more label sets than
-    `deletions.LABEL_SETS_MAX` is answered from the sets the read kept: whether the
+    """Fails when a row whose candidate events carry more label lists than
+    `deletions.LABEL_LISTS_MAX` is answered from the lists the read kept: whether the
     caller's event is among them then turns on rows the caller may not be served. Past the
     bound the row reads as one with no event, whatever the caller's label scope."""
-    monkeypatch.setattr(deletions, "LABEL_SETS_MAX", 1)
+    monkeypatch.setattr(deletions, "LABEL_LISTS_MAX", 1)
     world.rows = [doc("a.md")]
     _judged(monkeypatch, admitted=admitted)
     _logged(
         monkeypatch,
         _audit(AT, "knowledge.delete", "eng", {"source_uri": "a.md"}, "human:ana"),
-        _audit(
-            AT + timedelta(minutes=10),
-            "knowledge.delete",
-            "eng",
-            {"source_uri": "a.md", audit_label.FIELD: _LABELLED},
-            "human:bo",
-        ),
+        _bulk_delete(AT + timedelta(minutes=10)),
     )
     assert _why((await world.page()).rows) == {"eng": ("", "", "", 0)}
 
@@ -830,9 +819,10 @@ async def test_a_shown_delete_row_of_a_per_item_set_marks_the_answer(
     world: _World, monkeypatch: pytest.MonkeyPatch, per_item: bool
 ) -> None:
     """Fails when the deleted list shows who deleted a row from a delete row whose label
-    set the caller's scope reads through items and does not mark the answer as one that
-    read a mirror (`audit_label.answered`), as a reader that shows audit rows marks it:
-    the answer's `Server-Timing` then keeps its store parts. A plain set marks nothing."""
+    set the caller's scope reads through items, here bo's bulk delete that also removed
+    the labelled `b.md`, and does not mark the answer as one that read a mirror
+    (`audit_label.answered`), as a reader that shows audit rows marks it: the answer's
+    `Server-Timing` then keeps its store parts. A plain set marks nothing."""
 
     async def load(org: str, targets: Any) -> label_scope.LabelScope:
         return label_scope.LabelScope(
@@ -843,16 +833,7 @@ async def test_a_shown_delete_row_of_a_per_item_set_marks_the_answer(
 
     monkeypatch.setattr(label_scope, "_loader", load)
     world.rows = [doc("a.md")]
-    _logged(
-        monkeypatch,
-        _audit(
-            AT,
-            "knowledge.delete",
-            "eng",
-            {"source_uri": "a.md", audit_label.FIELD: _LABELLED},
-            "human:bo",
-        ),
-    )
+    _logged(monkeypatch, _bulk_delete(AT + timedelta(milliseconds=300)))
     with request_work.bind(request_work.RequestWork()):
         rows = (await world.page()).rows
         marked = request_work.mirror_marked()
@@ -861,161 +842,32 @@ async def test_a_shown_delete_row_of_a_per_item_set_marks_the_answer(
 
 
 @_SQL
-async def test_one_delete_of_both_rows_counts_for_both(
+async def test_a_listed_shadow_row_reads_no_move_of_the_namespaces_row(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the other row's later tombstone bounds a delete row however close it is:
-    one `knowledge.delete` removes the namespace's document and the derived shadow's a
-    moment apart and writes one row after both, which would then count for the later row
-    alone."""
-    world.rows = [doc("a.md"), doc("a.md", namespace="eng~derived", at=AT + timedelta(seconds=1))]
+    """Fails when a row's events take every move of its address: a call moved the
+    namespace's `a.md` to `col-q3`, and a delete of `a.md` in the same second removed the
+    labelled copy in the derived shadow, which the list shows as the address's newest
+    row. The move's own row lands inside the shadow row's window and outranks bo's delete,
+    so the row reads as moved, by the mover, to where the other document went."""
+    world.rows = [doc("a.md", namespace=SHADOW)]
+    world.readable = {"col-q3"}
+    _judged(monkeypatch, admitted=True)
     _logged(
         monkeypatch,
         _audit(
-            AT + timedelta(seconds=1) + _MS,
+            AT + timedelta(milliseconds=300),
+            "knowledge.move",
+            "col-q3",
+            {"from_namespace": "eng", "source_uris": ["a.md"]},
+            "human:cy",
+        ),
+        _audit(
+            AT + timedelta(milliseconds=700),
             "knowledge.delete",
             "eng",
-            {"source_uri": "a.md"},
-            "human:ana",
+            {"source_uri": "a.md", audit_label.FIELD: _LABELLED},
+            "human:bo",
         ),
     )
-    assert _why((await world.page()).rows) == {
-        "eng": ("person", "human:ana", "", 0),
-        "eng~derived": ("person", "human:ana", "", 0),
-    }
-
-
-def _stored(namespace: str, uri: str, deleted: datetime, label_set_id: int = 0) -> str:
-    """A deleted document of `loom.documents` in the org `acme`."""
-    return (
-        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
-        "superseded_at, label_set_id) VALUES "
-        f"('acme', '{namespace}', '{uri}', 'text', 1, '{deleted:%Y-%m-%d %H:%M:%S}', "
-        f"{label_set_id})"
-    )
-
-
-@_SQL
-@pytest.mark.parametrize("served", [True, False], ids=["shadow served", "shadow not served"])
-async def test_each_page_row_reads_its_addresss_newest_tombstone_from_any_page(
-    monkeypatch: pytest.MonkeyPatch, served: bool
-) -> None:
-    """Fails when the newest tombstone of a page row's address is read after the cursor's
-    bound, so the namespace's row on a later page loses the shadow's later tombstone at its
-    address, or over a row the caller is not served, whose tombstone would then bound the
-    namespace's row's events. Pages of one row through the page read, each with the
-    address read of its row."""
-
-    async def load(org: str, targets: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(
-            targets=targets, shadows={"eng~derived": (21,)} if served else {}
-        )
-
-    monkeypatch.setattr(label_scope, "_loader", load)
-    later = AT + timedelta(minutes=10)
-    local = LocalCH(
-        ddl("documents"),
-        _stored("eng", "a.md", AT),
-        _stored("eng~derived", "a.md", later, label_set_id=21),
-        _stored("eng", "b.md", AT + timedelta(minutes=5)),
-    )
-    since = AT - timedelta(days=1)
-    seen: list[tuple[str, str, str, str]] = []
-    before = None
-    for _ in range(3):
-        page = await documents.list_deleted(
-            "acme", "eng", window_start=since, before=before, limit=1, ch=local
-        )
-        if not page:
-            break
-        (r,) = page
-        last = await documents.addresses_deleted_at(
-            "acme", "eng", [r["source_uri"]], window_start=since, ch=local
-        )
-        seen.append(
-            (r["namespace"], r["source_uri"], str(r["deleted_at"]), str(last[r["source_uri"]]))
-        )
-        before = (datetime.fromisoformat(str(r["deleted_at"])), r["source_uri"], r["namespace"])
-    at, five, ten = (f"{t:%Y-%m-%d %H:%M:%S}" for t in (AT, AT + timedelta(minutes=5), later))
-    expected = [("eng", "b.md", five, five), ("eng", "a.md", at, at)]
-    if served:
-        expected = [("eng~derived", "a.md", ten, ten), ("eng", "b.md", five, five)]
-        expected.append(("eng", "a.md", at, ten))
-    assert seen == expected
-
-
-def _store(monkeypatch: pytest.MonkeyPatch, path: Path, *rows: str, served: bool) -> None:
-    """The page and address reads by the server's statements over `rows`, the whole of
-    `loom.documents`, kept under `path`, under a label scope that serves the derived
-    shadow's set 21 when `served`; the other reads stay the world's."""
-
-    async def load(org: str, targets: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(
-            targets=targets, shadows={"eng~derived": (21,)} if served else {}
-        )
-
-    path.mkdir()
-    local = KeptCH(path, ddl("documents"), *rows)
-    monkeypatch.setattr(label_scope, "_loader", load)
-    monkeypatch.setattr(documents, "list_deleted", _READ_PAGE)
-    monkeypatch.setattr(documents, "addresses_deleted_at", _READ_ADDRESSES)
-    monkeypatch.setattr(documents, "_default_client", lambda: local)
-
-
-async def _walk(
-    world: _World, cursor: str | None = None
-) -> tuple[list[tuple[str, str]], list[str]]:
-    """Every row of the deleted list in pages of one, from `cursor`, and each page's cursor."""
-    seen: list[tuple[str, str]] = []
-    cursors: list[str] = []
-    for _ in range(5):
-        page = await world.page(limit=1, cursor=cursor)
-        seen += [(r["namespace"], r["source_uri"]) for r in page.rows]
-        if page.next_cursor is None:
-            return seen, cursors
-        cursor = page.next_cursor
-        cursors.append(cursor)
-    raise AssertionError("the list did not end")
-
-
-# One `knowledge.delete` of a.md tombstones the namespace's row and the derived shadow's
-# in the same second; b.md was deleted a minute before.
-_ONE_DELETE = (
-    _stored("eng", "a.md", AT),
-    _stored("eng~derived", "a.md", AT, label_set_id=21),
-    _stored("eng", "b.md", AT - timedelta(minutes=1)),
-)
-
-
-@_SQL
-@pytest.mark.parametrize("served", [True, False], ids=["shadow served", "shadow not served"])
-async def test_a_page_that_ends_between_the_two_rows_of_one_delete_leaves_the_second_to_the_next(
-    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, served: bool
-) -> None:
-    """Fails when the page is ordered and bounded by deletion time and address alone: the
-    namespace's row and the derived shadow's at one address share both, so a page that
-    ends on one of them skips the other. A caller not served the shadow reads the same
-    pages, and cursors that hold the same positions, as from a store with no shadow row."""
-    _store(monkeypatch, tmp_path / "pair", *_ONE_DELETE, served=served)
-    seen, cursors = await _walk(world)
-    if served:
-        assert seen == [("eng~derived", "a.md"), ("eng", "a.md"), ("eng", "b.md")]
-        return
-    assert seen == [("eng", "a.md"), ("eng", "b.md")]
-    _store(monkeypatch, tmp_path / "no-shadow", _ONE_DELETE[0], _ONE_DELETE[2], served=False)
-    alone, alone_cursors = await _walk(world)
-    assert alone == seen
-    assert [_opened(c) for c in alone_cursors] == [_opened(c) for c in cursors]
-
-
-@_SQL
-async def test_a_cursor_of_time_and_address_alone_reads_on_past_both_rows_there(
-    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """A readable cursor that holds the deletion time and address alone, the form the other
-    build of a rolling upgrade writes, reads on past both rows at that time and address, as
-    that build does."""
-    _store(monkeypatch, tmp_path / "pair", *_ONE_DELETE, served=True)
-    position = [AT.replace(tzinfo=UTC).isoformat(), "a.md"]
-    cursor = encode_bound_key(_SCOPE, json.dumps(position, separators=(",", ":")))
-    assert await _walk(world, cursor) == ([("eng", "b.md")], [])
+    assert _why((await world.page()).rows) == {SHADOW: ("person", "human:bo", "", 0)}

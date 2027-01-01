@@ -325,10 +325,10 @@ async def test_a_files_read_serves_its_per_item_rows_only_when_asked(
     names."""
     w = writes.w
     await _kept(writes, files=[PATH])
-    decision: dict[str, Any] = {"memory_type": "decision", "files": [PATH]}
     await writes.bot_wrote(
-        "file-decision", DECISION, DECISION_TEXT, wait_for_verdict=True, **decision
+        "file-decision", DECISION, DECISION_TEXT, wait_for_verdict=True, files=[PATH]
     )
+    await writes.seed_labelled_decision(DECISION)
     for who, token in READERS.items():
         for sent in SENT:
             for answer in await _answers(
@@ -362,11 +362,8 @@ async def test_a_rendered_block_serves_no_per_item_row_whatever_it_is_sent(
     it read them."""
     w = writes.w
     await _kept(writes)
-    run = await writes.bot_run("decision-run", w.item_p)
-    decision = {"namespace": ENG, "agent": AGENT, "memory_key": DECISION}
-    decision |= {"value": DECISION_TEXT, "memory_type": "decision"}
-    decided = await w.ok("wr", "memory.set", decision, **run)
-    assert decided["withheld"]["kept_in"] is None, decided
+    await writes.bot_wrote("decision-run", DECISION, DECISION_TEXT)
+    await writes.seed_labelled_decision(DECISION)
     await _tag(w, [*STORED, KEPT, DECISION])
 
     texts = (*STORED.values(), KEPT_TEXT, DECISION_TEXT)
