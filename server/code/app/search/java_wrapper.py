@@ -145,22 +145,24 @@ def _returned(unit: CodeUnit, owner: str, factory: str) -> str:
     return ""
 
 
-def _visible_signatures(outer: CodeUnit, inner: CodeUnit) -> bool:
-    # A skeleton keeps just the first line of a method. An annotation
-    # can hide the entire declaration. The nested class can override
-    # known base methods without introducing additional overloads.
-    for body, nested in (
-        (outer.body.replace(inner.body.strip(), "", 1), False),
-        (inner.body, True),
-    ):
-        previous = ""
-        for line in _INERT.sub(" ", body).splitlines():
-            text = line.strip()
-            if text.startswith("#") and not (nested and previous == "@Override"):
-                if previous.startswith("@") or not re.search(r"\b\w+\s*\(", previous):
-                    return False
-            previous = text
+def _signatures(body: str, *, nested: bool = False) -> bool:
+    # An outline keeps only the first line of a method. An annotation
+    # or the return type alone can hide the method name.
+    previous = ""
+    for line in _INERT.sub(" ", body).splitlines():
+        text = line.strip()
+        if text.startswith("#") and not (nested and previous == "@Override"):
+            if previous.startswith("@") or not re.search(r"\b\w+\s*\(", previous):
+                return False
+        previous = text
     return True
+
+
+def _visible_signatures(outer: CodeUnit, inner: CodeUnit) -> bool:
+    # Overrides in the nested class can implement known base methods.
+    return _signatures(outer.body.replace(inner.body.strip(), "", 1)) and _signatures(
+        inner.body, nested=True
+    )
 
 
 def _override(
@@ -270,7 +272,7 @@ def _competing_factory(unit: CodeUnit, factory: str, named: set[str]) -> bool:
     if len(unit.body) > MAX_BODY_CHARS:
         return True
     source = _INERT.sub(" ", unit.body)
-    if mentioned and (unit.elided or re.search(r"(?m)^\s*@[^\n]*\n\s*#", source)):
+    if mentioned and (unit.elided or not _signatures(unit.body)):
         return True
     # The next line can contain the brace, throws clause or the rest
     # of the parameter list. Ignore calls through a different object.
@@ -316,7 +318,7 @@ def select_java_wrapper(
     matches: dict[str, int] = {}
     declarations: list[CodeUnit] = []
     setup = query.partition("=")[0].replace("`", "")
-    named = set(re.findall(r"\b([A-Z]\w*)\b(?=\s*[;.,])", setup))
+    named = set(re.findall(r"\b[A-Z]\w*\b", setup))
     for i, u in enumerate(rows):
         if u.namespace:
             return ()
