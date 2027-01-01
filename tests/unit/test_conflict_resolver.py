@@ -6940,7 +6940,7 @@ async def test_a_link_to_a_peer_that_is_gone_leaves_a_redacted_head_with_its_red
     import server.memory.store as memory_repo
 
     redaction = {
-        "value": REDACTED_VALUE,
+        "value": json.loads(REDACTED_VALUE),
         "value_text": REDACTED_VALUE,
         "value_json": "{}",
         "redacted_at": datetime(2026, 1, 3),
@@ -6954,9 +6954,10 @@ async def test_a_link_to_a_peer_that_is_gone_leaves_a_redacted_head_with_its_red
 
     async def write(org, ids, update, *, skip, on_written, **kw):
         sent.append((org, ids, kw))
-        rows = [] if skip(head) else [{"memory_id": head.memory_id, **update(head)}]
+        named = [] if skip(head) else [update(head)]
+        rows = [{"memory_id": head.memory_id, **cols} for cols in named]
         # The row the store writes for each: the head's columns under the update's.
-        versions.extend(memory_repo.build_memory_version_row(head, **update(head)) for _ in rows)
+        versions.extend(memory_repo.build_memory_version_row(head, **cols) for cols in named)
         written.extend(rows)
         on_written(rows)
         return len(rows)
