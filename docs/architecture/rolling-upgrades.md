@@ -39229,7 +39229,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       list's pages can list and count such a key differently, and a cursor holds a key
       position both builds read alike. N's naming statement reads the same rows and bytes
       and holds about 7% less memory, and the heads statement reads the same rows and
-      bytes and holds about 40% less memory (measured in the change). N's naming statement
+      bytes and holds about 35% less memory (measured in the change). N's naming statement
       binds the term's parameters, which the heads statement bound already: for a shadow
       whose sets were loaded whole, or a capped one under the Postgres memory authority,
       the shadow's name and the kept sets the caller does not read (`uk_shadow`,
