@@ -37095,7 +37095,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reliance.py` and `tests/unit/test_run_reliance_keys.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1393. **`knowledge.list` decides its store figures before it reads a page of the
+1394. **`knowledge.list` decides its store figures before it reads a page of the
       namespaces' documents by their names, a `repo` list and inspect's repository
       totals hold them back on every call, and a `repo` list's cap counts no namespace
       whose marks in the repository are all hidden** (no migration, no setting, no stored
