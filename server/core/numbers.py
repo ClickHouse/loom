@@ -5,7 +5,34 @@ from __future__ import annotations
 
 import math
 import struct
-from typing import Any
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Annotated, Any, Final
+
+from pydantic import AfterValidator, ValidationInfo
+from pydantic_core import PydanticCustomError
+
+# The validation context of a call's body: each transport validates the body against its
+# op's input model in it, and nothing else validates in it.
+FROM_THE_WIRE: Final[Mapping[str, bool]] = MappingProxyType({"from_the_wire": True})
+
+
+def _finite_from_the_wire(value: float, info: ValidationInfo) -> float:
+    """`value`, refused when a transport validates it in a call's body (`FROM_THE_WIRE`)
+    and it is an infinity or a NaN, with the error pydantic gives a float that
+    `allow_inf_nan=False` refuses. Any other validation takes it."""
+    if info.context is FROM_THE_WIRE and not math.isfinite(value):
+        raise PydanticCustomError("finite_number", "Input should be a finite number")
+    return value
+
+
+# A number of an op's input that a handler stores as sent in a Float column. A call sends a
+# finite one: JSON has no token for an infinity or a NaN, and Python's parser reads `NaN`,
+# `Infinity` and a literal past a float's range (`1e999`) as one all the same. The refusal
+# is the transport's alone, not a field constraint: the server builds the same input
+# models from stored rows (a move, a revision, a snapshot), and carries a row's number as
+# the row holds it.
+WireFloat = Annotated[float, AfterValidator(_finite_from_the_wire)]
 
 
 def finite_non_negative(value: Any) -> bool:
