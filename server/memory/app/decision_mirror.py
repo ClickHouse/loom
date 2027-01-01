@@ -104,10 +104,6 @@ READ_ON_MIN: Final = 64
 # governs from by (`item_hmac`): a protocol constant, since another label gives every stored
 # row another value and every row written before matches no item.
 ITEM_AUDIT_LABEL: Final = b"per-item-read-audit"
-# The request memo (`request_work.memo`) of the platform grants that admitted the viewer
-# check of each (org, collection) a per-item decision's id was found in (`collection_of_id`),
-# noted for the call once the list of the decision's item admits the caller.
-_REACHED_BY: Final = "decision_mirror.reached_by"
 
 
 class _Keyed(Protocol):
@@ -799,12 +795,13 @@ async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
     caller's read of the row in the mirror is until it admits the row (`admitted_item`):
     an id no namespace holds reads none of them.
 
-    The collection is noted as the namespace of the row the call acts on with an entry no
-    reader's scope admits (`audit_label.unread_entry`), which the caller's handler replaces
-    with the item's once the list of the item admits the caller (`note_admitted_item`): a
-    call that fails before then leaves its access rows there to no reader, since the
-    collection was reached through a row its readers may not read. The platform grants
-    that admitted the viewer check are kept for the call until then too."""
+    Before its viewer check, the access rows the call leaves under each such collection
+    are given an entry no reader's scope admits (`request_work.note_access_item`,
+    `audit_label.unread_entry`), which the caller's handler replaces with the item's once
+    the list of the item admits the caller (`note_admitted_item`): the
+    `namespace.restricted_access` and `namespace.platform_access` rows of a call refused or
+    failed before then are listed to no reader, since the collection was reached through a
+    row its readers may not read."""
     from server.memory.app.id_namespace import one_reached_holder, read_holders
 
     with private_work():
@@ -812,13 +809,9 @@ async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
             collection = await collection_of(org, mirror)
             if collection == mirror or await item_mirror(org, collection) != mirror:
                 continue
-            with request_work.platform_access_held() as held:
-                reached = await one_reached_holder(org, [collection], Role.VIEWER)
-            if reached:
-                request_work.memo(_REACHED_BY)[(org, collection)] = held
-                request_work.note_row_item(
-                    {audit_label.FIELD: [audit_label.unread_entry(collection)]}
-                )
+            unread = {audit_label.FIELD: [audit_label.unread_entry(collection)]}
+            request_work.note_access_item(org, collection, unread)
+            if await one_reached_holder(org, [collection], Role.VIEWER):
                 return collection, mirror
     return None
 
@@ -828,22 +821,19 @@ def note_admitted_item(
 ) -> None:
     """Note, once the list of `item` admits the caller, what the access rows a call by the
     id of the per-item decision at `memory_key` in `mirror` leaves under `collection` carry
-    (`request_work.note_row_item`, after `collection_of_id`): the decision's key and the
-    entry of the item it governs from by the keyed hash of its address, beside the
+    (`request_work.note_access_item`, in place of `collection_of_id`'s): the decision's key
+    and the entry of the item it governs from by the keyed hash of its address, beside the
     decision's own label where the call read its head as `row` (`audit_label.per_item_field`),
     so the `namespace.restricted_access` and `namespace.platform_access` rows are listed only
-    to a reader the decision is served to, as its `memory.sensitive_read` row is. The
-    platform grants that admitted the collection's viewer check are noted for the call now
-    (`request_work.note_platform_access`)."""
+    to a reader the decision is served to, as its `memory.sensitive_read` row is, whatever
+    the call answers after."""
     digest = item_hmac(mirror, item)
     labels = (
         audit_label.per_item_field(row, collection, mirror, digest)
         if row is not None
         else {audit_label.FIELD: [audit_label.item_entry(collection, mirror, digest)]}
     )
-    request_work.note_row_item({"memory_key": memory_key, **labels})
-    for pair in sorted(request_work.memo(_REACHED_BY).pop((org, collection), ())):
-        request_work.note_platform_access(*pair)
+    request_work.note_access_item(org, collection, {"memory_key": memory_key, **labels})
 
 
 @dataclass(frozen=True)
