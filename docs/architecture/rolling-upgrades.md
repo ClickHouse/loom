@@ -37529,7 +37529,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_stale_list_moved_address.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1405. **The `loom.memory` scans of conflicts, pending proposals, duplicates and the
+1407. **The `loom.memory` scans of conflicts, pending proposals, duplicates and the
       served-reads and credit pick, the `loom.working_memory` scratchpad reads, the
       `loom.memory_embeddings` key reads and the keyed reads of `loom.memory_usage_events`
       hold the request's store figures back as rule 1399's reads do** (no migration, no
