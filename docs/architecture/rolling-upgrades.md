@@ -37076,7 +37076,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       runs N's statements (`tests/integration/test_pg_delivery_barrier.py`); the
       mixed-version gate does not check this rule.
 
-1121. **`namespace.rollback` judges the namespace's own keys as it judges the shadow's
+1393. **`namespace.rollback` judges the namespace's own keys as it judges the shadow's
       when a removal hides rows of the namespace from its caller, and under Postgres waits
       only for the revisions its caller reads** (no migration, no setting, no wire field;
       no stored row changes shape). On N, when the caller's label scope leaves out rows of
@@ -37137,7 +37137,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
-1140. **Under the Postgres authority a read made for a caller waits only for the revisions
+1394. **Under the Postgres authority a read made for a caller waits only for the revisions
       its label scope admits** (no migration, no setting, no wire field; no stored row
       changes shape). On N a read of ClickHouse that waits for publication for a caller
       (`memory.list`, `memory.history`, a past-time read, `memory.search_trace`, a search
@@ -37165,7 +37165,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
-1141. **`profile.structured` counts only the facts a profile is built from, waits only for
+1395. **`profile.structured` counts only the facts a profile is built from, waits only for
       the revisions its caller reads, and names no store figures** (no migration, no
       setting, no wire field; no stored row changes shape). N's profile sources leave out
       a fact that carries a removal entry (`profile_sources.CURRENT_FACTS`), which neither
