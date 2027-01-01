@@ -94,6 +94,7 @@ def fit_resolved_method(
         or not served[0].body
         or not served[1].elided
         or len(st.definition_rows) != 1
+        or st.definition_rows[0].get("ambiguous_scope")
     ):
         return None
     query = " ".join(question.split())

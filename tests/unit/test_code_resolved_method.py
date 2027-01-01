@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from server.code.app.search.definitions import _definition_leg
 from server.code.app.search.resolved_method import fit_resolved_method
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
-from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
+from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.lang_rust import parse_rust
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens, unit_from_chunk
 from tests.unit.test_code_related_methods import _state
 
 _ASK = "I use crate::Queue::take_one to inspect a buffer. What value do I get if it is empty?"
@@ -200,3 +204,62 @@ async def test_a_method_that_cannot_fit_does_not_trade_away_other_bodies() -> No
     st, page, cap = _example()
     page[1].body = "    // source\n" * 200 + page[1].body
     assert await _reply(st, page, cap, _ASK) == budget_units(page, cap)[0]
+
+
+@pytest.mark.parametrize("receiver", ["Queue", "Other"])
+async def test_a_trait_method_can_share_the_inherent_method_scope(receiver: str) -> None:
+    source = b"""pub struct Queue {
+    items: Vec<u8>,
+    capacity: usize,
+    overflow: Option<u8>,
+    dropped: usize,
+    last_read: Option<u8>,
+}
+struct Other { items: Vec<u8> }
+trait Legacy {
+    fn take_one(&mut self) -> Option<u8>;
+}
+impl Legacy for RECEIVER {
+    fn take_one(&mut self) -> Option<u8> {
+        self.items.first().copied()
+    }
+}
+impl Queue {
+    pub fn take_one(&mut self) -> Option<u8> {
+        self.items.pop()
+    }
+}
+"""
+    parsed = parse_rust("src/lib.rs", source.replace(b"RECEIVER", receiver.encode()))
+    rows = [asdict(c) | {"chunk_id": c.chunk_id("ns")} for c in chunk_file(parsed)]
+    repo = AsyncMock()
+    repo.symbols_named.return_value = [asdict(s) for s in parsed.symbols if s.name == "take_one"]
+    # The chunk lookup returns the first declaration in each file and scope.
+    repo.definition_chunks.return_value = [
+        next(r for r in rows if r["scope"] == "crate::Queue::take_one")
+    ]
+    st = _state()
+    query = "What does Queue::take_one return?"
+    st.definition_rows = await _definition_leg(
+        repo,
+        "o",
+        "ns",
+        "m",
+        query=query,
+        long_report=False,
+        run=True,
+        work=st.work,
+        path_prefix="",
+        scope=None,
+    )
+    outline = unit_from_chunk(next(r for r in rows if r["scope"] == "crate::Queue"))
+    outline.via = "both"
+    page = [outline, unit_from_chunk(st.definition_rows[0])]
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = estimate_unit_tokens(outline) + estimate_unit_tokens(cards[1])
+    assert budget_units(page, cap)[0] == [outline, cards[1]]
+    after = await _reply(st, page, cap, query)
+    if receiver == "Queue":
+        assert after == [outline, cards[1]]
+    else:
+        assert after[0].elided and "self.items.pop()" in after[1].body
