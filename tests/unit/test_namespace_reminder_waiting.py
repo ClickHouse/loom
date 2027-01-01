@@ -22,7 +22,9 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core.errors import OverloadedError
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_schema_checks import SchemaCheckListInput
 from server.knowledge.app import copy_freshness, marks_read, schema_checks
 from server.knowledge.app.report_counts import OpenReportCounts
@@ -39,7 +41,9 @@ from tests.unit.principals import acting_as, principal
 from tests.unit.schema_check_source_fake import ScriptedSource
 from tests.unit.test_finding_counts import audit_answer, validate_answer
 from tests.unit.test_namespace_reminder_worker import (  # noqa: F401 — fixtures
+    ENTRY,
     NOW,
+    OVERDUE,
     SETTLED,
     Field,
     _outcome,
@@ -485,6 +489,52 @@ async def test_a_validation_error_joins_the_weekly_task(counted: Counted) -> Non
     brief = counted.brief("team")
     assert brief["waiting"] == {**ZEROS, "validate_errors": 5, "findings_not_stored": 0}
     assert brief["objective"] == "Waiting in team: 5 validation errors."
+
+
+async def test_no_finding_count_reaches_an_inbox_some_of_whose_readers_miss_a_row(
+    counted: Counted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the stored counts, taken over every row of the namespace, are read in the
+    scope of no principal while it leaves out a row that carries a removal entry: a
+    critical finding or a validation error of that row would post to readers of the inbox
+    who may not read it."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={t: (ENTRY,) for t in targets or ()})
+
+    monkeypatch.setattr(namespace_labels, "unattended_loader", lambda: load)
+    await counted.land.add("team", SETTLED)
+    counted.worker_on = True
+    counted.findings["team"] = _stored(
+        {"audit.exact_key_store": 9000, "validate.orphan_vectors": 2},
+        {"audit.exact_key_store": "critical", "validate.orphan_vectors": "error"},
+    )
+    assert (await counted.land.run())[0] == _outcome(namespaces=1)
+    assert counted.land.tasks() == []
+    # Beside a count that posts, the brief says the counts are stored and sends neither.
+    counted.land.attention["team"] = OVERDUE
+    assert (await counted.land.run())[0] == _outcome(namespaces=1, posted=1)
+    assert counted.brief("team")["waiting"] == {**ZEROS, "findings_not_stored": 0}
+
+
+async def test_past_the_removals_bound_the_turn_posts_and_sends_no_finding_number(
+    counted: Counted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org past `label_removals_max`, whose scope hides every row that
+    carries an entry though it read them all, skips its turns as an unread list does, or
+    when a critical finding reaches the brief while that scope hides a row."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, summary_unread=True)
+
+    monkeypatch.setattr(namespace_labels, "unattended_loader", lambda: load)
+    await counted.land.add("team", OVERDUE)
+    counted.worker_on = True
+    counted.findings["team"] = _stored(
+        {"audit.exact_key_store": 9000}, {"audit.exact_key_store": "critical"}
+    )
+    assert (await counted.land.run())[0] == _outcome(namespaces=1, posted=1)
+    assert counted.brief("team")["waiting"] == {**ZEROS, "findings_not_stored": 0}
 
 
 async def test_a_row_older_than_two_cadences_is_not_read_and_the_task_says_findings_are_not_stored(

@@ -452,6 +452,12 @@ async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
     return below.age_ms, below.live(migration)
 
 
+def older_build_margin_s() -> float:
+    """How long after its newest beat (`read_below`) a process may still write: a live
+    window while its beats fail, then the shutdown drains that run after its stop beat."""
+    return live_window_s() + SHUTDOWN_DRAIN_BUDGET_S
+
+
 class Below(NamedTuple):
     """The processes below two migrations, from one read of their beats on the store's
     clock (`read_below_both`)."""

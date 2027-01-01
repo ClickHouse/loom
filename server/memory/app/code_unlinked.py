@@ -158,7 +158,7 @@ async def unlinked(
     of_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for h in heads:
         of_name[str(h["namespace"])].append(h)
-    in_reach = sorted({mid for (_, mid), c in named.items() if c in readable})
+    in_reach = sorted({at.memory_id for at, c in named.items() if c in readable})
     made = store.by_stored(await store.link_states(org, sorted(of_name), in_reach))
     # The pass's progress, read once it is asked about: under Postgres one per namespace.
     passed: _Pass | None = None
