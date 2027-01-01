@@ -184,11 +184,12 @@ def lexical_plan(
     pairs: Sequence[QueryPair] = (),
     *,
     withholding: Collection[int] = (),
+    only: Collection[int] | None = None,
 ) -> LexicalPlan:
     """The leg's plan for a reader of `shares[ns]` of each namespace `ns` (missing: not
     estimated), reading the query's `pairs` too as `knowledge_content_lexical_pair_reads`
     allows, within each shard's statement's syntax budget, the namespaces of `withholding`
-    subtracting a withheld source there."""
+    subtracting a withheld source there, and reading only the terms of `only` when given."""
     return postings.plan(
         scope,
         terms,
@@ -202,6 +203,7 @@ def lexical_plan(
         max_pair_reads=settings.knowledge_content_lexical_pair_reads,
         cut_ranges=settings.knowledge_content_lexical_cut_ranges,
         withholding=withholding,
+        only=only,
     )
 
 

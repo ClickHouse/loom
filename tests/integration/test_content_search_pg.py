@@ -23,6 +23,7 @@ the budget is a lexical candidate with pairs, and comes first, and none without 
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import uuid
@@ -473,8 +474,8 @@ async def test_the_widest_statement_of_a_thousand_words_answers_over_http(
     ns_ids = list(range(entry.ns_id, entry.ns_id + namespaces))
     query, names = widest_query(1000), widest_names(100)
     access = widest_scope(principals(), ns_ids)
-    plan, leg = widest_plan(widest_stats(ns_ids, query, names), query, names, access)
-    plan, (sql, params, run_with) = fitted(entry.org_id, access, plan, leg, _query(entry, 0, 1))
+    make, leg = widest_plan(widest_stats(ns_ids, query, names), query, names, access)
+    plan, (sql, params, run_with) = fitted(entry.org_id, access, make, leg, _query(entry, 0, 1))
     assert bool(plan.dropped) == (namespaces > 1)
     assert run_with == {}
     await _answers(entry, sql, params)
@@ -489,8 +490,8 @@ async def test_forty_words_cut_in_each_of_the_widest_namespaces_answer_over_http
     ns_ids = list(range(entry.ns_id, entry.ns_id + WIDEST))
     stats, words = cut_everywhere(ns_ids)
     access = widest_scope(principals(), ns_ids)
-    plan = content_search._lexical_plan(stats, words, [], None, {}, access)
-    plan, (sql, params, _) = fitted(entry.org_id, access, plan, None, _query(entry, 0, 1))
+    make = functools.partial(content_search._lexical_plan, stats, words, [], None, {}, access)
+    plan, (sql, params, _) = fitted(entry.org_id, access, make, None, _query(entry, 0, 1))
     assert plan.dropped > 0 and plan.bound == "value"
     await _answers(entry, sql, params)
 

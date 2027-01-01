@@ -192,7 +192,6 @@ def lexical_sql(
     rarer_idfs: Mapping[int, float] | None = None,
     n: int = 0,
     pair_chunks: Mapping[int, int] | None = None,
-    cut_ranges: int | None = None,
 ) -> str:
     """The lexical leg over `ns_ids` of one shard: its best `keep` chunk versions a group
     index by BM25, over the postings of the planner's `reads` of the namespaces there and
@@ -200,8 +199,7 @@ def lexical_sql(
     in the statement (`_r<i>`, in `ns_ids` order) holds its group index, of the documents
     the shard owns of a namespace of `owned`. A chunk under two group indexes after a
     permission change is two rows with one score. With the glossary leg's `synonyms`
-    (`_glossary_sql`), the best `room` that the names alone found come apart. The reads cut
-    at a level take at most `cut_ranges` ranges, the setting's when None; how the reads
+    (`_glossary_sql`), the best `room` that the names alone found come apart. How the reads
     become ranges: docs/architecture/content-shards.md#the-lexical-leg. Values bound in
     `params`."""
     on_shard = set(ns_ids)
@@ -234,10 +232,8 @@ def lexical_sql(
         groups.setdefault(tuple(sorted(namespaces)), []).append(term)
     params.update(x_whole_terms=list(groups.values()), x_whole_ns=[list(g) for g in groups])
     ranges = [f"(term IN _wt[{g}] AND ns_id IN _wn[{g}])" for g in range(1, len(groups) + 1)]
-    # The server's planning time grows with the ranges: past them, cut reads share.
-    if cut_ranges is None:
-        cut_ranges = settings.knowledge_content_lexical_cut_ranges
-    runs = _runs(cut, cut_ranges)
+    # The server's planning time grows with the ranges: past the setting, cut reads share.
+    runs = _runs(cut, settings.knowledge_content_lexical_cut_ranges)
     params.update(
         x_run_term=[term for term, _ in runs],
         x_run_ns=[[ns for _, _, ns in run] for _, run in runs],
@@ -482,7 +478,6 @@ def candidate_sql(
     rarer_idfs: Mapping[int, float] | None = None,
     n: int = 0,
     pair_chunks: Mapping[int, int] | None = None,
-    cut_ranges: int | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """The candidate statement of one shard over the scope's namespaces `ns_ids` there: the
     caller's readable bitmap of each, computed once; the vector leg over `slices` (none: the
@@ -490,12 +485,11 @@ def candidate_sql(
     `org_lists` when given (`vector_codes.leg_parts`); the lexical leg's `reads`, its best
     `lexical` chunk versions and, with the glossary leg's `synonyms`, its best `room` the
     names alone found (no reads, or `after` given: none), and its `pair_reads` weighed with
-    `rarer_idfs`, `n` and `pair_chunks`, its cut reads in at most `cut_ranges` ranges
-    (`lexical_sql`); each namespace's `placement` row; and the bitmaps' counts of each
-    namespace's rows and of the caller's readable ones. Both legs keep only the documents
-    the shard owns of a namespace of `owned`, one spread over shards. A follow-up below a
-    shard's bound (`after`) reads the vector leg alone. Its text, its values and the
-    settings it runs with beside the candidate settings
+    `rarer_idfs`, `n` and `pair_chunks` (`lexical_sql`); each namespace's `placement` row;
+    and the bitmaps' counts of each namespace's rows and of the caller's readable ones. Both
+    legs keep only the documents the shard owns of a namespace of `owned`, one spread over
+    shards. A follow-up below a shard's bound (`after`) reads the vector leg alone. Its
+    text, its values and the settings it runs with beside the candidate settings
     (`vector_codes.LegParts.settings`)."""
     params: dict[str, Any] = {"org_id": org_id}
     items = vector_codes.readable_sql(params, scope, ns_ids, shown=shown)
@@ -545,7 +539,6 @@ def candidate_sql(
             rarer_idfs=rarer_idfs,
             n=n,
             pair_chunks=pair_chunks,
-            cut_ranges=cut_ranges,
         )
         values = {
             "kind": str(_LEXICAL),
@@ -671,18 +664,18 @@ _TEXT_BYTES = 235_929
 _FIELDS = 900
 
 
-def passed_limit(sql: str, params: Mapping[str, Any], sent: Mapping[str, Any]) -> str:
-    """The first limit a candidate statement `sql` with `params` and the settings `sent`
-    passes, by name: its text (`text`), its values and settings (`fields`) or a value as the
-    client renders it (`value`); '' for none. The nodes of its syntax tree are the plan's to
-    count (`content_postings.STATEMENT_NODES`)."""
-    if len(sql.encode()) > _TEXT_BYTES:
-        return "text"
-    if len(params) + len(sent) > _FIELDS:
-        return "fields"
-    if any(ch_params.rendered_width(v) > ch_params.FIELD_BYTES for v in params.values()):
-        return "value"
-    return ""
+def limit_shares(sql: str, params: Mapping[str, Any], sent: Mapping[str, Any]) -> dict[str, float]:
+    """The share a candidate statement `sql` with `params` and the settings `sent` takes of
+    each limit ClickHouse enforces on what it is sent, by name: its text (`text`), its values
+    and settings (`fields`) and its widest value as the client renders it (`value`). It
+    passes one whose share is past 1. The nodes of its syntax tree are the plan's to count
+    (`content_postings.STATEMENT_NODES`)."""
+    widest = max(map(ch_params.rendered_width, params.values()), default=0)
+    return {
+        "text": len(sql.encode()) / _TEXT_BYTES,
+        "fields": (len(params) + len(sent)) / _FIELDS,
+        "value": widest / ch_params.FIELD_BYTES,
+    }
 
 
 def candidate_settings(*, threads: int, min_rows: int, query_id: str) -> dict[str, Any]:
@@ -1015,8 +1008,8 @@ __all__ = [
     "completion_sql",
     "head_terms",
     "lexical_sql",
+    "limit_shares",
     "page",
     "page_sql",
-    "passed_limit",
     "segments_sql",
 ]

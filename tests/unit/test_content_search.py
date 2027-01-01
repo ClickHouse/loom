@@ -42,7 +42,7 @@ import functools
 import os
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -873,16 +873,20 @@ def widest_stats(ns_ids: Sequence[int], query: str, names: Sequence[str]) -> Sco
     return ScopeStats(10**8, 10**9, held, tuple(ns_ids), _slices(ns_ids))
 
 
+# What makes a plan, of only the words given unless None (`content_search._lexical_plan`).
+Planner = Callable[[Collection[int] | None], postings.LexicalPlan]
+
+
 def widest_plan(
     stats: ScopeStats, query: str, names: Sequence[str], access: AccessScope
-) -> tuple[postings.LexicalPlan, content_glossary.Synonyms]:
-    """The plan of `query` over `stats` for the caller of `access`, with a definition the
-    query names as "alpha beta" that looks for `names`, as a search makes it
-    (`content_search._lexical_plan`) under the settings, and the definition's names."""
+) -> tuple[Planner, content_glossary.Synonyms]:
+    """What makes the plan of `query` over `stats` for the caller of `access`, with a
+    definition the query names as "alpha beta" that looks for `names`, as a search makes it
+    under the settings, and the definition's names."""
     leg = content_glossary.synonyms(query, ["alpha beta", *names], ["alpha beta"], list(names))
     assert leg is not None
     terms, pairs = content_bm25.query_terms(query), content_bm25.query_pairs(query)
-    return app._lexical_plan(stats, terms, pairs, leg, {}, access), leg
+    return functools.partial(app._lexical_plan, stats, terms, pairs, leg, {}, access), leg
 
 
 def widest_statement(
@@ -901,25 +905,25 @@ def widest_statement(
         access, plan.reads, plan.summed.idfs, 10.0, keep=10, lexical=1600, coarse=8,
         synonyms=leg, room=5, owned=dict.fromkeys(ns_ids, (0, (1 << 63) - 1)),
         pair_reads=plan.pair_reads, rarer_idfs=plan.rarer_idfs, n=plan.summed.n,
-        pair_chunks=plan.pair_chunks.get(1, {}), cut_ranges=plan.ranges.get(1),
+        pair_chunks=plan.pair_chunks.get(1, {}),
     )  # fmt: skip
 
 
 def fitted(
     org_id: int,
     access: AccessScope,
-    plan: postings.LexicalPlan,
+    make: Planner,
     leg: content_glossary.Synonyms | None,
     query: np.ndarray,
 ) -> tuple[postings.LexicalPlan, tuple[str, dict[str, Any], dict[str, Any]]]:
-    """`plan` as the search sends it, less the words shard 1's statement cannot hold within
-    the limits measured on it (`content_search._fitted`), and that statement
-    (`widest_statement`)."""
+    """The plan `make` makes as the search sends it, less the words shard 1's statement
+    cannot hold within the limits measured on it (`content_search._fitted`), and that
+    statement (`widest_statement`)."""
 
     def build(shard: int, planned: postings.LexicalPlan) -> Any:
         return widest_statement(org_id, access, planned, leg, query)
 
-    plan, statements = app._fitted(plan, [1], build)
+    plan, statements = app._fitted(make(None), {1: sorted(access.terms)}, build, make)
     return plan, statements[1]
 
 
@@ -963,17 +967,19 @@ async def test_the_widest_statement_of_a_long_query_holds_the_defaults_less_its_
     ns_ids = list(range(NS, NS + WIDEST))
     query, names = widest_query(500), widest_names(100)
     stats, access = widest_stats(ns_ids, query, names), widest_scope(frozenset({ANA}), ns_ids)
-    plan, leg = widest_plan(stats, query, names, access)
-    plan, (sql, params, run_with) = fitted(ORG, access, plan, leg, np.ones(DIM, np.float32))
+    make, leg = widest_plan(stats, query, names, access)
+    plan, (sql, params, run_with) = fitted(ORG, access, make, leg, np.ones(DIM, np.float32))
     # 500 words and a definition of 100 words over 240 namespaces at the cut ranges' default
     # and cap: the search reads the rarest, the names' words among them, and drops the
     # commonest.
     assert plan.dropped > 0 and dropped_commonest(plan, leg, stats)
     # The names' words, read whole in every namespace, are one condition.
     assert len(params["x_whole_terms"]) == 1 and len(params["x_whole_terms"][0]) == 100
-    # Each word it reads is cut in the shard's ranges, at most the setting's, and read to a
-    # limit in a fifth of the namespaces.
-    assert len(params["x_run_term"]) == plan.ranges[1] <= ranges
+    # Each query word it reads is cut, in the setting's ranges or a range a word past
+    # them, and read to a limit in a fifth of the namespaces.
+    cut = {r.term for r in plan.reads if r.level is not None}
+    assert set(params["x_run_term"]) == cut
+    assert len(params["x_run_term"]) == max(len(cut), ranges)
     assert len(params["x_limited"]) >= WIDEST // 5
     assert len(sql.encode()) < MAX_QUERY_SIZE and statement_fields(params, run_with) < 1000
     assert widest_value(params) <= ch_params.FIELD_BYTES
@@ -990,8 +996,8 @@ def test_a_statement_of_a_thousand_words_binds_fewer_than_a_thousand_values_each
     ns_ids = list(range(NS, NS + namespaces))
     query, names = widest_query(1000), widest_names(100)
     stats, access = widest_stats(ns_ids, query, names), widest_scope(frozenset({ANA}), ns_ids)
-    plan, leg = widest_plan(stats, query, names, access)
-    plan, (sql, params, run_with) = fitted(ORG, access, plan, leg, np.ones(DIM, np.float32))
+    make, leg = widest_plan(stats, query, names, access)
+    plan, (sql, params, run_with) = fitted(ORG, access, make, leg, np.ones(DIM, np.float32))
     # Its values and settings are fields of one request, which ClickHouse refuses past
     # 1,000, and each value is one field, refused past 128 KiB. One namespace reads every
     # word.
@@ -1001,7 +1007,7 @@ def test_a_statement_of_a_thousand_words_binds_fewer_than_a_thousand_values_each
     assert bool(plan.dropped) == (namespaces > 1)
 
 
-def test_words_cut_and_read_to_a_limit_everywhere_keep_each_value_in_bounds_less_the_commonest(
+def test_words_cut_and_read_to_a_limit_everywhere_keep_each_value_in_bounds_and_all_that_fit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Each read's values are elements of one array.
@@ -1012,18 +1018,61 @@ def test_words_cut_and_read_to_a_limit_everywhere_keep_each_value_in_bounds_less
     def build(shard: int, plan: postings.LexicalPlan) -> Any:
         return store.candidate_sql(
             ORG, ns_ids, [], {}, access, plan.reads, plan.summed.idfs, 10.0, keep=10,
-            lexical=1600, coarse=8, cut_ranges=plan.ranges.get(shard),
+            lexical=1600, coarse=8,
         )  # fmt: skip
 
-    planned = app._lexical_plan(stats, words, [], None, {}, access)
+    make = functools.partial(app._lexical_plan, stats, words, [], None, {}, access)
+    planned = make(None)
     assert planned.dropped == 0
-    plan, statements = app._fitted(planned, [1], build)
+    plan, statements = app._fitted(planned, {1: ns_ids}, build, make)
     assert plan.dropped > 0 and plan.bound == "value"
     assert widest_value(statements[1][1]) <= ch_params.FIELD_BYTES
-    # It keeps the rarest: the words read to a limit, as many as the bound holds of their
-    # (namespace, word) pairs. Every word read would pass it.
-    assert plan.kept == planned.kept[: len(plan.kept)] and set(plan.kept) <= set(words[40:])
+    # It keeps the rarest, the words read to a limit, as many as the bound holds of their
+    # (namespace, word) pairs, and then as many of the commoner cut words as the other
+    # arrays hold: a word that does not fit is dropped and the commoner ones are still
+    # tried. Every word read would pass the bound.
+    limited = [w for w in planned.kept if w in words[40:]]
+    cut = [w for w in planned.kept if w in words[:40]]
+    assert planned.kept == (*limited, *cut)
+    some, more = [w for w in plan.kept if w in limited], [w for w in plan.kept if w in cut]
+    assert plan.kept == (*some, *more) == (*limited[: len(some)], *cut[: len(more)])
+    assert some and more
+    # One word more of either kind passes a limit.
+    for next_word in (limited[len(some)], cut[len(more)]):
+        trial = postings.unpaired(planned, {*plan.kept, next_word})
+        assert app._passed(build(1, trial))
     assert widest_value(build(1, planned)[1]) > ch_params.FIELD_BYTES
+
+
+def test_commoner_words_read_whole_stay_beside_the_rare_cut_words_a_value_holds() -> None:
+    # 30 rare words cut in each of 240 namespaces, each withholding a copy source, and 20
+    # commoner words read whole in each, which the plan reads all of: the keys of the rare
+    # words' cut reads pass a value's bound, and the commoner words, which add no cut read,
+    # are all kept. The search builds a few statements to find that, not one a word.
+    ns_ids = list(range(NS, NS + WIDEST))
+    rare, common = _words("rare", 30), _words("common", 20)
+    deep = dict.fromkeys(ns_ids, TermStats(1, ((0, 0, 1 << 40),)))
+    few = dict.fromkeys(ns_ids, TermStats(5, ((0, 0, 10),)))
+    held = {**dict.fromkeys(rare, deep), **dict.fromkeys(common, few)}
+    stats = ScopeStats(10**8, 10**9, held, tuple(ns_ids), _slices(ns_ids))
+    access = widest_scope(frozenset({ANA}), ns_ids)
+    built = []
+
+    def build(shard: int, plan: postings.LexicalPlan) -> Any:
+        built.append(plan)
+        return store.candidate_sql(
+            ORG, ns_ids, [], {}, access, plan.reads, plan.summed.idfs, 10.0, keep=10,
+            lexical=1600, coarse=8,
+        )  # fmt: skip
+
+    make = functools.partial(app._lexical_plan, stats, [*rare, *common], [], None, {}, access)
+    planned = make(None)
+    assert planned.dropped == 0
+    plan, statements = app._fitted(planned, {1: ns_ids}, build, make)
+    some = [w for w in plan.kept if w in rare]
+    assert plan.kept == (*some, *common) and some == rare[: len(some)]
+    assert (plan.dropped, plan.bound) == (30 - len(some), "value") and 0 < len(some) < 30
+    assert not app._passed(statements[1]) and len(built) <= 8
 
 
 def test_a_glossary_statement_of_a_long_query_keeps_each_value_in_bounds() -> None:
@@ -1038,9 +1087,9 @@ def test_a_glossary_statement_of_a_long_query_keeps_each_value_in_bounds() -> No
     held |= {t: one for name in names for t in content_glossary.name_terms(name)}
     stats = ScopeStats(10**8, 10**9, held, (NS,), _slices(ns_ids))
     access = widest_scope(frozenset({ANA}), ns_ids)
-    plan, leg = widest_plan(stats, query, names, access)
-    assert plan.dropped == 0
-    plan, (sql, params, run_with) = fitted(ORG, access, plan, leg, np.ones(DIM, np.float32))
+    make, leg = widest_plan(stats, query, names, access)
+    assert make(None).dropped == 0
+    plan, (sql, params, run_with) = fitted(ORG, access, make, leg, np.ones(DIM, np.float32))
     assert plan.bound == "value" and widest_value(params) <= ch_params.FIELD_BYTES
     # The query's words the names alone must not hold are those the shard reads, so that
     # array stays within the bound beside the others, and most words are kept.
@@ -1058,9 +1107,9 @@ def test_a_value_the_builder_adds_is_measured_on_the_statement_it_builds(
     ns_ids = [NS]
     query, names = widest_query(1000), widest_names(100)
     stats, access = widest_stats(ns_ids, query, names), widest_scope(frozenset({ANA}), ns_ids)
-    planned, leg = widest_plan(stats, query, names, access)
+    make, leg = widest_plan(stats, query, names, access)
     vector = np.ones(DIM, np.float32)
-    plain, _ = fitted(ORG, access, planned, leg, vector)
+    plain, _ = fitted(ORG, access, make, leg, vector)
     build = store.candidate_sql
 
     def more(*args: Any, **kw: Any) -> Any:
@@ -1069,34 +1118,40 @@ def test_a_value_the_builder_adds_is_measured_on_the_statement_it_builds(
         return sql, params, run_with
 
     monkeypatch.setattr(store, "candidate_sql", more)
-    plan, (_, params, _) = fitted(ORG, access, planned, leg, vector)
+    plan, (_, params, _) = fitted(ORG, access, make, leg, vector)
     assert plain.dropped == 0 < plan.dropped and plan.bound == "value"
     assert widest_value(params) <= ch_params.FIELD_BYTES
 
 
 # The statements the model is checked at, as the search sends them: (namespaces, cut ranges,
-# pair reads, query words). A long query cuts more words than the ranges, a range a word:
-# over one namespace its commonest pass the syntax budget, over more the values of their cut
-# reads pass their bound first. A short query's cut reads share the ranges, taken down where
-# the budget needs it, and leave the pair reads room.
+# pair reads, query words, whether the plan drops words). A long query cuts more words than
+# the ranges, a range a word: over one namespace its commonest pass the syntax budget, over
+# more the values of their cut reads pass their bound first. A short query's cut reads
+# share the ranges and leave the pair reads room, but over 240 namespaces at the cap's
+# ranges the budget holds its rarest word alone.
 GRID = [
-    (1, 64, 0, 1200),
-    (60, 64, 0, 600),
-    (120, 64, 0, 450),
-    (WIDEST, 64, 0, 300),
-    (1, 64, 12, 40),
-    (60, 128, 0, 5),
-    (120, 128, 12, 5),
-    (WIDEST, 64, 12, 5),
-    (WIDEST, 128, 0, 5),
-    (WIDEST, 128, 12, 5),
+    (1, 64, 0, 1200, True),
+    (60, 64, 0, 600, True),
+    (120, 64, 0, 450, True),
+    (WIDEST, 64, 0, 300, True),
+    (1, 64, 12, 40, False),
+    (60, 128, 0, 5, False),
+    (120, 128, 12, 5, False),
+    (WIDEST, 64, 12, 5, False),
+    (WIDEST, 128, 0, 5, True),
+    (WIDEST, 128, 12, 5, True),
 ]
 
 
 @needs_ch
-@pytest.mark.parametrize(("namespaces", "ranges", "pair_reads", "words"), GRID)
+@pytest.mark.parametrize(("namespaces", "ranges", "pair_reads", "words", "drops"), GRID)
 async def test_the_statement_model_counts_no_fewer_nodes_than_clickhouse(
-    monkeypatch: pytest.MonkeyPatch, namespaces: int, ranges: int, pair_reads: int, words: int
+    monkeypatch: pytest.MonkeyPatch,
+    namespaces: int,
+    ranges: int,
+    pair_reads: int,
+    words: int,
+    drops: bool,
 ) -> None:
     # Each query word cut in four namespaces of five and read to a limit in the fifth,
     # beside a definition's names read whole in each, a copy source withheld in each.
@@ -1105,16 +1160,16 @@ async def test_the_statement_model_counts_no_fewer_nodes_than_clickhouse(
     ns_ids = list(range(NS, NS + namespaces))
     query, names = widest_query(words), widest_names(8)
     stats, access = widest_stats(ns_ids, query, names), widest_scope(frozenset({ANA}), ns_ids)
-    plan, leg = widest_plan(stats, query, names, access)
-    plan, (sql, params, _) = fitted(ORG, access, plan, leg, np.ones(DIM, np.float32))
+    make, leg = widest_plan(stats, query, names, access)
+    plan, (sql, params, _) = fitted(ORG, access, make, leg, np.ones(DIM, np.float32))
     # Every part the model counts is in the statement: cut reads, reads to a limit, words
-    # read whole and the pair reads the point names; a long query drops words.
+    # read whole and the pair reads the point names.
     whole = any(r.limit is None and r.level is None for r in plan.reads)
     assert plan.cut and any(r.limit for r in plan.reads) and whole
-    assert bool(plan.pair_reads) == (pair_reads > 0) and bool(plan.dropped) == (words > 40)
+    assert bool(plan.pair_reads) == (pair_reads > 0) and bool(plan.dropped) == drops
     assert plan.bound in ("ast", "value", "")
     model = postings.statement_nodes(
-        stats, plan.reads, plan.pair_reads, ranges=plan.ranges, withholding=set(ns_ids)
+        stats, plan.reads, plan.pair_reads, ranges=ranges, withholding=set(ns_ids)
     )[1]
     # The model's count of the syntax tree's nodes is at least the server's, which runs it
     # at that count and refuses it at one fewer.
@@ -1129,6 +1184,24 @@ async def test_the_statement_model_counts_no_fewer_nodes_than_clickhouse(
             clickhouse_local.run(
                 ["USE loom"], sql, params, path=shard.path, settings={"max_ast_elements": nodes - 1}
             )
+
+
+@needs_ch
+@pytest.mark.parametrize("namespaces", [1, WIDEST, 320])
+def test_the_model_of_a_statement_that_reads_no_word_counts_no_fewer_nodes_than_clickhouse(
+    namespaces: int,
+) -> None:
+    # A plan that reads no word sends each shard its vector leg alone, here with a copy
+    # source withheld in each namespace: the model counts no fewer nodes than the server,
+    # and 320 namespaces stay within the budget, so the plan loses no shard.
+    ns_ids = list(range(NS, NS + namespaces))
+    access = widest_scope(frozenset({ANA}), ns_ids)
+    stats = ScopeStats(10**8, 10**9, {}, tuple(ns_ids), _slices(ns_ids))
+    plan = app._lexical_plan(stats, [], [], None, {}, access)
+    sql, params, _ = widest_statement(ORG, access, plan, None, np.ones(DIM, np.float32))
+    model = postings.statement_nodes(stats, [], [], ranges=64, withholding=set(ns_ids))[1]
+    nodes = clickhouse_local.ast_elements(sql, params)
+    assert nodes <= model <= postings.STATEMENT_NODES and not plan.lost
 
 
 # -- completion -----------------------------------------------------------------------------
@@ -2020,9 +2093,9 @@ async def test_a_search_whose_plan_drops_words_notes_them_on_its_ledger_row_alon
 ) -> None:
     # A query of 40 words over 240 namespaces, each word's list there past any target, the
     # later words the commoner: each word cut in every namespace takes about 5 KB of the cut
-    # reads' array, so the search drops the commonest. No pair read, whose targets a
-    # statement that drops words keeps as the plan set them.
-    monkeypatch.setattr(settings, "knowledge_content_lexical_pair_reads", 0)
+    # reads' array, so the search drops the commonest. What the search reads is what this
+    # test checks, so the deadline leaves a traced run all the time it takes.
+    monkeypatch.setattr(app, "budget_s", lambda shape: 60.0)
     fakes = _Search(monkeypatch, [_entry(f"docs{i}", NS + i, 1) for i in range(WIDEST)])
     query = " ".join(f"word{i}" for i in range(40))
     rank = {t: i for i, t in enumerate(content_bm25.query_terms(query))}
@@ -2051,9 +2124,10 @@ async def test_a_search_whose_plan_drops_words_notes_them_on_its_ledger_row_alon
     assert 0 < dropped < 40 and columns["out_lexical_words_limit"] == "value"
     _, statement = fakes.sent[-1]
     kept = {t for t, i in rank.items() if i < 40 - dropped}
-    assert set(statement["x_run_term"]) == kept
+    assert set(statement["x_run_term"]) == kept and statement["x_pair_terms"]
     # The same search with the dropped words past the document-frequency cap: the same
-    # statement, reply and coverage, and no note.
+    # statement, its pair reads at the shares the words it reads leave, the same reply and
+    # coverage, and no note.
     share = (40 - dropped + 0.5) / 1000
     monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", share)
     capped, plain = await search()

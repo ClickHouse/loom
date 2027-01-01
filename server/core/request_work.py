@@ -1871,9 +1871,10 @@ def note_vector_fallback(reason: str) -> None:
 
 
 def note_lexical_words_dropped(count: int, limit: str) -> None:
-    """Note that a content search's lexical plan dropped `count` of its words, the
-    commonest, at `limit`, none at 0; nothing outside a request. A later plan of the
-    request, a retry's or another search's, replaces it, one that drops none too."""
+    """Note that a content search's lexical plan dropped `count` of its words, those that
+    did not fit beside the rarer ones, at `limit`, none at 0; nothing outside a request. A
+    later plan of the request, a retry's or another search's, replaces it, one that drops
+    none too."""
     bag = current()
     if bag is not None:
         bag.lexical_words_dropped, bag.lexical_words_limit = count, limit
