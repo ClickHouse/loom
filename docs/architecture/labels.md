@@ -4762,10 +4762,11 @@ An insert sent and not answered may land after that retirement reads, so it is r
 the repair as well, as a write not confirmed in is: past
 `projection_failures.LINKS_RETIRE_MARGIN_S` the repair retires every link of the ids written
 by then, not only those to the turns the restoration named, so a capture's link to another
-turn written within the margin loses its evidence too. A write cancelled keeps its links
-retired, since no restoration starts; a restoration started runs to its end, its recheck
-included, when the batch is cancelled meanwhile (`shielded.to_its_end`). A restoration that
-fails is logged, and the write's own error reaches the caller.
+turn, written after the batch's first retirement and by the margin past the record, is
+retired too. A write cancelled keeps its links retired, since no restoration starts; a
+restoration started runs to its end, its recheck included, when the batch is cancelled
+meanwhile (`shielded.to_its_end`). A restoration that fails is logged, and the write's own
+error reaches the caller.
 A restore retires per batch, around each batch's insert or commit, so a later batch's
 refusal leaves the earlier batches' second retirements done. Links name a key and an id, not
 an identity, and every head of the id under the key reads them. A link this build wrote

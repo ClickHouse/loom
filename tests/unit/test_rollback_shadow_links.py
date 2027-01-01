@@ -564,12 +564,15 @@ async def test_links_whose_restoration_insert_lands_after_the_retirement_are_rep
         error_message=str(failure["error"]),
         **{k: failure[k] for k in _FAILURE_FIELDS},
     )
+    # The held rows landed once the retirement had read: an `hr` reader is served the turn
+    # read under `legal` until the repair runs.
+    _reads(monkeypatch, HR[0])
+    assert _opened(await _served(monkeypatch, ch)) == _opened(_KEPT_LINKS)
     through = datetime.fromisoformat(failure["payload"]["through"])
     monkeypatch.setattr(
         pf, "naive_utc_now", lambda: through + timedelta(seconds=pf.LINKS_RETIRE_MARGIN_S + 1)
     )
     assert await pf._retry_links_retire(repair, ch=ch) == ""
-    _reads(monkeypatch, HR[0])
     assert await _served(monkeypatch, ch) == _RETIRED
 
 

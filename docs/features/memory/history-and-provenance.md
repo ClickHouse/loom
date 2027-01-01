@@ -1499,9 +1499,10 @@ version it was written over, and the rollback's audit row names who rolled back
   batch written. A batch refused before any of its rows lands, for a memory protected
   since, a live version that moved or a required suite, gets its links back. A memory
   deleted or erased since, or a live version written since under another label, has them
-  retired again. None come back while an erasure of the organization is queued, running
-  or due a retry, or when the batch is cancelled before its write is refused; a batch
-  cancelled while its links come back finishes checking them first.
+  retired again. None come back while an erasure of the organization other than a
+  session's is queued, running or due a retry, or when the batch is cancelled before its
+  write is refused; a batch cancelled while its links come back finishes checking them
+  first.
 - The call reports the keys of the shadow as the caller sees them. A memory kept for
   another person, or one whose documents' access lists refuse the caller, is a row it does
   not read; a row of a set it reads only on the rows it wrote is read when it wrote it.

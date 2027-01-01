@@ -36585,8 +36585,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_unlinked.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1380. **A rollback batch of a derived shadow whose write lands nothing writes back the links
-      it retired, and a rollback reads the shadow's history within the shadow's own
+1380. **A rollback batch of a derived shadow whose write lands nothing writes back the
+      links it retired, and a rollback reads the shadow's history within the shadow's own
       retention window** (no migration, setting or wire field;
       `namespace_rollback._links_kept`, the identity handler's `_windows`). N retires the
       links of a row a rollback puts back in the shadow before the batch's write (rule
@@ -36601,15 +36601,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the turns it names again, or records the repair where that fails
       (`labels.retire_landed_rows`), and an insert sent and not answered, which may land
       after that retirement reads, records the repair too. N writes none back while an
-      erasure of the org is queued, running or due a retry
+      erasure of the org other than a session's is queued, running or due a retry
       (`conflict_resolver.under_erasure`, read after the tombstones, right before the
       insert), or for a write cancelled; a restoration started runs to its end, its check
       included, through a cancellation (`shielded.to_its_end`). A restoration that fails is
       logged, and the write's own error reaches the caller. N-1 writes none back: a batch it
       refuses leaves retired the links it retired, and the memory's evidence loses those
       turns, as before. Both builds' readers judge a link by its latest row, so a link N
-      writes back is served on both, and a later retirement on N reads it as live and
-      retires it again.
+      writes back is served on both, and a later retirement on either build reads it as live
+      and retires it again.
       Under the ClickHouse authority N reads the shadow's history within the shadow's
       window, its org's default, else the table's (`retention_stamp.index_ttl_days`), where
       N-1 reads it within the namespace's: while both serve, a plan for a namespace whose

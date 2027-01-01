@@ -908,22 +908,22 @@ async def _links_back(
 ) -> None:
     """The links of `retired`, tombstones a batch's retirement wrote, made live again where
     the batch's write landed nothing (`apart_turns.restore_turn_links`, which writes none
-    under an erasure of the org): those of each live head the batch read whose id a
-    tombstone names under its key. A memory put back over a head of another id, or over a
-    deleted one, keeps its own retired: no head served them. The links written are then
-    judged as a capture's are (`evidence.unlink_moved`, at the authority): a head written
-    since that does not stand for the version read, such as a version under a label
-    admitting more readers, or a memory deleted or erased since, has them retired again,
-    and a writer's second retirement sees them (`labels.links_retired`). A restoration or
-    recheck that fails leaves no link known to stand, so the links to the turns it names
-    are retired again (`labels.retire_landed_rows`, `only` those turns: a capture's link to
+    under an erasure of the org other than a session's): those of each live head the batch
+    read whose id a tombstone names under its key. A memory put back over a head of another
+    id, or over a deleted one, keeps its own retired: no head served them. The links written
+    are then judged as a capture's are (`evidence.unlink_moved`, at the authority): a head
+    written since that does not stand for the version read, such as a version under a label
+    admitting more readers, or a memory deleted or erased since, has them retired again, and
+    a writer's second retirement sees them (`labels.links_retired`). A restoration or
+    recheck that fails leaves no link known to stand, so the links to the turns it names are
+    retired again (`labels.retire_landed_rows`, `only` those turns: a capture's link to
     another turn, of a head that stands, stays), and its error goes up. An insert sent and
     not answered may land after that retirement reads, so it is recorded for the repair as
     well, as a write not confirmed in is: past `LINKS_RETIRE_MARGIN_S` the repair retires
-    every link of the ids written by its bound, a capture's link to another turn within the
-    margin too. A retirement that fails is recorded the same way. A read that fails has
-    sent nothing, and a recheck that fails follows an insert that answered: both take the
-    retirement alone."""
+    every link of the ids written by its bound, so a capture's link to another turn, written
+    after the batch's first retirement and by the margin past the record, is retired too. A
+    retirement that fails is recorded the same way. A read that fails has sent nothing, and
+    a recheck that fails follows an insert that answered: both take the retirement alone."""
     from server.memory.app.evidence import unlink_moved
 
     heads = {str(p.head.memory_id): p.head for p in batch if p.head.tombstoned_at is None}
@@ -955,9 +955,13 @@ async def _links_back(
             restored.confirm()
             await unlink_moved(org, shadow, linked, turns, ch=ch)
     except Exception:
-        answered = restored.confirmed or not restored.sent
+        # Confirmed: no row can land later, the insert having answered or never been sent.
         await labels.retire_landed_rows(
-            rows, op="namespace.rollback", confirmed=answered, only=turns, ch=ch
+            rows,
+            op="namespace.rollback",
+            confirmed=restored.confirmed or not restored.sent,
+            only=turns,
+            ch=ch,
         )
         raise
 

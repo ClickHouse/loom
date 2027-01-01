@@ -325,17 +325,17 @@ async def restore_turn_links(
     `retired` being the tombstones it returned: a rollback batch whose write landed nothing
     leaves its memories' heads as they were, which served those links. A link an erasure
     deleted since is not written again, where no census would find it. Nothing is written
-    while an erasure of the org is queued, running or due a retry (`under_erasure`, read
-    right before the insert, as the link repair reads it): its delete of the links does not
-    reach a part inserted after it started, and a user erasure's census counts them by the
-    user's keys, which it deletes next, so the links stay retired. Each is written live a
-    second above its tombstone, the latest row the readers take
+    while an erasure of the org other than a session's is queued, running or due a retry
+    (`under_erasure`, read right before the insert, as the link repair reads it): its delete
+    of the links does not reach a part inserted after it started, and a user erasure's
+    census counts them by the user's keys, which it deletes next, so the links stay retired.
+    Each is written live a second above its tombstone, the latest row the readers take
     (`named_memories.latest_links_sql`) and the one a merge keeps; a link another write
     retired or linked again since keeps that write's later row. `on_send` is called right
     before the insert is sent: from then on the links may be in, even when the insert
     raises. One read of the tombstones, a slice at a time, with sequential consistency and
-    the decision settings, the erasure read, and one waited insert. Returns whether it
-    wrote the links."""
+    the decision settings, the erasure read, and one waited insert. Returns whether it wrote
+    the links."""
     tombs = [
         (
             str(r["memory_key"]),
