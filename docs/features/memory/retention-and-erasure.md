@@ -608,10 +608,12 @@ where a person asks, the dashboard's **Erase data** on the Erasures tab of Holds
 erasures, `loom erasure request` or `loom erasure speaker erase`. HTTP and the SDKs take
 every scope. `loom erasure request` sends a user id or one or more namespaces,
 `loom erasure speaker erase` a person's words, and `loom call erasure.request` any scope.
-**Erase data** offers a namespace, a user id and a person's words. `collection.delete` and
-`code.repo.remove`, which erase the namespace they remove, are not served over MCP either:
-a person deletes a collection on the Documents page and retires a repository index on the
-Repositories page, or sends the op over HTTP, an SDK or `loom call`.
+**Erase data** offers a namespace, a user id and a person's words, and to the org-wide view
+several chosen namespaces as one erasure; one session is deleted on the Conversations page,
+which sends `conversation.delete`. `collection.delete` and `code.repo.remove`, which erase
+the namespace they remove, are not served over MCP either: a person deletes a collection on
+the Documents page and retires a repository index on the Repositories page, or sends the op
+over HTTP, an SDK or `loom call`.
 
 Category links (`loom.memory_categories`) carry no user, so a `user_id` erasure leaves them
 and the `memory.import` audit rows that list them. For an imported item the link's key is

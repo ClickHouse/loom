@@ -25,6 +25,7 @@ import { collectionTitleOf, useSharedCollections } from "../../lib/collectionPla
 import { kindLabel } from "../../lib/knowledgeSources";
 import { hasAdminClaim } from "../../lib/role";
 import { hasWriterClaim, orgWideAdmin } from "../../lib/namespaceUpdate";
+import { isCollectionName } from "../../lib/namespace";
 import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { ACCESS_LOADING, roleGap, rolesUnseen } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -56,6 +57,7 @@ import { isRecord } from "../../lib/guards";
 import { holdBadge, holdCountsWithheld, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
 import { holdLink } from "../../lib/legalHolds";
 import { FindByEmail } from "./FindByEmail";
+import { NamespaceChecks } from "./NamespaceChecks";
 import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
 import { SpeakerSuppressions, WORDS_KEPT_OUT_ID } from "./SpeakerSuppressions";
 import { SourcePurges } from "./SourcePurges";
@@ -90,9 +92,10 @@ function fromRequest(start: SpeakerErasureStart | null, namespace: string): Spea
  * flat claim of writer or above (the op is authorized for the org before the handler
  * reads the grant), exporting one an admin claim (the op is authorized for the org, where
  * only a claim reaches), and either for one user across the org the org-wide view
- * (`orgWideAdmin`: an org admin's own token of the org). The preview of one person's words
- * takes what erasing the namespace takes, or that view, and opens its page in place of the
- * table.
+ * (`orgWideAdmin`: an org admin's own token of the org). Erasing chosen namespaces as one
+ * erasure takes that view too. The preview of one person's words takes what erasing the
+ * namespace takes, or that view, and opens its page in place of the table. The dialog has
+ * no choice for one session: a session is deleted on the Conversations page.
  */
 export function ErasuresPanel() {
   const identity = useIdentity();
@@ -120,10 +123,11 @@ export function ErasuresPanel() {
   const keptOutShown = useOpReason("erasure.suppressions_list", identity.namespace) === null && !!identity.namespace;
 
   const orgWide: ScopeKind[] = orgWideAdmin(whoami, identity.org) ? ["user_id"] : [];
-  // With no namespace picked there is no namespace to name: only the org-wide scope is left.
+  // With no namespace picked there is no namespace to name: only the org-wide scopes are left.
   const here: ScopeKind[] = identity.namespace ? ["namespace"] : [];
   const eraseHere: ScopeKind[] = role === "admin" && hasWriterClaim(whoami) ? here : [];
-  const eraseScopes: ScopeKind[] = [...eraseHere, ...orgWide];
+  // An erasure of chosen namespaces takes the view one user's does; an export offers no list.
+  const eraseScopes: ScopeKind[] = [...eraseHere, ...orgWide, ...(orgWide.length ? ["namespace_list" as const] : [])];
   const eraseChoices: Choice[] = [...eraseScopes, ...(eraseHere.length || orgWide.length ? ["speaker" as const] : [])];
   // A namespace export needs an admin claim and admin here. The claim alone is not admin
   // here: its role is the namespace's row's, unless the server admits the token past its
@@ -422,6 +426,7 @@ const STILL_RUNNING = "The erasure may still be running; it shows below as in pr
 const SCOPE_LABEL: Record<Choice, string> = {
   namespace: "This namespace",
   user_id: "One user id, across the org",
+  namespace_list: "Chosen namespaces",
   speaker: "A person's words and items across sources",
 };
 
@@ -430,6 +435,8 @@ const SCOPE_LABEL: Record<Choice, string> = {
 const ERASE_WORDS: Record<Choice, string> = {
   namespace:
     "Removes every memory, document, conversation and event Loom holds for the scope, then checks that none is left.",
+  namespace_list:
+    "Removes every memory, document, conversation and event Loom holds for each chosen namespace, as one erasure, then checks that none is left.",
   user_id:
     "The user id is the end user an agent or app named when it wrote the rows. What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it. Their words and items in meetings, chats and other sources stay too: 'A person's words and items across sources' removes those.",
   speaker:
@@ -493,10 +500,21 @@ function ScopeDialog({
   const [pickedKind, setPickedKind] = useState<Choice>(scopes[0]);
   // The scope a running request was sent for: the dialog shows it until the answer lands,
   // whatever is offered by then. Idle, it shows the scope still offered: a namespace that
-  // empties while the dialog is open (Back) leaves the org-wide one.
+  // empties while the dialog is open (Back) leaves the org-wide ones.
   const [sent, setSent] = useState<ErasureScope | null>(null);
   const busy = sent !== null;
   const [userId, setUserId] = useState("");
+  // The namespaces to choose from: the caller's own, less a pending request, and the org's,
+  // each once, less a collection. A ticked name these no longer hold is not sent.
+  const mine = useStore((s) => s.myNamespaces);
+  const orgRows = useStore((s) => s.orgNamespaces);
+  const offered = [
+    ...new Set([...(mine ?? []).filter((m) => m.status !== "pending"), ...orgRows].map((m) => m.namespace)),
+  ]
+    .filter((n) => !isCollectionName(n))
+    .sort();
+  const [chosen, setChosen] = useState<string[]>([]);
+  const ticked = offered.filter((n) => chosen.includes(n));
   const [error, setError] = useState<string | null>(null);
   const exportFile = useExportFile();
   // Closed by the gate, the dialog dismisses its open confirm, so nothing is sent below it.
@@ -510,16 +528,26 @@ function ScopeDialog({
   const user = userId.trim();
   const idleKind = scopes.includes(pickedKind) ? pickedKind : scopes[0];
   const speaker = !sent && idleKind === "speaker";
+  // A list's value is the JSON array of the ticked names, in the order the group lists them;
+  // with none ticked it is empty, so the request is not ready.
+  const list = ticked.length ? JSON.stringify(ticked) : "";
   const scope: ErasureScope = sent ?? {
     scope_type: idleKind === "speaker" ? "namespace" : idleKind,
-    scope_value: idleKind === "namespace" ? namespace : user,
+    scope_value: idleKind === "namespace" ? namespace : idleKind === "namespace_list" ? list : user,
   };
   const kind: Choice = speaker ? "speaker" : scope.scope_type;
   const userError = kind === "user_id" && userId !== "" && ["-", "*"].includes(user) ? "Name one user" : null;
   // A refusal that lands once the gate has a reason leaves the dialog open with no scope offered.
   const ready = !busy && scopes.includes(kind) && scope.scope_value !== "" && !userError;
+  // The names of the scope itself: the confirmation, the request and a running request's
+  // group all read the one value.
+  const listed = kind === "namespace_list" ? namespaceList(scope.scope_value).names : [];
   const target =
-    kind === "namespace" ? `namespace ${scope.scope_value}` : `user id ${scope.scope_value} across the org`;
+    kind === "namespace"
+      ? `namespace ${scope.scope_value}`
+      : kind === "namespace_list"
+        ? count(listed.length, "chosen namespace", "chosen namespaces")
+        : `user id ${scope.scope_value} across the org`;
   const erase = mode === "request";
   const choosing = scopes.length > 1 && scopes.includes(kind);
 
@@ -544,11 +572,18 @@ function ScopeDialog({
     if (!ready) return;
     if (erase) {
       const ok = await confirmAction({
-        title: kind === "namespace" ? `Erase everything for ${target}?` : `Erase everything filed under ${target}?`,
+        title:
+          kind === "namespace"
+            ? `Erase everything for ${target}?`
+            : kind === "namespace_list"
+              ? `Erase everything for ${count(listed.length, "namespace", "namespaces")}?`
+              : `Erase everything filed under ${target}?`,
         message:
           kind === "namespace"
             ? "Every row is deleted, in every table and external backend. Nothing can be restored."
-            : userWords(userErasureSentence, USER_CONFIRM),
+            : kind === "namespace_list"
+              ? `${listed.join(", ")}: every row is deleted, in every table and external backend, as one erasure. Nothing can be restored.`
+              : userWords(userErasureSentence, USER_CONFIRM),
         confirmLabel: "Erase",
         danger: true,
         signal: gone.current?.signal,
@@ -647,6 +682,17 @@ function ScopeDialog({
               onChange={setUserId}
               disabled={busy}
               {...fieldError("erasure-user-id-error", userError)}
+            />
+          )}
+          {/* A running request's group shows the names it sent, ticked, whatever the lists
+              hold by then. */}
+          {kind === "namespace_list" && (
+            <NamespaceChecks
+              names={sent ? listed : offered}
+              chosen={sent ? listed : chosen}
+              onChange={setChosen}
+              disabled={busy}
+              hint="The namespaces the header's picker lists."
             />
           )}
           {error && <Alert role="alert" state="danger" text={error} />}

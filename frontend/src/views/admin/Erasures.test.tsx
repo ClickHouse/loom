@@ -135,7 +135,38 @@ function signIn(roles: string[], grant: "admin" | "writer" = "writer", ownToken 
     identity: { org: "dev", namespace: "ns1", agent: "loom-ui" },
     whoami,
     myNamespaces: [{ namespace: "ns1", role: grant, status: "active" } as never],
+    // The store outlives a case: the org's rows one case gives are not the next one's.
+    orgNamespaces: [],
   });
+}
+
+/** The Erase data dialog of an org admin whose rows are `mine` and whose org's rows name `org`. */
+async function orgAdminErase(
+  mine: { namespace: string; status?: string }[] = [{ namespace: "ns1" }, { namespace: "ns2" }],
+  org: string[] = ["ns3"],
+) {
+  signIn(["org_admin"]);
+  useStore.setState({
+    myNamespaces: mine.map((m) => ({ role: "writer", status: "active", ...m })) as never,
+    orgNamespaces: org.map((namespace) => ({ namespace, role: "jwt", kind: "memory", added: true })) as never,
+  });
+  render(<ErasuresPanel />);
+  await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+  return screen.findByRole("dialog", { name: "Erase data" });
+}
+
+/** That dialog on the Chosen namespaces choice, with the group of namespaces it lists. */
+async function chosenNamespaces(...rows: Parameters<typeof orgAdminErase>) {
+  return chosenIn(await orgAdminErase(...rows));
+}
+
+async function chosenIn(dialog: HTMLElement) {
+  await userEvent.click(within(dialog).getByRole("radio", { name: "Chosen namespaces" }));
+  const group = within(dialog).getByRole("group", { name: "Namespaces" });
+  const box = (name: string) => within(group).getByRole("checkbox", { name });
+  /** Asserts the group lists exactly the boxes of `names`, in that order. */
+  const lists = (names: string[]) => expect(within(group).queryAllByRole("checkbox")).toEqual(names.map(box));
+  return { dialog, group, box, lists, erase: within(dialog).getByRole("button", { name: "Erase" }) };
 }
 
 beforeEach(() => signIn(["writer"]));
@@ -348,8 +379,176 @@ describe("ErasuresPanel", () => {
       await userEvent.click(await screen.findByRole("button", { name }));
       const dialog = await screen.findByRole("dialog", { name });
       expect(within(dialog).queryByRole("radio", { name: "One user id, across the org" })).toBeNull();
+      expect(within(dialog).queryByRole("radio", { name: "Chosen namespaces" })).toBeNull();
       await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     }
+  });
+
+  // Fails when the choice is missing or out of its place, when the confirmation names
+  // other namespaces than the request, or when the ticks go out as more than one request.
+  it("offers an org admin chosen namespaces, names each in the confirmation and sends one list", async () => {
+    const open = await orgAdminErase();
+    expect(
+      within(open)
+        .getAllByRole("radio")
+        .map((r) => r.getAttribute("aria-label")),
+    ).toEqual([
+      "This namespace",
+      "One user id, across the org",
+      "Chosen namespaces",
+      "A person's words and items across sources",
+    ]);
+    expect(within(open).getByRole("radio", { name: "This namespace" })).toBeChecked();
+    const { dialog, group, box, lists, erase } = await chosenIn(open);
+    expect(
+      within(dialog).getByText(
+        "Removes every memory, document, conversation and event Loom holds for each chosen namespace, as one erasure, then checks that none is left.",
+      ),
+    ).toBeInTheDocument();
+    expect(group).toHaveAccessibleDescription("The namespaces the header's picker lists.");
+    lists(["ns1", "ns2", "ns3"]);
+    for (const name of ["ns1", "ns2", "ns3"]) expect(box(name)).not.toBeChecked();
+    expect(erase).toBeDisabled();
+    // The request names them in the group's order, not the order of the ticks.
+    await userEvent.click(box("ns3"));
+    await userEvent.click(box("ns1"));
+    await userEvent.click(erase);
+    await waitFor(() => expect(api.requestErasure).toHaveBeenCalledTimes(1));
+    expect(confirmAction).toHaveBeenCalledTimes(1);
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Erase everything for 2 namespaces?",
+        message:
+          "ns1, ns3: every row is deleted, in every table and external backend, as one erasure. Nothing can be restored.",
+        confirmLabel: "Erase",
+        danger: true,
+      }),
+    );
+    expect(api.requestErasure).toHaveBeenCalledWith(
+      "dev",
+      { scope_type: "namespace_list", scope_value: '["ns1","ns3"]' },
+      "alice",
+      expect.anything(),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Erase data" })).toBeNull());
+    expect(toast).toHaveBeenCalledWith("Erasure completed", "ok");
+    await waitFor(() => expect(api.listErasures).toHaveBeenCalledTimes(2));
+  });
+
+  // Fails when one ticked name goes out as the scope of a single namespace.
+  it("sends one chosen namespace as a list of one", async () => {
+    const { box, erase } = await chosenNamespaces();
+    await userEvent.click(box("ns2"));
+    await userEvent.click(erase);
+    await waitFor(() => expect(api.requestErasure).toHaveBeenCalledTimes(1));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Erase everything for 1 namespace?",
+        message:
+          "ns2: every row is deleted, in every table and external backend, as one erasure. Nothing can be restored.",
+      }),
+    );
+    expect(api.requestErasure).toHaveBeenCalledWith(
+      "dev",
+      { scope_type: "namespace_list", scope_value: '["ns2"]' },
+      "alice",
+      expect.anything(),
+    );
+  });
+
+  // Fails when the group offers a collection or a namespace the caller only asked to join,
+  // or leaves out a namespace the org's rows hold because the caller asked to join it.
+  it("lists no collection and no pending request among the namespaces to choose", async () => {
+    const { lists } = await chosenNamespaces(
+      [
+        { namespace: "ns1" },
+        { namespace: "ns2", status: "pending" },
+        { namespace: "ns3", status: "pending" },
+        { namespace: "col-team" },
+      ],
+      ["ns3"],
+    );
+    lists(["ns1", "ns3"]);
+  });
+
+  it("sends nothing when the confirmation of chosen namespaces is cancelled", async () => {
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    const { dialog, box, erase } = await chosenNamespaces();
+    await userEvent.click(box("ns1"));
+    await userEvent.click(box("ns2"));
+    await userEvent.click(erase);
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+    expect(api.requestErasure).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Erase data" })).toBe(dialog);
+    expect(box("ns1")).toBeChecked();
+    expect(box("ns2")).toBeChecked();
+    expect(box("ns3")).not.toBeChecked();
+  });
+
+  it("keeps a refused erasure of chosen namespaces in its dialog, with its ticks", async () => {
+    vi.mocked(api.requestErasure).mockRejectedValueOnce(
+      new ApiError({ status: 404, message: "namespace not found", requestId: "r-5" }),
+    );
+    const { dialog, box, lists, erase } = await chosenNamespaces();
+    await userEvent.click(box("ns1"));
+    await userEvent.click(box("ns3"));
+    await userEvent.click(erase);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /^Couldn't erase 2 chosen namespaces: .*namespace not found/,
+    );
+    lists(["ns1", "ns2", "ns3"]);
+    expect(box("ns1")).toBeChecked();
+    expect(box("ns3")).toBeChecked();
+    expect(box("ns2")).not.toBeChecked();
+    expect(erase).toBeEnabled();
+    expect(api.requestErasure).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  // Fails when a running request's group follows the lists of the moment, so a name that
+  // was sent goes out of sight, or when a second request can start over the first.
+  it("shows the names a running erasure of chosen namespaces sent, ticked and disabled", async () => {
+    vi.mocked(api.requestErasure).mockImplementationOnce(() => new Promise(() => undefined));
+    const { dialog, box, lists, erase } = await chosenNamespaces();
+    await userEvent.click(box("ns1"));
+    await userEvent.click(box("ns3"));
+    await userEvent.click(erase);
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled());
+    for (const radio of within(dialog).getAllByRole("radio")) expect(radio).toBeDisabled();
+    lists(["ns1", "ns3"]);
+    for (const name of ["ns1", "ns3"]) {
+      expect(box(name)).toBeChecked();
+      expect(box(name)).toBeDisabled();
+    }
+    expect(erase).toBeDisabled();
+    // The org's rows no longer name ns3: the request that runs still does.
+    act(() => useStore.setState({ orgNamespaces: [] }));
+    lists(["ns1", "ns3"]);
+    expect(box("ns3")).toBeChecked();
+    await userEvent.click(erase);
+    expect(api.requestErasure).toHaveBeenCalledTimes(1);
+  });
+
+  it("dismisses the confirmation of chosen namespaces when the claim goes and no scope is left, and sends nothing", async () => {
+    let asked: AbortSignal | undefined;
+    vi.mocked(confirmAction).mockImplementationOnce(
+      (opts) =>
+        new Promise((resolve) => {
+          asked = opts.signal;
+          opts.signal?.addEventListener("abort", () => resolve(false));
+        }),
+    );
+    const { box, erase } = await chosenNamespaces();
+    await userEvent.click(box("ns1"));
+    await userEvent.click(erase);
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    // The token is a writer's now, by claim and by grant on ns1: no scope is left to it.
+    act(() => signIn(["writer"]));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Erase data" })).toBeNull());
+    expect(asked?.aborted).toBe(true);
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+    expect(api.requestErasure).not.toHaveBeenCalled();
   });
 
   it("with no namespace picked tells only a token that may erase to pick one", async () => {
@@ -365,16 +564,17 @@ describe("ErasuresPanel", () => {
     }
   });
 
-  it("with no namespace picked says an org admin's erasure spans the org, and erases that user", async () => {
+  it("with no namespace picked offers an org admin a user id and chosen namespaces, and erases that user", async () => {
     signIn(["org_admin"]);
     useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
     vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [], user_erasure_sentence: USER_ERASURE });
     render(<ErasuresPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
     const dialog = await screen.findByRole("dialog", { name: "Erase data" });
-    // One user is the only scope to erase, chosen first; and what it erases and leaves is
-    // said, the server's sentence first.
+    // The org-wide scopes are the ones to erase, one user chosen first; and what it erases
+    // and leaves is said, the server's sentence first.
     expect(within(dialog).getByRole("radio", { name: "One user id, across the org" })).toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: "Chosen namespaces" })).toBeInTheDocument();
     expect(within(dialog).queryByRole("radio", { name: "This namespace" })).toBeNull();
     expect(within(dialog).getByText(`${USER_ERASURE} ${USER_STAYS}`)).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
@@ -415,7 +615,7 @@ describe("ErasuresPanel", () => {
     );
   });
 
-  it("shows an open Erase the one scope left when the namespace empties", async () => {
+  it("shows an open Erase the scopes left when the namespace empties", async () => {
     signIn(["org_admin"]);
     render(<ErasuresPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
@@ -603,6 +803,12 @@ describe("ErasuresPanel", () => {
     render(<ErasuresPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Export data" }));
     const dialog = await screen.findByRole("dialog", { name: "Export data" });
+    // An export covers one namespace or one user id: it offers no list of namespaces.
+    expect(
+      within(dialog)
+        .getAllByRole("radio")
+        .map((r) => r.getAttribute("aria-label")),
+    ).toEqual(["This namespace", "One user id, across the org"]);
     await userEvent.click(within(dialog).getByRole("radio", { name: "One user id, across the org" }));
     await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
     await userEvent.click(within(dialog).getByRole("button", { name: "Download" }));

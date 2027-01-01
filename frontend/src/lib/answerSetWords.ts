@@ -1,7 +1,9 @@
 // The words of an answer's namespace set: Ask AI's "Reads:" chip and its popover, the note
-// under an answer, and a namespace's Answers tab. A line about the home itself names its
-// kind, so a collection is never called a namespace. Nothing here imports the Library's
-// collection helpers, so the chat and the settings save load these words without them.
+// under an answer, and a namespace's Answers tab. The filter's label, its no-match line and
+// the line under a cut list are also those of the erasure dialogs' group of namespaces
+// (`views/admin/NamespaceChecks`). A line about the home itself names its kind, so a
+// collection is never called a namespace. Nothing here imports the Library's collection
+// helpers, so the chat and the settings save load these words without them.
 import { ApiError } from "./errors";
 import { fmtInt } from "./format";
 import { isCollectionName } from "./namespace";
