@@ -1078,23 +1078,33 @@ source whose turns compare none.
 
 **Preview.** A dry run (`source_profile.preview`) runs the writer's plan with the
 candidate profile (`preview_plan`) on up to 200 stored items of the source that the
-caller reads, writing nothing. Of a source that is not mirrored it samples up to 400 of
-the stored addresses that the caller's label scope admits, in a stable order
-(`cityHash64`), reads their heads as a links read does (`head_rows`) and keeps the first
-200 whose head that read's visibility check admits. Of a mirrored source it takes the
-copies the caller's listing of that source selects first (`source_listing.select`,
+caller reads, writing nothing. Of a source whose items live in its namespace it draws, in
+one statement, the first 2,000 stored addresses that the caller's label scope admits in a
+stable order (`cityHash64`), which reads the source's live rows as a draw of 400 would,
+since no index serves that order. It leaves out those a read of the source's home
+withholds, then reads the heads of the rest as a links read reads them (`head_rows`) and
+keeps those that read's visibility check admits, 400 addresses at a time
+(`PREVIEW_DRAW_SLICES` slices), until it keeps 400 items or the draw ends; it plans the
+first 200 kept. So an item the checks drop takes none of the places, and within the draw
+where the sample stops does not follow how many such items hash ahead of those the
+caller reads. The draw is the bound and the trade-off: a dry run reads the source's live
+rows once and checks at most 2,000 addresses, so a sample may stop short only where more
+than 1,600 items the checks drop hash ahead of the last item it would keep without them.
+Of a mirrored or observed source, whose copies live in the namespace's mirror, it takes
+the copies the caller's listing of that source selects first (`source_listing.select`,
 newest written first, at most 200): the selection's own admission decides, so a copy is
-in the sample when its access list admits the caller, search and listing show it to them
+in the sample when the plan's check admits the caller (a mirrored copy's access list, an
+observed copy the caller's own listing presents), search and listing show it to them
 ([who discovers a copy](access-lists.md#who-discovers-a-copy)) and its source confirms
 it where a recheck is due. It reads an item's text only at the version that check or
 selection read, so an item written again in between is left out. After each chunk's plan
 it reads the heads of the chunk's items once, and leaves out an item whose head is no
 longer the live row at that version, since the plan may have read link rows a derive of
 a newer row stored. The answer retains one proof over the selected copies of a mirrored
-source, so a copy written again, or access to one that ends, before the answer is sent
-refuses it. It answers the rule changes by key, the sums over the sample, and up to 50
-items with up to 20 links of each side: `added` (a key the item does not hold),
-`changed` (a key it holds whose authority, trust entry or attributes the change
+or observed source, so a copy written again, or access to one that ends, before the
+answer is sent refuses it. It answers the rule changes by key, the sums over the sample,
+and up to 50 items with up to 20 links of each side: `added` (a key the item does not
+hold), `changed` (a key it holds whose authority, trust entry or attributes the change
 rewrites, shown as it would be stored) and `removed`. With extractors, each listed item
 also holds its first 10 matches, each extractor's in the title, then in the body, in
 text order, each with its span, its text and up to 60 characters either side, the end it
@@ -1113,8 +1123,9 @@ carries the titles and match context of the items it lists, so the dry run is re
 as a read of each listed item at the revision it read ([read
 receipts](read-receipts.md#what-gets-a-receipt)).
 
-Of a source that is not mirrored, the sample, the head read and the visibility check read
-items the caller may not read before the check drops them. So the dry run first takes the
+Of a source whose items live in its namespace, the draw, the head reads and the
+visibility checks read items the caller may not read before the checks drop them, and
+where those fall decides how many slices the checks read. So the dry run first takes the
 caller's link scope and reads what a read of the source's home withholds
 (`copy_freshness.withheld`, its stamps included), whether or not the source holds an
 item, and runs the rest as private work (`source_profile._sampled`, through
@@ -1124,22 +1135,23 @@ of `Server-Timing` and in none of the ledger row's statement figures, and carry 
 request id in `log_comment`, so `cost.summary`'s compute CPU leaves them out; the
 request's time still includes them. The withhold state is read in a shared read of its
 own (`NamespaceReads`), which counts in no request. The link scope and the text and head
-reads of the items kept stay counted, so no `ch` or `pg` part of a dry run's
-`Server-Timing` and none of its ledger row's statement figures move whether or not an
-item the caller may not read is sampled, beside the backfill count, which counts every
-live copy. Since the link scope and the withhold state are read for every such dry run,
-the mark of a request whose plan binds a mirror (the reply's `mirrored` flag, which also
-leaves the `ch` and `pg` parts out of `Server-Timing`) and the `degraded` entries the
+reads of the items kept stay counted, so within the draw's bound no `ch` or `pg` part of
+a dry run's `Server-Timing` and none of its ledger row's statement figures move whether
+or not an item the caller may not read is drawn, beside the backfill count, which counts
+every live copy. Since the link scope and the withhold state are read for every such dry
+run, the mark of a request whose plan binds a mirror (the reply's `mirrored` flag, which
+also leaves the `ch` and `pg` parts out of `Server-Timing`) and the `degraded` entries the
 scope and the withhold state note (`mirror_unread`, `extractor_links_lead`,
 `copy_stamps_unread`, `source_withhold_unread`) never follow the sample, an empty one
-included. Two tags reads of a native withhold run inside: the sample's, and the
-visibility check's withheld-copies read over the items the label scope and the reach
-check admit (`link_targets.readable_rows`, through `copy_freshness.served`). Each runs
-only for addresses that are no copy address, and the second can fail after the first
-succeeded, so the `source_withhold_unread` entry either notes still follows the sample. A
-check inside that could not verify still marks the answer the server's, and what the
-visibility check notes reaches the request only for an item it keeps. A mirrored
-source's selection runs as private work already (`source_profile._listed`).
+included. Tags reads of a native withhold run inside: the draw's, once over the whole
+draw, and the visibility check's withheld-copies read over the items of each slice the
+label scope and the reach check admit (`link_targets.readable_rows`, through
+`copy_freshness.served`). Each runs only for addresses that are no copy address, and the
+second can fail after the first succeeded, so the `source_withhold_unread` entry either
+notes still follows the draw and the slices checked. A check inside that could not
+verify still marks the answer the server's, and what the visibility check notes reaches
+the request only for an item it keeps. A mirrored or observed source's selection runs as
+private work already (`source_profile._listed`).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
 fetch, `moved` aliases from the old address and from each address the old one had moved
@@ -1328,12 +1340,15 @@ with `strong` leaves it out, and `all` answers it as `lead`. An earlier version 
 the profile no longer runs serves leads until the backfill derives its owners again; its
 `status` answers no `origin`, since the profile names the current version's alone.
 
-The answer's `labels_to_promote` is the number of further correct labels after which the
-version's links serve strong: those that pass an inline rule, and those that lift a
-shipped rule's share of correct labels to the floor, which ends `below_floor` well before
-a pass (from 51 correct of 60 at the default floor, 120 rather than 277). It is null when
-the links serve strong already, for an earlier version, and when no number does (a floor
-of 1.0).
+The answer's `labels_to_promote` is the number of further correct labels the samples the
+caller can read would need to pass: those that pass an inline rule, and those that lift
+a shipped rule's share of correct labels to the floor, which ends `below_floor` well
+before a pass (from 51 correct of 60 at the default floor, 120 rather than 277). It counts
+from the caller's own labels (**Counts** below), so it is not what promotes the version
+when labels the caller cannot read exist. It is null when the version's links serve
+strong, for an earlier version, when the caller's own labels would serve them strong
+while they serve leads (an inline rule's pass, or for a shipped rule any labels not below
+the floor, none included), and when no number does (a floor of 1.0).
 
 **A version names one rule.** A version's links and labels are told apart by the source,
 the extractor id and the version alone, whichever origin the rule has, so
@@ -1367,16 +1382,24 @@ profile row's version, which the profile read holds, is when the source's profil
 last applied, what a worklist entry waits since. The index is kept 30 s per replica from
 the start of its read. Once it is 15 s old, the next links read starts its next read
 behind it and takes the held one, so a links read waits on the read only when no index
-of the org was read within its life. That read covers every active source of the org, so
-it is private work of the links read that makes it: it counts in none of that read's
-`Server-Timing` or ledger figures. The reads that miss an org's entry at once share
-one read. A label starts a read of the org's index on the labelling replica behind
-its links reads, which take the held index until that read replaces it: the label counts
-are read on every replica's writes, so the read holds the label, and no other org's
-entry is dropped. A read of the index already running when the label lands began before
-it, so its answer is not stored over the one read after the label. A source whose links
-are off, a worker's source and a mirrored source in a namespace with no mirror list
-nothing.
+of the org was read within its life. The reads that miss an org's entry at once share
+one read. Every read of the index, one that a links read, `knowledge.source.list` or the
+worklist waits on included, runs in a context of its own (`link_audits._shared_read`),
+charged to the org (`quota_key` `<org>:`, and the org's tenant key, so it takes the org's
+slots of the ClickHouse and Postgres pools) under no caller's token, request or
+deadline. As background work, it waits up to `LOOM_PG_STATEMENT_TIMEOUT_MS` for a pooled
+Postgres connection rather than a request's `LOOM_PG_ACQUIRE_WAIT_MS`. Its statements
+read every source, profile and sample of the org, another namespace's too, so they count
+in no `ch` or `pg` part of a caller's `Server-Timing` and in none of its ledger row's
+statement figures, and carry `knowledge.extractor_serving` and no request id in
+`log_comment`, so `cost.summary`'s compute CPU leaves them out. The time of a caller that
+waits still includes the read. A label starts a read of the org's index on the labelling
+replica behind its links reads, which take the held index until that read replaces it:
+the label counts are read on every replica's writes, so the read holds the label, and no
+other org's entry is dropped. A read of the index already running when the label lands
+began before it, so its answer is not stored over the one read after the label. A source
+whose links are off, a worker's source and a mirrored source in a namespace with no
+mirror list nothing.
 `item_links_read.scope_for` binds the pairs of owner namespace and asserter that serve
 strong, within the reader's namespaces, as `StrongOnly`, in one parameter. Past what one
 form field carries (64 KiB as the driver renders the pairs: about 700 to 1,500 pairs, by
@@ -1448,9 +1471,10 @@ version above it. One whose owner a read of the namespace leaves out
 served again. One whose match is gone answers `stale` and no text in the call that
 retires it, after the fresh samples, so stale samples never fill an answer. The unlabelled
 samples are read 50 at a time, in sample-id order, until the call holds as many with text
-as it answers, and never more than one batch past what its count takes, so a call reads
-what it answers, and samples the caller cannot read, which another admin may label, cost
-it at most that batch. An answer that serves a span records a read receipt for the owner,
+as it answers, and never more than one batch past what its count takes, so a call's walk
+reads what it answers, and samples the caller cannot read, which another admin may label,
+cost the walk at most that batch; the answer's counts judge the samples apart (**Counts**
+below). An answer that serves a span records a read receipt for the owner,
 and it retains the proof of each mirrored copy its samples rest on, their owners and ends,
 so access to one that ends before the answer is sent refuses it, and notes each end's row
 on the run's record of its reads (`item_links_read.note_served`). Only the samples
@@ -1466,8 +1490,9 @@ samples and links whose owner or end the caller may not read before its checks d
 and where those fall decides how many batches and rounds it reads. So the walk runs as
 private work (`link_audits._picked`, through `item_links_read.uncounted`), as a links
 read's pages do ([the end read](#the-end-read)), and so do `label`'s read and check of
-the sample it names and every call's read of the label counts, which reads every stored
-sample of the version. Their statements, the samples the walk stores included, count in no
+the sample it names and every call's reads and checks for its counts
+(`link_audits._counted`), which read every stored sample of the version. Their
+statements, the samples the walk stores included, count in no
 `ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement figures, and
 carry no request id in `log_comment`, so `cost.summary`'s compute CPU leaves them out. The
 request's time, and with it the `app` and `handler` durations of `Server-Timing`, still
@@ -1475,26 +1500,71 @@ includes them. Reads that no sample decides stay counted, such as those of the s
 profile, the caller's link scope and the field classes where the answered ends are stored,
 so no `ch` or `pg` part of a call's `Server-Timing` and none of its ledger row's statement
 figures move whether or not a sample or link the caller may not read lies on its walk.
-`label` takes the caller's link scope whether or not the sample is stored, so a stored
-sample the caller may not read leaves those figures as a missing one does. A check inside that could not verify still marks the answer the
+Every call takes the caller's link scope, `status` and a `label` of a sample that is not
+stored included, so a stored sample the caller may not read leaves those figures as a
+missing one does. A check inside that could not verify still marks the answer the
 server's, and what the checks note, a platform grant's `namespace.platform_access` audit
 row, a check a repeat of the call must pass or the audience's cut, reaches the request only
 for a row they keep (`link_targets.readable_rows`), and nothing for the decisions and
-records they resolve (`item_links_read._unnoted`). The counts an answer carries are the
-version's, whoever reads them: `correct`, `incorrect`, `labels` and `unlabelled` count
-every sample of the version, those the caller may not read included.
+records they resolve (`item_links_read._unnoted`).
+
+**Counts.** An answer's `labels`, `correct`, `incorrect` and `unlabelled`, the interval's
+`lower_bound` and `upper_bound`, and `labels_to_promote` are computed over only the
+samples the caller may read, so two admins who read different items read different
+figures, and a sample one of them may not read moves no field of its answer but `serving`
+and `verdict`, and none of its request's figures. A sample counts when the caller's link
+scope reads the source's items where the sample is stored and the caller may read its
+owner and both ends: the check `label` passes, made by `_readable` as for the samples
+answered (`link_audits._counted`). A sample whose owner was deleted or is left out of
+reads of its namespace counts for no caller, and so does one whose check could not verify,
+which marks the answer the server's. The counts read every live sample of the version,
+2,000 at a time in sample-id order (`COUNT_PAGE`), each page after the last sample id of
+the page before, and check each page's owners and ends in the reads `label`'s check makes,
+so the private work grows with the samples the version holds. A page's read runs on one
+thread in blocks of one granule of the table, so under `FINAL` it reads the samples it
+takes and a few granules around them, not every sample past its start. A version holds
+about as many samples as it has labels, and one draw's waiting samples more, since a draw
+answers the waiting samples before it draws others. On clickhouse-local, over rows
+generated on the tables' schema with every sample readable, the private work of a `status`
+call read 8,228 rows (761 KB) in 7 statements at 2,000 samples, and 124,212 rows (12.1 MB)
+in 31 statements at 10,000, each page's read taking about 4,900 rows. A page's head reads
+read about one 64-row granule of `documents` for each owner and each end, so they also
+grow with the documents stored around them: at 2,000 samples among 200,000 documents of
+the namespace, the same call read 277,972 rows (12.3 MB), 4,000 of them in the page's
+read. Since every call takes the caller's link scope, a `status` answer also carries what
+building it notes: the request is marked mirrored when the caller's reads hold a mirrored
+source it is admitted to, and it carries the `mirror_unread` and `extractor_links_lead`
+notes.
+
+`serving` and `verdict` are the exception: they are the version's, every label counted,
+those of samples the caller may not read too. They decide the authority the version's
+links serve at for every reader ([serving](#extractor-audits)), so they are a property of
+the extractor version, not of the rows one caller reads. The interval and
+`labels_to_promote` stay the caller's, since an interval over every label, or a count of
+labels to promote from it, gives back how many labels the caller may not read and how
+many of those are correct. So the interval an answer shows can lie on the other side of
+the floor from its verdict. `labels_to_promote` is the further correct labels the samples
+the caller can read would need to pass, null unless the version's links serve leads and
+null when the caller's own labels would serve them strong: an inline rule's pass, or for
+a shipped rule any labels not below the floor, none included.
 
 **Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
-admin, each current version of the namespace's sources that serves leads, with the labels
-it still needs (`state`: `too_few_labels`, `undecided` or `below_floor`).
-`knowledge.source.list` answers each extractor's `serving`, `labels`, `lower_bound` and
-`labels_to_promote` to a namespace admin. Each `knowledge_source_governance` pass counts
-the versions below the floor across the deployment, over the orgs that hold labels, into
-`loom.extractors.below_floor`. A pass reads the orgs in turn from the one past the org the
-last pass read, and counts an org its deadline leaves unread as the last pass that read it
-did, so a pass cut short goes on at the next. A count publishes nothing until the
-process's passes have read every labelled org once, as after a restart, since an org
-none of them read would count 0; neither does a failed count, and the last one ages out
+admin, each current version of the namespace's sources that serves leads, with its verdict
+as its `state` (`undecided`, too few labels included, or `below_floor`) and a label that
+names what settles it (`link_audits.due_label`). `knowledge.source.list` answers each
+extractor's `serving` to a namespace admin. Neither answers a count of the version's
+labels, an interval or labels to promote: those would count every label of the version, so
+an admin who may not read some samples could read back how many labels those hold and how
+many are correct, and giving each admin its own would read the version's samples for every
+version listed. An admin's own counts are `knowledge.links.audit`'s (**Counts** above),
+and the dashboard's source page links each extractor to the Link audits screen for them.
+Each `knowledge_source_governance` pass counts the versions below the floor across the
+deployment, over the orgs that hold labels, into `loom.extractors.below_floor`. A pass
+reads the orgs in turn from the one past the org the last pass read, and counts an org its
+deadline leaves unread as the last pass that read it did, so a pass cut short goes on at
+the next. A count publishes nothing until the process's passes have read every labelled
+org once, as after a restart, since an org none of them read would count 0; neither does a
+failed count, and the last one ages out
 ([LoomExtractorBelowPrecisionFloor](../operations/alerts.md#loomextractorbelowprecisionfloor)).
 
 **Gate.** `sample` and `label` show stored item text around each span, hidden passages
@@ -1646,6 +1716,56 @@ its statements in `system.query_log`, grow with the rows its checks drop at a po
 address, and neither the ledger row nor `cost.summary` charges the request for them. Only
 a search's link expansion runs within the op's budget.
 
+The document links read for `knowledge.inspect`, the pages built from a document, and for
+`decision.record`, `decision.outcome` and `memory.backlinks`, the documents that rest on a
+decision, run the same way, and their bounds count only rows the reader may read.
+`derived_into` reads `loom.document_links` through its reverse table, where a key of a
+page the reader may not read takes a place in a read and so decides whether the document
+reads on and which pages are checked and titled: every statement it sends, the titles read
+included, runs as private work. A read takes the first keys of each document from the
+reverse table, decided on that table's own newest versions, then the live edges at those
+keys from `loom.document_links`. A document reads on from the last key it took, twice as
+many keys each time up to 10,000, until it holds 101 readable live pages or its keys end,
+so no bound cuts what it lists or `derived_into_more`. A key whose edge
+`loom.document_links` no longer holds (an erasure between its two deletes, a scrubbed
+edge, the view's lag) still moves the next read past it. Each read returns at most the
+edges at the keys it takes of each document, which are decided before the next read runs,
+and its cursor is compared column by column. For a document with E live keys in the
+reverse table, the reads number at most 8 + ⌊(E − 12,827)/10,000⌋. A read of one
+document reads the keys it takes and up to three granules of each part around them, every
+version and ended edge included, so its reads together read its keys once, plus up to
+three granules of each part per read; a first read of several documents reads through
+each one's keys. A read of one document runs on one thread in blocks of one granule
+(1,024 rows): by default its FINAL merge emits blocks of about 65,000 rows and its
+threads read their ranges ahead, so each read would run through every key of the
+document past the cursor. Each read also reads the granules of `loom.document_links` that
+hold the keys it took. The documents that rest on a decision (`resting_documents`) are
+found by reads of `loom.document_link_targets` whose rows include documents the caller may
+not read. Those reads and the checks of what they found run as private work: 1,000 rows,
+then twice as many each time up to 10,000, each from the last document the one before
+took, until they hold 1,000 documents the caller may know of or the rows end, so a
+document it may not read takes no place among the 1,000 counted. For R documents resting
+on the keys, the reads number at most 5 + ⌊(R − 15,000)/10,000⌋; a read of one key reads
+the rows it takes and up to three granules of each part around them, and a read of
+several keys reads every row of each past the cursor, every version and ended edge
+included. The heads and titles of the documents the caller may know of count as the
+caller's own work.
+
+Rows the reader may not read decide how far past the answer's last row these reads go,
+since a read takes a fixed number of keys or rows. So each read's checks hold what they
+note (`link_targets.notes_held`) and give it back only for the rows up to the last one the
+answer stands on: of the pages of the live edges a read returns, those up to the one that
+proves `derived_into_more`, by address, or every one of a document with none, and of the
+resting documents, those up to the 1,000th counted, or every one while fewer are. A
+document reads on only while it holds at most 100 such pages, and the resting read only
+while it counts fewer than 1,000, so the last row is found in the last read and every
+earlier read gives back every row. The rows up to there are the same with or without the
+rows the reader may not read, so a row it may not read leaves no recorded check,
+`namespace.platform_access` row or audience cut, and a key whose edge is gone names no
+page, so it leaves none either. What is given back includes the audience's cut of a page
+read before the one that proves more, which could take a place in the answer. A check that
+could not be verified still marks the answer the server's, as every check does.
+
 ### Resolution and visibility
 
 The other end of each row resolves at read, so an item stored after the link that names
@@ -1654,7 +1774,7 @@ it resolves on the next read, with no job:
 - an entity address is a node of state `unresolved`, with the entity's kind;
 - a board address, `github://<owner>/projects/<n>`, is a node of state `unresolved` and
   kind `board`, since no item is stored at it (`github_boards.board_at`);
-- otherwise one alias read by key over the owner namespaces picks the alias of each key:
+- otherwise an alias read by key over the owner namespaces picks the alias of each key:
   a move before a lookup form before an external key, then the newest, then the first by
   namespace, address and asserting item. An alias counts only when the reader may read
   the item that asserts it, as a link's owner; in a mirror, whose source mappings name no
@@ -1668,10 +1788,27 @@ it resolves on the next read, with no job:
   the documents of the namespace it is shown in, and a link toward a labelled document's
   address finds it. An item the reader cannot read never decides where an end is found,
   so it never makes a readable link appear;
-- one head read per namespace answers the candidates, the aliases' owners and the new
-  link owners together; the first live head the reader may read wins, else a deleted one
-  (`gone`), else the row is dropped, as one that names nothing. A move names the end's
-  own address in `moved_from` only when the item it names is the one found;
+- the heads are read in rounds, one head read per namespace in each, and each round's
+  heads are checked before the next. The first reads the new link owners, with the
+  candidates and aliases' owners of the ends whose rows an item the read already
+  admitted asserts (the seed, an owner an earlier page admitted, or a finding's record
+  or a decision that owns the row and resolved). The next reads the candidates and
+  aliases' owners of the other ends the owner check kept a row toward, their aliases
+  read first. The item an alias names is read in the round of the alias's end when the
+  alias is a source's own mapping or its owner is one the read already admitted; only
+  an alias whose owner is still unchecked waits for the round after that check. The
+  read stops at a round that adds no head (`_end_heads`), so a row only items the read
+  already admitted assert takes up to two rounds, and a row an owner checked on the
+  page asserts up to three. No alias, head or check at the end of a row the owner
+  check drops is read or run. Each round's mirrored copies past their age are
+  rechecked in a call of their own after the earlier rounds', and the plan's asks
+  share one `knowledge_live_search_timeout_s` (`ReadPlan.confirm`): a copy waits only
+  what the earlier rounds' asks left, one no answer reaches in that time is withheld
+  as `recheck_unavailable`, which can drop its link, and a later plan of the request
+  starts from the summed wait (`ReadPlan.follow`). The first live head the reader may
+  read wins, else a deleted one (`gone`), else the row is dropped, as one that names
+  nothing. A move names the end's own address in `moved_from` only when the item it
+  names is the one found;
 - two links to one address asserted in different namespaces may so find different
   items, but an edge names its ends by address alone: among the links one read keeps,
   an address names the first live item a link toward it finds in key order, else the
@@ -1679,15 +1816,16 @@ it resolves on the next read, with no job:
   keeping the proofs its own end rests on. The `revision` a link names marks the node
   `revised` only when that link's own end found the item the node shows.
 
-The same alias read and head reads also look for the item each namespace asserting a link
-stores at the address the link's rows are read from, by that address's key and stored
-forms. It decides no end: the link's edge is masked under it
+The same alias and head reads also look for the item each namespace asserting a link
+stores at the address the link's rows are read from, by that address's stored forms
+and the aliases of its key that namespace holds, once the owner check kept a row of the
+link. It decides no end: the link's edge is masked under it
 ([field classes](sharing.md#field-classes)) when the reader may read it and an item of
-its namespace that asserts the link. A row the item read itself asserts names its address
-for this lookup only where a row of the same relation, direction and other end key
-carries an attribute: an edge with none holds no text to mask. Nothing is looked for at
-the address of an entity, a board, a finding's record or a decision. A page whose ends
-are no items makes the two reads for it.
+its namespace that asserts the link. A row the item read itself asserts names its
+address for this lookup only where a row of the same relation, direction and other end
+key carries an attribute: an edge with none holds no text to mask. Nothing is looked for
+at the address of an entity, a board, a finding's record or a decision. A page whose
+ends are no items makes the two reads for it.
 
 Each end key is bound as one parameter of its arm, 128 arms to a statement. The alias
 keys and a namespace's head addresses are cut to what one form field carries
@@ -1721,13 +1859,16 @@ copy is never read. A mirrored copy the caller did not name is readable, as the 
 of a link or as the item that asserts a link or an alias, only where search and listing
 also show it to the caller ([who discovers a copy](access-lists.md#who-discovers-a-copy),
 `ReadPlan.discoverable`); the item a read starts from is found by its address, by the
-read check alone. A row is kept only when its owner is live and readable and its other
-end resolved, and only then is it joined into a link and counted: `degree`, a cut's
-`remaining` and every cursor count readable links alone. A decision address resolves to
-no head and its owner has none, so a lineage row is dropped and counted nowhere. A node
-shows the namespace a reader reads an item in, a mirrored copy's registration rather than
-its mirror, and never a copy's suffix, and the kind of source that wrote it, read once
-for the seed and the nodes an answer serves.
+read check alone. Since the end of a row the owner check drops is never read or checked,
+no copy withheld there is counted into an answer's coverage, no failed check of it fails
+the plan, no source is asked about it and no note of its namespace's reach reaches the
+request: those follow the rows the reader may read alone. A row is kept only when its
+owner is live and readable and its other end resolved, and only then is it joined into a
+link and counted: `degree`, a cut's `remaining` and every cursor count readable links
+alone. A decision address resolves to no head and its owner has none, so a lineage row is
+dropped and counted nowhere. A node shows the namespace a reader reads an item in, a
+mirrored copy's registration rather than its mirror, and never a copy's suffix, and the
+kind of source that wrote it, read once for the seed and the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
 as the item asserting a served link, keeps the admission its check returned. A link
@@ -1760,8 +1901,9 @@ or issue to it ([closure](#closure-in-the-code-plane)), and the bisect's causes,
 link that names a cause it keeps ([cause ranking](#authority-in-cause-ranking)). A
 decision chain notes each item asserting a link it keeps that is no decision
 ([lineage links](decision-lineage.md#lineage-links)). A per-item decision's row carries
-the item it governs from (`_decision_row`), so an answer that serves it, as an end or as
-the item asserting a link, and a chain that places or counts it, note that item as read.
+the item it governs from (`_decision_row`), so an answer that serves or counts its link,
+as the link's end or as the item asserting it, and a chain that places or counts it,
+note that item as read.
 
 The finding records and decisions that own a page's rows are resolved before the owner
 check, since resolving them is that check. So are those at the ends of rows an item the
@@ -2257,7 +2399,11 @@ counts' leg reads `sources_unread`, and a listing page's `set_changed` reads unk
 where its scope digests as on the first page and no document of the namespaces' own was
 written since, named `search.query: set_changed_unread (mirror_unread)`, as under any
 failed plan. The asks of the search's plan wait what the filters' plans left of
-`knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs.
+`knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs. A
+filter's links read reads and checks no item at the end of a row its owner check drops
+([resolution](#resolution-and-visibility)), so the copies it counts into the search's
+coverage and the state of the plans it hands on are the same whether or not a row the
+reader may not read names a copy.
 
 Every refusal names the field and the narrowing to send; one past a count also names the
 count, and the setting that holds it when one does. `search.query` compiles the filters
@@ -3430,7 +3576,7 @@ build writes is erased by this one.
   `labels_to_promote`, `Serving`, `serving_of`.
 - `server/knowledge/store/link_audits.py`: `candidates`, `live_samples`, `sample_row`,
   `recut_row`, `retired_row`, `insert_samples`, `samples`, `sample`, `label_row`,
-  `insert_label`, `label_counts`, `org_label_counts`, `audited_versions`,
+  `insert_label`, `counted_samples`, `org_label_counts`, `audited_versions`,
   `retire_sources`, `retire_versions`, `labelled_orgs`.
 - `server/knowledge/app/link_audits.py`: `handle_knowledge_links_audit`, `serving_index`,
   `downgrade_for`, `due_versions`, `fill_serving`, `below_floor_count`.

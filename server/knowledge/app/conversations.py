@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth import authz
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.fanout import namespaces_to_search
 from server.clients._http_errors import (
     ConfigurationRefused,
@@ -23,7 +23,7 @@ from server.clients._http_errors import (
     refused_key,
 )
 from server.clients._retry import last_failure
-from server.core import ch_params, governance_journal, naming, pg
+from server.core import ch_params, governance_journal, label_scope, naming, pg
 from server.core.background import bounded_gather
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
@@ -116,6 +116,11 @@ from server.knowledge.domain.conversations import (
     THREAD_EXCERPT_CHARS,
     clickhouse_refuses,
     metadata_object,
+)
+from server.knowledge.domain.data_uris import (
+    SENSITIVITY_CHANGE,
+    SensitivityChange,
+    elide_data_uris,
 )
 from server.knowledge.domain.session_reach import delete_verdict
 from server.knowledge.domain.session_refs import (
@@ -822,6 +827,14 @@ async def _append_turn(
             return ConversationAppendOutput(
                 msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
             )
+    # A mapped writer marks a stored turn that an instance transfer moves: its text stays.
+    if mapped_writer is None:
+        # Derive the id from the original turn. Different images can have the same header.
+        try:
+            content = await asyncio.to_thread(elide_data_uris, input.content)
+        except SensitivityChange as exc:
+            raise ValidationError(SENSITIVITY_CHANGE) from exc
+        input = input.model_copy(update={"content": content})
     never_embedded = await _never_embedded_reason(input.role, input.content)
     meta = dict(input.metadata)
     if source_class:
@@ -2063,8 +2076,10 @@ async def _update_head(input: ConversationUpdateInput) -> ConversationUpdateOutp
 # sagas a page (`refusals.py`), so a person cannot fill it.
 SESSION_SAGAS_PER_REQUESTER = 3
 
-# The steps that delete a session's rows; the saga's census step deletes nothing.
-_SESSION_STEPS = frozenset(name for name, _ in SESSION_STEPS)
+# The steps that delete a session's rows, which the answer counts: the saga's census step
+# deletes nothing, and `instance_transfers.drop` drops the org's transfer bundles whole,
+# which only a platform admin reads.
+_SESSION_STEPS = frozenset(name for name, _ in SESSION_STEPS) - {"instance_transfers.drop"}
 
 
 async def handle_conversation_delete(
@@ -2083,7 +2098,14 @@ async def handle_conversation_delete(
     Under the session's cluster lease, a saga of the session still running is answered as it
     stands, and a requester with `SESSION_SAGAS_PER_REQUESTER` unfinished session deletes is
     refused with a retryable 503 until one ends. Until every replica knows the session scope,
-    `erase_session` answers a retryable 503 (rolling upgrades)."""
+    `erase_session` answers a retryable 503 (rolling upgrades).
+
+    The erasure deletes the turns of every label set in the derived shadow, and the evidence
+    turns and chunks a capture stored there, whatever the caller is served, so the answer
+    counts what each step deleted only in an org that holds no labelled row
+    (`label_scope.may_hold_labelled_rows`, decided before the erasure): elsewhere a count
+    would tell the caller how many rows the session held that they cannot read. It never
+    counts the org's transfer bundles the erasure drops (`_SESSION_STEPS`)."""
     from fastapi import HTTPException
 
     from server.knowledge.store import conversations as conversation_repo
@@ -2106,6 +2128,7 @@ async def handle_conversation_delete(
     own = await _authorize_session_delete(org, namespace, session_id, me, requester)
     if own is not None:
         return _unfinished_delete(session_id, own)
+    counted = not await label_scope.may_hold_labelled_rows(org)
     async with conversation_repo.saved_message_write_lock(org, namespace, session_id):
         # One read inside the lease, so two deletes of a session on two replicas open one saga.
         open_sagas = await ledger_reads.open_session_sagas(
@@ -2125,6 +2148,8 @@ async def handle_conversation_delete(
                 org, namespace, session_id, requester=requester
             )
     rows = {step.step: step.rows_affected for step in out.steps if step.step in _SESSION_STEPS}
+    if not counted:
+        rows = {}
     return ConversationDeleteOutput(
         thread_id=session_id,
         erasure_id=out.erasure_id,
@@ -2192,10 +2217,11 @@ async def deletable_sessions(
     if not sessions:
         return set()
     namespaces = sorted({namespace for namespace, _ in sessions})
-    found, admin_flags = await asyncio.gather(
-        session_lexical.session_writers(org, sorted(sessions)),
-        asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
-    )
+    with keeping_unverified():
+        found, admin_flags = await asyncio.gather(
+            session_lexical.session_writers(org, sorted(sessions)),
+            asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
+        )
     admin_of = {ns for ns, admin in zip(namespaces, admin_flags, strict=True) if admin}
     return {
         session

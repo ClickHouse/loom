@@ -5724,6 +5724,11 @@ fn knowledge_delete() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.delete:marks_open"
     );
+    assert_eq!(
+        encoded["note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.delete:note"
+    );
 }
 #[test]
 fn knowledge_restore() {
@@ -7699,6 +7704,11 @@ fn knowledge_source_inspect() {
         encoded["deferred_deletions"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:deferred_deletions"
+    );
+    assert_eq!(
+        encoded["hold_counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:hold_counts_withheld"
     );
     assert_eq!(
         encoded["retirements"],
@@ -12032,6 +12042,11 @@ fn erasure_request() {
         "erasure.request:steps_completed"
     );
     assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.request:counts_withheld"
+    );
+    assert_eq!(
         encoded["ignored_args"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "erasure.request:ignored_args"
@@ -12126,6 +12141,11 @@ fn erasure_status() {
         encoded["copies_reached"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:copies_reached"
+    );
+    assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.status:counts_withheld"
     );
     assert_eq!(
         encoded["storage_clear_at"],
@@ -16916,6 +16936,11 @@ fn org_set_embedding_endpoint() {
         "org.set_embedding_endpoint:note"
     );
     assert_eq!(
+        encoded["generation"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.set_embedding_endpoint:generation"
+    );
+    assert_eq!(
         encoded["updated_by"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "org.set_embedding_endpoint:updated_by"
@@ -17005,6 +17030,11 @@ fn org_embedding_endpoint() {
         encoded["note"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "org.embedding_endpoint:note"
+    );
+    assert_eq!(
+        encoded["generation"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.embedding_endpoint:generation"
     );
     assert_eq!(
         encoded["updated_by"],
@@ -27931,6 +27961,11 @@ fn skill_decide() {
         "skill.decide:self_published"
     );
     assert_eq!(
+        encoded["restored"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.decide:restored"
+    );
+    assert_eq!(
         encoded["dry_run"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "skill.decide:dry_run"
@@ -27946,6 +27981,11 @@ fn skill_review() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["restored"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.review:restored"
+    );
 }
 #[test]
 fn skill_usage() {

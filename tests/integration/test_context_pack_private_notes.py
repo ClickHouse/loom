@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.core import instances
+from server.memory.app import namespace_health
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration.test_private_notes import ANN, HOME, TEAM, _Team
@@ -73,6 +74,8 @@ def _key(line: str) -> str:
 async def test_section_is_only_the_owners(team: _Team) -> None:
     await _rule(team)
     await _in_process.drain()
+    # A cold health audit can finish after the rest of the pack and change its coverage.
+    await namespace_health.namespace_health(team.org, TEAM)
     alone = await _packs(team)
     before = await _packs(team, "bob")
     logged, sizes = await _events(team, TEAM, ["context.pack"])

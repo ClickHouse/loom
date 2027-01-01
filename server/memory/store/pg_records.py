@@ -1235,8 +1235,10 @@ async def any_head(org: str, namespace: str, schema_name: str) -> bool:
 async def kind_heads(
     org: str, namespace: str, schema_name: str, keys: Sequence[str], *, tag: str
 ) -> list[dict[str, Any]]:
-    """The heads of `keys` the request may read (`_served`), each with its version and
-    whether its writer's live row of the schema's kind carries `tag` (`proposed`)."""
+    """The heads of `keys` the request may read (`_served`), each with its version,
+    whether its writer's live row of the schema's kind carries `tag` (`proposed`), and the
+    label columns of that writer's memory row at the key (`_WRITER_LABEL`), which `_served`
+    judges the head by and the run's record takes of a head a reader is served."""
     keys = _storable_only(keys)
     if not keys or not _storable(org, namespace, schema_name):
         return []
@@ -1246,12 +1248,12 @@ async def kind_heads(
     rows = await pg.fetch(
         "SELECT r.memory_key, r.record_id::text AS rid, r.record_json, r.valid_at, "
         "r.created_at, r.identity_agent, r.user_id, r.session_id, r.source_class, r.version, "
-        f"{tagged} AS proposed "
-        "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
+        f"{tagged} AS proposed, w.* FROM loom.records r {_WRITER_LABEL} "
+        "WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         f"AND r.memory_key = ANY($4::text[]){served}",
         *args,
     )
-    return [_times(r) for r in rows]
+    return [{**_times(r), **_writer_label(r)} for r in rows]
 
 
 async def head_labels(
@@ -1280,7 +1282,7 @@ async def head_labels(
 async def heads_by_ids(
     org: str, namespace: str, record_ids: Sequence[str]
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
-    """The heads of `record_ids` the request may read (`_served`), newest update first, as
+    """The heads of `record_ids` the request may read (`_served`), in no order, as
     memory.record.query hydrates them, and their field states by record id. An id no head
     holds, one whose writer's row the request's label scope leaves out, or one past its end
     (`record_kinds.current_record_sql`), is not answered: the scan judged the record by the
@@ -1293,10 +1295,10 @@ async def heads_by_ids(
     served = await _served(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.record_id::text AS rid, r.schema_name, r.memory_key, "
-        "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, r.updated_at, "
+        "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, "
         "r.version::text AS version, r.source_class FROM loom.records r "
         "WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) "
-        f"AND {current_record_sql('r')}{served} ORDER BY r.updated_at DESC",
+        f"AND {current_record_sql('r')}{served}",
         *args,
     )
     states: dict[str, dict[str, str]] = {}

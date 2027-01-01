@@ -48,7 +48,8 @@ GENERATION = 2**60 + 1
 @pytest.fixture(autouse=True)
 def _no_admin_grant_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     # The other reads that ask the admin grant are tested in their own files, so the
-    # grants these tests count are the worker entry's.
+    # grants these tests count are the list's own admin read, which comes first, and the
+    # worker entry's.
     monkeypatch.setattr(
         source_ops.catalog_admin,
         "cards_of",
@@ -145,7 +146,8 @@ class _Caller:
     """The grants and canonical subject the auth reads answer, and every read made."""
 
     admin: bool = False
-    writer: bool = True
+    # The writer grant, or the error its read raises.
+    writer: bool | Exception = True
     # The canonical subject own_subject answers, or the error it raises.
     subject: str | Exception = "reader@example.com"
     grant_error: Exception | None = None
@@ -160,11 +162,15 @@ class _Seen:
     # Whether the list's and the inspect's request was marked as serving a mirror.
     list_marked: bool
     inspect_marked: bool
+    # Whether the list's and the inspect's request counts as the server's failure.
+    list_unverified: bool
+    inspect_unverified: bool
 
 
 def _no_rates(monkeypatch: pytest.MonkeyPatch) -> None:
     """The budget reads, which ask the admin grant and are tested in
-    test_source_rate_views.py: none here, so `grants` counts the worker entry's alone."""
+    test_source_rate_views.py: none here, so `grants` counts the list's own admin read
+    and the worker entry's."""
     monkeypatch.setattr(source_ops, "_list_rates", AsyncMock(return_value={}))
     monkeypatch.setattr(source_ops, "_fill_rate", AsyncMock())
 
@@ -193,7 +199,10 @@ def _seen(
         caller.grants.append((role, hides_answer))
         if caller.grant_error is not None:
             raise caller.grant_error
-        return caller.admin if role == Role.ADMIN else caller.writer
+        answer = caller.admin if role == Role.ADMIN else caller.writer
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     if isinstance(caller.subject, Exception):
         caller.own.side_effect = caller.subject
@@ -217,7 +226,14 @@ def _seen(
                     KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=entry.name)
                 )
                 seen.append(
-                    _Seen(entry, inspected, listing.mirror_marked, inspecting.mirror_marked)
+                    _Seen(
+                        entry,
+                        inspected,
+                        listing.mirror_marked,
+                        inspecting.mirror_marked,
+                        listing.answered_unverified,
+                        inspecting.answered_unverified,
+                    )
                 )
             return seen
 
@@ -263,6 +279,8 @@ _OUTAGE = BackendUnavailableError("grant store unavailable", operation="grants")
         (_Caller(subject=OWNER, writer=False), _PUBLIC),
         (_Caller(admin=True, subject=OWNER, writer=False), _OPERATOR),
         (_Caller(subject=OWNER, grant_error=_OUTAGE), _PUBLIC),
+        (_Caller(subject=OWNER, writer=_OUTAGE), _PUBLIC),
+        (_Caller(admin=True, subject=OWNER, writer=_OUTAGE), _OPERATOR),
         (_Caller(admin=True, subject=_OUTAGE), _OPERATOR),
         (_Caller(subject=_OUTAGE), _PUBLIC),
     ],
@@ -275,6 +293,8 @@ _OUTAGE = BackendUnavailableError("grant store unavailable", operation="grants")
         "owner-without-writer",
         "owner-without-writer-but-admin",
         "grant-read-fails",
+        "owner-whose-writer-grant-read-fails",
+        "admin-and-owner-whose-writer-grant-read-fails",
         "admin-whose-subject-read-fails",
         "reader-whose-subject-read-fails",
     ],
@@ -297,8 +317,13 @@ def test_a_registration_shows_its_binding_to_its_operators_and_its_account_to_it
     assert (seen.list_marked, seen.inspect_marked) == (private, private)
     dumped = seen.listed.model_dump_json()
     assert "urn:page" not in dumped and "approval" not in dumped
-    # The grant reads decide only what the listing shows.
-    assert all(hides is False for _, hides in caller.grants)
+    # List and inspect read the admin grant first, and the owner's writer grant once the
+    # caller is the registration's owner: a grant either could not verify counts the
+    # request as the server's failure, whichever field it gates.
+    unverified = caller.grant_error is not None or isinstance(caller.writer, Exception)
+    assert (seen.list_unverified, seen.inspect_unverified) == (unverified, unverified)
+    assert caller.grants[0] == (Role.ADMIN, True)
+    assert all(hides for _, hides in caller.grants)
 
 
 _HINTED = "2026-01-01T00:05:00+00:00"
@@ -337,7 +362,8 @@ def test_the_time_of_an_early_refresh_is_answered_to_the_registrations_operators
 
 @pytest.mark.parametrize(
     ("caller", "grants"),
-    [(_Caller(), [Role.ADMIN]), (_Caller(subject=OWNER), [Role.WRITER])],
+    # The list reads the admin grant first, whatever the namespace holds.
+    [(_Caller(), [Role.ADMIN]), (_Caller(subject=OWNER), [Role.ADMIN, Role.WRITER])],
     ids=["reader", "owner"],
 )
 def test_a_listing_reads_the_callers_standing_once_for_every_registration(
@@ -409,7 +435,8 @@ def test_any_other_source_has_no_worker_entry_and_asks_no_standing_for_one(
     )
     caller = _Caller(admin=True, subject=OWNER)
     seen = _seen(monkeypatch, [native, _assigned()], caller)
-    assert caller.grants == [] and caller.own.await_count == 0
+    # Only the admin read the list and each inspect ask first, whatever the source holds.
+    assert caller.grants == [(Role.ADMIN, True)] * 3 and caller.own.await_count == 0
     for each in seen:
         assert each.listed.worker is None and each.inspected.worker is None
         assert not each.list_marked and not each.inspect_marked

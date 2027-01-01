@@ -10,6 +10,7 @@ name."""
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
@@ -129,7 +130,9 @@ class Obedient:
         self.read: list[str] = []
         self.sent: list[model.SearchResult] = []
 
-    async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
+    async def stream(
+        self, messages: list, descriptors: list, maximum: int, turn: model.Turn
+    ) -> AsyncGenerator[str]:
         self.read = [m["content"] for m in messages if m["role"] == "tool"]
         self.sent = [
             r for m in messages if m["role"] == "tool" for r in m.get("search_results", ())

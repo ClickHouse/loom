@@ -163,6 +163,8 @@ _CALLERS = {
     "holds and sends nothing",
     "server/memory/app/consolidate.py": "a comparison still owed keeps both its rows out of a "
     "merge; the merge commits",
+    "server/memory/app/copy_ops.py": "the policy generations a copy hands its commit, "
+    "taken before its first pass and again after a contended one; the commit rechecks them",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",
@@ -214,7 +216,9 @@ _CALLERS = {
     "server/memory/app/update.py": "a write's guard; the write commits",
     "server/memory/app/write.py": "a write's guard; the write commits",
     "server/memory/store/code_links.py": "the code-link worker's heads and linkable ids "
-    "are read durably before it writes or deletes ClickHouse links",
+    "are read durably before it writes or deletes ClickHouse links; the ids and heads of a "
+    "search's hits decide the link state its answer shows, the ids bound into a ClickHouse "
+    "read: no row is sent",
     "server/memory/store/conflict_candidates.py": "the pinned heads a write is judged on: "
     "a refusal before its commit, or the write, which commits",
     "server/memory/store/conflicts.py": "reads durably whether a writer still holds the "

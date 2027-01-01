@@ -270,8 +270,9 @@ async def test_a_delete_served_no_document_retires_the_orphans_a_missing_one_wou
     hidden = await _delete()
     assert hidden.model_dump_json() == missing.model_dump_json()
     assert (hidden.deleted, hidden.chunks_tombstoned) == (orphans > 0, orphans)
+    # The missing document's steps answer first; the hidden document goes after them.
     retired = [f"orphans of {NS}"] if orphans else []
-    assert (world.acted, world.live) == ([SHADOW, *retired], {})
+    assert (world.acted, world.live) == ([*retired, SHADOW], {})
 
 
 async def test_a_hidden_document_under_the_target_holds_its_chunks(
@@ -351,8 +352,8 @@ async def test_a_head_stored_since_the_pair_read_that_the_caller_is_not_served_i
     request is not served as the address's pair serves it (`write_labels.served_by`): one
     of a label set it does not read, a kept version under the per-item mode `none`, a row
     of a set that carries items under that mode, or another person's kept version under
-    the mode `admitted`. The delete then runs as for a deleted head: it answers as none
-    and removes the other name's document. A head the request is served (a per-item row
+    the mode `admitted`. The delete then runs as for no document there: it answers as
+    none and removes the other name's document. A head the request is served (a per-item row
     under `admitted`, its person's own kept version) is deleted with the other name's
     document, or named in the guard's conflict, which removes nothing."""
     world.put(_doc(NS, 1))
@@ -1670,7 +1671,7 @@ async def _upsert_sent(
         return pair
 
     monkeypatch.setattr(source_claims, "document_pair", paired)
-    with request_work.bind(request_work.RequestWork()):
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
         try:
             answer = (await writes.handle_knowledge_upsert_op(body)).model_dump()
         except LoomServerError as e:
@@ -1987,8 +1988,9 @@ async def test_a_hidden_document_under_the_other_name_goes_under_the_writes_own_
     which covers both names, before its row lands, deciding from the holds it read under
     the claim, and reads the other name there whatever it holds, whichever name it lands
     in: a write landing in the shadow over a target document carrying a removal entry the
-    request does not hold too. The removal itself is faked, so its own statements aside
-    both writes send, read and answer alike."""
+    request does not hold too. The removal itself is faked; it and the read of the other
+    name after it aside, which runs as private work, both writes send, read and answer
+    alike."""
     from server.memory.domain.labels import Pair
     from tests.unit.document_store_fake import DocumentWrites
 
@@ -2059,21 +2061,35 @@ async def test_a_hidden_document_under_the_other_name_goes_under_the_writes_own_
         routes = [("FROM loom.documents FINAL", target_rows)]
         answer, statements = await _upsert_sent(monkeypatch, pair, [], body(), routes)
         sent[case] = (answer, statements, list(store.log), store.claims.taken())
-        assert counted == ([True] if shadow else [])
+        # In the shadow, the target read again after a removal runs as private work.
+        assert counted == ([True] if shadow else []) + ([False] if shadow and pair.live else [])
     (empty, empty_sent, empty_log, empty_claims) = sent["empty"]
     (answer, hidden_sent, hidden_log, hidden_claims) = sent["hidden"]
     assert answer["outcome"] == empty["outcome"] == "published"
     assert {k: v for k, v in answer.items() if k != "doc_id"} == {
         k: v for k, v in empty.items() if k != "doc_id"
     }
+    if shadow:  # one statement more: the target read again after the removal (`counted`)
+        target_reads = [
+            i
+            for i, (_, sql, p) in enumerate(hidden_sent)
+            if "FROM loom.documents" in sql and (p or {}).get("ns") == NS
+        ]
+        del hidden_sent[target_reads[-1]]
     assert [(kind, sql) for kind, sql, _ in hidden_sent] == [
         (kind, sql) for kind, sql, _ in empty_sent
     ]
     assert _holds_reads(hidden_sent) == 2
     assert hidden_claims == empty_claims and len(empty_claims) == 1
-    assert [step for step in hidden_log if step != "removed"] == empty_log
+    # The removal, then the other name read again under the claim
+    # (`writes._remove_landed_over`), before the row: the target's from ClickHouse, the
+    # shadow's from the store.
+    removal = slice(hidden_log.index("removed"), hidden_log.index("row written"))
+    assert hidden_log[removal] == ["removed", "other read"] + (
+        [] if shadow else ["shadow read", "rows read"]
+    )
+    assert hidden_log[: removal.start] + hidden_log[removal.stop :] == empty_log
     assert empty_log.count("other read") == 1  # under the claim, whatever it holds
-    assert hidden_log.index("removed") < hidden_log.index("row written")
     ((doc, held),) = removed
     assert doc == hidden and held is not None  # the holds read under the claim decide
     landed = (apart if shadow else store.documents)[URI]

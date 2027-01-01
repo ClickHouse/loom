@@ -150,20 +150,27 @@ async def test_a_record_query_at_a_world_time_judges_the_record_that_applied() -
     """One writer's record r1, ending in the future, then r2 under its key, which the scope
     hides. At a world time inside both, r2 applied: it answers a reader who holds the
     removal, and nothing answers one who does not. Fails when the condition drops r2 before
-    the record that applied is chosen, which serves r1 in its place."""
+    the record that applied is chosen, which serves r1 in its place. The current rows are
+    r1's close and r2, which the reader who lacks the removal does not read now either."""
     columns = (
         "record_id, org, namespace, schema_id, schema_name, memory_key, status, created_at,"
         " valid_to, version, reach_removed"
     )
+    closed = _record_version(
+        _R1, 3, "superseded", "2026-01-01 00:00:00", ends="'2026-01-10 00:00:00'"
+    )
+    current = [_record_version(_R2, 2, "active", "2026-01-01 01:00:00", hidden=True), closed]
     versions = [
         _record_version(_R1, 1, "active", "2026-01-01 00:00:00", ends="'2026-01-10 00:00:00'"),
-        _record_version(_R2, 2, "active", "2026-01-01 01:00:00", hidden=True),
         # The close of r1 keeps the end it stated.
-        _record_version(_R1, 3, "superseded", "2026-01-01 00:00:00", ends="'2026-01-10 00:00:00'"),
+        *current,
     ]
     ch = LocalCH(
+        ddl("memory"),
+        ddl("memory_records"),
         ddl("memory_record_versions"),
         f"INSERT INTO loom.memory_record_versions ({columns}) VALUES " + ", ".join(versions),
+        f"INSERT INTO loom.memory_records ({columns}) VALUES " + ", ".join(current),
     )
     query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="s")
     world = datetime(2026, 1, 5, tzinfo=UTC)
@@ -284,14 +291,14 @@ async def test_the_last_acts_leave_out_a_skill_an_older_act_of_which_is_hidden(
 async def _selecting(ch: RecordingCH) -> list[str]:
     """The statements of the reads that select the label columns they test: each tests the
     condition on the versions it resolves, or in Python on every act of a skill; and the
-    upstream ladder's, whose versions carry them."""
+    upstream ladder's, whose versions carry them. A decision's record history selects them
+    whatever the condition reads, for the run's record (`decision_targets.reader_view`)."""
     closed = session_briefs.ListFilters(owner_prefix="", branch="main", state="closed")
     await session_briefs.listing(ch, ORG, NS, filters=closed, limit=5, scope=WHOLE_NAMESPACE)
     await skills.namespace_acts(ORG, [NS], ch=ch)
     await skills.usage_acts(ORG, NS, ch=ch)
     await skills.skill_acts(ORG, NS, "deploy", ch=ch)
     await skills.acts_of(ORG, NS, ["deploy"], ch=ch)
-    await records.decision_record_history(ORG, NS, ["dec:a"], ch=ch)
     await past_time.holders_at(ORG, NS, ["k"], 1, user_id=None, scope=WHOLE_NAMESPACE, ch=ch)
     await instructions.locate_repo_keys(ORG, [NS], "repo:x", scope=WHOLE_NAMESPACE, ch=ch)
     await upstream_reads.ladder_versions(ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch)
@@ -318,7 +325,7 @@ async def test_a_read_names_no_label_column_under_a_scope_that_hides_nothing() -
     ch = RecordingCH(strict=False).on("AND name IN {names:Array(String)}", [act])
     statements = await _selecting(ch)
     await skills.last_acts_but(ORG, [NS], NEVER_DECIDE, every=VOIDING, ch=ch)
-    assert len(statements) == 15 and NAMES in ch.calls[-1].sql
+    assert len(statements) == 14 and NAMES in ch.calls[-1].sql
     for sql in [*statements, ch.calls[-1].sql]:
         assert not LABEL_COLUMN.search(sql), sql
     assert await skills.acts_of(ORG, NS, ["deploy"], ch=ch) == {"deploy": [act]}
@@ -374,7 +381,8 @@ async def test_a_postgres_record_head_whose_writer_row_is_hidden_is_left_out(
     sent.clear()
     await reads()
     assert len(sent) == 3
-    assert not any("NOT EXISTS" in sql or "reach_removed" in sql for sql, _ in sent)
+    # `kind_heads` selects its writer row's label columns (`_WRITER_LABEL`) and tests none.
+    assert not any("NOT EXISTS" in sql or "?|" in sql for sql, _ in sent)
 
 
 async def test_the_postgres_heads_the_upstream_ladder_is_checked_against_judge_each_head(
@@ -434,9 +442,9 @@ async def test_a_report_get_answers_a_hidden_report_as_missing(
         return dict(stored)
 
     monkeypatch.setattr(reports_store, "latest", latest)
-    assert await report_refs.served_report(ORG, NS, "r1") is None
+    assert await report_refs.served_report(ORG, NS, "r1", admin=True) is None
     stored["reach_removed"] = []
-    assert (await report_refs.served_report(ORG, NS, "r1") or {})["report_id"] == "r1"
+    assert (await report_refs.served_report(ORG, NS, "r1", admin=True) or {})["report_id"] == "r1"
 
 
 async def test_a_postgres_block_the_scope_hides_reads_as_missing(
@@ -496,11 +504,17 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
     }
     read: list[str] = []
 
-    async def page(org: str, namespace: str, *, after: Any = None) -> list[dict[str, Any]]:
+    async def page(
+        org: str, namespace: str, label: LabelScope, *, after: Any = None
+    ) -> tuple[list[dict[str, Any]], Any]:
+        """One page of the name's heads, those the condition admits (`label_scope.admits`),
+        and the key it ends at; the page after it is empty."""
         if after is not None:
-            return []
+            return [], None
         read.append(namespace)
-        return heads.get(namespace, [])
+        found = heads.get(namespace, [])
+        served = [h for h in found if label_scope.admits(h, label, table="loom.memory")]
+        return served, (found[-1]["k"] if found else None)
 
     async def reads_set_7(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={shadow: (7,)})
@@ -509,8 +523,7 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
         return LabelScope(targets=targets)
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_heads_in", page)
-    monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
+    monkeypatch.setattr(pg_memory, "served_heads_page", page)
     monkeypatch.setattr(label_scope, "_loader", reads_set_7)
     gate = {"at": False}
 
@@ -545,24 +558,24 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
 async def test_a_snapshot_exports_only_the_heads_the_scope_admits(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pages = [
-        [
-            {"namespace": NS, "created_at": datetime(2026, 1, 1), "k": 1, "reach_removed": []},
-            {"namespace": NS, "created_at": datetime(2026, 1, 2), "k": 2, "reach_removed": [ENTRY]},
-        ],
-        [],
-    ]
+    """Fails when a Postgres snapshot's page statement leaves the removals untested, or
+    tests them in its scan by key: each page takes the next heads by key and tests the
+    request's condition, which leaves the heads carrying ENTRY out, on them alone, so no
+    such head leaves Postgres and no page reads past its limit."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def page(org: str, namespace: str, *, after: Any = None) -> list[dict[str, Any]]:
-        # The namespace's heads; its derived shadow holds none.
-        return pages[0 if after is None and namespace == NS else 1]
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return []
 
     async def no_kept_head(org: str, shadow: str) -> int:
         return 0  # the shadow, whose rows the scope reads none of, holds no kept row
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_heads_in", page)
+    monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg_memory, "kept_head_count", no_kept_head)
-    monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
-    rows = (await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)).rows
-    assert [r["k"] for r in rows] == [1]
+    assert (await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)).rows == []
+    ((sql, args),) = sent
+    assert "FROM loom.memory_current" in sql and args[1] == NS
+    removal = sql.index("NOT coalesce((c.row->'reach_removed') ?| $")
+    assert removal > sql.index("LIMIT $3") and [ENTRY] in args, sql

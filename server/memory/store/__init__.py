@@ -25,6 +25,7 @@ imports only the ones above it:
 - `lookups`     — memory.ask's identifier, facet, prefix and term finders
 - `entities`    — the entity extractor's reads and writes
 - `sweeps`      — expiry and embedding-queue scans for the workers
+- `run_traces`  — the keys a run's searches served, from loom.search_trace_log
 
 A test that replaces a function replaces it where it is looked up: on this
 package for a caller outside it, on the submodule for a call from inside.
@@ -41,7 +42,7 @@ from server.memory.store.dedup import (
     find_duplicate_clusters,
     find_duplicate_pairs,
     find_orphan_duplicates,
-    live_ids_in_scope,
+    read_ids_in_scope,
     status_by_rows,
     successor_ids,
     superseded_successors,
@@ -148,6 +149,7 @@ from server.memory.store.reads import (
     KEYS_COUNTED,
     EvidenceMarks,
     HiddenKeys,
+    ReadChunk,
     WriterKey,
     actors_by_key,
     clickhouse_head_versions,
@@ -164,6 +166,7 @@ from server.memory.store.reads import (
     head_versions_by_keys,
     heads_by_ids,
     heads_by_ids_for_write,
+    heads_of_ids_for_write,
     hidden_keys,
     high_memory_ids,
     identity_tally,
@@ -191,11 +194,15 @@ from server.memory.store.reads import (
     overlay_usage_totals_many,
     own_heads_by_ids,
     pending_heads_by_keys,
+    read_chunks,
+    read_entity_summaries,
     readable_shadow_version,
     rows_at_keys,
+    rows_read,
     served_heads_by_ids,
     served_key_rows,
     session_writers,
+    shadow_holds_other_sets,
     statuses_by_ids,
     usage_totals_of_rows,
     versions_above,
@@ -232,6 +239,7 @@ from server.memory.store.redaction import (
     keys_redacted,
     kind_records,
     profile_keys_built_from,
+    purge_derived_facts,
     purge_kind_records,
     redact_versions,
     run_scrubs,
@@ -271,6 +279,7 @@ from server.memory.store.rows import (
     version_time,
     written_now,
 )
+from server.memory.store.run_traces import run_trace_keys
 from server.memory.store.sql import (
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
@@ -387,6 +396,7 @@ __all__ = [
     "head_versions_by_keys",
     "heads_by_ids",
     "heads_by_ids_for_write",
+    "heads_of_ids_for_write",
     "own_heads_by_ids",
     "served_heads_by_ids",
     "label_heads_by_keys",
@@ -424,6 +434,12 @@ __all__ = [
     "hidden_keys",
     "keys_held_in_scope",
     "HiddenKeys",
+    "ReadChunk",
+    "read_chunks",
+    "read_entity_summaries",
+    "rows_read",
+    "shadow_holds_other_sets",
+    "run_trace_keys",
     "high_memory_ids",
     "identity_tally",
     "list_by_namespace",
@@ -436,7 +452,7 @@ __all__ = [
     "live_embedding_rows_for_key",
     "live_rows_for_keys",
     "conflict_marks",
-    "live_ids_in_scope",
+    "read_ids_in_scope",
     "live_keys",
     "live_writer_record",
     "live_shared_embedding_rows_for_key",
@@ -472,6 +488,7 @@ __all__ = [
     "kind_records",
     "set_chunk_count",
     "profile_keys_built_from",
+    "purge_derived_facts",
     "purge_kind_records",
     "redact_versions",
     "run_decision_keys",

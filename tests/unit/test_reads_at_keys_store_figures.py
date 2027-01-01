@@ -2,25 +2,25 @@
 at keys, ids or a block's identity, and scans of a namespace, that prune by the names alone
 and judge the rows after, over memory (`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`,
 `actors_by_key` and the others below), its history (`history.list_history`,
-`versions_by_hashes`, `key_versions`) and at a past time (`past_time.scope_filled`,
+`versions_by_hashes`, `key_versions`), the links of a key's memories
+(`evidence_support.key_support_count`) and at a past time (`past_time.scope_filled`,
 `heads_filled`, `ladder`, `holders_at`, `key_of_id`, `_authority_heads`), the upstream
 rule's ladder and change reads (`upstream_reads._ladder`, `pg_head_versions`,
 `changed_upstreams`), decision rows, records and run records (`records._in_scope`,
-`active_decision_records`, `_run_records`), working memory (`working_memory._block_rows`,
-`_render_rows`, `_pg_write`), a knowledge write's pair (`source_claims.document_pair`), the
-curator's usage credits (`curator.harmed`, `usage_labelled`, `used_since`), which count a
-credit by the rows of its id the caller is served, and the curator's other reads of memory
-(`curator.rows_by_key`, `rows_by_identity`, `unpinned_ids`, `shown_chars`, `cited_evidence`,
-the capped `failed_keys`, `served_days` and `receipt_reads.broad_readers`, the scans
-`rows_tagged`, `pinned_rows` and `citing_rows`, the proposal counts `proposal_queue` and
+`active_decision_records`, `decision_record_versions`, `_run_records`), working memory
+(`working_memory._block_rows`, `_render_rows`, `_pg_write`), a knowledge write's pair
+(`source_claims.document_pair`), and the curator's reads of memory (`curator.rows_by_key`,
+`rows_by_identity`, `unpinned_ids`, `shown_chars`, `cited_evidence`, the capped
+`failed_keys`, `served_days` and `receipt_reads.broad_readers`, the scans `rows_tagged`,
+`pinned_rows` and `citing_rows`, the proposal counts `proposal_queue` and
 `proposals_filed`, the opinions' `chosen_rows`, `opinion_rows` and `opinion_texts`, and
-the pass's `publication_keys`) and of the served-read log by id (`curator.served_days_of`),
-each before an empty list too, and the stewardship derivation (`stewardship.attention`),
-before its read of every item. The rows and bytes such a read
-takes grow with a row under the names it reads (at its keys, for a keyed read) that its
-caller is not served, so a request whose label scope reads a label column holds its store
-figures back (`request_work.withhold_store_parts_under`). Under the plain filter the request
-holds them back in an org that may hold a labelled row
+the pass's `publication_keys`) and of the served-read log and the usage labels by id
+(`curator.served_days_of`, `used_since`), each before an empty list too, and the
+stewardship derivation (`stewardship.attention`), before its read of every item. The rows
+and bytes such a read takes grow with a row under the names it reads (at its keys, for a
+keyed read) that its caller is not served, so a request whose label scope reads a label
+column holds its store figures back (`request_work.withhold_store_parts_under`). Under the
+plain filter the request holds them back in an org that may hold a labelled row
 (`request_work.withhold_store_parts_in`): a table sorts by namespace name, so once the parts
 merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow sorted
 beside it, which a read at any key there reads too. A read or a write that takes the rows
@@ -79,6 +79,7 @@ from server.memory.app import (
     stewardship,
     working_memory,
 )
+from server.memory.app.search import evidence_support
 from server.memory.domain import curator as codes
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.memory.domain.decision_schema import SCHEMA_NAME
@@ -208,6 +209,9 @@ SERVED: dict[str, Read] = {
     "records active_decision_records": lambda ch: records.active_decision_records(
         ORG, NS, [DECISION_KEY], ch=ch
     ),
+    "records decision_record_versions": lambda ch: records.decision_record_versions(
+        ORG, NS, [(DECISION_KEY, MID)], ch=ch
+    ),
     "records run_decision_keys": lambda ch: records.run_decision_keys(
         ORG, NS, ["run"], per_run=5, ch=ch
     ),
@@ -222,7 +226,7 @@ SERVED: dict[str, Read] = {
         ORG, NS, [KEY], 10, scope=WHOLE_NAMESPACE, ch=ch
     ),
     "past versions_naming": lambda ch: past_time.versions_naming(
-        ORG, NS, [(KEY, 1)], 10, scope=WHOLE_NAMESPACE, ch=ch
+        ORG, NS, [(KEY, 1)], whole=[(KEY, 1)], scope=WHOLE_NAMESPACE, ch=ch
     ),
     "past version_rows": lambda ch: past_time.version_rows(
         ORG, NS, [(KEY, 1)], scope=WHOLE_NAMESPACE, ch=ch
@@ -239,9 +243,9 @@ SERVED: dict[str, Read] = {
     ),
     "past key_of_id": lambda ch: past_time.key_of_id(ORG, NS, MID, scope=WHOLE_NAMESPACE, ch=ch),
     "working memory render": lambda ch: working_memory._render_rows(BLOCK),
-    "curator harmed": lambda ch: curator_store.harmed(ORG, NS, limit=5, ch=ch),
-    "curator usage_labelled": lambda ch: curator_store.usage_labelled(ORG, NS, ch=ch),
-    "curator used_since": lambda ch: curator_store.used_since(ORG, NS, [MID], days=30, ch=ch),
+    "backlinks key_support_count": lambda ch: evidence_support.key_support_count(
+        ORG, NS, "k", ch=ch
+    ),
     "curator rows_by_key": lambda ch: curator_store.rows_by_key(
         ORG, NS, ["k"], statuses=["active"], limit=5, ch=ch
     ),
@@ -253,12 +257,14 @@ SERVED: dict[str, Read] = {
     ),
     "curator shown_chars": lambda ch: curator_store.shown_chars(ORG, NS, [REVISION], ch=ch),
     "curator cited_evidence": lambda ch: curator_store.cited_evidence(ORG, NS, [REVISION], ch=ch),
-    "curator failed_keys": lambda ch: curator_store.failed_keys(ORG, NS, limit=5, ch=ch),
+    "curator failed_keys": lambda ch: curator_store.failed_keys(
+        ORG, NS, statuses=["active"], limit=5, ch=ch
+    ),
     "curator served_days": lambda ch: curator_store.served_days(
-        ORG, NS, window_days=7, min_days=3, limit=5, ch=ch
+        ORG, NS, window_days=7, min_days=3, statuses=["active"], limit=5, ch=ch
     ),
     "curator broad_readers": lambda ch: receipt_reads.broad_readers(
-        ORG, NS, window_days=7, min_readers=3, min_days=3, limit=5
+        ORG, NS, window_days=7, min_readers=3, min_days=3, limit=5, statuses=["active"]
     ),
     "curator rows_tagged": lambda ch: curator_store.rows_tagged(
         ORG, NS, "source-changed", statuses=["active"], limit=5, ch=ch
@@ -326,8 +332,9 @@ WHATEVER: dict[str, Read] = {
     "working memory block": lambda ch: working_memory._block_rows(BLOCK),
     "knowledge document_pair": lambda ch: source_claims.document_pair(ORG, NS, "doc://a"),
     "curator served_days_of": lambda ch: curator_store.served_days_of(
-        ORG, NS, [MID], window_days=7, ch=ch
+        ORG, [(NS, MID)], window_days=7, ch=ch
     ),
+    "curator used_since": lambda ch: curator_store.used_since(ORG, [(NS, MID)], days=30, ch=ch),
 }
 
 
@@ -452,6 +459,7 @@ def _copy_rule(monkeypatch: pytest.MonkeyPatch) -> Read:
         conditions,
         dry_run=True,
         scope=WHOLE_NAMESPACE,
+        owner_label=None,
         now=datetime.now(UTC),
         ch=ch,
     )
@@ -532,8 +540,8 @@ ASKED_FOR_NONE: dict[str, Read] = {
     "unpinned_ids": lambda ch: curator_store.unpinned_ids(ORG, NS, [], statuses=["active"], ch=ch),
     "shown_chars": lambda ch: curator_store.shown_chars(ORG, NS, [], ch=ch),
     "cited_evidence": lambda ch: curator_store.cited_evidence(ORG, NS, [], ch=ch),
-    "served_days_of": lambda ch: curator_store.served_days_of(ORG, NS, [], window_days=7, ch=ch),
-    "used_since": lambda ch: curator_store.used_since(ORG, NS, [], days=30, ch=ch),
+    "served_days_of": lambda ch: curator_store.served_days_of(ORG, [], window_days=7, ch=ch),
+    "used_since": lambda ch: curator_store.used_since(ORG, [], days=30, ch=ch),
     "chosen_rows": lambda ch: curator_store.chosen_rows(ORG, NS, [], ch=ch),
     "opinion_texts": lambda ch: curator_store.opinion_texts(ORG, NS, [], chars=10, ch=ch),
 }
@@ -823,11 +831,12 @@ class _PinWorld:
 
 class _PinCH:
     """A ClickHouse client over a `_PinWorld` whose fact `MID` at key `k` is pinned, so no
-    fact is a pin candidate. A read of the memory takes the hidden rows at what it asks for
-    and its condition drops them; a read of the log or the record keeps a hidden fact or
-    key unless it is judged against the memory rows the request is served. A statement
-    reads 4 kB a row it reads, folded into the request as the client folds a statement's
-    summary."""
+    fact is a pin candidate: the day rule, which keeps its candidates alone (`pinned = 0`),
+    and the read of the unpinned rows leave it out. A read of the memory takes the hidden
+    rows at what it asks for and its condition drops them; a read of the log or the record
+    keeps a hidden fact or key unless it is judged against the memory rows the request is
+    served. A statement reads 4 kB a row it reads, folded into the request as the client
+    folds a statement's summary."""
 
     def __init__(self, world: _PinWorld) -> None:
         self.world = world
@@ -835,7 +844,11 @@ class _PinCH:
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         judged = "loom.memory FINAL" in sql
         if "memory_served_daily" in sql:
-            ids = [i for i in self.world.served if not (judged and i == HIDDEN_ID)]
+            ids = [
+                i
+                for i in self.world.served
+                if not (judged and i == HIDDEN_ID) and not ("pinned = 0" in sql and i == MID)
+            ]
             rows = [{"id": i, "days": 5} for i in ids]
             read = len(self.world.served) + 1 + (self.world.hidden if judged else 0)
         elif "read_receipts" in sql:
@@ -912,7 +925,8 @@ async def test_a_pin_section_beside_a_hidden_row_tells_none(
         monkeypatch.setattr(curator_store, "_default_client", lambda ch=ch: ch)
         monkeypatch.setattr(receipt_store, "_default_client", lambda ch=ch: ch)
         with _request():
-            answers.append((await curator_status._status(asked)).pin)
+            served = await curator_status._figures_served(ORG, NS, scope)
+            answers.append((await curator_status._status(asked, served=served)).pin)
             timing.append(server_timing_header(1, narrowed=False))
     alone, beside = answers
     assert alone == beside
@@ -970,7 +984,8 @@ async def test_a_proposals_section_beside_a_hidden_proposal_tells_none(
         ch = _QueueCH(hidden)
         monkeypatch.setattr(curator_store, "_default_client", lambda ch=ch: ch)
         with _request():
-            answers.append((await curator_status._status(asked)).proposals)
+            served = await curator_status._figures_served(ORG, NS, scope)
+            answers.append((await curator_status._status(asked, served=served)).proposals)
             timing.append(server_timing_header(1, narrowed=False))
     alone, beside = answers
     assert alone == beside
@@ -1174,7 +1189,8 @@ async def test_a_stewardship_section_beside_a_hidden_row_tells_none(
         monkeypatch.setattr(stewardship_store, "_default_client", lambda ch=ch: ch)
         monkeypatch.setattr(reads, "_default_client", lambda ch=ch: ch)
         with _request():
-            answers.append((await curator_status._status(asked)).stewardship)
+            served = await curator_status._figures_served(ORG, NS, scope)
+            answers.append((await curator_status._status(asked, served=served)).stewardship)
             timing.append(server_timing_header(1, narrowed=False))
     alone, beside = answers
     assert alone == beside
@@ -1210,6 +1226,12 @@ def _block(namespace: str, label_set: int, content: str, version: int) -> str:
         f"('{ORG}', '{namespace}', 'a', '-', '-', '-', 'b', '{content}', {version}, "
         f"{label_set}, {entries})"
     )
+
+
+def _one(inserts: list[str]) -> str:
+    """The single-row inserts as one insert of their rows."""
+    head = inserts[0].split(" VALUES ", 1)[0]
+    return f"{head} VALUES " + ", ".join(i.split(" VALUES ", 1)[1] for i in inserts)
 
 
 HIDDEN = "hidden " + "h" * 4000
@@ -1254,7 +1276,11 @@ async def test_a_hidden_row_at_the_key_grows_the_rows_the_read_reads(
 ) -> None:
     """Why the figures are held back: each statement, run on clickhouse-local over the
     production table, reads one more row with the shadow's row of another label set at the
-    key, each insert a part of its own, than with the served row alone."""
+    key than with the served row alone. The two rows are written in one insert, so in
+    `loom.memory` and `loom.memory_versions` they share the granule the read keeps; in a part
+    of its own, `loom.memory`'s reserved-namespace index rules out the namespace's term and
+    its label-set index the shadow's set, and the read skips the row. `loom.working_memory`
+    is partitioned by namespace, and its block read takes the hidden row in its answer."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     scope_of(READS_A_SET)
     read, tables, row = STATEMENTS[name]
@@ -1267,7 +1293,7 @@ async def test_a_hidden_row_at_the_key_grows_the_rows_the_read_reads(
     for case, rows in {"alone": [served], "beside a hidden row": [served, hidden]}.items():
         with tempfile.TemporaryDirectory() as path:
             answer, read_rows[case] = rows_read(
-                call.sql, call.params, path=Path(path), setup=[*map(ddl, tables), *rows]
+                call.sql, call.params, path=Path(path), setup=[*map(ddl, tables), _one(rows)]
             )
         assert answer, case
     assert read_rows["beside a hidden row"] > read_rows["alone"], read_rows

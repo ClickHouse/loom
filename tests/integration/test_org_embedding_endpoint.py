@@ -1,8 +1,9 @@
 """An org's embedding route end to end, in this process against the server's stores: a
 platform admin admits the org's endpoint host, the org admin sets the route and Loom
 verifies it against the deployment's own vectors, the org's writes are embedded by the
-endpoint and no other org's are, and a held route with no fallback refuses the org's write
-with nothing stored.
+endpoint and no other org's are, a held route with no fallback refuses the org's write
+with nothing stored, and a save of the route as it was read before a platform admin's
+clear is refused.
 
 The endpoint is an OpenAI-compatible `/v1/embeddings` on a loopback address of its own,
 which serves the deployment's model: the deterministic embedder's vectors at its width.
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -64,6 +66,11 @@ def _bearer(token: str) -> dict[str, str]:
 
 async def _post(client: httpx.AsyncClient, path: str, body: dict[str, Any], token: str) -> Any:
     return await client.post(path, json=body, headers=_bearer(token))
+
+
+def _to_ms(at: str) -> datetime:
+    t = datetime.fromisoformat(at)
+    return t.replace(microsecond=t.microsecond // 1000 * 1000)
 
 
 async def test_a_verified_route_embeds_its_org_s_writes_and_a_held_one_refuses_them(
@@ -195,3 +202,23 @@ async def _route_and_writes(
         client, "/v1/admin/embedding_endpoint.set", {"org": org, "action": "clear"}, admin
     )
     assert cleared.status_code == 200 and cleared.json()["state"] == "none", cleared.text
+
+    # A save of the route as the org admin read it before the clear is refused, with no
+    # canary sent and nothing stored; the hold and the clear left who last set it as it was.
+    endpoint.asked.clear()
+    stale = await _post(
+        client,
+        "/v1/org.set_embedding_endpoint",
+        {"org": org, "base_url": base_url, "expected_generation": route["generation"]},
+        owner,
+    )
+    assert stale.status_code == 409, stale.text
+    detail = stale.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "embedding_route_changed")
+    assert endpoint.asked == []
+    after = (await _post(client, "/v1/org.embedding_endpoint", {"org": org}, owner)).json()
+    assert (after["state"], after["has_key"], after["base_url"]) == ("none", False, "")
+    assert after["generation"] > route["generation"]
+    # The save answered the time it wrote, which ClickHouse stores to the millisecond.
+    assert route["updated_by"] and after["updated_by"] == route["updated_by"]
+    assert _to_ms(after["updated_at"]) == _to_ms(route["updated_at"])

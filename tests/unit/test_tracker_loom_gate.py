@@ -694,7 +694,6 @@ def test_a_duplicate_check_that_read_a_binding_on_loom_is_never_replayed(
     namespace read Loom's store is not replayed."""
     from server.tracker.app import dupcheck
 
-    monkeypatch.setattr("server.auth.context.current_caller", lambda: ("alice", tl.ORG))
     draft = "reader crash after the widget upgrade"
     dupcheck._RECENT.clear()
     try:

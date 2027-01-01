@@ -162,7 +162,6 @@ const itemState = (state: string | undefined): string | null =>
 /** Why an extractor version's links serve as leads, in words; a state a later server
  *  answers shows as its own words. */
 const AUDIT_STATE: Record<string, string> = {
-  too_few_labels: "Too few labels",
   below_floor: "Below the precision floor",
   undecided: "Undecided",
 };
@@ -569,6 +568,21 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: (state) => revisionState(state).label,
     fact: (e) => (e.revision === null ? null : `revision ${e.revision}`),
   },
+  skill_evidence_changed: {
+    label: "Stale skill evidence",
+    // Open the published revision by `namespace/name` + `revision` so a newer draft cannot
+    // open in its place.
+    link: (e, namespace) => ({
+      view: "skills",
+      query: {
+        skill: `${namespace}/${e.target_key}`,
+        ...(e.revision === null ? {} : { revision: String(e.revision) }),
+      },
+      name: `Open ${e.label} to review changed evidence`,
+    }),
+    stateWords: (state) => revisionState(state).label,
+    fact: (e) => (e.revision === null ? null : `revision ${e.revision}`),
+  },
   stale_section: {
     label: docsText("ui.worklist.stale_section"),
     // The document in the Library, at the callout of the section's mark.
@@ -785,7 +799,7 @@ export function WorklistBody({
         <>
           {!result.served_recorded && (
             <p className="text-xs text-text-muted">
-              No agent read is recorded in this namespace in {periodOf(result)}; the order is by last write.
+              No agent read of a row you can read is recorded in {periodOf(result)}; the order is by last write.
             </p>
           )}
           {waiting.map((k) => (
@@ -1208,7 +1222,7 @@ function Row({
         ? `No agent read in ${served}`
         : total == null
           ? `Served ${item.served_count.toLocaleString()}× ${to} in ${served}`
-          : `Served ${item.served_count.toLocaleString()}× ${to}, of the namespace's ${total.toLocaleString()} reads in ${served}`,
+          : `Served ${item.served_count.toLocaleString()}× ${to}, of the ${total.toLocaleString()} reads of rows you can read in ${served}`,
     );
   }
   const runs = runsPart(item, answer.runs_evidence);

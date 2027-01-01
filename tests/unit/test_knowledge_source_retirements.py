@@ -243,7 +243,8 @@ def test_remove_retires_a_worker_row_in_place(
     )
     # The copies are queued: the delete request is the queue's answer, and the count of
     # the mirror's copies only chooses the answer's word.
-    assert (out.documents_pending, out.copies) == (0, "retiring")
+    assert (out.documents_pending, out.documents_withheld) == (None, True)
+    assert out.copies == "retiring"
     worker = fake.rows[worker_key]
     assert queued == [worker.source_id]
     assert not worker.active and worker.pending_delete
@@ -270,7 +271,8 @@ def test_removing_a_retired_worker_row_answers_the_queue(
             )
         )
     )
-    assert (out.documents_pending, out.copies) == (0, "retiring" if mirror else "none")
+    assert (out.documents_pending, out.documents_withheld) == (None, True)
+    assert out.copies == ("retiring" if mirror else "none")
     assert fake.rows[worker_key].pending_delete is mirror and not fake.rows[worker_key].active
 
 
@@ -1553,6 +1555,7 @@ def test_cursor_wrap_survives_the_actual_supervisor_handoff(
             success=True,
             partial=context,
             state=state,
+            next_wait=60.0,
         )
 
     asyncio.run(run())

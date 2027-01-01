@@ -46,10 +46,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from server.auth.context import org_quota_key
-from server.core import tenant_pool
+from server.auth.context import set_org_keys
 from server.core.background import TaskSet
-from server.core.ch import set_query_tag, set_quota_key
+from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value, request_id_var
@@ -278,8 +277,7 @@ async def _shared_read(org: str, namespaces: list[str], tag: str) -> _Read:
     if _over_bound.get((org, frozenset(namespaces))):
         raise SourcesOverBound()
     set_query_tag(tag)
-    set_quota_key(org_quota_key(org))
-    tenant_pool.set_key(org)
+    set_org_keys(org)
     try:
         return await _read(org, namespaces)
     except Exception as e:
