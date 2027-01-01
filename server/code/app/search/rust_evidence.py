@@ -115,9 +115,15 @@ def _function(unit: CodeUnit, *, leaf: bool = False, receiver: bool = False) -> 
     return code
 
 
-def _one_block(code: str) -> bool:
+def _one_block(code: str, *, implementation: bool = False) -> bool:
     depth = 0
-    for token in re.finditer(r"[{}]", code):
+    pattern = r"[{}!]" if implementation else r"[{}]"
+    for token in re.finditer(pattern, code):
+        # An item macro can add an override. A macro inside a method cannot.
+        if token[0] == "!":
+            if depth <= 1:
+                return False
+            continue
         depth += 1 if token[0] == "{" else -1
         if depth <= 0:
             return depth == 0 and token.end() == len(code)
@@ -745,9 +751,9 @@ def _complete_impl(block: CodeUnit) -> bool:
     # The marker replaces everything after the first line of a method,
     # including its closing brace. A one-line method keeps both braces.
     source = _ELIDED_METHOD.sub("\n", block.body)
-    if re.search(r'\br#*"|/\*', source):
+    if re.search(r'\b[bc]?r#*"|/\*', source):
         return False
-    return _one_block(_INERT.sub(" ", source).rstrip())
+    return _one_block(_INERT.sub(" ", source).rstrip(), implementation=True)
 
 
 def _adapter_impl(pool: _Pool, shape: _Adapter, trait: str, bound: str) -> CodeUnit | None:
@@ -796,7 +802,12 @@ def _adapter_member(
             if not role and f"{owner}::impl" in pool.by_name:
                 return None
             continue
-        if re.search(rf"\bfn\s+{name}\b", _INERT.sub(" ", block.body)):
+        code = _INERT.sub(" ", block.body)
+        if header := re.search(rf"\bfn\s+{name}\b", code):
+            # Another method may require a feature without affecting this one.
+            preceding = re.split(r"\bfn\b", code[: header.start()])[-1]
+            if re.search(r"#\s*\[\s*cfg(?:_attr)?\b", preceding):
+                return None
             return pool.member(block, owner, name)
         if (
             role == trait

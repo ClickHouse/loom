@@ -281,6 +281,45 @@ async def test_an_inner_closing_brace_cannot_prove_the_trait_default_is_inherite
     assert not st.body_group
 
 
+@pytest.mark.parametrize("inherent", [False, True])
+@pytest.mark.parametrize(
+    "item",
+    [
+        "handlers::generate!();",
+        "generate! { signal }",
+        "generate![signal];",
+    ],
+)
+async def test_an_item_macro_can_supply_an_override(inherent: bool, item: str) -> None:
+    role = "impl<T> Delay<T>" if inherent else "impl<T: Pulse> Pulse for Delay<T>"
+    source = role + " {\n    " + item + "\n    fn now(&self) -> u32 { self.clock.now() }\n}\n"
+    suffix = "::Delay::impl" if inherent else "::Delay::impl Pulse"
+    chunk = next(
+        c
+        for c in chunk_file(parse_rust("src/clocks.rs", source.encode()))
+        if c.scope.endswith(suffix)
+    )
+    rows = [u for u in _delay_calls() if not u.symbol.endswith((suffix, "::Delay::signal"))]
+    if inherent:
+        outline = next(u for u in rows if u.symbol.endswith("::Delay::impl Pulse"))
+        outline.body = "impl<T: Pulse> Pulse for Delay<T> {\nfn now(&self) -> u32 { 0 }\n}"
+    rows.append(unit_from_chunk(asdict(chunk) | {"chunk_id": chunk.chunk_id("ns")}))
+    st = _state()
+    query = "I use beacons::Pulse::delay. I call signal() on a Delay. What happens?"
+    assert (await _order(st, rows, query))[:5] == rows[:5]
+    assert not st.body_group
+
+
+async def test_a_conditional_override_needs_the_build_configuration() -> None:
+    rows = _delay_calls()
+    outline = next(u for u in rows if u.symbol.endswith("::Delay::impl Pulse"))
+    outline.body = outline.body.replace("fn signal(", '#[cfg(feature = "extra")]\n    fn signal(')
+    st = _state()
+    query = "I use beacons::Pulse::delay. I call signal() on a Delay. What happens?"
+    assert (await _order(st, rows, query))[:5] == rows[:5]
+    assert not st.body_group
+
+
 @pytest.mark.parametrize("evidence", ["all", "impl", "method", "absent"])
 async def test_a_trait_call_can_name_a_different_receiver_that_inherits_a_default(
     evidence: str,
@@ -328,6 +367,7 @@ async def test_a_bare_call_on_another_named_type_does_not_select_the_adapter(evi
 @pytest.mark.parametrize(
     "method",
     [
+        '#[cfg(feature = "extra")]\n    fn extra(&self) {}',
         'fn now(&self) -> u32 { log!("}"); self.clock.now() }',
         "fn now(&self) -> u32 {\n        self.clock.now()\n    }",
         "fn now(\n        &self,\n    ) -> u32 {\n        self.clock.now()\n    }",
