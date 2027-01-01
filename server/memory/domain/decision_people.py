@@ -42,9 +42,9 @@ FIELD_KEYS: Final = {
     "owner": ("owner", "owner_ref", "owner_basis"),
     "due": ("due", "due_basis", "due_text"),
 }
-# The record keys beside a decision maker's name, which an emptied maker holds no value of.
 # The record keys beside a person's name: its ref and its basis.
 BESIDE_NAME: Final = {name: FIELD_KEYS[name][1:] for name in PEOPLE_FIELDS[:2]}
+# The record keys beside a decision maker's name, which an emptied maker holds no value of.
 _MAKER_EXTRAS: Final = BESIDE_NAME["decision_maker"]
 # not a setting: the longest name a ref keeps, as quoted or sent
 NAME_CHARS: Final = 200
@@ -102,18 +102,18 @@ def _basis(record: Mapping[str, Any], name: str) -> Basis | None:
 
 
 def _read_alike(text: str) -> dict[str, str | list[str]] | None:
-    """The members of the ref text `text` when the people read and the stored people-field
-    match (`record_rewrites.ref_holds`, ClickHouse's `JSONExtract` of `keys`) read the same
-    keys from it; None for any other text, which is an unreadable ref. Three tests decide
-    it. The strict decoder reads the text: of a member named twice the stored match reads
-    the first and Python the last, the stored match reads no member of a text that holds
-    a `NaN` or `Infinity` token or a number outside a double's range, and Python's parser
-    raises on nesting deeper than it reads. The value is an object whose every member is
-    a text or a list of texts: that bounds the nesting below the depth either reader
-    stops at, leaves no number for the two to read apart, and leaves no entry of `keys`
-    that the stored match reads as a text and Python as no key. No member name and no
-    text holds an unpaired surrogate: the stored match reads no member of a text that
-    holds one."""
+    """The members of the ref text `text` when it is of the form the people read and the
+    stored people-field match (`record_rewrites.ref_holds`, ClickHouse's `JSONExtract` of
+    `keys`) cannot read apart; None for any other text, which is an unreadable ref, though
+    the two may read the same keys of it. Three tests decide it. The strict decoder reads
+    the text: of a member named twice the stored match reads the first and Python the
+    last, the stored match reads no member of a text that holds a `NaN` or `Infinity`
+    token or a number outside a double's range, and Python's parser raises on nesting
+    deeper than it reads. The value is an object whose every member is a text or a list
+    of texts: that bounds the nesting below the depth either reader stops at, leaves no
+    number for the two to read apart, and leaves no entry of `keys` that the stored match
+    reads as a text and Python as no key. No member name and no text holds an unpaired
+    surrogate: the stored match reads no member of a text that holds one."""
     try:
         value = strict_json.decode_json(text)
     except strict_json.StrictJSONError:
@@ -131,16 +131,16 @@ def _read_alike(text: str) -> dict[str, str | list[str]] | None:
 
 
 def _ref(record: Mapping[str, Any], field: str) -> PersonRef | None:
-    """The person stored under `field`: its ref when the stored people-field match reads
-    the ref's text alike (`_read_alike`) and the ref names the person, else its stored name
-    alone."""
+    """The person stored under `field`: its ref when the ref's text is of the form the
+    stored people-field match reads alike (`_read_alike`) and the ref names the person,
+    else its stored name alone."""
     name = _text(record, field)
     # The text as stored, not stripped: `str.strip` removes spaces JSON does not allow
     # around a value, and the stored match reads no member of a text that holds one there.
     text = record.get(f"{field}_ref")
-    raw = _read_alike(text) if isinstance(text, str) else None
-    named = raw.get("name") if raw is not None else None
-    if raw is not None and isinstance(named, str) and named.strip():
+    raw = (_read_alike(text) if isinstance(text, str) else None) or {}
+    named = raw.get("name")
+    if isinstance(named, str) and named.strip():
         keys, group = raw.get("keys"), raw.get("group")
         return PersonRef(
             name=named.strip()[:NAME_CHARS],
@@ -162,8 +162,8 @@ def read_people(record: Mapping[str, Any], *, writer_agent: str) -> People:
     extractor reads as none, with no basis; one equal to `writer_agent` with no stored basis
     reads `self`; a stored basis is served as stored. A `*_ref` is parsed from its JSON
     string; an unreadable one reads as the stored name with no keys and no group: a text
-    the stored people-field match does not read the same keys from (`_read_alike`), or a
-    ref that names no one."""
+    that is not of the form the stored people-field match reads alike (`_read_alike`), or
+    a ref that names no one."""
     maker = _ref(record, "decision_maker")
     maker_basis = _basis(record, "decision_maker_basis")
     if maker is not None and maker.name == MINING_PROCESS:

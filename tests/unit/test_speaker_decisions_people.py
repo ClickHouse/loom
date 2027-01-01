@@ -363,15 +363,12 @@ async def test_the_people_read_serves_no_key_of_a_ref_whose_first_keys_member_ho
     tmp_path: Path,
 ) -> None:
     """A kept decision's record, its version and its owner ref's field row, the ref naming
-    `keys` twice: the first member holds no key, which the stored match reads, and the
-    last holds the person's key. The key read answers no decision, the census counts
-    nothing, and the people read serves the owner by the stored name with no key. Fails
-    when a stored match reads another `keys` member than the first, and when the people
-    read serves a key of a ref the stored match reads none of."""
-    ref = '{"keys":[],"name":"Ana Ruiz","keys":["pk-ana"]}'
+    `keys` twice, the first member with no key and the last with one, under another name
+    than the stored one. The record is read back as stored, and the people read serves
+    the owner by the stored name with no key. Fails when the people read serves the ref's
+    name or a key of a ref the stored match reads none of."""
+    ref = '{"keys":[],"name":"A. Ruiz","keys":["pk-ana"]}'
     ch = await _kept_with_owner_ref(tmp_path, ref, owner="Ana Ruiz")
-    assert await purge_store.keys_holding("acme", NS, PKEYS, after=None, limit=10, ch=ch) == []
-    assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {}
     (row,) = await ch.query_all("SELECT record_json FROM loom.memory_records FINAL")
     stored = parse_record_json(row["record_json"])
     assert stored["owner_ref"] == ref

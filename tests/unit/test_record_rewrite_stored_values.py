@@ -875,6 +875,36 @@ FROM loom.memory_record_fields FINAL
 WHERE record_id = {rid:UUID}"""
 
 
+def _columns(read: list[dict[str, Any]]) -> dict[str, tuple[Any, ...]]:
+    """Every column of the field rows `read` but the evidence id and the version, by field
+    name."""
+    return {
+        r["field_name"]: (
+            r["org"],
+            r["namespace"],
+            r["schema_name"],
+            r["field_type"],
+            r["state"],
+            r["value_string"],
+            r["value_number"],
+            r["value_bool"],
+            r["tombstoned_at"],
+            int(r["label_set_id"]),
+            r["reach_removed"],
+        )
+        for r in read
+    }
+
+
+def _text_rows(written: dict[str, tuple[str, str]]) -> dict[str, tuple[Any, ...]]:
+    """The columns `_columns` reads of text fields written in the state and with the text
+    `written` gives, under no label set."""
+    return {
+        name: (ORG, NS, "decision", "string", *row, 0.0, False, None, 0, [])
+        for name, row in written.items()
+    }
+
+
 def _on_tables(path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     """The record tables as the schema declares them, kept under `path`, which a rewrite
     of the decision schema's fields reads and writes."""
@@ -935,30 +965,11 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
     # The read filters by record id alone: a second row of a field, under another org,
     # namespace or schema, is counted before the rows are folded by field name.
     assert len(read) == len(whole)
-    rows = {
-        r["field_name"]: (
-            r["org"],
-            r["namespace"],
-            r["schema_name"],
-            r["field_type"],
-            r["state"],
-            r["value_string"],
-            r["value_number"],
-            r["value_bool"],
-            r["tombstoned_at"],
-            int(r["label_set_id"]),
-            r["reach_removed"],
-        )
-        for r in read
-    }
     # Every field of the record is a text field: a row holds no number and no boolean.
     written = {name: ("value", str(value)) for name, value in whole.items()}
     written |= {"owner_ref": ("value", _ref([])), _EMPTY: ("absent", "")}
     written |= {name: (state, "") for name, (state, _value) in _IN_STATE.items()}
-    assert rows == {
-        name: (ORG, NS, "decision", "string", *row, 0.0, False, None, 0, [])
-        for name, row in written.items()
-    }
+    assert _columns(read) == _text_rows(written)
     assert {r["field_name"]: r["evidence"] for r in read} == {
         name: EVIDENCE if name in (*_IN_STATE, _EMPTY) else None for name in whole
     }
@@ -1009,14 +1020,16 @@ async def test_a_ref_row_that_names_keys_twice_is_read_back_as_a_value_the_rewri
     assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
     read = await ch.query_all(_READ_BACK, {"rid": OTHER})
     assert len(read) == len(whole)
-    rows = {r["field_name"]: (r["state"], r["value_string"], r["evidence"]) for r in read}
-    assert rows == {name: ("value", str(value), EVIDENCE) for name, value in SAID.items()} | {
-        "owner_ref": ("value", _ref(left), None)
+    written = {name: ("value", str(value)) for name, value in SAID.items()}
+    assert _columns(read) == _text_rows(written | {"owner_ref": ("value", _ref(left))})
+    assert {r["field_name"]: r["evidence"] for r in read} == {
+        name: None if name == "owner_ref" else EVIDENCE for name in whole
     }
     (stored,) = await ch.query_all(
-        "SELECT record_json FROM loom.memory_records FINAL WHERE record_id = {rid:UUID}",
+        "SELECT record_json, version FROM loom.memory_records FINAL WHERE record_id = {rid:UUID}",
         {"rid": OTHER},
     )
+    assert {int(r["version"]) for r in read} == {int(stored["version"])}
     assert _strict(stored["record_json"]) == {**whole, "owner_ref": _ref(left)}
 
 

@@ -36385,31 +36385,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1372. **A decision read takes an owner's or decision maker's name, person keys and group
       from the ref only when the stored people-field match reads the same keys from the
-      ref's text** (no migration, setting or wire field; what a read serves of such a ref
-      differs by build, and nothing stored changes). The people read
+      ref's text** (no migration, setting or wire field; what a read serves of any other
+      ref differs by build, and nothing stored changes). The people read
       (`decision_people.read_people`) parses a ref's text in Python and the stored
       people-field match (`record_rewrites.ref_holds`) reads its `keys` with ClickHouse's
       `JSONExtract`. N reads a ref only from a text the two read alike: a JSON object with
-      no member named twice at any depth, whose members are each a text or a list of
-      texts, with no unpaired surrogate in a member name or a text, parsed as stored, so
-      with only the spaces JSON allows around it. Every ref `decision.record`, a review
-      and the extractor write is such a text, as is a rewrite of one, and reads the same
-      on both builds. Any other ref, which a `memory.record.write` of the `decision`
-      schema can store, reads on N as a ref that is no JSON reads on both builds: the
-      stored name, with no person key and no group. Such a field serves no person address,
-      a write of the decision's row builds no people tag from it, and a per-item
-      decision's owner check judges no key of it. N-1 strips the text, parses it as
-      Python's parser reads it, and serves the ref's own name, the text entries of its
-      last `keys` member and its group: also of a text that names a member twice, holds a
-      `NaN` or `Infinity` token, a number, a boolean, a null, a nested value or an
-      unpaired surrogate, or has a space around it that JSON does not allow. N-1's read of
-      a decision whose ref nests deeper than the parser reads raises; N serves the stored
-      name. While both serve, the name, the address and the group served for such a field
-      follow the build that served the read, and the people tags of the decision's row
-      follow the build that wrote it last: a tag N-1 wrote stays until the decision's next
-      write on N. N changes no stored record, field row, conflict row or tag and refuses
-      no ref at a write; the stored match, the erasure's census and its rewrite read a ref
-      as before on both builds. A rollback needs no step.
+      no member named twice, whose members are each a text or a list of texts, with no
+      unpaired surrogate in a member name or a text, parsed as stored, so with only the
+      spaces JSON allows around it. Every ref `decision.record`, a review and the
+      extractor write is such a text, as is a rewrite of one, and reads the same on both
+      builds. Any other ref, which a `memory.record.write` of the `decision` schema can
+      store, reads on N as a ref that is no JSON reads on both builds: the stored name,
+      with no person key and no group. Such a field serves no person address, a write of
+      the decision's row builds no people tag from it, and a per-item decision's owner
+      check judges no key of it. A correction in `decision.review` that writes the people
+      fields stores such a field as the build that takes it reads it: N the stored name
+      with no key and no group, N-1 the ref's own name, keys and group, with the plain
+      name the ref's. N-1 strips the text, parses it as Python's parser reads it, and
+      serves the ref's own name, the text entries of its last `keys` member and its group:
+      also of a text that names a member twice, holds a `NaN` or `Infinity` token, a
+      number, a boolean, a null, a nested value or an unpaired surrogate, or has a space
+      around it that JSON does not allow. N-1's read of a decision whose ref nests deeper
+      than the parser reads raises; N serves the stored name. While both serve, the name,
+      the address and the group served for such a field follow the build that served the
+      read, and the people tags of the decision's row follow the build that wrote it last:
+      a tag N-1 wrote stays until the decision's next write on N. N rewrites nothing
+      already stored and refuses no ref at a write; the stored match, the erasure's census
+      and its rewrite read a ref as before on both builds. A rollback needs no step.
       `tests/unit/test_decision_people.py` and
       `tests/unit/test_speaker_decisions_people.py` check N's side; the mixed-version gate
       does not check this rule.
