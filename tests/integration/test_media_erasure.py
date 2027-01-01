@@ -26,6 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from server.erasure.domain.count_readers import WITHHELD_NOTE
 from tests.integration._resources import unique_org
 
 pytestmark = [pytest.mark.usefixtures("ch_target_required"), pytest.mark.slow]
@@ -295,6 +296,7 @@ async def test_a_namespace_erasure_cuts_a_running_transcription_and_counts_it(
     at, rows = _step(out["steps"], CUT)
     assert rows == 0
     assert at < _step(out["steps"], "documents.tombstone")[0]
+    assert out["steps"][at]["notes"] == WITHHELD_NOTE
     audited = await _audited(ch, out["erasure_id"])
     assert [s for s in audited["steps"] if s["step"] == CUT] == [
         {**out["steps"][at], "rows_affected": 1, "notes": ""}
