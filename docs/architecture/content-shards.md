@@ -610,23 +610,34 @@ their namespaces alone; a term no namespace holds takes the IDF of a term no chu
 a word that only new documents hold is found from their first search.
 
 The query's kept-term pairs are a second source of candidates: its words split and paired as
-a writer pairs a chunk's, each pair once (`content_bm25.query_pairs`). They read within the
-words' budget. With u terms under the cap and p pairs, every read, a term's or a pair's,
-aims at u / (u + p) of the target, so a query reads no more postings with its pairs than
-without them, and a query with no term under the cap reads no pair. Pairs have no
-statistics, no cap and no boundary: each is read in each namespace to that target, its best
-rows in (level, key) order on each shard, in one branch of `pair_postings` shaped as the
-branch of terms with no statistics. N, the lengths and the IDFs stay the words', and a pair
-row's weight in the shard's score takes an IDF from what the shard read of the pair. A pair
-whose read returned fewer rows than its limit in every namespace was read whole: its
-document frequency is the rows read, against the shard's counted chunks of the scope, which
-the plan takes from the corpus rows the statistics read. A pair whose read reached its limit
-in a namespace takes its rarer term's document frequency in the scope, an upper bound on the
-pair's, against the scope's N, and never less than the rows read, as the statistics count
-nothing written since their refresh. Completion and the final order are the words' alone: no
-pair id reaches completion's IDFs, so a pair changes which chunks are candidates, not how a
-candidate scores. With `knowledge_content_lexical_pairs` off, the leg reads the words alone
-at their whole target, as an operator may choose for a cell whose search CPU runs short.
+a writer pairs a chunk's, each pair once (`content_bm25.query_pairs`). Pairs have no
+statistics, so no read of one can stop at a boundary: each (namespace, pair) is a scan of
+its own of `pair_postings`, its best rows in (level, key) order to a limit, which the server
+reads in order a granule at a time and stops. It reads its limit and about a granule past
+it in each part, however long the pair's list, as a cut read of a word reads its range and
+a granule either side. The limit counts the rows read, as a word's boundary does, and the
+scan keeps those the caller reads. A shard's statement holds at most
+`knowledge_content_lexical_pair_reads` such scans: with m of the scope's namespaces on the
+shard that holds the most of them, the plan reads the query's first pairs, that setting over
+m of them, and none past that many namespaces on a shard; at 0 it reads none.
+
+The pairs read within the words' budget. With u terms under the cap and p pairs read, every
+target in a namespace, a term's or a pair's, is u / (u + p) of the words' target there, and
+a pair's limit on each of the namespace's shards is its target over their number, so the
+plan's targets with the pairs sum to its targets without them. A query with no term under
+the cap reads no pair. N, the lengths and the IDFs stay the words'. A pair row's weight in
+the shard's score takes an IDF from the pair's rows the shard read, counted as N counts
+chunks: the visible rows of namespace-wide groups. A labelled document's rows count too, and
+a chunk's under an old group index until the masking pass deletes them, since the statement
+reads no head. A pair whose scans on the shard all stopped short of their limits was read
+whole: its document frequency is that count, against the shard's counted chunks of the
+scope, which the plan takes from the corpus rows the statistics read. A pair whose scan
+reached its limit in a namespace takes its rarer term's document frequency in the scope, an
+upper bound on the pair's, against the scope's N, and never less than the rows counted, as
+the statistics count nothing written since their refresh; so does a pair whose count is not
+below the shard's counted chunks, which then trail the rows (none yet, or fewer than written
+since). Completion and the final order are the words' alone: no pair id reaches completion's
+IDFs, so a pair changes which chunks are candidates, not how a candidate scores.
 
 A caller who can read a share of a namespace below
 `knowledge_content_lexical_widen_below_share` reads that setting over its share times as

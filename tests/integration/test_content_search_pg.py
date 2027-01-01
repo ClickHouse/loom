@@ -53,6 +53,8 @@ from tests.unit.test_content_search import (
     LEXICAL,
     WIDEST,
     cut_ranges_bounds,
+    pair_reads_cap,
+    widest_pairs,
     widest_reads,
     widest_scope,
 )
@@ -290,35 +292,40 @@ async def test_a_chunk_only_its_pair_reaches_is_a_lexical_candidate_with_pairs_a
     answer = await search()
     top = answer.hits[0]
     assert (top.source_uri, top.text, top.lexical_rank) == (_uri(0), _united(0), 1)
-    assert params[-1]["x_pairs"] == [(entry.ns_id, term_id("united states"))]
+    assert params[-1]["x_pair_terms"] == [term_id("united states")]
     # The words' reads alone, at their whole target, do not reach it.
-    monkeypatch.setattr(settings, "knowledge_content_lexical_pairs", False)
+    monkeypatch.setattr(settings, "knowledge_content_lexical_pair_reads", 0)
     answer = await search()
-    assert "x_pairs" not in params[-1]
+    assert "x_pair_terms" not in params[-1]
     assert all(h.lexical_rank is None for h in answer.hits if h.source_uri == _uri(0))
     assert {h.source_uri for h in answer.hits if h.lexical_rank is not None} <= {
         _uri(i) for i in range(1, 9)
     }
 
 
+@pytest.mark.parametrize("namespaces", [WIDEST, pair_reads_cap()])
 @pytest.mark.parametrize("ranges", cut_ranges_bounds())
 async def test_a_candidate_statement_of_both_legs_over_hundreds_of_namespaces_runs(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch, ranges: int
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, ranges: int, namespaces: int
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", ranges)
     entry = await _namespace(shards, "cs-wide")
     shard = entry.shard_of_bucket(0)
-    # 240 namespaces on the shard, each a slice, a withheld copy source and five terms, four
-    # cut at a key and one limited: the cut reads take the setting's ranges, at its default
-    # and at its cap, and the statement holds the server's default parse limits.
-    ns_ids = list(range(entry.ns_id, entry.ns_id + WIDEST))
+    # Hundreds of namespaces on the shard, each a slice, a withheld copy source and five
+    # terms, four cut at a key and one limited, beside the pair reads the plan sends: none
+    # over 240 namespaces, one in each at the pair-reads setting's cap. The cut reads take
+    # the setting's ranges, at its default and at its cap, and the statement holds the
+    # server's default parse limits.
+    ns_ids = list(range(entry.ns_id, entry.ns_id + namespaces))
     scope = widest_scope(principals(), ns_ids)
     slices, queries, reads, idfs = widest_reads(ns_ids, _query(entry, 0, 1))
+    pairs = widest_pairs(ns_ids)
     sql, params, run_with = store.candidate_sql(
         entry.org_id, ns_ids, slices, queries, scope, reads, idfs, 10.0,
-        keep=10, lexical=1600, coarse=8,
+        keep=10, lexical=1600, coarse=8, **pairs,
     )  # fmt: skip
-    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST
+    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == namespaces
+    assert len(params.get("x_pair_limits", ())) == len(pairs["pair_reads"])
     assert run_with == {}
     client = await content_directory.search_client(shard)
     candidate = store.candidate_settings(threads=4, min_rows=0, query_id="")

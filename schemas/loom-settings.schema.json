@@ -5248,10 +5248,12 @@
           "type": "number",
           "description": "The share of a search scope's chunks above which a query term draws no lexical candidates on content shards: the leg reads none of its postings, and its IDF stays in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg)."
         },
-        "knowledge_content_lexical_pairs": {
-          "default": true,
-          "type": "boolean",
-          "description": "Whether the lexical leg over content shards also draws candidates from the query's pairs of adjacent terms in `pair_postings`, within the budget its words read; off, it reads the words alone, at their whole budget (docs/architecture/content-shards.md#the-lexical-leg)."
+        "knowledge_content_lexical_pair_reads": {
+          "default": 64,
+          "maximum": 128,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Reads of the query's pairs of adjacent terms in `pair_postings` one shard's candidate statement holds, each one pair in one namespace, within the budget of the words: with m of the scope's namespaces on one shard, the lexical leg over content shards reads the query's first this / m pairs; 0 reads none, and the words their whole budget (docs/architecture/content-shards.md#the-lexical-leg)."
         },
         "knowledge_content_lexical_postings_per_term": {
           "default": 16384,

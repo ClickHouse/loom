@@ -961,7 +961,6 @@ ROUNDS = (
     ("chunk_terms", "completion"),
     ("segments", "segments"),
     ("postings", "candidates"),
-    ("pair_postings", "candidates"),
     ("vector_codes", "candidates"),
 )
 

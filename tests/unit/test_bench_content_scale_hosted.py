@@ -1057,7 +1057,6 @@ def _statement(
 def test_each_statements_round_is_the_first_of_its_tables_by_the_rounds_order() -> None:
     assert load.round_of(["ladder.vectors"]) == "vectors"
     assert load.round_of(["ladder.postings", "ladder.vector_codes"]) == "candidates"
-    assert load.round_of(["ladder.pair_postings"]) == "candidates"
     assert load.round_of(["ladder.segments", "ladder.heads"]) == "heads"
     assert load.round_of(["ladder.chunk_terms"]) == "completion"
     assert load.round_of(["system.one"]) is None

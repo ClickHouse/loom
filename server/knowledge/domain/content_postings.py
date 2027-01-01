@@ -358,13 +358,14 @@ class ScopeStats:
     """A search scope's statistics: the corpus rows' counted chunks and their summed length,
     summed over its slices; each term asked of it, by namespace, summed over the
     namespace's slices (`merged`), in each namespace a slice of which holds it; the scope's
-    namespaces; and each shard's counted chunks, its slices' summed."""
+    namespaces; and each of its slices, (namespace, shard), with the slice's counted
+    chunks."""
 
     chunks: int
     length: int
     terms: Mapping[int, Mapping[int, TermStats]]
     namespaces: tuple[int, ...]
-    shards: Mapping[int, int]
+    slices: Mapping[tuple[int, int], int]
 
 
 @dataclass(frozen=True)
@@ -408,15 +409,13 @@ class TermRead:
     """One query term's read in one namespace, on every shard that holds the namespace:
     with a `level`, the term's postings there at levels before it and, at it, those whose
     posting key is below `key`; with a `limit`, at most that many of its best on each shard,
-    in (level, key) order; with neither, all of them. A `pair` read is of a query pair's
-    rows in `pair_postings`, always with a `limit`."""
+    in (level, key) order; with neither, all of them."""
 
     ns_id: int
     term: int
     level: int | None = None
     key: int = 0
     limit: int | None = None
-    pair: bool = False
 
 
 def term_read(ns_id: int, term: int, stats: TermStats, target: float) -> TermRead:
@@ -456,17 +455,27 @@ class QueryPair(NamedTuple):
     second: int
 
 
+class PairRead(NamedTuple):
+    """One query pair's read in one namespace: its best `limit` rows of `pair_postings` on
+    each shard that holds the namespace, in (level, key) order."""
+
+    ns_id: int
+    term: int
+    limit: int
+
+
 @dataclass(frozen=True)
 class LexicalPlan:
     """What the planner sends the shards of a scope: the scope's BM25 statistics of the
-    query's words, the read of each word and pair the leg draws candidates from in each
-    namespace, the IDF of each pair's rarer word (`pairs`), and each shard's counted chunks
-    (`shards`), which weigh a pair row on its shard (`content_search.lexical_sql`)."""
+    query's words, the read of each word and each pair the leg draws candidates from in
+    each namespace, the IDF of each pair's rarer word, and each shard's counted chunks of
+    the scope, which weigh a pair's rows on the shard (`content_search.lexical_sql`)."""
 
     summed: Summed
     reads: tuple[TermRead, ...]
-    pairs: Mapping[int, float]
-    shards: Mapping[int, int]
+    pair_reads: tuple[PairRead, ...]
+    rarer_idfs: Mapping[int, float]
+    shard_chunks: Mapping[int, int]
 
     @property
     def cut(self) -> frozenset[int]:
@@ -485,26 +494,26 @@ def plan(
     cap: float,
     widen_below: float,
     widen_max: float,
-    pairs: Sequence[QueryPair] = (),
+    query_pairs: Sequence[QueryPair] = (),
+    pair_reads: int = 0,
 ) -> LexicalPlan:
-    """The leg's plan over `scope` for the query's `terms` and `pairs`, for a reader of
-    `shares[ns]` of each namespace `ns` (missing: not estimated). A term in more than `cap`
-    of the scope's counted chunks draws no candidates, though its IDF stays in the
-    statistics. Each other term is read in each namespace of the scope to `margin` ×
-    `budget` postings, widened for a narrow reader of the namespace (`widening`), at that
-    namespace's own boundary (`term_read`): a namespace's read depends on its own counts and
-    share alone. In a namespace whose statistics hold no postings of the term, written since
-    its slices' last refresh or in none of them, the term is read to that many postings on
-    each shard.
-
-    With u terms drawn and p pairs, each read, a term's or a pair's, takes u / (u + p) of
-    that target, so the pairs take no more postings than the terms would: each pair is read
-    to it on each shard, as pairs have no statistics. A query with no term drawn reads no
-    pair either. The statistics and their IDFs stay the terms' alone; a pair's weight comes
-    from what the shard finds of it, bounded by the IDF of its rarer term."""
+    """The leg's plan over `scope` for the query's `terms`, for a reader of `shares[ns]` of
+    each namespace `ns` (missing: not estimated). A term in more than `cap` of the scope's
+    counted chunks draws no candidates, though its IDF stays in the statistics. Each other
+    term is read in each namespace of the scope to `margin` × `budget` postings, widened for
+    a narrow reader of the namespace (`widening`), at that namespace's own boundary
+    (`term_read`): a namespace's read depends on its own counts and share alone. In a
+    namespace whose statistics hold no postings of the term, written since its slices' last
+    refresh or in none of them, the term is read to that many postings on each shard. The
+    terms share that budget with as many of the `query_pairs` as fit `pair_reads` reads in
+    a shard's statement (docs/architecture/content-shards.md#the-lexical-leg)."""
     terms = list(dict.fromkeys(terms))
     drawn = [t for t in terms if scope.chunks <= 0 or chunks_of(scope, t) <= cap * scope.chunks]
-    paired = list({p.term: p for p in pairs}.values()) if drawn else []
+    # Each pair is read in every namespace, so the shard that holds the most of the scope's
+    # namespaces decides how many pairs fit.
+    spread = Counter(ns for ns, _ in scope.slices)
+    fit = pair_reads // max(Counter(shard for _, shard in scope.slices).values(), default=1)
+    paired = list({p.term: p for p in query_pairs}.values())[:fit] if drawn else []
     split = len(drawn) / (len(drawn) + len(paired)) if drawn else 1.0
     targets = {
         ns: margin * budget * widening(shares.get(ns), below=widen_below, most=widen_max) * split
@@ -519,17 +528,21 @@ def plan(
                 reads.append(TermRead(ns, t, limit=math.ceil(target)))
             else:
                 reads.append(term_read(ns, t, stats, target))
-    for p in paired:
-        reads += [
-            TermRead(ns, p.term, limit=math.ceil(target), pair=True)
-            for ns, target in targets.items()
-        ]
+    # A pair read's limit holds on each shard, so each takes its share of the target.
+    by_pair = [
+        PairRead(ns, p.term, math.ceil(targets[ns] / shards))
+        for p in paired
+        for ns, shards in spread.items()
+    ]
     words = summed(scope, terms)
     rarer = {
         p.term: bm25.idf(min(chunks_of(scope, p.first), chunks_of(scope, p.second)), words.n)
         for p in paired
     }
-    return LexicalPlan(words, tuple(reads), rarer, dict(scope.shards))
+    chunks: Counter[int] = Counter()
+    for (_, shard), counted in scope.slices.items():
+        chunks[shard] += counted
+    return LexicalPlan(words, tuple(reads), tuple(by_pair), rarer, dict(chunks))
 
 
 class Hit(NamedTuple):
@@ -601,6 +614,7 @@ __all__ = [
     "Crossings",
     "Hit",
     "LexicalPlan",
+    "PairRead",
     "Posting",
     "QueryPair",
     "RecountStep",

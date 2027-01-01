@@ -4572,11 +4572,12 @@ class KnowledgeSettings(BaseModel):
     # candidates on content shards: the leg reads none of its postings, and its IDF stays
     # in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_df_share_cap: Annotated[float, LIVE] = Field(default=0.1, gt=0, le=1)
-    # Whether the lexical leg over content shards also draws candidates from the query's
-    # pairs of adjacent terms in `pair_postings`, within the budget its words read; off, it
-    # reads the words alone, at their whole budget
+    # Reads of the query's pairs of adjacent terms in `pair_postings` one shard's candidate
+    # statement holds, each one pair in one namespace, within the budget of the words: with
+    # m of the scope's namespaces on one shard, the lexical leg over content shards reads
+    # the query's first this / m pairs; 0 reads none, and the words their whole budget
     # (docs/architecture/content-shards.md#the-lexical-leg).
-    knowledge_content_lexical_pairs: Annotated[bool, LIVE] = True
+    knowledge_content_lexical_pair_reads: Annotated[int, LIVE] = Field(default=64, ge=0, le=128)
     # Key ranges of reads cut at a level one shard's candidate statement holds, whose
     # planning time grows with them: past them, cut reads of one term on the shard share a
     # range, read to their deepest cut-off, with the same candidates and more rows read; a

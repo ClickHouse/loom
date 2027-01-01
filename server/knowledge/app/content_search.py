@@ -136,7 +136,7 @@ PAGE_SHORT: Final = "page_short"
 # org's embedding cap, searched by their words alone.
 UNEMBEDDED: Final = "unembedded"
 # The lexical leg's plan of a scope with no term statistics: it reads nothing.
-_NO_LEXICAL: Final = LexicalPlan(Summed(0, 0.0, {}), (), {}, {})
+_NO_LEXICAL: Final = LexicalPlan(Summed(0, 0.0, {}), (), (), {}, {})
 
 
 class Stage(StrEnum):
@@ -633,9 +633,10 @@ def _send(
         room=room,
         org_lists=s.planned.org_lists,
         owned=content_directory.owned_keys(s.entries, s.shard),
-        pairs=plan.pairs,
+        pair_reads=plan.pair_reads,
+        rarer_idfs=plan.rarer_idfs,
         n=plan.summed.n,
-        shard_n=plan.shards.get(s.shard, 0),
+        shard_n=plan.shard_chunks.get(s.shard, 0),
     )
 
     def run(client: ch.ContentShardClient, query_id: str) -> Awaitable[ShardAnswer]:

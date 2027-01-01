@@ -30,7 +30,14 @@ from server.knowledge.app import content_search as app
 from server.knowledge.domain import content_glossary as leg_domain
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain import content_search as domain
-from server.knowledge.domain.content_postings import Hit, ScopeStats, Summed, TermRead, TermStats
+from server.knowledge.domain.content_postings import (
+    Hit,
+    PairRead,
+    ScopeStats,
+    Summed,
+    TermRead,
+    TermStats,
+)
 from server.knowledge.domain.content_search import Fused
 from server.knowledge.store import content_search as store
 from server.knowledge.store import source_keys
@@ -113,7 +120,8 @@ MIGRATION = (postings.term_id("payment"), postings.term_id("migration"))
 
 def _one_namespace(chunks: int, length: int, held: dict[int, TermStats]) -> ScopeStats:
     """A scope of namespace NS alone, of `chunks` chunks of `length` words, holding `held`."""
-    return ScopeStats(chunks, length, {t: {NS: s} for t, s in held.items()}, (NS,), {1: chunks})
+    terms = {t: {NS: s} for t, s in held.items()}
+    return ScopeStats(chunks, length, terms, (NS,), {(NS, 1): chunks})
 
 
 @pytest.mark.parametrize(
@@ -284,10 +292,11 @@ async def test_a_passage_a_query_pair_found_is_not_found_by_the_names_alone(
     )
     assert leg is not None
     idfs = leg_domain.summed(Summed(5, 10.0, {t: 0.0 for t in leg.terms()}), _stats(), leg).idfs
-    reads = [TermRead(NS, t) for t in leg.terms()] + [TermRead(NS, pair, limit=10, pair=True)]
+    reads = [TermRead(NS, t) for t in leg.terms()]
     sql, params, _ = store.candidate_sql(
         ORG, [NS], [], {}, _scope(ANA), reads, idfs, 10.0, keep=10, lexical=10, coarse=8,
-        synonyms=leg, room=5, pairs={pair: 1.0}, n=5, shard_n=5,
+        synonyms=leg, room=5, pair_reads=[PairRead(NS, pair, 10)], rarer_idfs={pair: 1.0},
+        n=5, shard_n=5,
     )  # fmt: skip
     assert params["x_plain"] == [*leg.plain, pair]
     client: Any = shard

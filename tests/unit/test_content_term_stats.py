@@ -23,6 +23,7 @@ from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain.content_postings import (
     CORPUS_TERM,
     LEVELS,
+    PairRead,
     ScopeStats,
     TermRead,
     TermStats,
@@ -533,11 +534,12 @@ ALPHA, BETA, GAMMA = (postings.term_id(w) for w in ("alpha", "beta", "gamma"))
 _HELD = TermStats(5, ((0, 0, 1 << 40),))
 
 
-def _pairs_scope() -> ScopeStats:
-    """Namespaces 1 and 2 over shards 1 and 2: alpha in 5 chunks of namespace 1, beta in
-    none counted yet, gamma in 200 of the 1,000, past the cap."""
+def _pairs_scope(slices: dict[tuple[int, int], int] | None = None) -> ScopeStats:
+    """Namespace 1 over shards 1 and 2 and namespace 2 on shard 2: alpha in 5 chunks of
+    namespace 1, beta in none counted yet, gamma in 200 of the 1,000, past the cap."""
     held = {ALPHA: {1: _HELD}, GAMMA: {1: TermStats(200, ((0, 0, 200),))}}
-    return ScopeStats(1000, 100_000, held, (1, 2), {1: 600, 2: 400})
+    slices = slices or {(1, 1): 300, (1, 2): 300, (2, 2): 400}
+    return ScopeStats(1000, 100_000, held, tuple(sorted({ns for ns, _ in slices})), slices)
 
 
 def _pair_plan(
@@ -545,53 +547,78 @@ def _pair_plan(
     terms: Sequence[int],
     pairs: Sequence[postings.QueryPair],
     shares: dict[int, float] | None = None,
+    pair_reads: int = 64,
 ) -> Any:
     return postings.plan(
         scope,
         terms,
-        shares or {1: 1.0, 2: 1.0},
+        shares or dict.fromkeys(scope.namespaces, 1.0),
         budget=1000,
         margin=2.0,
         cap=0.1,
         widen_below=0.3,
         widen_max=8.0,
-        pairs=pairs,
+        query_pairs=pairs,
+        pair_reads=pair_reads,
     )
 
 
 def _target(read: TermRead) -> float:
-    """The postings `read` aims at: its limit, or alpha's key's share of its one level."""
+    """The postings `read` aims at in its namespace: its limit, or alpha's key's share of
+    its one level."""
     if read.limit is not None:
         return read.limit
     assert read.term == ALPHA and read.level == 0
     return read.key / _KEYS * (1 << 40)
 
 
-def test_words_and_pairs_split_the_words_budget_so_a_query_reads_no_more_with_pairs() -> None:
+def test_the_plans_targets_with_pairs_sum_to_its_targets_without_them() -> None:
     scope = _pairs_scope()
     terms = [ALPHA, BETA, GAMMA]
     pairs = [_pair("alpha", "beta"), _pair("beta", "gamma"), _pair("alpha", "beta")]
     without = _pair_plan(scope, terms, [])
     plan = _pair_plan(scope, terms, pairs)
-    # u = 2 words under the cap, p = 2 pairs: each read aims at 2,000 × 2 / 4.
+    # u = 2 words under the cap, p = 2 pairs: each word aims at 2,000 × 2 / 4 a namespace.
     assert all(_target(r) == pytest.approx(1000, abs=1) for r in plan.reads)
     assert all(_target(r) == pytest.approx(2000, abs=1) for r in without.reads)
-    assert sum(map(_target, plan.reads)) == pytest.approx(
-        sum(map(_target, without.reads)), abs=len(plan.reads)
+    # Each pair once, in every namespace, its limit on each of the namespace's shards its
+    # share of the namespace's target: namespace 1 is on two shards.
+    assert plan.pair_reads == tuple(
+        PairRead(ns, p.term, limit) for p in pairs[:2] for ns, limit in ((1, 500), (2, 1000))
     )
+    spread = {1: 2, 2: 1}
+    with_pairs = sum(map(_target, plan.reads)) + sum(
+        r.limit * spread[r.ns_id] for r in plan.pair_reads
+    )
+    assert with_pairs == pytest.approx(sum(map(_target, without.reads)), abs=len(plan.reads))
     # Gamma, past the cap, still reads nothing and keeps its IDF; the statistics are the
     # words' alone.
-    assert {r.term for r in plan.reads if not r.pair} == {ALPHA, BETA}
+    assert {r.term for r in plan.reads} == {ALPHA, BETA}
     assert plan.summed == without.summed and set(plan.summed.idfs) == {ALPHA, BETA, GAMMA}
-    # Each pair once, in every namespace, to a limit, with no level: a pair read.
-    paired = [(r.ns_id, r.term) for r in plan.reads if r.pair]
-    assert paired == [(ns, p.term) for p in pairs[:2] for ns in (1, 2)]
-    assert all(r.limit == 1000 and r.level is None for r in plan.reads if r.pair)
     # Alpha's list in namespace 1 runs past either target: a pair read cuts nothing.
     assert plan.cut == without.cut == {1}
     # A narrow reader widens its pairs' reads as its words'.
     narrow = _pair_plan(scope, terms, pairs, {1: 1.0, 2: 0.1})
-    assert [r.limit for r in narrow.reads if r.pair] == [1000, 3000, 1000, 3000]
+    assert [r.limit for r in narrow.pair_reads] == [500, 3000, 500, 3000]
+
+
+def test_a_shard_holds_no_more_pair_reads_than_the_setting_the_first_pairs_fit() -> None:
+    # Shard 2 holds both namespaces: each pair read there takes two of its reads.
+    scope = _pairs_scope()
+    terms = [ALPHA, BETA]
+    pairs = [_pair("alpha", "beta"), _pair("beta", "alpha"), _pair("beta", "beta")]
+    plan = _pair_plan(scope, terms, pairs, pair_reads=5)
+    assert [r.term for r in plan.pair_reads] == [p.term for p in pairs[:2] for _ in (1, 2)]
+    # Four reads on shard 2, one a pair in each of its namespaces, and two on shard 1.
+    assert [r.ns_id for r in plan.pair_reads] == [1, 2, 1, 2]
+    # The words share their budget with the pairs read alone: 2 words, 2 pairs.
+    assert all(_target(r) == pytest.approx(1000, abs=1) for r in plan.reads)
+    assert set(plan.rarer_idfs) == {p.term for p in pairs[:2]}
+    # Too few for a pair in each namespace of a shard: no pair, the words' whole target.
+    one = _pair_plan(scope, terms, pairs, pair_reads=1)
+    assert one.pair_reads == () and one.rarer_idfs == {}
+    assert one == _pair_plan(scope, terms, [])
+    assert all(_target(r) == pytest.approx(2000, abs=1) for r in one.reads)
 
 
 def test_the_plan_binds_each_pairs_rarer_word_idf_and_each_shards_chunks() -> None:
@@ -600,46 +627,50 @@ def test_the_plan_binds_each_pairs_rarer_word_idf_and_each_shards_chunks() -> No
         scope, [ALPHA, BETA, GAMMA], [_pair("alpha", "gamma"), _pair("beta", "alpha")]
     )
     # Alpha is in 5 chunks, gamma in 200, beta in none the statistics count yet.
-    assert plan.pairs == {
+    assert plan.rarer_idfs == {
         _pair("alpha", "gamma").term: bm25.idf(5, 1000),
         _pair("beta", "alpha").term: bm25.idf(0, 1000),
     }
-    assert plan.shards == {1: 600, 2: 400}
-    assert not set(plan.pairs) & set(plan.summed.idfs)
+    assert plan.shard_chunks == {1: 300, 2: 700}
+    assert not set(plan.rarer_idfs) & set(plan.summed.idfs)
 
 
 def test_a_query_whose_words_are_all_past_the_cap_reads_no_pair() -> None:
     scope = _pairs_scope()
     plan = _pair_plan(scope, [GAMMA], [_pair("gamma", "gamma")])
-    assert plan.reads == () and plan.pairs == {}
+    assert plan.reads == plan.pair_reads == () and plan.rarer_idfs == {}
     # With no pair to read, the words read their whole target.
     alone = _pair_plan(scope, [ALPHA], [])
     assert [_target(r) for r in alone.reads] == pytest.approx([2000, 2000], abs=1)
 
 
-def test_the_pairs_setting_off_plans_the_words_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_pair_reads_setting_at_0_plans_the_words_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     scope = _pairs_scope()
     terms, pairs = [ALPHA, BETA], [_pair("alpha", "beta")]
+    shares = {1: 1.0, 2: 1.0}
     s = content_bm25.settings
     monkeypatch.setattr(s, "knowledge_content_lexical_postings_per_term", 1000)
-    monkeypatch.setattr(s, "knowledge_content_lexical_pairs", True)
-    on = content_bm25.lexical_plan(scope, terms, {1: 1.0, 2: 1.0}, pairs)
-    assert [r.term for r in on.reads if r.pair] == [pairs[0].term] * 2
-    monkeypatch.setattr(s, "knowledge_content_lexical_pairs", False)
-    off = content_bm25.lexical_plan(scope, terms, {1: 1.0, 2: 1.0}, pairs)
-    assert off == content_bm25.lexical_plan(scope, terms, {1: 1.0, 2: 1.0})
-    assert not any(r.pair for r in off.reads) and off.pairs == {}
+    monkeypatch.setattr(s, "knowledge_content_lexical_pair_reads", 64)
+    on = content_bm25.lexical_plan(scope, terms, shares, pairs)
+    assert [r.term for r in on.pair_reads] == [pairs[0].term] * 2
+    monkeypatch.setattr(s, "knowledge_content_lexical_pair_reads", 0)
+    off = content_bm25.lexical_plan(scope, terms, shares, pairs)
+    assert off == content_bm25.lexical_plan(scope, terms, shares)
+    assert off.pair_reads == () and off.rarer_idfs == {}
 
 
-def test_a_scope_counts_each_shards_chunks_from_its_corpus_rows() -> None:
+def test_a_scope_counts_each_slices_chunks_from_its_corpus_rows() -> None:
     def corpus(ns: int, shard: int, chunks: int) -> dict[str, Any]:
         row = {"ns_id": ns, "shard": shard, "term": CORPUS_TERM, "chunks": chunks}
         return {**row, "postings": 10 * max(chunks, 0), "refreshed_ms": 1}
 
     rows = [corpus(1, 1, 3), corpus(2, 1, 4), corpus(1, 2, 5), corpus(2, 2, -1)]
     read = content_bm25._read(rows, [(1, 1), (2, 1), (1, 2), (2, 2), (3, 3)], [], 0.0)
-    # A delta not yet corrected counts no chunk, and a shard with no corpus row none.
-    assert (read.chunks, read.shards) == (12, {1: 7, 2: 5})
+    # A delta not yet corrected counts no chunk, and a slice with no corpus row is not held.
+    assert read.chunks == 12
+    assert read.counted == {(1, 1): 3, (2, 1): 4, (1, 2): 5, (2, 2): 0}
 
 
 def test_a_scopes_slices_are_each_namespace_on_each_of_its_shards() -> None:

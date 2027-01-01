@@ -56,8 +56,8 @@ class _Scope:
     # Each term read, by namespace, merged over the namespace's slices; empty for a term no
     # slice holds.
     terms: Mapping[int, Mapping[int, TermStats]]
-    # Each shard's counted chunks, its slices' summed.
-    shards: Mapping[int, int]
+    # Each slice's counted chunks, of those the rollup holds a corpus row of.
+    counted: Mapping[Slice, int]
 
 
 def _weight(entry: _Scope) -> int:
@@ -113,16 +113,16 @@ def _read(
 ) -> _Scope:
     """A scope's statistics from its rollup rows."""
     written: dict[Slice, int] = {}
+    counted: dict[Slice, int] = {}
     chunks = length = 0
-    shards: dict[int, int] = {}
     by_term: dict[int, dict[int, list[TermStats]]] = {t: {} for t in terms}
     for r in rows:
         term = int(r["term"])
         if term == CORPUS_TERM:
-            shard, counted = int(r["shard"]), max(int(r["chunks"]), 0)
-            written[int(r["ns_id"]), shard] = int(r["refreshed_ms"])
-            chunks += counted
-            shards[shard] = shards.get(shard, 0) + counted
+            at = int(r["ns_id"]), int(r["shard"])
+            written[at] = int(r["refreshed_ms"])
+            counted[at] = max(int(r["chunks"]), 0)
+            chunks += counted[at]
             length += max(int(r["postings"]), 0)
         elif term in by_term:
             stats = postings.term_stats(r["chunks"], r["crossings"])
@@ -131,7 +131,7 @@ def _read(
     merged = {
         t: {ns: postings.merged(found) for ns, found in held.items()} for t, held in by_term.items()
     }
-    return _Scope(checked, stamp, chunks, length, merged, shards)
+    return _Scope(checked, stamp, chunks, length, merged, counted)
 
 
 async def scope_stats(
@@ -155,7 +155,8 @@ async def scope_stats(
         )
     found = {t: held for t in terms if (held := kept.terms.get(t))}
     namespaces = tuple(sorted({ns for ns, _ in key[1]}))
-    return ScopeStats(kept.chunks, kept.length, found, namespaces, kept.shards)
+    slices = {s: kept.counted.get(s, 0) for s in key[1]}
+    return ScopeStats(kept.chunks, kept.length, found, namespaces, slices)
 
 
 async def _fill(key: tuple[int, tuple[Slice, ...]], terms: Sequence[int]) -> _Scope:
@@ -183,8 +184,8 @@ def lexical_plan(
     pairs: Sequence[QueryPair] = (),
 ) -> LexicalPlan:
     """The leg's plan for a reader of `shares[ns]` of each namespace `ns` (missing: not
-    estimated), reading the query's `pairs` too unless `knowledge_content_lexical_pairs` is
-    off."""
+    estimated), reading the query's `pairs` too as `knowledge_content_lexical_pair_reads`
+    allows."""
     return postings.plan(
         scope,
         terms,
@@ -194,7 +195,8 @@ def lexical_plan(
         cap=settings.knowledge_content_lexical_df_share_cap,
         widen_below=settings.knowledge_content_lexical_widen_below_share,
         widen_max=settings.knowledge_content_lexical_widen_max,
-        pairs=pairs if settings.knowledge_content_lexical_pairs else (),
+        query_pairs=pairs,
+        pair_reads=settings.knowledge_content_lexical_pair_reads,
     )
 
 
