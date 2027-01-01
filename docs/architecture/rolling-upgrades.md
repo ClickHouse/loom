@@ -37559,7 +37559,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1159. **An erasure's hold counts go to a caller with a principal only in an org that may
+1408. **An erasure's hold counts go to a caller with a principal only in an org that may
       hold no labelled row** (no migration, no setting, no stored form; wire field
       `hold_counts_withheld` on `erasure.request`, `erasure.status` and each `erasure.list`
       row; `hold_waits.hold_counts_withheld`). In an org that may hold a labelled row, or
