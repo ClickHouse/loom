@@ -180,6 +180,8 @@ async def test_a_second_call_can_compare_the_fields_of_the_named_type() -> None:
     assert [u.unit_id for u in ordered[:3]] == ["lib.1", "price.10", "lib.3"]
     assert st.body_group == ("lib.1", "price.10")
     assert await _order(_state(), rows, query.replace("bill.eq", "other.eq")) == rows
+    split = query.replace("bill.same_id", "left.bill.same_id").replace("bill.eq", "right.bill.eq")
+    assert await _order(_state(), rows, split) == rows
     assert await _order(_state(), rows[:-1], query) == rows[:-1]
     another = _unit("Price::eq", 15, "fn eq(&self, rhs: &Self) -> bool { true }", mod="price")
     repeated = [*rows[:5], another, *rows[5:], *(_other(i) for i in range(20, 20 + _POOL_KEEP))]
@@ -321,6 +323,11 @@ async def test_a_pinned_definition_cannot_change_its_trait_on_the_second_hit() -
     "query",
     [
         "What does shop::Ticket::issue do before separate.to_string()?",
+        'What does Ticket::issue("sample".to_string()) return?',
+        "What does Ticket::issue(Pass::issue()).to_string() return?",
+        "I called Ticket::issue(). What does Pass::issue().to_string() print?",
+        "What does Ticket::issue().to_string() return before Pass::issue()?",
+        "What does Ticket::issue() return when the input calls to_string()?",
         "What does shop::Ticket::issue do when Debug::fmt and to_string() differ?",
         "I used shop::Ticket::issue followed by to_string(). What does cache.read() return?",
         "Does shop::Ticket::issue followed by to_string() return the same value as format_text()?",

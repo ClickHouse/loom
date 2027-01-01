@@ -20,7 +20,10 @@ from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
 
 _ASSOCIATED = re.compile(r"\b([A-Z]\w*)::([a-z_]\w*)\b")
-_METHOD = re.compile(r"\b([a-z_]\w*)\.([a-z_]\w*)\(")
+_METHOD = re.compile(r"(?<![\w.])([a-z_]\w*)\.([a-z_]\w*)\(")
+_OUTPUT = re.compile(
+    r"(?:\([^()]*\)\s*\.\s*|(?:\([^()]*\))?\s+(?:and(?: call)?|followed by)\s+)to_string\(\)"
+)
 _CALL = re.compile(r"(?<![.:\w])([a-z_]\w*)\(")
 _INERT = re.compile(r"""//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'""")
 
@@ -282,7 +285,14 @@ def select_rust(
     hits = ranked + duplicates
     pool = _Pool(first, hits)
     if formatting:
-        if re.search(r"\b\w+\.to_string\(|\b(?:fmt|Debug)\b", prose):
+        # A conversion inside a factory's arguments describes the input.
+        # Each formatter needs its own conversion on the result.
+        factories = list(_ASSOCIATED.finditer(prose))
+        if (
+            re.search(r"\b(?:fmt|Debug)\b", prose)
+            or len(factories) != prose.count("to_string()")
+            or not all(_OUTPUT.match(prose, m.end()) for m in factories)
+        ):
             return None
         selected = _displays(pool, first, calls)
     else:
