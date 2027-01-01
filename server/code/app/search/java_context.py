@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from itertools import chain
 
 from server.code.app.search.java_members import _LITERAL, _POLAR, _request
-from server.code.app.search.java_wrapper import _assignment_types, _source
+from server.code.app.search.java_wrapper import _source
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, asks_for_implementation, is_generated_file
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
@@ -74,24 +74,13 @@ def _receiver(receiver: str, owner: str) -> bool:
 
 def matches_receiver(text: str, receiver: str, owner: str) -> bool:
     """A declared receiver type takes precedence over a matching name suffix."""
+    from server.code.app.search.java_documentation import _variable_type
+
     if not _receiver(receiver, owner):
         return False
-    declared = _assignment_types(text, "", receiver, receiver)
-    possible = {name for name in re.findall(r"\b[A-Z]\w*\b", text) if _receiver(receiver, name)}
     # In "Does reader.read()" the word before the call is not a type declaration.
     declarations = re.sub(rf"\b{receiver}(?= *\. *[a-z]\w* *\()", "", text.replace("`", ""))
-    possible.update(
-        name
-        for name in re.findall(rf"\b([A-Z]\w*) +{receiver}\b", declarations)
-        if not name.isupper()
-    )
-    possible.update(re.findall(rf"\b{receiver} *= *new +(?:\w+\.)*([A-Z]\w*)\b", text))
-    return not (
-        declared is None
-        or declared - {owner}
-        or possible - {owner}
-        or re.search(rf"\b(?!{owner}\b)[A-Z]\w*(?:<[^<>]*>)? +{receiver}\b *[=):]", text)
-    )
+    return _variable_type(declarations, receiver, implied=owner) == owner
 
 
 def _argument(kind: str, value: str) -> bool:

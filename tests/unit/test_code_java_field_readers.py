@@ -209,6 +209,12 @@ async def test_unrelated_or_ambiguous_calls_keep_the_candidate_pool(
         "OtherDecoder decoder = new OtherDecoder(); ",
         "Alternative decoder = source; ",
         "Other<Frame> decoder = source; ",
+        "I have a Parser<?> decoder. ",
+        "I have a `Parser<? extends Frame> decoder`. ",
+        "I have a Parser<?> decoder with a fallback. ",
+        "I use a Parser named decoder. ",
+        "I use a Parser called `decoder`. ",
+        "I use a Parser<?> named decoder. ",
         "var decoder = new Alternative(); ",
         "decoder is an OtherDecoder. ",
         "I configured a DifferentDecoder. ",
@@ -224,6 +230,37 @@ async def test_a_declared_receiver_takes_precedence_over_a_similar_name(
     order = await _order(repo, st, rows, prefix + _QUERY, 5)
     assert not st.body_group and all(u.unit_id != "apply" for u in order)
     repo.file_rows_for_paths.assert_not_awaited()
+
+
+@pytest.mark.parametrize("setup_in_question", [False, True])
+@pytest.mark.parametrize(
+    "receiver",
+    ["backup", "this.backup", "other.backup", "this.decoder", "readers[0]", "getBackup()"],
+)
+async def test_two_setup_calls_cannot_supply_the_requested_receiver(
+    monkeypatch: pytest.MonkeyPatch, receiver: str, setup_in_question: bool
+) -> None:
+    repo, st, rows = _case(monkeypatch)
+    query = _QUERY.replace("decoder.read", receiver + ".read")
+    if setup_in_question:
+        query = query.replace("return?", "return after decoder.reset()?")
+    else:
+        query = "I call decoder.reset(). " + query
+    order = await _order(repo, st, rows, query, 5)
+    assert not st.body_group
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    repo.file_rows_for_paths.assert_not_awaited()
+
+
+async def test_an_operation_on_the_named_receiver_can_start_another_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, st, rows = _case(monkeypatch)
+    query = "I use a RecordDecoder called decoder. " + _QUERY.replace(
+        'What does decoder.read("  ") return?', 'Does decoder.read("  ").isEmpty() throw?'
+    )
+    order = await _order(repo, st, rows, query, 5)
+    assert [u.unit_id for u in order[:3]] == ["1", "replaceWith", "apply"]
 
 
 @pytest.mark.parametrize(
@@ -276,6 +313,41 @@ async def test_only_a_use_of_the_same_private_field_can_join(
     repo, st, rows = _case(monkeypatch, _CODE.replace(before, after))
     order = await _order(repo, st, rows, _QUERY, 5)
     assert not st.body_group and all(u.unit_id != "apply" for u in order)
+
+
+@pytest.mark.parametrize(
+    "unrelated",
+    [
+        "audit(replacement); if (ready()) flush();",
+        "if (ready()) flush(); audit(replacement);",
+        "Audit log = new Audit(replacement); if (ready()) flush();",
+    ],
+)
+async def test_only_the_conditional_return_uses_the_setting_in_a_branch(
+    monkeypatch: pytest.MonkeyPatch, unrelated: str
+) -> None:
+    code = _CODE.replace("return replacement;", unrelated + " return null;").replace(
+        "clean(replacement)", "replacement"
+    )
+    repo, st, rows = _case(monkeypatch, code)
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order[:3]] == ["1", "replaceWith", "apply"]
+    assert all(u.unit_id != "current" for u in order)
+
+
+@pytest.mark.parametrize("reassign", [False, True])
+async def test_a_branch_can_use_a_local_constructed_with_the_field(
+    monkeypatch: pytest.MonkeyPatch, reassign: bool
+) -> None:
+    code = _CODE.replace(
+        "if (value.isEmpty()) return clean(replacement);",
+        "Filter filter = new Filter(value, this.replacement);\n"
+        + ("        filter = other();\n" if reassign else "")
+        + "        if (filter.accepts()) return filter.result();",
+    )
+    repo, st, rows = _case(monkeypatch, code)
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert any(u.unit_id == "apply" for u in order) is not reassign
 
 
 @pytest.mark.parametrize(

@@ -327,9 +327,11 @@ def _variable_type(text: str, variable: str, *, implied: str = "") -> str:
     text = text.replace("`", "")
     if re.search(rf"\bvar +{variable} *=(?! *new )", text):
         return ""
-    matches.update(re.findall(rf"\b([A-Z]\w*) (?:named|called) {variable}\b", text))
-    # A declaration before an initializer can contradict a suffix match.
-    matches.update(t for t in re.findall(rf"\b([A-Z]\w*) +{variable}\b", text) if not t.isupper())
+    # A phrase like "XML tree" may describe a format rather than a type.
+    descriptions = re.findall(
+        rf"\b([A-Z]\w*)(?: *<[^;=()]*>)? +(?:(named|called) +)?{variable}\b", text
+    )
+    matches.update(kind for kind, named in descriptions if named or not kind.isupper())
     declared = re.findall(
         rf"\b([A-Z]\w*|boolean|byte|char|double|float|int|long|short)"
         rf"(?: *<[^;=()]*>)?((?: *\[\])*) +{variable}\b *(?=[=):;,.]|$)",

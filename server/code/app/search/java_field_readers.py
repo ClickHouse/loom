@@ -12,7 +12,7 @@ from server.code.app.search import connectivity as graph
 from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.java_context import _method, matches_receiver
 from server.code.app.search.java_documentation import _javadoc, complete_chains, plain_receiver
-from server.code.app.search.java_members import _LITERAL
+from server.code.app.search.java_members import _LITERAL, _request
 from server.code.app.search.java_overloads import _literal, _quote
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.related_methods import _eligible, place_support
@@ -26,6 +26,7 @@ from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 
 _BRANCHES = {"if_statement", "switch_expression", "ternary_expression", "while_statement"}
+_CALLS = re.compile(r"(?<![\w$.])([a-z]\w*)(?: *\. *[a-z]\w* *\([^()]*\))+")
 
 
 class _Setting(NamedTuple):
@@ -57,11 +58,14 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
 
     page = ranked[:_FIRST_PAGE]
     text = _LITERAL.sub(_quote, query)
-    objects = re.findall(r"(?<![\w$.])([a-z]\w*)\.[a-z]\w*\s*\(", text)
+    objects = _CALLS.findall(text)
     owner = page[0].path.rsplit("/", 1)[-1].removesuffix(".java")
     if (
         not 2 <= len(objects) <= _MAX_NAMES
         or len(set(objects)) != 1
+        # A setup call can coexist with a request on an unresolved qualifier.
+        or not _CALLS.search(_request(text))
+        or re.search(r"\. *[\w$]+ *\(", _CALLS.sub(" ", text))
         or not plain_receiver(text, objects[0])
         or not matches_receiver(text, objects[0], owner)
         or not asks_for_behavior_source(query)
@@ -117,26 +121,49 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
 
 
 def _uses(node: Any, source: bytes, field: str) -> bool:
-    """Only ordinary instance reads in a branch or call, with no shadow or write."""
+    """Require a branch to read the field or a local built from it."""
     if "static" in _modifiers(node):
         return False
-    branch = read = False
+    names = {field}
+    branch_end = 0
+    read = False
     for part in named_descendants(node):
         if part.type in _BRANCHES:
-            branch = True
+            # The walk visits the enclosing branch before any nested branch.
+            branch_end = max(branch_end, part.end_byte)
         if part.type in {"class_body", "lambda_expression", "method_reference"}:
             return False
-        if part.type != "identifier" or node_text(part, source) != field:
+        if part.type != "identifier" or (name := node_text(part, source)) not in names:
             continue
-        parent = part.parent
-        if parent.type == "field_access":
-            if node_text(parent, source) != "this." + field:
+        target = part
+        if part.parent.type == "field_access":
+            target = part.parent
+            if node_text(target, source) != "this." + field:
                 return False
-            parent = parent.parent
-        if parent.type not in {"argument_list", "parenthesized_expression", "binary_expression"}:
+        parent = target.parent
+        if parent.type == "method_invocation":
+            if parent.child_by_field_name("object") != target:
+                return False
+        elif parent.type not in {
+            "argument_list",
+            "parenthesized_expression",
+            "binary_expression",
+            "return_statement",
+            "ternary_expression",
+        }:
             return False
-        read = True
-    return branch and read
+        if part.start_byte < branch_end:
+            read = True
+        elif name == field and parent.type == "argument_list":
+            # A method-level local stays in scope for the rest of the walk.
+            initializer = parent.parent
+            local = initializer.parent
+            if (
+                local.type == "variable_declarator"
+                and local.parent.parent == node.child_by_field_name("body")
+            ):
+                names.add(node_text(local.child_by_field_name("name"), source))
+    return read
 
 
 def _stored(node: Any, source: bytes, field: str) -> bool:
