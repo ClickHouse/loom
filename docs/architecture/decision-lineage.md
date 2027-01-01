@@ -2584,13 +2584,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   `memory.lineage` serve the row only to a caller the decision's own check admits now, on
   its own read under no audience, as the decision is read through the collection's live
   mirror, and only while the decision governs from that item
-  (`decision_mirror.admitted_item_hmacs`, which reads the records of a page's decisions
-  in a mirror together), so a viewer of the collection the item's list leaves out is
-  served neither the row nor the decision's key or id, and a decision purged or moved out
-  of the mirror serves it to nobody. A check that could not verify its answer serves the
-  row to nobody and marks the answer the server's. Such a row takes no place on a page of
-  `audit.list`: the page reads on past it, as the paging rule of
-  [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says, and the
+  (`decision_mirror.admitted_item_hmacs`, which reads the records of a page's decisions in
+  a mirror together), so a viewer of the collection the item's list leaves out is served
+  neither the row nor the decision's key or id, and a decision purged or moved out of the
+  mirror serves it to nobody. On a restricted collection the read also leaves the
+  collection's `namespace.restricted_access` row, which every viewer of the collection can
+  list: it names the op, the caller and the time, not the decision. A check that could not
+  verify its answer serves the row to nobody and marks the answer the server's. Such a row
+  takes no place on a page of `audit.list`: the page reads on past it, as the paging rule
+  of [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says, and the
   answer is marked as one that read a mirror only when a row it serves names an item.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
@@ -3401,6 +3403,25 @@ sees nothing rather than a refusal.
   the decision governs from (`participant`), with every action, reassignment included.
   The rule is on the review's audit row. Anyone else the list admits reads the decision
   with every action refused.
+- **The audit row.** A review's audit row is filed under the collection. It names the
+  decision's key, and its `row_labels` names the item the decision governs from by a keyed
+  hash of its address (`decision_review._note_per_item_audit`, `audit_label.item_entry`),
+  as the `memory.sensitive_read` row of a read of the decision does
+  ([per-item decisions](#per-item-decisions), Sensitive reads). So the audit readers serve
+  the row only to a caller the decision's own check admits now, and only while the
+  decision governs from that item. A viewer of the collection the item's list leaves out,
+  a writer among them, is served neither the row nor the decision's key or id. On a
+  restricted collection the call also leaves the collection's
+  `namespace.restricted_access` row, which every viewer of the collection can list: it
+  names the op, the caller and the time, not the decision. A decision purged or moved out
+  of the mirror serves the row to nobody. The entry rides every action's row, a
+  correction's `dry_run` included. A review row that names its `review_rule`, which only a
+  per-item decision's review row sets, and carries no item entry, as a build that wrote
+  none stored it, cannot be judged against the item's list: the audit readers serve it to
+  no caller, and no count that judges audit rows by their labels counts it
+  (`audit_label.PER_ITEM_REVIEW`). A row of a confirm by a person who took part only in an
+  item a later version quotes names no rule, so such a row stored with no entry is listed
+  as any review row.
 - **One item for the participant rule.** A decision keyed by its list origin gathers
   edges from several items of that origin, and a later item may state its current
   version. The participant rule is still judged on the governing item alone (the

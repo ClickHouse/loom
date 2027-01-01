@@ -200,7 +200,11 @@ caller may read out of a read and changes no `cut`, though one that decides stil
 as a key that never existed. It comes without its value and the columns drawn from it. The
 512 versions hold the newest 256 under the name whatever the caller may read, so the
 version that decides among those is always read, and a key the caller may read no version
-of answers as one that never existed. Only a name with fewer than 256 versions the caller
+of answers as one that never existed. A key whose every version counted at the record
+time is one the caller may not read, and which a read about a world time passes over for
+its start, under a head the caller reads, answers as one with no version counted there
+(`pending`, a `cut` list, `not_retained` or `no_recorded_assertion`), as the namespace
+without them does. Only a name with fewer than 256 versions the caller
 may read among its newest 512 depends on the versions it may not read: it is `cut` when
 none of them decides, and a version it serves with no version the caller may read below it
 among them reports `status_dated: false`, as a read of the newest 256 whatever the caller
@@ -1338,14 +1342,15 @@ A past-time read is a caller-shaped read: each statement runs under the deployme
 ceilings for one request, and a read that passes one is refused with a 422, never
 answered in part ([configuration](../../reference/configuration.md)).
 
-| Limit                                               | Setting or bound                                                                                   | Default       |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------- |
-| Rows one statement may read                         | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`                                                           | 500,000,000   |
-| Seconds one statement may run                       | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`                                                            | 30            |
-| Bytes of memory one statement may use               | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`                                                           | 4,000,000,000 |
-| Versions of one key the rule walks                  | under each name, the newest 256 the caller may read at or below the record time, among at most 512 | fixed         |
-| Keys one list page judges without listing them      | 1,000                                                                                              | fixed         |
-| Rows with no version in the history one read counts | 1,000                                                                                              | fixed         |
+| Limit                                                | Setting or bound                                                                                   | Default       |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------- |
+| Rows one statement may read                          | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`                                                           | 500,000,000   |
+| Seconds one statement may run                        | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`                                                            | 30            |
+| Bytes of memory one statement may use                | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`                                                           | 4,000,000,000 |
+| Versions of one key the rule walks                   | under each name, the newest 256 the caller may read at or below the record time, among at most 512 | fixed         |
+| Versions of one key a run's revisions are matched on | under each writer and name, the newest 512 the caller may read, among at most 1,026                | fixed         |
+| Keys one list page judges without listing them       | 1,000                                                                                              | fixed         |
+| Rows with no version in the history one read counts  | 1,000                                                                                              | fixed         |
 
 A setting of 0 leaves that ceiling to the ClickHouse profile of the user the reads run
 as.
@@ -1448,6 +1453,20 @@ when no gap is listed. The removal rules above apply to each text: an erased key
 answers as one the history never held, a redacted version is its marker, and a `high`
 key's text is read by key alone. `run.list` with `served_key` carries the `receipts`
 kind.
+
+A memory revision is matched on the versions of its key under each writer and name: the
+newest 512 the caller may read, and the versions it may not read above the 512th of them,
+every one of a list with fewer, at most 1,026 versions a list. `cut` is listed under
+memory for a key whose list under a name whose newest version the caller may read holds
+more than 512 readable versions or reaches 1,026 versions, and a revision named below the
+lowest version of that list answers `match: "none"` unless a readable version holds its
+content hash. A version the caller may not read takes none of the 512 places, holds no
+content hash a receipt can match, and makes no writer hold the key whose version of today
+`now` shows. The run may have been served such a version, so a revision answers
+`match: "none"` when it names that version exactly, when that version lies at or below it
+under another writer, and when it is the newest version at or below it of the one writer
+that holds the key; the item's `now` still shows the version of today of the one writer
+whose versions the caller may read.
 
 ## A client checks the coverage
 

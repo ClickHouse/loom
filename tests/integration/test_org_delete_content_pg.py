@@ -4,16 +4,19 @@ databases registered as two pooled shards and a dedicated one in a Postgres of t
 own. The content key step deletes the org's keys after stopping its namespaces; the masking
 pass drops its namespace on a pooled shard; the shard step drops its dedicated database,
 keeps the ids, and deletes its directory rows; a deletion stopped after that drop resumes
-from its key step; a cluster name no service knows fails the step before that drop; a cache
-drop with a replica of the cluster down fails once within the time given; a key step cut
-short goes on after the namespace its record keeps; the key step takes its leases with no
-take wait. Skips without LOOM_CH_HOST."""
+from its key step; a dedicated database drop ClickHouse still runs past the client's cut is
+a wait, with no second drop, until its tables are removed, and so is a table it left queued
+once killed; a cluster name no service knows fails the step before that drop; a cache drop
+with a replica of the cluster down fails once within the time given; a key step cut short
+goes on after the namespace its record keeps; the key step takes its leases with no take
+wait. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
 import asyncio
 import os
 import time
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -192,6 +195,101 @@ async def test_a_deletion_stopped_after_its_dedicated_database_dropped_resumes(
     steps = (*org_scope.CONTENT_KEY_TABLES, *org_scope.PG_ORG_CONTENT, "loom.leases")
     found = await org_scope.pg_counts(org)
     assert not set(found) & {f"pg:{t}" for t in steps}, found
+
+
+async def test_a_dedicated_database_drop_clickhouse_still_runs_is_a_wait_until_its_tables_are_removed(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader holding a table makes the drop wait for the table's removal, as a large
+    database's removal does. Fails when the client's cut at its DDL deadline counts a round
+    while ClickHouse still runs the drop, or when a later pass sends a second drop, which
+    returns at once, and records the database dropped while its tables are still being
+    removed. The drop is then killed: the table the reader holds stays queued for removal,
+    and the step still waits."""
+    org = shards.dedicated_org
+    await _place(org, "team", shards.pooled[0])
+    await _place(org, "ops", shards.dedicated)
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+    await org_delete_content.key_step(record, _ample, abort_left_s=_ample, leads=_follows)
+    await content_masking.mask_shard(shards.pooled[0], content_masking.Result())
+    record.step = CONTENT_SHARDS
+
+    database = shards.databases[2]
+    c = await content_directory.writer_client(shards.dedicated)
+    await c.execute("CREATE TABLE held (x UInt64) ENGINE = MergeTree ORDER BY x")
+    await c.execute("INSERT INTO held SELECT number FROM numbers(12)")
+    drops: list[str] = []
+    drop = org_content.drop_database
+
+    async def counted(service: ch.ContentShardClient, name: str) -> None:
+        drops.append(name)
+        await drop(service, name)
+
+    monkeypatch.setattr(org_content, "drop_database", counted)
+    reader_id = f"it-held-{uuid.uuid4().hex}"
+    reader = asyncio.create_task(
+        c.query_all(
+            "SELECT sum(sleepEachRow(1)) AS slept FROM held",
+            settings={
+                "query_id": reader_id,
+                "function_sleep_max_microseconds_per_block": 0,
+                "max_threads": 1,
+            },
+        )
+    )
+    try:
+        async with asyncio.timeout(10):
+            while not await c.query_all(  # noqa: ASYNC110 — ClickHouse holds the state
+                "SELECT 1 FROM system.processes WHERE query_id = {id:String}", {"id": reader_id}
+            ):
+                await asyncio.sleep(0.1)
+        monkeypatch.setattr(settings, "ch_timeout_ddl_s", 4.0)
+        registry = await content_directory.registry()
+        service = await content_directory.warehouse_client(
+            registry.shards[shards.dedicated].warehouse
+        )
+
+        # The client stops waiting at its cut, and ClickHouse runs the drop on.
+        async with asyncio.timeout(10):
+            assert await org_delete_content.shard_step(record, _ample) is False
+        assert database not in await _databases(shards)
+        assert await org_content.dropping(service, database)
+        assert record.dropped_at is None and record.rounds == 0
+        assert (await content_directory.org_places(org))[0] is not None
+        # The next pass sends no second drop while it still runs.
+        assert await org_delete_content.shard_step(record, _ample) is False
+        assert drops == [database]
+        # A drop that ended while a table is still held leaves that table queued.
+        drop_id = org_content.drop_query_id(database)
+        async with asyncio.timeout(10):
+            await service.execute(f"KILL QUERY WHERE query_id = '{drop_id}' SYNC")
+        assert not await service.query_all(
+            "SELECT 1 FROM system.processes WHERE query_id = {id:String}", {"id": drop_id}
+        )
+        assert await org_content.dropping(service, database)
+        assert await org_delete_content.shard_step(record, _ample) is False
+        assert drops == [database] and record.dropped_at is None
+
+        await reader
+        async with asyncio.timeout(30):
+            while await org_content.dropping(  # noqa: ASYNC110 — ClickHouse holds the state
+                service, database
+            ):
+                await asyncio.sleep(0.5)
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+    # The killed drop is sent again, and returns at once: the database is gone.
+    assert await org_delete_content.shard_step(record, _ample) is True
+    assert drops == [database, database]
+    assert await content_directory.org_places(org) == (None, {})
+    assert record.dropped_at is not None
 
 
 async def test_a_cluster_the_service_does_not_know_fails_the_step_before_any_drop(

@@ -1581,7 +1581,12 @@ key under the request's scope of the hits' targets, and then reads their links t
 `memory_id` index. Under the Postgres memory authority the ids are those of the authority's
 heads at those identities under the same scope (`pg_memory.served_ids_at`), the heads of the
 hits that hold a link are the authority's too, inside the read scope
-(`pg_memory.served_heads_at`), and ClickHouse is read for the links alone. The link table
+(`pg_memory.served_heads_at`), and ClickHouse is read for the links alone. There the memory
+heads by which a code answer's lessons, `memory.for_file` and the out-of-date marks judge a
+link or a mark, and those a path hint is judged by, are the authority's as well, each at the
+identity its row is stored at while it holds the id named there, under the request's scope
+of the targets of the names they are stored under and once the request has decided the same
+way (`pg_memory.heads_holding_at` and `pg_memory.listed_heads_holding_at`). The link table
 carries no label column, and the read takes the link of another namespace's memory stored
 under a hit's key only when that memory shares the id or links code beside a hit's link: a
 derived shadow's kept version and a copy restored into another namespace keep the memory id,
@@ -3034,7 +3039,27 @@ The other labelled tables follow the same placement:
   its entries. A receipt's version is superseded as a read at another time dates it: under
   its own name at any version above it, and under another name whose head the check serves
   only at one a read by key takes over it, so another writer's row under another name
-  that the caller cannot read dates nothing. A version left out under a label state the
+  that the caller cannot read dates nothing. The ladder counts only the versions the
+  caller may read toward the 512 it lists of a name's list (`LADDER_VERSIONS`), with every
+  hidden version above the 512th of them, all of them for a list with fewer, and stops a
+  list at 1,026 rows (`LADDER_ROWS_MAX`), twice the rows it returns with nothing to leave
+  out; a list that reaches them is cut at its lowest row. A hidden version thus neither
+  takes the place of a readable one nor raises the floor below which a receipt's version
+  answers `none`, unless hidden versions fill a list's rows. A hidden version comes with no
+  content hash, so a receipt's hash names a readable version alone. The rows of an
+  identity at one version, one under each name, are one version: a receipt of that
+  version answers `version`, with the readable row where the other is hidden, and with
+  either where both are readable, as a read by key at that version reads it. A hidden
+  version counts toward neither the identities that hold a key nor the newest version a
+  key's `now` is judged at. It keeps its version and its identity, since the run may have
+  been served that version, and no rung answers with it: a receipt answers `none`, where
+  the namespace without it answers with the nearest readable version, when the receipt
+  names it exactly, when it lies at or below the receipt's version under another
+  identity, and when it is the newest version at or below the receipt's of the one
+  identity that holds the key. The item's `now` is then judged under the one identity
+  that holds a version the caller may read. Under a label scope whose condition reads
+  label columns the ladder's statement counts the readable versions above each one with a
+  window function. A version left out under a label state the
   scope read short (`summary_unread`, `shadows_unread`, `capped`, `items_unchecked` or
   `items_past_bound`) is judged as any other the condition leaves out, as every read of it
   serves fewer rows: a hidden head answers as missing whether or not it exists, and a
@@ -3327,10 +3352,14 @@ The other labelled tables follow the same placement:
   above. The 512 rows of a list hold its name's newest 256 rows whatever their labels,
   which is what a read with nothing to leave out walks, so the version that decides there
   is read here too, and a key whose every version is hidden answers from the head check as
-  a key that never existed. Only a list that reaches 512 rows with fewer than 256 readable
-  versions depends on its hidden versions: it is `cut` when none of its rows decides, and
-  a served version with no readable one below it among them has an undated status, as a
-  read of the newest 256 rows whatever their labels answers, since that read is full too.
+  a key that never existed. A key whose every version counted at the time asked is hidden
+  and passed over, under a head the caller reads, answers as one with no version counted
+  there (`pending`, a `cut` list, `not_retained` or `no_recorded_assertion`), as the
+  namespace without them does (`domain.past_time.decide`). Only a list that reaches 512
+  rows with fewer than 256 readable versions depends on its hidden versions: it is `cut`
+  when none of its rows decides, and a served version with no readable one below it
+  among them has an undated status, as a read of the newest 256 rows whatever their
+  labels answers, since that read is full too.
   One case answers otherwise than that read, and as the rule gives: a readable bounded
   correction below the newest 256 rows, whose span lies after the world time, lifts the
   start of the version above it past that time (`domain.past_time.decide`), and that read
@@ -7057,7 +7086,8 @@ A per-item decision is stored in its collection's mirror with no label, and only
 the current list of the item it governs from admits reads it
 ([per-item decisions](decision-lineage.md#per-item-decisions)), while the
 `memory.sensitive_read` row of its read (`memory.get` by key, `memory.get_by_id` with or
-without a time field, `memory.history`) is filed under the collection. So that row's
+without a time field, `memory.history`) and the `decision.review` row of its review are
+filed under the collection. So each such row names the decision's key, and its
 `row_labels` carries, beside the decision's own label, the entry of that item
 (`audit_label.item_entry`): the collection's shadow, no label set, and under `items` the
 item's mirror and `address_hmac`, a keyed hash of its address there: the hex HMAC-SHA-256
@@ -7080,7 +7110,12 @@ item as served, so the reader's run records no read of the item. A decision purg
 out of the mirror, one that governs from another item now, a mirror the collection's reads
 no longer fold in, a check that fails, and a row written before a rotation of the root
 secret, which gives every item another value, or brought by an absorb from a deployment
-under another root secret, serve the row to nobody.
+under another root secret, serve the row to nobody. So does a `decision.review` row that
+names its `review_rule` (`audit_label.PER_ITEM_REVIEW`), which only the review of a
+per-item decision sets, and carries no item entry, as a build that wrote none stored it:
+it cannot be judged against the item's list, so `served` serves it to no caller,
+`LABELS_SQL` reads its labels as `null`, which no count counts, and the evidence pack's
+estimate leaves out every row whose subject names `review_rule`.
 
 Every other audit row of a request or a worker pass, the transport's row of an audited op
 among them, takes the entries of the rows the request noted that its subject names. The
