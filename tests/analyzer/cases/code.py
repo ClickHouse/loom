@@ -651,6 +651,9 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pending_scip_batches(refused=["held"])
     await repo.scip_parts(ORG, NS, "b1", 2)
     await repo.scip_parts_received(ORG, NS, "b1", 2)
+    await repo.pending_scip_producers(ORG, NS)
+    await repo.scip_last_rows(ORG, NS, ["src/a.py"])
+    await repo.scip_newest_symbol(ORG, NS)
     # A shipped index's staging: the batch, a namespace's newest, waiting and left batches,
     # an org's waiting bytes, a left batch ended, the parts
     await repo.get_paths_batch(ORG, NS, "b1")

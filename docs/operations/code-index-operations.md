@@ -1216,8 +1216,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   `node_modules` for, or that names no package and moves one of those fields, as a
   relative import of its directory resolves by its `main`, `types`, `typings` and
   `typesVersions`, or, where a link a member reads leads to the package, its `imports` or
-  `type`, which its own files' imports read (a limit: a member only a `paths` alias leads
-  there moves too, unselected), or its `version` or `peerDependencies`, by which the
+  `type`, which its own files' imports read (a limit: a member only a relative import or a
+  `paths` alias leads there moves too, unselected), or its `version` or `peerDependencies`, by which the
   compiler merges it with another copy of its name, where a config resolves it through
   that link rather than by an alias the rewrite writes; a `package.json` link changes
   with the file it names),
@@ -1586,9 +1586,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   a later delta that applies a file ends its mark; under the ClickHouse authority a batch
   the tier's `<watermark>_applying` key still names when it fails, or whose key cannot be
   read then, stays pending instead, and the next pass applies it again. So does a batch an
-  upload sends again under its ID while it applies, and one whose parts read as no delta of
-  its commit waits until two minutes after its newest part before it fails, as the rest of
-  such an upload may follow. Under the Postgres
+  upload sends again under its ID while it applies. One whose parts read as no delta of
+  its commit waits until two minutes after its newest part, as the rest of such an upload
+  may follow, and then fails, named by the key or not: the tier's next batch or native pass
+  marks the files an earlier attempt of it wrote. Under the Postgres
   authority an apply that Postgres or ClickHouse did not answer runs again after 2
   minutes times its run's number, ahead of the namespace's later batches, and a third apply
   a store does not answer fails with the store's answer. A batch whose apply stopped three
@@ -3843,7 +3844,8 @@ base in its place, or in full where the key names that module from another commi
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still
-names a failing batch, or cannot be read then, it stays pending, and the next pass
+names a failing batch, or cannot be read then, it stays pending, unless its parts are no
+delta an apply takes, and the next pass
 applies it again: its marks did not land, or the key could not be given up after them,
 its move landed before its record failed, or it failed before its apply (at the stamp
 read, or a retry whose earlier attempt left its rows). `loom code scip-full

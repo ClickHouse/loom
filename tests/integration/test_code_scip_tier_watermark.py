@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -37,7 +38,7 @@ from server.code.domain.index.compiler_tiers import (
     moved_detail_of,
     owns_path,
 )
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, scip_staging
 from server.code.store.index import base as store_base
 from server.code.store.index import rows as rows_module
 from server.code.store.index.rows import build_row
@@ -3574,7 +3575,6 @@ async def test_an_attempt_of_other_parts_under_a_batch_s_id_leaves_the_first_s_f
     assert await _names(repo, org, ns, TS) == {"app"}
     assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
     second = ScipDelta(commit=C1, files=[_symbol_file(other, "b")])
-    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
     await _stage(repo, org, ns, second, producer="scip-typescript", batch=batch)
     await _apply_uploads(org, monkeypatch, _ago(60))
     assert await repo.get_state(org, ns, "scip_commit_ts") == C1
@@ -3771,7 +3771,6 @@ async def test_other_parts_under_a_moved_batch_s_id_read_stale_until_they_move(
     assert await repo.get_state(org, ns, "scip_commit_ts") == C1  # the move landed
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "pending"
     reparted = ScipDelta(commit=C1, files=[_symbol_file(other, "b")])
-    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
     await _stage(repo, org, ns, reparted, producer="scip-typescript", batch=batch)
 
     async def held(*_args: Any, **_kw: Any) -> bool:
@@ -3822,7 +3821,6 @@ async def test_a_batch_s_id_taken_by_another_tier_leaves_the_first_tier_s_files_
         await _apply_uploads(org, monkeypatch, _ago(120))
     assert await _names(repo, org, ns, TS) == {"app"}
     python = ScipDelta(commit=C1, files=[_symbol_file(PY, "run")])
-    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
     await _stage(repo, org, ns, python, producer="scip-python", batch=batch)
     await _apply_uploads(org, monkeypatch, _ago(90))
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
@@ -5932,7 +5930,6 @@ async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_p
     polled = ScipDelta(commit=C2, files=[_symbol_file(TS, "app.c2")])
     batch = await _stage(repo, org, ns, polled, producer="scip-typescript")
     replacement = ScipDelta(commit=C1, files=[_symbol_file(TS, "app.c1")])
-    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
     read = CodeRepo.scip_parts
 
     async def replaced(self: CodeRepo, *args: Any) -> Any:
@@ -5960,7 +5957,8 @@ async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_p
     if record != "replaced":
         after = scip_apply.CodeScipApplyResult()
         with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
-            patch.setattr(scip_apply, "_PARTS_LAND_S", 0.0)  # no record followed the part
+            # no record followed the part, stamped up to a second past the one it replaced
+            patch.setattr(scip_apply, "_PARTS_LAND_S", -2.0)
             await scip_apply._run(after)
         assert after.batches_failed == 1
         status = await repo.get_scip_batch(org, ns, batch) or {}
@@ -6017,7 +6015,6 @@ async def test_parts_replaced_by_others_of_their_commit_and_tier_are_applied_by_
     polled = ScipDelta(commit=C2, files=[_symbol_file(TS, "app.old")])
     batch = await _stage(repo, org, ns, polled, producer="scip-typescript")
     replacement = ScipDelta(commit=C2, files=[_symbol_file(TS, "app.new")])
-    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
     read, apply, upsert = CodeRepo.scip_parts, scip_delta.apply_delta, CodeRepo.upsert_scip_batch
 
     async def replace() -> None:
@@ -6079,7 +6076,6 @@ async def test_a_replacement_of_fewer_parts_applies_without_the_parts_it_left_be
         patch.setattr(scip_apply, "_publish", held)
         await _apply_uploads(org, monkeypatch, _ago(120))
     assert await _names(repo, org, ns, TS) == {"app.old"}
-    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
     second = ScipDelta(commit=C1, files=[_symbol_file(TS, "app.new")])
     await _stage_parts(repo, org, ns, second, [second.model_dump_json()], batch)
     await _apply_uploads(org, monkeypatch, _ago(60))
@@ -6101,7 +6097,6 @@ async def test_a_part_past_a_batch_s_count_stands_in_for_none_of_its_parts(
     batch, digest = uuid.uuid4().hex, hashlib.sha256(b"{").hexdigest()
     for seq in (0, 2):
         await repo.insert_scip_part(org, ns, batch, seq, "{", digest)
-    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
     delta = ScipDelta(commit=C1, files=[_symbol_file(TS, "app.new")])
     whole = delta.model_dump_json()
     parts = [whole[:-1], whole[-1:]]
@@ -6120,6 +6115,97 @@ async def test_a_part_past_a_batch_s_count_stands_in_for_none_of_its_parts(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sent", ["same-second", "slower-host"])
+async def test_a_part_sent_again_is_the_newest_by_any_clock(
+    monkeypatch: pytest.MonkeyPatch, sent: str
+) -> None:
+    """A part's stamp is in whole seconds of its writer's clock. One sent again in the
+    second of the part it replaces, or through a host whose clock is 5 s behind, is the
+    part the apply reads, whose hash the apply checks and whose age it waits by."""
+    org, ns, batch = unique_org("scip-part-clock"), "code-part-clock", uuid.uuid4().hex
+    repo = await _repo()
+    at = datetime.now(UTC).replace(tzinfo=None, microsecond=900_000)
+    behind = timedelta(seconds=5 if sent == "slower-host" else 0)
+    for n in range(4):
+        with monkeypatch.context() as patch:
+            patch.setattr(scip_staging, "_now", lambda n=n: at - n * behind)
+            await repo.insert_scip_part(org, ns, batch, 0, f"part {n}", f"{n}" * 64)
+        (part,) = await repo.scip_parts(org, ns, batch, 1)
+        assert part["payload"] == f"part {n}"
+        assert part["stored_at"] == at.replace(microsecond=0) + timedelta(seconds=n)
+        (stored,) = await repo.scip_part_hashes([(org, ns, batch)])
+        assert sha_text(stored["payload_hash"]) == f"{n}" * 64
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["before", "after"])
+async def test_an_upload_s_record_is_newer_than_the_settled_one_of_a_faster_clock(
+    read: str,
+) -> None:
+    """The batch's record is of a host whose clock runs 5 s ahead, and the apply settles the
+    batch one version past it while a part sent again lands. The upload's pending record
+    takes a version past both, whether it reads the newest version before the apply's
+    record lands or after it: the batch is pending, and the part is applied."""
+    org, ns, batch = unique_org("scip-record-clock"), "code-record-clock", str(uuid.uuid4())
+    repo = await _repo()
+    ahead = time.time_ns() + 5_000_000_000
+    await repo.upsert_scip_batch(org, ns, batch, total_parts=1, past=ahead)
+    settle = functools.partial(
+        repo.upsert_scip_batch, org, ns, batch, total_parts=1, status="applied", past=ahead + 1
+    )
+    if read == "after":
+        await settle()
+    await repo.upsert_scip_batch(org, ns, batch, total_parts=1)
+    if read == "before":
+        await settle()
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "pending"
+
+
+@pytest.mark.asyncio
+async def test_a_named_batch_an_upload_left_half_replaced_fails_and_holds_up_no_later_one(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch of two parts writes its file, and its move is held, so the tier's
+    `applying_key` names it. An upload sends its first part again under the same ID and
+    stops: the two stored are no delta. While the rest may follow the batch waits, the
+    tier's next batch behind it; after that it is recorded failed, though the key names it,
+    and the next batch applies and marks the file the first attempt wrote."""
+    org, ns, other = unique_org("scip-ts-half"), "code-ts-half", "web/b.ts"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, other], _ago(180))
+    first = ScipDelta(commit=C1, files=[_symbol_file(TS, "app.old")])
+    whole, batch = first.model_dump_json(), uuid.uuid4().hex
+    with monkeypatch.context() as patch:  # before the later batch, in the poll's order
+        patch.setattr(scip_staging, "_now", lambda: _ago(150))
+        await _stage_parts(repo, org, ns, first, [whole[:20], whole[20:]], batch)
+
+    async def held(*_args: Any, **_kw: Any) -> bool:
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scip_apply, "_publish", held)
+        await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await repo.get_state(org, ns, "scip_commit_ts_applying") == str(uuid.UUID(batch))
+    again = ScipDelta(commit=C1, files=[_symbol_file(other, "b.new")]).model_dump_json()
+    digest = hashlib.sha256(again[:30].encode()).hexdigest()
+    await repo.insert_scip_part(org, ns, batch, 0, again[:30], digest)
+    later = ScipDelta(commit=C2, files=[_symbol_file(other, "b.later")])
+    after = await _stage(repo, org, ns, later, producer="scip-typescript")
+    passes = []
+    for landing in (120.0, -2.0):  # the part's stamp is at most a second ahead
+        result = scip_apply.CodeScipApplyResult()
+        with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
+            patch.setattr(scip_apply, "_PARTS_LAND_S", landing)
+            await scip_apply._run(result)
+        passes.append((result.batches_held, result.batches_failed, result.batches_applied))
+    assert passes == [(1, 0, 0), (0, 1, 1)]
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "failed"
+    assert (await repo.get_scip_batch(org, ns, after) or {}).get("status") == "applied"
+    assert await repo.get_state(org, ns, "scip_commit_ts") == C2
+    assert await repo.scip_stale_paths(org, ns, [TS, other]) == {TS}
+
+
+@pytest.mark.asyncio
 async def test_a_replica_behind_a_replaced_batch_s_parts_does_not_fail_it(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -6133,7 +6219,6 @@ async def test_a_replica_behind_a_replaced_batch_s_parts_does_not_fail_it(
     batch = await _stage(repo, org, ns, older, producer="scip-typescript")
     read = CodeRepo.scip_parts
     behind = await repo.scip_parts(org, ns, batch, 1)
-    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
     newer = ScipDelta(commit=C2, files=[_symbol_file(TS, "app.c2")])
     await _stage(repo, org, ns, newer, producer="scip-typescript", batch=batch)
 
@@ -6163,7 +6248,6 @@ async def test_parts_an_upload_of_another_producer_replaced_after_the_poll_wait_
     polled = ScipDelta(commit=C2, files=[_symbol_file(TS, "app.c2")])
     batch = await _stage(repo, org, ns, polled, producer="scip-typescript")
     replacement = ScipDelta(commit=C2, files=[_symbol_file(PY, "run")])
-    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
     read = CodeRepo.scip_parts
 
     async def replaced(self: CodeRepo, *args: Any) -> Any:
@@ -6309,6 +6393,35 @@ async def test_a_file_a_build_kept_is_its_own_past_a_row_stamped_by_a_faster_clo
             await _stage_and_apply(repo, org, ns, monkeypatch, delta, ago)
     assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
     assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["old", "new"])
+async def test_a_symbol_moved_between_rounds_outlives_its_row_of_a_faster_clock(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """A build moves `app.moved` from `web/old.ts` to `web/new.ts`, which fall in two rounds
+    of its delta, and the symbol's row is of a worker whose clock runs 2 s ahead. The key
+    holds no path, so the row of each round competes with that one and with the other
+    round's: the symbol ends at `web/new.ts`, whichever file comes first."""
+    org, ns = unique_org("scip-ts-rounds"), "code-ts-rounds"
+    old, new = "web/old.ts", "web/new.ts"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [old, new], _ago(180))
+    now = time.time_ns()
+    before = [_symbol_file(old, "app.moved")]
+    moved = [ScipFile(path=old), _symbol_file(new, "app.moved")]
+    for commit, files, ahead, ago in (
+        (C1, before, 2_000_000_000, 120),
+        (C2, moved if first == "old" else moved[::-1], 0, 60),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(rows_module, "version_now", lambda at=now + ahead: at)
+            patch.setattr(scip_delta, "APPLY_ROUND_FILES", 1)
+            delta = ScipDelta(commit=commit, files=files)
+            await _stage_and_apply(repo, org, ns, monkeypatch, delta, ago)
+    assert await _names(repo, org, ns, old) == set()
+    assert await _names(repo, org, ns, new) == {"app.moved"}
 
 
 @pytest.mark.asyncio
@@ -7858,7 +7971,6 @@ async def test_an_apply_whose_move_did_not_follow_leaves_every_file_it_listed_st
         await _apply_uploads(org, monkeypatch, _ago(120))
     assert await repo.get_state(org, ns, "scip_commit_ts") == C1
     second = ScipDelta(commit=C2, files=[_symbol_file(other, "b")])
-    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
     await _stage(repo, org, ns, second, producer="scip-typescript", batch=batch)
     await _apply_uploads(org, monkeypatch, _ago(60))
     assert await repo.get_state(org, ns, "scip_commit_ts") == C2

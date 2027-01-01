@@ -4121,6 +4121,7 @@
 718ad0342db3	SELECT gap_id, head FROM loom.knowledge_gaps WHERE org = {org:String} AND namespace = {ns:String} AND gap_id IN {gaps:Array(String)} AND build = (SELECT max(build) FROM loom.knowledge_gaps WHERE org =
 718d1c2a872e	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, content_excerpt, toString(created_at) AS created_at, toString(valid_at) AS valid_at, version, source_class, verified, label_set_i
 719086062668	SELECT namespace, attribution_opt_out FROM loom.namespaces FINAL WHERE org = {org:String} AND attribution_opt_out NOT IN (?, ?)
+7191c2ed27f1	SELECT max(version) AS newest FROM loom.code_symbols WHERE org = {org:String} AND namespace = {ns:String} AND tier = ?
 7192bb91132d	SELECT org, namespace FROM loom.memory_ivf WHERE (org, namespace) > ({org:String}, {ns:String}) GROUP BY org, namespace ORDER BY org, namespace
 71953953a666	SELECT memory_key, toString(memory_id) AS mid, namespace, version, content_sha256, agent, user_id, session_id, actor, memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with, cr
 719bf315bd74	SELECT namespace, toString(argMax(memory_id, version)) AS id, argMax(tuple(tombstoned_at), version).? AS deleted_at, toString(argMax(status, version)) AS head_status, argMax(redacted_at IS NOT NULL, v
@@ -9024,6 +9025,7 @@ f8b3ad63a15a	SELECT suite, case_id, draft.? AS content, draft.? AS drafted_by, d
 f8bc671fc7a5	SELECT count() AS n FROM loom.entity_name_keys WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 f8c9944df86e	ALTER TABLE loom.memory_ask_precedents DELETE WHERE (org = {org:String} AND (namespace = {ns:String} OR has(window_namespaces, {ns:String}))) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag
 f8ca04e9b962	SELECT item_key, min(distance) AS distance, count() AS n FROM (SELECT item_key, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.other_hnsw WHERE org = {org:String} AND namespace =
+f8de10734a20	SELECT path, toString(argMax(commit, at)) AS commit, max(at) AS version, argMax(gone, at) AS retired FROM ( SELECT path, argMax(indexed_commit, version) AS commit, max(version) AS at, argMax(tombstone
 f8e43313ee6f	SELECT pr_number, title, author, labels, merged_at, merge_commit_sha, body_excerpt FROM loom.code_pr_history FINAL WHERE org = {org:String} AND namespace = {ns:String} AND has(files, {path:String}) AN
 f902d43bea19	SELECT count() AS n FROM loom.document_anchors WHERE (org = {org:String} AND namespace = {ns:String}) AND namespace NOT IN {f_ns:Array(String)}
 f90c58f0304b	SELECT neighbor, sum(w) AS weight, argMax(seed, w) AS via_seed FROM ( SELECT entity_b AS neighbor, co_occur AS w, entity_a AS seed FROM loom.entity_edges WHERE org = {org:String} AND namespace IN {ns_
@@ -9186,6 +9188,7 @@ fcd7f3933640	DELETE FROM loom.memory_ivf WHERE org = {org:String} AND namespace 
 fcdb3bb8e513	SELECT namespace, count() AS turns, uniqExact(session_id) AS sessions, sum(toUInt64(input_tokens)) AS input_tokens, sum(toUInt64(cache_read_tokens)) AS cache_read_tokens, sum(toUInt64(cache_creation_5
 fcdc1366b558	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 fce0da6baf25	WITH ( SELECT groupArray((subject, relation, object, observed)) FROM ( SELECT subject, relation, object, count() AS observed FROM ( SELECT subject, relation, object FROM loom.entity_triples WHERE org
+fcf0c49b079b	SELECT DISTINCT b.producer AS producer FROM loom.code_scip_batches AS b FINAL INNER JOIN ( SELECT batch_id, groupUniqArray(seq) AS seqs FROM loom.code_scip_parts WHERE org = {org:String} AND namespace
 fcf285564bdc	SELECT org, namespace, slot, value, detail, written_at FROM loom.conversations_vector_state FINAL WHERE (startsWith(slot, ?) OR startsWith(slot, ?)) AND org = {org:String} AND namespace = {ns:String}
 fcf47e494773	SELECT count() AS n FROM loom.knowledge_group_members WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 fd069b9ef595	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi

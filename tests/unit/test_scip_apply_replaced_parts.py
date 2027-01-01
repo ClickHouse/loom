@@ -1,0 +1,110 @@
+"""An upload may send a pending batch's parts again under its ID while the apply worker has
+it. The worker moves no watermark and records nothing for parts replaced since it read
+them, its own record takes the version past the one it read, so an upload's record written
+since stays the newest, and a batch whose parts no apply takes fails even when its tier's
+`applying_key` names it, or the tier's later batches would wait for it until it expires."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.code.app.index import scip_delta as sd
+from server.code.workers import scip_apply as w
+from tests.unit.scip_apply_fakes import FakeApplyRepo, pending_batch
+
+_KEY = "scip_commit_py_applying"
+
+
+class _VersionedRepo(FakeApplyRepo):
+    """The fake store, whose batch record holds a version, and which keeps the version each
+    record the worker writes is put past."""
+
+    version = 7
+
+    def __init__(self, batches: list[dict], payloads: dict[str, str] | None = None) -> None:
+        super().__init__(batches, payloads)
+        self.past: list[tuple[str, Any]] = []
+
+    async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
+        record = await super().get_scip_batch(org, ns, batch_id)
+        return None if record is None else {**record, "version": self.version}
+
+    async def upsert_scip_batch(self, org: str, ns: str, batch_id: str, **kw: Any) -> None:
+        await super().upsert_scip_batch(org, ns, batch_id, **kw)
+        self.past.append((kw["status"], kw.get("past")))
+
+    async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
+        """The stale marks of a failed apply's files."""
+
+
+def _payload(name: str) -> str:
+    return sd.ScipDelta(commit="c" * 40, files=[sd.ScipFile(path=f"{name}.py")]).model_dump_json()
+
+
+async def _pass(monkeypatch: pytest.MonkeyPatch, repo: FakeApplyRepo, apply: Any) -> Any:
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    monkeypatch.setattr(sd, "apply_delta", apply)
+    result = w.CodeScipApplyResult()
+    await w._run(result)
+    return result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replaced", [True, False])
+async def test_parts_replaced_while_they_applied_move_no_watermark(
+    monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    repo = _VersionedRepo([pending_batch("code-x", "b1")], {"b1": _payload("old")})
+
+    async def apply(*_args: Any, **_kw: Any) -> Any:
+        if replaced:
+            repo.payloads["b1"] = _payload("new")
+        return SimpleNamespace(files=1, symbols_new=0, edges_new=0)
+
+    result = await _pass(monkeypatch, repo, apply)
+    assert (result.batches_held, result.batches_applied) == ((1, 0) if replaced else (0, 1))
+    assert bool(repo.states) is not replaced
+    assert repo.past == ([] if replaced else [("applied", 7)])
+    assert repo.applying[_KEY] == ("b1" if replaced else "")  # a claim waits for its rows
+
+
+@pytest.mark.asyncio
+async def test_a_failed_record_is_past_the_one_the_worker_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _VersionedRepo([pending_batch("code-x", "b1")], {"b1": _payload("old")})
+
+    async def apply(*_args: Any, **_kw: Any) -> Any:
+        repo.version = 9  # an upload's record, written since
+        raise RuntimeError("the apply failed")
+
+    result = await _pass(monkeypatch, repo, apply)
+    assert result.batches_failed == 1
+    assert repo.past == [("failed", 7)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", ["{", _payload("x").replace("c" * 40, "d" * 40)])
+async def test_a_named_batch_whose_parts_no_apply_takes_is_recorded_failed(
+    monkeypatch: pytest.MonkeyPatch, payload: str
+) -> None:
+    """The fake's parts hold no stamp, as parts stored long ago: none may still land."""
+    repo = _VersionedRepo(
+        [pending_batch("code-x", "b1"), pending_batch("code-x", "b2")],
+        {"b1": payload, "b2": _payload("later")},
+    )
+    repo.applying[_KEY] = "b1"
+
+    async def apply(*_args: Any, **_kw: Any) -> Any:
+        return SimpleNamespace(files=1, symbols_new=0, edges_new=0)
+
+    async def marked(*_args: Any) -> None:
+        """The later batch marks what the first attempt wrote; the store's tests read it."""
+
+    monkeypatch.setattr("server.code.app.index.entry_lock.mark_unmoved_rows", marked)
+    result = await _pass(monkeypatch, repo, apply)
+    assert (result.batches_failed, result.batches_applied) == (1, 1)
+    assert [(b, s) for _, b, s in repo.upserts] == [("b1", "failed"), ("b2", "applied")]

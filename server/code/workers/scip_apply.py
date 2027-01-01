@@ -103,7 +103,7 @@ class CodeScipApplyResult:
     batches_failed: int = 0
     # a batch left pending: a native pass of its tier held its rows, or their lease could
     # not be taken or was lost (`batch_held`), a read of the mirror it needs failed
-    # (`OrderUnread`), its record moved on past its parts (`_record_moved_on`), it could not
+    # (`OrderUnread`), its record moved on past its parts (`_read_batch`), it could not
     # take its fence, or its work in the fence ran past the fence's deadline (`_publish`)
     batches_held: int = 0
     files: int = 0
@@ -205,9 +205,12 @@ async def _run(result: CodeScipApplyResult) -> None:
             result.batches_failed += 1
             result.errors.append(f"{batch_id}: {type(e).__name__}: {e}")
             pass_context.note_failure(e, ns)
-            if await _named(repo, batch):
+            if not isinstance(e, ValidationError) and await _named(repo, batch):
                 # an attempt began its apply, and its rows stand unmarked: pending, a native
-                # pass's claim waits for it, and the tier's later batches wait behind it
+                # pass's claim waits for it, and the tier's later batches wait behind it. Not
+                # where no attempt can apply the parts, as those an upload that stopped left
+                # of two: recorded failed, the key reads expired, and the tier's next claim or
+                # batch marks the rows of the attempt it names (`named_batch`)
                 held.add(watermark)
             else:
                 await _record_failed(repo, batch, e)

@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, NotRequired, TypedDict, cast
 
 from server.code.store.index.base import CodeRepoBase
-from server.code.store.index.rows import version_now
 from server.core import org_registry
+from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now as _now
+from server.core.versions import next_version
 
 
 class ScipBatch(TypedDict):
@@ -60,6 +61,20 @@ class ScipStagingMixin(CodeRepoBase):
         payload: str,
         payload_hash: str,
     ) -> None:
+        """Store one part, stamped past every copy of it stored: the stamp is in whole
+        seconds of the writer's clock, and a part sent again is the newest (`scip_parts`)
+        in the second of the one it replaces, and from a host whose clock is behind."""
+        with own_write_reads():  # the copy may have landed a moment ago elsewhere
+            row = await self._ch.query_one(
+                """
+                SELECT max(created_at) AS stored FROM loom.code_scip_parts
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND batch_id = {bid:UUID} AND seq = {seq:UInt32}
+                """,
+                {"org": org, "ns": ns, "bid": batch_id, "seq": seq},
+            )
+        now = _now()
+        stored = row["stored"] if row else now - timedelta(seconds=1)  # 1970 for no copy
         await self._ch.insert(
             "loom.code_scip_parts",
             [
@@ -70,7 +85,7 @@ class ScipStagingMixin(CodeRepoBase):
                     "seq": seq,
                     "payload": payload,
                     "payload_hash": payload_hash,
-                    "created_at": _now(),
+                    "created_at": max(now, stored + timedelta(seconds=1)),
                 }
             ],
         )
@@ -92,7 +107,14 @@ class ScipStagingMixin(CodeRepoBase):
         past: int | None = None,
     ) -> None:
         """Write the batch's record: one version past `past`, the version of the record the
-        caller read, so one an upload wrote since stays the newest, or at the clock."""
+        caller read, so one an upload wrote since stays the newest, or for none, one past
+        `next_version`, as `set_state` writes: two past the newest record, so past the one
+        an apply that read that record writes, whatever the two hosts' clocks."""
+        if past:
+            version = past + 1
+        else:
+            key = {"org": org, "namespace": ns, "batch_id": batch_id}
+            version = 1 + await next_version(self._ch, "loom.code_scip_batches", key)
         await self._ch.insert(
             "loom.code_scip_batches",
             [
@@ -108,7 +130,7 @@ class ScipStagingMixin(CodeRepoBase):
                     "producer": producer,
                     "applied_at": applied_at,
                     "created_at": created_at or _now(),
-                    "version": past + 1 if past else version_now(),
+                    "version": version,
                 }
             ],
         )

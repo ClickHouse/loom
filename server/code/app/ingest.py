@@ -391,12 +391,14 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
         # after the part. A batch settled before this part stays so; one the apply settled
         # while the part landed may have been read without it, so it is pending again. The
         # record a first upload reserved names this part's fields already.
-        existing = await repo.get_scip_batch(org, ns, input.batch_id)
+        with own_write_reads():
+            existing = await repo.get_scip_batch(org, ns, input.batch_id)
         if open_before or existing is None or str(existing.get("status")) == "pending":
             await _record_batch(
                 repo, org, ns, input, existing.get("created_at") if existing else None
             )
-    received = await repo.scip_parts_received(org, ns, input.batch_id, input.total_parts)
+    with own_write_reads():
+        received = await repo.scip_parts_received(org, ns, input.batch_id, input.total_parts)
     return CodeScipIngestOutput(
         batch_id=input.batch_id,
         parts_received=received,

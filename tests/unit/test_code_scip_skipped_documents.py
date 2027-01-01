@@ -120,6 +120,7 @@ async def test_missing_source_preserves_calls_until_the_next_complete_conversion
     repo.supports_round_reads = True
     repo.live_symbols_for_paths.return_value = {}
     repo.scip_last_rows.return_value = {}
+    repo.scip_newest_symbol.return_value = 0
     repo.chunk_spans_for_paths.return_value = {}
     repo.scip_stale_marks.return_value = set()
     live: dict[str, list[dict[str, Any]]] = {}

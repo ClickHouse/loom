@@ -203,6 +203,9 @@ class _Repo:
     async def live_edges_for_paths(self, org, ns, paths, tier):
         return {}
 
+    async def scip_newest_symbol(self, org: str, ns: str) -> int:
+        return 0
+
     async def scip_last_rows(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
         return {}
 

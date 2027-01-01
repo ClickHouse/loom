@@ -613,6 +613,9 @@ async def _apply_rounds(
         # (`scip_apply._mark_unlisted`): a read that missed them would leave them in force.
         with own_write_reads():
             marked = await repo.scip_stale_marks(org, ns, tier)
+            # A symbol's key holds no path: its row at a file of a later round, or of an
+            # earlier one, may be of a host whose clock runs ahead of this one's.
+            newest = await repo.scip_newest_symbol(org, ns) if _has_round_reads(repo) else 0
         while True:
             reading = True
             batch = await asyncio.to_thread(next, rounds, None)
@@ -656,7 +659,9 @@ async def _apply_rounds(
             # write this commit's row over the later build's.
             if fresh := [f for f in batch if f.path not in agreed]:
                 async with leased():
-                    await _apply_files(repo, org, ns, delta.commit, fresh, stats)
+                    newest = await _apply_files(
+                        repo, org, ns, delta.commit, fresh, stats, newest=newest
+                    )
                 wrote.update(f.path for f in fresh if not f.deleted)
                 # no later build wrote these (`_written_past`), so none recorded them
                 dropped |= _rowless(fresh)
@@ -2206,19 +2211,22 @@ async def _apply_files(
     commit: str,
     files: list[ScipFile],
     stats: ScipApplyStats,
-) -> None:
+    *,
+    newest: int,
+) -> int:
     """One round of files: one read and insert per table where the store has the round
-    reads, else file by file."""
+    reads, else file by file. Returns the newest version the apply has read or written:
+    the next round's `newest` (`_apply_round`)."""
     # A pass that lost its workers' lease writes no further round.
     pass_context.check_stop()
     stats.edges_dropped_unresolved += sum((await _settle_held_edges(repo, org, ns, files)).values())
     if _has_round_reads(repo):
-        await _apply_round(repo, org, ns, commit, files, stats)
-        return
+        return await _apply_round(repo, org, ns, commit, files, stats, newest=newest)
     for f in files:
         pass_context.check_stop()
         await _apply_file(repo, org, ns, commit, f, stats)
         stats.files += 1
+    return newest
 
 
 async def _agreeing(
@@ -2320,15 +2328,20 @@ async def _apply_round(
     commit: str,
     files: list[ScipFile],
     stats: ScipApplyStats,
-) -> None:
+    *,
+    newest: int = 0,
+) -> int:
     """One round: the five reads once for every path, the per-file
     key-diff unchanged, the rows of the round in one insert per table. The reads see the
     rows the apply's earlier rounds wrote: a symbol one of them moved to a file reads at
     that file, and the round of the file it left retires none. Each row the round writes is
-    newer than every row its paths hold, whose writer's clock may run ahead of this one's."""
+    newer than every row its paths hold, and than `newest`, which the caller takes from the
+    namespace's symbols before the first round (`scip_newest_symbol`) and from each round
+    for the next: a symbol moved between files of two rounds has one key and a row of each,
+    whose writer's clock may run ahead of this one's. Returns the last version it took."""
     with own_write_reads():
         reads = await _round_reads(repo, org, ns, files)
-    newest = max((r["last"].version for r in reads.values() if r["last"]), default=0)
+    newest = max([newest, *(r["last"].version for r in reads.values() if r["last"])])
     versions = versions_past(newest)
     sink = _RoundSink()
     for f in files:
@@ -2348,6 +2361,7 @@ async def _apply_round(
         await _publish(repo, "code_symbols", symbols)
     if sink.edges:
         await _publish(repo, "code_edges", sink.edges)
+    return next(versions)
 
 
 def _symbol_key(row: dict[str, Any]) -> tuple[str, str]:

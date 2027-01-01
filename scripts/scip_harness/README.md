@@ -399,7 +399,9 @@ checkout, where a relative entry would find a file the repository committed.
 the workspace packages' `exports` (dist → src) into each consumer's
 `tsconfig.json` (backups beside them; `--restore` puts them back, those a killed run left
 too, and replaces no config a run did not write; a config that is a
-link is replaced for the run, and the file it leads to is not written) — or build the
+link is replaced for the run, and the file it leads to is not written; a file of the
+project's own named `<config>.scip-bak` that holds just what the config does is taken for a
+backup, and removed) — or build the
 packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.
 
 ## JVM (Java, Kotlin and Scala)

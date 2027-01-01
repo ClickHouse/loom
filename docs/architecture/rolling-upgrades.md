@@ -36098,8 +36098,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       before it applies them and before it moves the watermark, where N-1 applies and records
       the parts it read. It reads only the parts the record counts, where N-1 reads every part
       stored under the ID, and holds a batch whose parts are no delta of the record's commit
-      for two minutes after its newest part before it fails it, where N-1 fails one it cannot
-      read at once. Its applied or failed record takes one version past the record it read, so
+      for two minutes after its newest part before it fails it, named by the key or not,
+      where N-1 fails one it cannot read at once. Its applied or failed record takes one version past the record it read, so
       a record an upload wrote meanwhile stays the newest, where N-1's, at its host's clock,
       hides it; and an N upload whose part lands while the apply settles its batch makes the
       batch pending again. An N `code.scip_ingest` refuses a part of another tier than its

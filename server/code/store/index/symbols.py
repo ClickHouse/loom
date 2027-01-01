@@ -1251,6 +1251,18 @@ class SymbolsMixin(CodeRepoBase):
                 found[str(r["path"])] = LastRow(commit, int(r["version"]), bool(r["retired"]))
         return found
 
+    async def scip_newest_symbol(self, org: str, ns: str) -> int:
+        """The newest version of the namespace's compiler-tier symbol rows, live or a
+        tombstone, at any path; 0 for none. Reads the one column."""
+        row = await self._ch.query_one(
+            """
+            SELECT max(version) AS newest FROM loom.code_symbols
+            WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+            """,
+            {"org": org, "ns": ns},
+        )
+        return int(row["newest"] or 0) if row else 0
+
     async def scip_key_commits(
         self, org: str, ns: str, keys: list[tuple[str, str]]
     ) -> dict[tuple[str, str], str]:

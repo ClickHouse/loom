@@ -2092,9 +2092,9 @@ _ALIAS_FIELDS = ("name", "exports", "types", "typings", "typesVersions", "module
 # the conditions of the format `type` gives them: they move another member's program where
 # a link it reads leads to those files (`sources_moved_for`, `_Links.leads_into`), and the
 # members whose directory, or a file their runs compile, it is the nearest manifest to
-# (`_nearest_above`, `_scoped_runs`). A limit: a member that reaches them through a `paths`
-# alias alone, its own or the rewrite's, moves too, but the check, which reads no member's
-# import specifiers, does not select it
+# (`_nearest_above`, `_scoped_runs`). A limit: a member that reaches them through a relative
+# import or a `paths` alias alone, its own or the rewrite's, moves too, but the check, which
+# reads no member's import specifiers, does not select it
 _SCOPE_FIELDS = ("imports", "type")
 
 # The fields the compiler tells two copies of one package apart by (its package id): a

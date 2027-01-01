@@ -8,6 +8,7 @@ path, so the existing per-file tests hold unchanged."""
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 from unittest.mock import patch
 
@@ -57,6 +58,7 @@ def _delta(n: int) -> sd.ScipDelta:
 
 class _RoundRepo:
     supports_round_reads = True
+    newest_symbol = 0
 
     def __init__(self) -> None:
         self.reads: list[tuple[str, list[str]]] = []
@@ -92,6 +94,9 @@ class _RoundRepo:
     async def scip_last_rows(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
         self.reads.append(("last", list(paths)))
         return {}
+
+    async def scip_newest_symbol(self, org: str, ns: str) -> int:
+        return self.newest_symbol
 
     async def chunk_spans_for_paths(self, org, ns, paths):
         self.reads.append(("spans", list(paths)))
@@ -339,3 +344,21 @@ def test_a_symbol_moved_to_a_file_of_an_earlier_round_keeps_its_row() -> None:
     ):
         asyncio.run(sd.apply_delta(repo, "o", "n", delta, tier="clang"))  # type: ignore[arg-type]
     assert [(r["path"], r["tombstoned_at"] is None) for r in repo.rows] == [("src/new.cpp", True)]
+
+
+def test_each_round_writes_past_the_namespace_s_newest_symbol_and_the_round_before() -> None:
+    """A symbol's key holds no path: a row of it at a file of another round, written by a
+    host whose clock runs ahead, is newer than this host's clock. Every row the apply
+    writes takes a version past the newest symbol the namespace held, and past the rows
+    of the rounds before."""
+    repo = _HeldRepo({})
+    repo.newest_symbol = ahead = time.time_ns() + 10**13
+    delta = _symbols(("src/a.cpp", ["ns::a"]), ("src/b.cpp", ["ns::b"]), ("src/c.cpp", ["ns::c"]))
+    with (
+        patch("server.code.domain.index.repos.repo_for_namespace", return_value=_Cfg()),
+        patch.object(sd, "APPLY_ROUND_FILES", 1),
+    ):
+        asyncio.run(sd.apply_delta(repo, "o", "n", delta, tier="clang"))  # type: ignore[arg-type]
+    versions = [int(r["version"]) for r in repo.rows]
+    assert [r["path"] for r in repo.rows] == ["src/a.cpp", "src/b.cpp", "src/c.cpp"]
+    assert versions[0] > ahead and versions == sorted(set(versions))
