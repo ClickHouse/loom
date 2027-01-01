@@ -3794,20 +3794,22 @@ or, where the run is stopped there or the watermark cannot be put back, until th
 next batch. A part replaced after that read is one of an applied batch, whose files read
 as it applied them until the next pass: before its watermark next moves, by that batch,
 another or a native pass, each file the replaced parts' apply wrote is marked stale, so
-one the new parts leave out stays stale until a build applies it. Once another commit has
-moved the watermark no record of the first apply is left, and those files read as it left
-them. A batch that no longer holds a part stays pending too, until its uploader sends that
-part again. Parts that are no delta of the commit the record names apply nothing: the rest
-of an upload may follow them, so the batch fails only two minutes after its newest part. A
-batch whose record names no commit fails at once. Once a batch is applied or failed, a
-part that replaces one stored makes it pending again, and the next pass applies what is
-stored then; a part that repeats the one stored, or that finds none stored, leaves it as
-it is. A part replaces one stored while any copy of it kept (7 days) holds other bytes, so
-one whose insert got no answer, sent again, makes the batch pending too. Under the
-Postgres authority a batch that no longer holds a part fails, naming it, and is pending
-again once every part it lacks is sent again. A run there does not fail the batch where an
-upload sent a part since the run took it: the batch stays pending, and the three runs it
-may take count from the last part that replaced one.
+one the new parts leave out stays stale until a build applies it. A replaced batch that
+fails, its upload stopped halfway, is marked the same way. Once another batch, of its
+commit too, or a native pass has moved the watermark, no record of the first apply is
+left, and those files read as it left them: a Go upload is a batch per module, so only its
+last one to apply keeps a record. A batch that no longer holds a part stays pending too,
+until its uploader sends that part again. Parts that are no delta of the commit the record
+names apply nothing: the rest of an upload may follow them, so the batch fails only two
+minutes after its newest part. A batch whose record names no commit fails at once. Once a
+batch is applied or failed, a part that replaces one stored makes it pending again, and
+the next pass applies what is stored then; a part that repeats the one stored, or that
+finds none stored, leaves it as it is. A part replaces one stored while any copy of it
+kept (7 days) holds other bytes, so one whose insert got no answer, sent again, makes the
+batch pending too. Under the Postgres authority a batch that no longer holds a part fails,
+naming it, and is pending again once every part it lacks is sent again. A run there does
+not fail the batch where an upload sent a part since the run took it: the batch stays
+pending, and the three runs it may take count from the last part that replaced one.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the

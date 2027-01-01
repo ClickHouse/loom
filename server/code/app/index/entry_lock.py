@@ -474,8 +474,8 @@ async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
     pass goes on: its own apply ends the marks of the files its window applies, and the
     rest read stale until a delta of the tier applies them. A key that names a batch
     recorded applied, or a native pass's apply whose move landed, is given up alone. The
-    files of a batch that moved the watermark and is pending again, its parts replaced
-    since, are marked too (`mark_reopened_rows`), and the pass goes on."""
+    files of a batch that moved the watermark and is no longer recorded applied, its parts
+    replaced since, are marked too (`mark_reopened_rows`), and the pass goes on."""
     from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key
 
     watermark, org, namespace = claim.key
@@ -727,13 +727,14 @@ async def mark_reopened_rows(
     but: Collection[tuple[str, str]] = (),
 ) -> None:
     """Mark stale the files of the attempt whose move the tier's watermark records
-    (`moved_detail`), as an unmoved one's (`mark_unmoved_rows`), where its batch is pending
-    again: an upload replaced a part once it moved, which may leave out a file the attempt
-    wrote, and the move of the batch or the native pass that calls this, holding the tier's
-    rows, takes the only record of the attempt. Nothing where the attempt is one of `but`, a
-    batch ID and a digest each: the caller's own, or one it marked. A batch whose run
-    stopped after its move, before it was recorded applied, is pending too: its next run
-    applies the same parts and ends the marks."""
+    (`moved_detail`), as an unmoved one's (`mark_unmoved_rows`), where its batch is no longer
+    recorded applied: an upload replaced a part once it moved, which may leave out a file
+    the attempt wrote, and the move of the batch or the native pass that calls this, holding
+    the tier's rows, takes the only record of the attempt. The batch is pending again, or
+    failed where the upload stopped halfway, and applies once its other parts land. Nothing
+    where the attempt is one of `but`, a batch ID and a digest each: the caller's own, or
+    one it marked. A batch whose run stopped after its move, before it was recorded applied,
+    is marked too: its next run applies the same parts and ends the marks."""
     from server.code.domain.index.compiler_tiers import (
         PASS_APPLY,
         moved_detail_of,
@@ -751,7 +752,7 @@ async def mark_reopened_rows(
         if (batch_id, digest) in but:
             return
         status, _, _, producer = await _batch_status(repo, org, namespace, batch_id)
-    if status == "pending" and watermark_key_for(producer) == watermark:
+    if status in ("pending", "failed") and watermark_key_for(producer) == watermark:
         named = NamedBatch(batch_id, commit, "pending", since, digest)
         await mark_unmoved_rows(repo, org, namespace, watermark, named)
 

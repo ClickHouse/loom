@@ -43,6 +43,7 @@ from server.code.domain.index.compiler_tiers import (
     moved_by,
     moved_detail,
     named_detail,
+    named_detail_of,
     named_since,
     watermark_key_for,
 )
@@ -781,7 +782,7 @@ async def _apply_held(
                         later,
                         base=_listed_base(delta, tier),
                         past_base=later_base,
-                        since=await _named_at(repo, org, ns, tier),
+                        since=await _named_since(repo, org, ns, tier),
                     )
                     published = await _publish(
                         repo,
@@ -816,15 +817,16 @@ async def _apply_held(
     return None
 
 
-async def _named_at(repo: CodeRepo, org: str, ns: str, tier: str) -> int:
-    """The version the rows of the attempt that names itself under the tier's
-    `applying_key` are read from (`named_since`), which its move keeps once the key is given
-    up (`moved_detail`): every file it lists holds a row, or the end of a mark, written
-    since, but for one that already held its commit's rows unmarked. 0 with no key."""
+async def _named_since(repo: CodeRepo, org: str, ns: str, tier: str) -> int:
+    """The version the rows of every attempt of the batch the tier's `applying_key` names
+    are read from, as `named_batch` reads it (`NamedBatch.since`), which its move keeps once
+    the key is given up (`moved_detail`): the upload's, where it is earlier than the key
+    row's, as an attempt that applies the same parts again writes no row of a file that
+    holds its commit's already. 0 with no key."""
     with own_write_reads():
-        named = await repo.get_state_entry(org, ns, applying_key(watermark_key_for(tier)))
-    version = int((named or {}).get("version") or 0)
-    return named_since(version) if version else 0
+        named = await repo.get_state_entry(org, ns, applying_key(watermark_key_for(tier))) or {}
+    version, uploaded = int(named.get("version") or 0), named_detail_of(named.get("detail"))[1]
+    return named_since(min(version, uploaded) if uploaded else version) if version else 0
 
 
 async def _stored_as_read(
@@ -867,10 +869,11 @@ async def _named_before(
     watermark = watermark_key_for(tier)
     try:
         named = await named_batch(repo, org, ns, watermark)
-        before = (named.batch_id, named.digest)
-        if named.batch_id and before != (batch_id, digest) and named.owed:
+        known = [(batch_id, digest)]
+        if named.batch_id and named.owed and (named.batch_id, named.digest) not in known:
             await mark_unmoved_rows(repo, org, ns, watermark, named)
-        await mark_reopened_rows(repo, org, ns, watermark, but=((batch_id, digest), before))
+            known.append((named.batch_id, named.digest))
+        await mark_reopened_rows(repo, org, ns, watermark, but=known)
     except Exception as e:  # unread or unmarked, the rows could read current
         if pg.enabled():
             raise  # a job's run counts it toward the cap (`_apply_job`)
@@ -946,6 +949,50 @@ async def _keep_stale(
     await repo.set_state(org, ns, applying_key(watermark_key_for(tier)), "")
 
 
+class _Move:
+    """A batch's move of its tier's `watermark`, written by `to`. It stands once `stands` is
+    set (`_publish`)."""
+
+    def __init__(self, repo: CodeRepo, org: str, ns: str, watermark: str) -> None:
+        self._repo, self._org, self._ns, self._watermark = repo, org, ns, watermark
+        self._before: StateEntry | None = None
+        self._begun = self.stands = False
+
+    async def to(self, commit: str, attempt: str, holds_to: datetime) -> None:
+        """Write the watermark's row at `commit`, its detail `attempt`, holding to
+        `holds_to`, and keep the one it replaces."""
+        with own_write_reads():
+            self._before = await self._repo.get_state_entry(self._org, self._ns, self._watermark)
+        self._begun = True  # from here its write may land, whatever it answers
+        await self._repo.set_state(
+            self._org, self._ns, self._watermark, commit, detail=attempt, updated_at=holds_to
+        )
+
+    @contextlib.asynccontextmanager
+    async def taken_back_unless_it_stands(self) -> AsyncIterator[None]:
+        """Run the block, then put the watermark's row back where the block wrote it and the
+        move does not stand, an error the block raised included, but for a cancelled run,
+        which writes nothing more."""
+        try:
+            yield
+        except Exception:
+            await self._take_back()
+            raise
+        await self._take_back()
+
+    async def _take_back(self) -> None:
+        """Put the row back as it was before the move, or unset for none. Only the watermark
+        of the batch's tier is written, under its rows lease, and past the move's row, so a
+        native pass that read either builds nothing from it (`entry_lock.BuildSuperseded`)."""
+        if self.stands or not self._begun:
+            return
+        put = functools.partial(self._repo.set_state, self._org, self._ns, self._watermark)
+        if (row := self._before) is None:
+            await put("")
+        else:
+            await put(row["value"], detail=row["detail"], updated_at=row["updated_at"])
+
+
 async def _publish(
     repo: CodeRepo,
     batch: PendingScipBatch,
@@ -980,7 +1027,7 @@ async def _publish(
     The move stands only where the parts stored once it landed are the ones applied
     (`agreed`): an upload may replace one after the apply last read them, and the watermark
     would then vouch for rows of parts no longer stored, and for files only the new ones
-    list. Otherwise its row is put back as it was (`_take_back`), past the fence, whose
+    list. Otherwise its row is put back as it was (`_Move`), past the fence, whose
     deadline may have cut the read: where the parts differ, or anything but a cancelled run
     ends the phase before they were read the same. The tier's `applying_key` still names
     the attempt, so the files it wrote read stale, and the next pass marks them. A part that
@@ -997,67 +1044,51 @@ async def _publish(
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
     commit, producer = delta.commit, str(batch.get("producer") or "")
-    watermark = watermark_key_for(producer)
-    before: StateEntry | None = None
-    moving = stands = False
+    move = _Move(repo, org, ns, watermark_key_for(producer))
     try:
-        try:
-            async with contextlib.AsyncExitStack() as stack:
-                try:
-                    async with (
-                        contextlib.nullcontext()
-                        if tier in INDEXED_AT_TIERS
-                        else file_rows_fence([(org, ns)])
-                    ):
-                        settled = naive_utc_now_seconds() - CLOCK_MARGIN
-                    if tier == "go":
-                        await end_tied_marks(repo, org, ns, tier)
-                        await _mark_unlisted(repo, org, ns, delta, held_to=held_to)
-                        await stack.enter_async_context(file_rows_fence([(org, ns)]))
-                except (FenceUnavailableError, LeaseUnavailable) as e:
-                    logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
-                    return False
-                holds_to = naive_utc_now_seconds() - CLOCK_MARGIN if tier == "go" else settled
-                holds_to = min(holds_to, at or holds_to)
+        # left in turn: the fence given up, then a move that does not stand taken back
+        async with move.taken_back_unless_it_stands(), contextlib.AsyncExitStack() as stack:
+            try:
+                async with (
+                    contextlib.nullcontext()
+                    if tier in INDEXED_AT_TIERS
+                    else file_rows_fence([(org, ns)])
+                ):
+                    settled = naive_utc_now_seconds() - CLOCK_MARGIN
                 if tier == "go":
-                    # a file row the first read missed was inserted after the fence was first
-                    # released, and so stamped at `settled` or later
-                    await _mark_unlisted(repo, org, ns, delta, since=settled, held_to=held_to)
-                elif tier not in INDEXED_AT_TIERS:
-                    await mark_uncovered(
-                        repo, org, ns, tier, commit, until=holds_to, held_to=held_to
-                    )
-                # Each producer moves its own tier's watermark: a shared key would let one
-                # tier's batch at an older commit move another's back. It moves first, so a
-                # batch that reads applied has moved it.
-                with own_write_reads():
-                    before = await repo.get_state_entry(org, ns, watermark)
-                moving = True
-                await repo.set_state(
-                    org, ns, watermark, commit, detail=attempt, updated_at=holds_to
+                    await end_tied_marks(repo, org, ns, tier)
+                    await _mark_unlisted(repo, org, ns, delta, held_to=held_to)
+                    await stack.enter_async_context(file_rows_fence([(org, ns)]))
+            except (FenceUnavailableError, LeaseUnavailable) as e:
+                logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
+                return False
+            holds_to = naive_utc_now_seconds() - CLOCK_MARGIN if tier == "go" else settled
+            holds_to = min(holds_to, at or holds_to)
+            if tier == "go":
+                # a file row the first read missed was inserted after the fence was first
+                # released, and so stamped at `settled` or later
+                await _mark_unlisted(repo, org, ns, delta, since=settled, held_to=held_to)
+            elif tier not in INDEXED_AT_TIERS:
+                await mark_uncovered(repo, org, ns, tier, commit, until=holds_to, held_to=held_to)
+            # Each producer moves its own tier's watermark: a shared key would let one
+            # tier's batch at an older commit move another's back. It moves first, so a
+            # batch that reads applied has moved it.
+            await move.to(commit, attempt, holds_to)
+            move.stands = await agreed()
+            if move.stands and not pg.enabled():  # a job's end records it (`_apply_job`)
+                await repo.upsert_scip_batch(
+                    org,
+                    ns,
+                    batch_id,
+                    commit_sha=sha_text(batch.get("commit_sha")),  # as the upload spelled it
+                    base_sha=sha_text(batch.get("base_sha")),
+                    total_parts=int(batch.get("total_parts") or 0),
+                    status="applied",
+                    producer=producer,
+                    applied_at=naive_utc_now(),
+                    created_at=batch.get("created_at"),
+                    past=batch.get("version"),
                 )
-                stands = await agreed()
-                if stands and not pg.enabled():  # a job's end records it (`_apply_job`)
-                    await repo.upsert_scip_batch(
-                        org,
-                        ns,
-                        batch_id,
-                        commit_sha=sha_text(batch.get("commit_sha")),  # as the upload spelled it
-                        base_sha=sha_text(batch.get("base_sha")),
-                        total_parts=int(batch.get("total_parts") or 0),
-                        status="applied",
-                        producer=producer,
-                        applied_at=naive_utc_now(),
-                        created_at=batch.get("created_at"),
-                        past=batch.get("version"),
-                    )
-        except Exception:
-            if moving and not stands:  # its write may have landed, the parts unread since
-                await _take_back(repo, org, ns, watermark, before)
-            raise
-        if not stands:
-            await _take_back(repo, org, ns, watermark, before)
-            return False
     except BackendUnavailableError as e:
         # the fence's deadline, or a write in it that started past its send deadline
         if e.extra.get("operation") != "leased_write" and not isinstance(e, LateSendError):
@@ -1067,21 +1098,7 @@ async def _publish(
         # the fence cut its work, most likely the `FINAL` read of the files to mark
         logger.warning("code_scip_apply: batch %s ran past its fence's deadline: %s", batch_id, e)
         return False
-    return True
-
-
-async def _take_back(
-    repo: CodeRepo, org: str, ns: str, watermark: str, before: StateEntry | None
-) -> None:
-    """Put `watermark`'s row back as it was before a batch's move: `before`, or unset for
-    none. Only the watermark of the batch's tier is written, under its rows lease, and past
-    the move's row, so a native pass that read either builds nothing from it
-    (`entry_lock.BuildSuperseded`)."""
-    if before is None:
-        await repo.set_state(org, ns, watermark, "")
-        return
-    value, detail, held_to = before["value"], before["detail"], before["updated_at"]
-    await repo.set_state(org, ns, watermark, value, detail=detail, updated_at=held_to)
+    return move.stands
 
 
 async def _mark_unlisted(

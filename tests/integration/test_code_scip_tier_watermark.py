@@ -6358,6 +6358,76 @@ async def test_a_named_batch_an_upload_left_half_replaced_fails_and_holds_up_no_
     assert await repo.scip_stale_paths(org, ns, [TS, other]) == {TS}
 
 
+@pytest.mark.asyncio
+async def test_a_file_dropped_from_a_batch_applied_twice_reads_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch applies `web/app.ts` and moves the watermark, and an operator makes it pending
+    again (`loom code scip-retry`): its second apply finds the file's rows unchanged, so it
+    writes none of them, and moves the watermark for the same parts. An upload then replaces
+    the part with a delta of `web/b.ts` alone. The file the first apply wrote is marked, though
+    its rows are older than the second's name for itself."""
+    org, ns, other = unique_org("scip-ts-twice"), "code-ts-twice", "web/b.ts"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, other], _ago(300))
+    first = ScipDelta(commit=C1, files=[_symbol_file(TS, "app")])
+    with monkeypatch.context() as clock:
+        clock.setattr(scip_staging, "_now", lambda: _ago(240))
+        batch = await _stage(repo, org, ns, first, producer="scip-typescript")
+    at = int(_ago(200).replace(tzinfo=UTC).timestamp()) * 1_000_000_000
+    with monkeypatch.context() as clock:  # its rows are older than the key's clock margin
+        clock.setattr(rows_module, "version_now", lambda: at)
+        await _apply_uploads(org, monkeypatch, _ago(200))
+    await _stage(repo, org, ns, first, producer="scip-typescript", batch=batch)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await repo.scip_stale_paths(org, ns, [TS]) == set()
+    second = ScipDelta(commit=C1, files=[_symbol_file(other, "b")])
+    await _stage(repo, org, ns, second, producer="scip-typescript", batch=batch)
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.scip_stale_paths(org, ns, [TS, other]) == {TS}
+
+
+@pytest.mark.asyncio
+async def test_a_file_dropped_by_a_replacement_that_first_failed_halfway_reads_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch of two parts applied `web/app.ts` at `C1`. An upload replaces its first part
+    alone, by a delta of `web/b.ts`: the two are no delta, and the batch is recorded failed.
+    The batch of `C2` that then moves the watermark marks `web/app.ts`, as its move takes the
+    record of the apply that wrote it, so the file reads stale once the second part lands and
+    the first batch applies."""
+    org, ns, other = unique_org("scip-ts-halfway"), "code-ts-halfway", "web/b.ts"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, other], _ago(300))
+    batch = uuid.uuid4().hex
+    sent = [
+        ScipDelta(commit=C1, files=[_symbol_file(f, n)]).model_dump_json()
+        for f, n in ((TS, "app"), (other, "b"))
+    ]
+    old, new = [sent[0][:30], sent[0][30:]], [sent[1][:-1], sent[1][-1:]]
+    for seq in (0, 1):
+        await _send(org, ns, batch, C1, old, seq)
+    await _apply_uploads(org, monkeypatch, _ago(240))
+    assert await repo.scip_stale_paths(org, ns, [TS]) == set()
+    await _send(org, ns, batch, C1, new, 0)
+    result = scip_apply.CodeScipApplyResult()
+    with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
+        patch.setattr(scip_apply, "_PARTS_LAND_S", -2.0)  # no other part may follow
+        await scip_apply._run(result)
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "failed"
+    later = ScipDelta(commit=C2, files=[_symbol_file("web/c.ts", "c")])
+    await _stage(repo, org, ns, later, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == C2
+    assert await repo.scip_stale_marks(org, ns, "typescript") == {TS}
+    await _send(org, ns, batch, C1, new, 1)
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await _names(repo, org, ns, other) == {"b"}
+    assert TS in await repo.scip_stale_paths(org, ns, [TS, other])
+
+
 async def _send(
     org: str, ns: str, batch: str, commit: str, parts: list[str], seq: int
 ) -> CodeScipIngestOutput:
