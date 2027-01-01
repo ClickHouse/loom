@@ -476,7 +476,7 @@ async def set_edge_state(
     judged_version: int | Mapping[MemoryKey, int] | None = None,
     scrub_text: bool = False,
     recorded_label: bool = False,
-    kept: bool = False,
+    left_there: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
     """Rewrite each edge's state from its STORED head, never from the caller's copy, while
@@ -486,8 +486,8 @@ async def set_edge_state(
     under a privacy cause) also empties quotes and check flags. State `deleted` writes the
     key's address-less row and deletes each edge's read version and older; with cause
     `erasure` (a purge the residue check confirmed) every edge of the keys goes, unless
-    `kept`: the purge left each key's row under its other name, which the lineage worker's
-    residue pass finds by these `deleted` edges (`decision_residue`). The address-less row
+    `left_there`: the purge left each key's rows under its other name, which the lineage
+    worker's residue pass finds by these `deleted` edges (`decision_residue`). The address-less row
     records no label, or with `recorded_label`, a purge's, the one its key's edges record
     (`_kept_labels`). A move's clean-up (cause `moved`) writes no address-less row where
     that row holds a deletion the counts take, an earlier decision's purge for good, which
@@ -498,7 +498,7 @@ async def set_edge_state(
     _read_copies(edges)
     org = _one_org(edges)
     client = ch or _default_client()
-    if state == "deleted" and cause == ERASURE_CAUSE and not kept:
+    if state == "deleted" and cause == ERASURE_CAUSE and not left_there:
         with governance_journal.not_journalled("store.derived"):
             return await _delete_keys(org, edges, client)
     if state == "deleted" and any(e.state == "deleted" for e in edges):

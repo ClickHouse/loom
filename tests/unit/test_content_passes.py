@@ -9,8 +9,8 @@ and the first run after it; held and dropped namespaces; the compaction's centre
 then its erased heads below what both passes read, group deletion under the writer leases
 and part batches, and its rewrite's wait for a writer replica, to one interval past the
 shard's bound; the worker's interval and its failed and waiting shards, and the doctor line
-that names a shard waiting past its bound; and the receipts a content scope leaves
-unstamped.
+that names a shard waiting past its bound or says the pass is off; and the receipts a
+content scope leaves unstamped.
 tests/integration/test_content_passes_pg.py runs both passes on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -1892,43 +1892,66 @@ async def test_a_full_cursor_keeps_each_look_off_a_pass_over_every_shard(
     assert ran == []
 
 
+# The doctor's read of the compaction worker's cursor through its client, as the fake
+# records it.
+_CURSOR = "content_compaction cursor on cell"
+
+
+def _fake_doctor_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    cursor: dict[str, Any] | Exception,
+    *,
+    replaced: tuple[int, ...] = (),
+    registry_error: Exception | None = None,
+) -> list[str]:
+    """Fakes what the doctor's compaction line reads: the client, a cursor read that answers
+    `cursor` (or raises it), and a registry that serves shards 5 and 6, holds each shard in
+    `replaced` as REPLACED, and raises `registry_error` when given one. Returns the reads,
+    in order."""
+    from server.cli import doctor
+    from server.workers import status_store
+
+    seen: list[str] = []
+
+    async def client_read(_purpose: str, read: Any, *, timeout_s: float) -> Any:
+        return await read("cell")
+
+    async def read_resume_cursor(worker: str, *, ch: Any = None, **_kw: Any) -> str:
+        seen.append(f"{worker} cursor on {ch}")
+        if isinstance(cursor, Exception):
+            raise cursor
+        return json.dumps(cursor)
+
+    async def registry() -> Any:
+        seen.append("registry")
+        if registry_error is not None:
+            raise registry_error
+        shards = {s: Shard(s, "pooled", "", f"pool-{s}", "db", "", 0) for s in (5, 6)}
+        for s in replaced:
+            shards[s] = Shard(s, "pooled", "", f"pool-{s}", "db", content_directory.REPLACED, 0)
+        return content_directory._Registry(0, 0.0, shards, {})
+
+    monkeypatch.setattr(doctor, "_doctor_client_read", client_read)
+    monkeypatch.setattr(status_store, "read_resume_cursor", read_resume_cursor)
+    monkeypatch.setattr(content_directory, "registry", registry)
+    return seen
+
+
 def test_the_doctor_warns_of_each_shard_whose_rewrite_waits_past_its_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a shard waiting within its bound is reported, one past it is not or
     without the command that records its warehouse's writer replicas, a shard the registry
-    no longer serves is reported or stops the line, the shards the cursor had no room for
-    go unreported, the line shows under ClickHouse-only, or an unread cursor passes."""
+    no longer serves is reported or stops the line, the shards the cursor had no room for go
+    unreported, the line shows under ClickHouse-only, or an unread cursor passes."""
     from server.cli import doctor
-    from server.core import content_directory
-    from server.workers import status_store
 
     now = datetime.now(UTC).timestamp()
     # Shard 7 is a deleted org's and shard 8 one a restore replaced: neither is served.
     past = int(now - 2 * 3600)
     deferred = {"5": past, "6": int(now + 3600), "7": past, "8": past}
-    cursor: Any = {"deferred": deferred, "failed": []}
-    reads: list[Any] = []
-
-    async def read_resume_cursor(worker: str, *, ch: Any = None, **_kw: Any) -> str:
-        reads.append((worker, ch))
-        if isinstance(cursor, Exception):
-            raise cursor
-        return json.dumps(cursor)
-
-    async def client_read(_purpose: str, read: Any, *, timeout_s: float) -> Any:
-        return await read("cell")
-
-    shards = {s: Shard(s, "pooled", "", f"pool-{s}", "db", "", 0) for s in (5, 6)}
-    shards[8] = Shard(8, "pooled", "", "pool-8", "db", content_directory.REPLACED, 0)
-
-    async def registry() -> Any:
-        return content_directory._Registry(0, 0.0, shards, {})
-
-    monkeypatch.setattr(status_store, "read_resume_cursor", read_resume_cursor)
-    monkeypatch.setattr(content_directory, "registry", registry)
-    monkeypatch.setattr(doctor, "_doctor_client_read", client_read)
-    assert doctor._content_compaction_checks() == [] and reads == []
+    seen = _fake_doctor_reads(monkeypatch, {"deferred": deferred, "failed": []}, replaced=(8,))
+    assert doctor._content_compaction_checks() == [] and seen == []
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     [(name, grade, detail)] = doctor._content_compaction_checks()
     assert (name, grade) == ("content_compaction", "WARN")
@@ -1936,8 +1959,8 @@ def test_the_doctor_warns_of_each_shard_whose_rewrite_waits_past_its_bound(
     assert "bring warehouse pool-5's writer replicas back" in detail
     command = "`loom content warehouse set --warehouse pool-5 --writer-replicas <n> --apply`"
     assert detail.endswith(command + ")")
-    assert reads == [("content_compaction", "cell")]
-    cursor = {"deferred": {"6": int(now + 3600), "7": past}, "left": 0}
+    assert seen == [_CURSOR, "registry"]
+    _fake_doctor_reads(monkeypatch, {"deferred": {"6": int(now + 3600), "7": past}, "left": 0})
     assert doctor._content_compaction_checks() == [
         (
             "content_compaction",
@@ -1945,12 +1968,72 @@ def test_the_doctor_warns_of_each_shard_whose_rewrite_waits_past_its_bound(
             "no content shard's rewrite waits for a writer replica past its bound",
         )
     ]
-    cursor = {"deferred": {"6": int(now + 3600)}, "left": 12}
+    _fake_doctor_reads(monkeypatch, {"deferred": {"6": int(now + 3600)}, "left": 12})
     [(name, grade, detail)] = doctor._content_compaction_checks()
     assert grade == "WARN" and "no room to name 12 more content shards" in detail
-    cursor = RuntimeError("no answer")
+    _fake_doctor_reads(monkeypatch, RuntimeError("no answer"))
     [(name, grade, detail)] = doctor._content_compaction_checks()
     assert (name, grade, detail.startswith("not checked:")) == ("content_compaction", "WARN", True)
+
+
+def test_the_doctor_says_the_compaction_is_off_and_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, with erasure_reclaim_enabled false, the line reads the cursor the
+    switched-off worker left or the registry, warns of a shard's writer replicas instead of
+    saying the pass is off, or shows under ClickHouse-only."""
+    from server.cli import doctor
+
+    past = int(datetime.now(UTC).timestamp() - 2 * 3600)
+    seen = _fake_doctor_reads(monkeypatch, {"deferred": {"5": past}})
+    monkeypatch.setattr(settings, "erasure_reclaim_enabled", False)
+    assert doctor._content_compaction_checks() == [] and seen == []
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    [(name, grade, detail)] = doctor._content_compaction_checks()
+    assert (name, grade) == ("content_compaction", "WARN")
+    assert "LOOM_ERASURE_RECLAIM_ENABLED" in detail and "writer replica" not in detail
+    assert "no content shard runs the compaction pass" in detail
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    ("deferred", "left", "grade", "text", "reads"),
+    [
+        ({"6": 3600}, 0, "PASS", "no content shard's rewrite waits", [_CURSOR]),
+        (
+            {"6": 3600},
+            12,
+            "WARN",
+            "the compaction's cursor had no room to name 12 more content shards",
+            [_CURSOR],
+        ),
+        ({"5": -2 * 3600}, 0, "WARN", "not checked: ", [_CURSOR, "registry"]),
+    ],
+    ids=["none-late", "left", "late"],
+)
+def test_the_doctor_reads_the_registry_only_for_a_shard_past_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+    deferred: dict[str, int],
+    left: int,
+    grade: str,
+    text: str,
+    reads: list[str],
+) -> None:
+    """Fails when the line reads the registry with no shard past its bound, so a Postgres
+    that does not answer turns its PASS, or its warning of the shards the cursor had no room
+    for, into 'not checked', or when a shard past its bound stops reading it. Each shard
+    maps to seconds from now to its bound's end."""
+    from server.cli import doctor
+
+    now = datetime.now(UTC).timestamp()
+    cursor = {"deferred": {s: int(now + ends) for s, ends in deferred.items()}, "left": left}
+    error = RuntimeError("Postgres does not answer")
+    seen = _fake_doctor_reads(monkeypatch, cursor, registry_error=error)
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    [(name, found, detail)] = doctor._content_compaction_checks()
+    assert (name, found) == ("content_compaction", grade)
+    assert detail.startswith(text)
+    assert seen == reads
 
 
 def test_each_pass_gets_its_settings_cadence_and_deadline(

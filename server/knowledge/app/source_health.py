@@ -289,11 +289,14 @@ async def _listed(org: str, kept: list[_Kept]) -> list[OrgSourceRow]:
         # The full-listing times only where knowledge.source.list shows the caller the sync block.
         times = k.sync if k.src.source_id in synced else {}
         listings = covered[k.src.source_id]
+        # And the last one's only where it shows an assigned source's turn counts: the age
+        # pass clears it only where the source holds a copy (`sources._TURN_COUNTS`).
+        withheld = domain.is_assigned(k.src) and not listings.counts_shown
         out.append(
             k.row.model_copy(
                 update={
                     "first_full_at": times.get(domain.FIRST_FULL_KEY, ""),
-                    "last_full_at": times.get("last_full_at", ""),
+                    "last_full_at": "" if withheld else times.get("last_full_at", ""),
                     "progress": listings.progress,
                     "last_good_pass": listings.last_good_pass,
                 }
@@ -311,23 +314,28 @@ async def _coverage(
     """Each row's `progress` and last good passes by id, from the sync-state `details` by
     id, as knowledge.source.list answers them in the row's namespace, the passes only of
     the ids in `synced`, whose sync block the caller is shown: one
-    `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once."""
+    `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once, each
+    after the namespace's counts decision (`source_passes.counts_decided`, which reads the
+    caller's label scope only for a namespace that holds a namespace assignment)."""
     spaces: dict[str, list[domain.KnowledgeSource]] = {}
     for s in rows:
         spaces.setdefault(s.namespace, []).append(s)
+
+    async def covered(
+        namespace: str, srcs: list[domain.KnowledgeSource]
+    ) -> dict[str, source_passes.Coverage]:
+        return await source_passes.coverage(
+            org,
+            namespace,
+            srcs,
+            {s.name: details[s.source_id] for s in srcs},
+            op=_OP,
+            sync_block_shown={s.name for s in srcs if s.source_id in synced},
+            counted=await source_passes.counts_decided(org, namespace, srcs, op=_OP),
+        )
+
     answers = await bounded_gather(
-        COVERAGE_READS,
-        (
-            source_passes.coverage(
-                org,
-                namespace,
-                srcs,
-                {s.name: details[s.source_id] for s in srcs},
-                op=_OP,
-                sync_block_shown={s.name for s in srcs if s.source_id in synced},
-            )
-            for namespace, srcs in spaces.items()
-        ),
+        COVERAGE_READS, (covered(namespace, srcs) for namespace, srcs in spaces.items())
     )
     return {
         s.source_id: answer[s.name]

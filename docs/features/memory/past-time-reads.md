@@ -274,14 +274,15 @@ key, and `memory.changes` reads the change to the other name's version as `revis
 is one the caller may not read takes that version as no version, as every bound of a
 change does, and counts the change as `restored`. A search leaves out a name whose newest
 version the caller may not read, as a read by key does, except where that version is
-another person's kept version, which the search does not read: a match on that name's
-version below it is then dropped. A version is placed at the time it counts from: a judged
-retirement at the time it took effect, so `superseded_at`, a change's time and a run's
-revisions date it then, and one that a newer version of its name the caller may read
-overtook before then never takes the key. One exception fails closed by design: a version
-the caller may not read below a row it may read under the same name still counts toward
-the key's `high` and the expiry's anonymize, except another person's kept version, which
-the reads leave out first, so it counts toward neither.
+another person's kept version, which the search does not read: with ClickHouse as the
+memory authority a match on that name's version below it is served, as a read by key
+serves it; under the Postgres authority it is dropped. A version is placed at the time it
+counts from: a judged retirement at the time it took effect, so `superseded_at`, a
+change's time and a run's revisions date it then, and one that a newer version of its name
+the caller may read overtook before then never takes the key. One exception fails closed
+by design: a version the caller may not read below a row it may read under the same name
+still counts toward the key's `high` and the expiry's anonymize, except another person's
+kept version, which the reads leave out first, so it counts toward neither.
 
 A version the caller's labels leave out sets none of `since`, `superseded_at` and
 `status_dated`, under its own name or the other: they are read from the versions the

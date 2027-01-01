@@ -8,8 +8,9 @@ cause, which stays. The lineage worker's residue pass reads three records of suc
 purge, on clickhouse-local: a completed speaker erasure's `decision` item, whose saga
 purged every version and copy, frozen ones included, a speaker erasure's wait row for a
 held document, and the cascade's `decision.cascade` audit row of its purge under the
-erasure cause. A key written since, one an erasure still running or an audit under
-another cause names, and one whose head there is a label move's tombstone stay."""
+erasure cause. A key written since, and one an erasure still running or an audit under
+another cause names, stay; a key whose head there is a move's tombstone is judged where
+the memory lives on."""
 
 from __future__ import annotations
 
@@ -44,6 +45,7 @@ from tests.unit.test_decision_shadow_residue import (
     M4,
     M5,
     MINED,
+    MOVED_AT,
     NS,
     OLD,
     ORG,
@@ -453,25 +455,36 @@ async def test_an_item_written_back_from_postgres_is_stamped_at_the_request(
 @pytest.mark.parametrize(
     "records",
     [
-        pytest.param([_item(E1, "decision:k1"), _ledger(E1)], id="saga"),
-        pytest.param([_cascade_audit(M1)], id="cascade"),
+        pytest.param([*(_item(E1, f"decision:k{i}") for i in "123"), _ledger(E1)], id="saga"),
+        pytest.param([_cascade_audit(m) for m in (M1, M2, M3)], id="cascade"),
     ],
 )
-async def test_a_label_move_s_tombstone_stays(
+async def test_a_move_s_tombstone_is_judged_where_the_memory_lives_on(
     monkeypatch: pytest.MonkeyPatch, records: list[str]
 ) -> None:
-    """The shadow's head is the tombstone a label move left there: the key's line lives
-    under the namespace's name, which the pass does not read, so it cannot tell a write
-    there since the erasure. Fails when the pass takes the key."""
-    world = _world(monkeypatch, _version("decision:k1", M1), records=records)
-    world.head(
-        "decision:k1",
-        M1,
-        tombstoned_at=datetime(2026, 1, 1, tzinfo=UTC),
-        source_trace=SUPERSEDED_TRACE,
+    """Keys whose head in the shadow is a move's tombstone, older than the purge of the
+    namespace's name alone. That name holds no row of k1's memory: the purge took it there
+    after the move, and the tombstone goes with the history under it. It holds a row with
+    the memory id of k2, pinned, and of k3, with nothing freezing it, both written after the
+    purge, which took every version there. k2 stays, a speaker erasure's record too, and
+    k3 goes with the key's rows under both names. Fails when the pass leaves k1's
+    tombstone (the decision's text stays in the shadow's history), or takes k2 whole (a
+    row a person stands behind, written since the erasure)."""
+    world = _world(
+        monkeypatch,
+        *(_version(f"decision:k{i}", m) for i, m in (("1", M1), ("2", M2), ("3", M3))),
+        records=records,
     )
+    world.head("decision:k1", M1, tombstoned_at=MOVED_AT, source_trace=SUPERSEDED_TRACE)
+    since = _ns(COMPLETED) + 1
+    world.moved_here("decision:k2", M2, pinned=True).version = since
+    world.moved_here("decision:k3", M3).version = since
     await world.run()
-    assert world.purged == [] and world.audited == [] and world.failures == []
+    assert world.purged == [["decision:k1"]]
+    assert world.purged_both == [(["decision:k3"], "erasure", {"decision:k3": since})]
+    assert world.author_reads == [["decision:k2", "decision:k3"]]
+    assert sorted(s["memory_id"] for s in world.audited) == [M1, M3]
+    assert set(world.here) == {"decision:k2"} and world.failures == []
 
 
 async def test_a_walk_reads_the_audit_from_a_day_before_the_last_whole_walk_started(

@@ -27,48 +27,52 @@ of this build takes both names, so no residue key calls for a retire.
 
 Each residue key is judged as the cascade judges a decision's row in the shadow, over the
 head read at the version the page read (a head at another version, written since or not in
-the history yet, leaves the key for a later turn, and a key whose head there is a move's
-tombstone, `labels.left_by_a_move`, is no residue: the memory lives on under the
-namespace's name): a served row a person or a process stands behind
-(`decision_lineage.frozen_by`, or a restore its purge marked) stays, unless a provider's
-terms or the orphaned purge took the decision, and under a privacy cause its history loses
-the texts the extractor wrote there, its own text kept as decided and as proposed; a
-served row whose author is not read waits, since the frozen rule is never guessed; any
-other row, a tombstone a delete left or history alone, is purged there with every version
-and copy (`decision_purge.purge_other_name`), over the head version the pass judged, so a
-write since leaves the key for a later pass. Under a provider's terms the rows derived
-from the decision go first, and a key whose derived rows are not all gone waits (both
+the history yet, leaves the key for a later turn). Where that head is a move's tombstone
+(`labels.left_by_a_move`) and the namespace's name holds a row with its memory id, the
+memory lives on there, and that row is judged; where the name holds none, a purge took it
+there after the move, and the tombstone is judged as a delete's. A served row a person or
+a process stands behind (`decision_lineage.frozen_by`, or a restore its purge marked)
+stays, unless a provider's terms or the orphaned purge took the decision, and under a
+privacy cause its history loses the texts the extractor wrote there, its own text kept as
+decided and as proposed; a served row whose author is not read waits, since the frozen
+rule is never guessed; any other row, a tombstone a delete left or history alone, is
+purged there with every version and copy (`decision_purge.purge_other_name`), and a row
+living on under the namespace's name with the key's rows under both names
+(`decision_purge.purge_keys`), over the version of the row the pass judged, so a write
+since leaves the key for a later pass. Under a provider's terms the rows derived from the
+decision go first, and a key whose derived rows are not all gone waits (both
 `decision_cascade_acts.settle_in_shadow`).
 
 A purge under the erasure cause that took the namespace's name alone (the speaker saga's,
 a speaker erasure's release or mining of a held document, or the cascade's after an
 erasure removed a document) deleted every edge of the key and wrote no address-less row,
-so its residue is a key with no edge at all, as a decision whose edges the cascade
-dropped with no privacy cause, which stays. Of the page's keys with no edge, settled, the
-pass reads three records of such a purge (`erased`). A completed speaker erasure's
-`decision` item, whose saga purged every version and copy, frozen ones included, takes
-the key whole while its newest version there is at or before the later of the start of
-the erasure's decisions step and the item's record in ClickHouse (the step's start alone
-under the Postgres authority), since the saga purges a key after it records it. A speaker
-erasure's wait row for a held document that names the key, while that version is at or
-before the row's newest write, and the cascade's `decision.cascade` audit of its purge
-under the erasure cause naming the memory id of the key's newest version there, while
-that version is at or before the audit's time, judge the key as any residue key of a
-privacy cause, a served row with a version a person wrote reading as restored: the
-restore's record went with the edges, and a wait row's newest write may follow its last
-purge. A key written since, or with no record, is left. A process keeps, with its turns
-in a namespace, the start of its last whole walk through the shadow's pages and the
-memory ids the audit named (`AuditMark`), so after its first walk a key's read of the
-audit starts a day before that walk did; an audit row readable more than a day after its
-time is found only by a process that had not walked the shadow. A record has limits: a
-saga's lives as long as the erasure's ledger row, about 90 days after the request, a wait
-row 90 days after its release, and an audit write fails open and the audit's retention
-drops rows.
+so its residue is a key with no edge at all, as a decision whose edges the cascade dropped
+with no privacy cause, which stays. Of the page's keys with no edge, settled, the pass
+reads three records of such a purge (`erased`). A completed speaker erasure's `decision`
+item, whose saga purged every version and copy, frozen ones included, takes the key whole
+while its newest version there is at or before the later of the start of the erasure's
+decisions step and the item's record in ClickHouse (the step's start alone under the
+Postgres authority), since the saga purges a key after it records it. A speaker erasure's
+wait row for a held document that names the key, while that version is at or before the
+row's newest write, and the cascade's `decision.cascade` audit of its purge under the
+erasure cause naming the memory id of the key's newest version there, while that version
+is at or before the audit's time, judge the key as any residue key of a privacy cause, a
+served row with a version a person wrote reading as restored: the restore's record went
+with the edges, and a wait row's newest write may follow its last purge. A key written
+since, or with no record, is left, and no row living on under the namespace's name is
+taken whole (`_judge`). A process keeps, with its turns in a namespace, the start of its
+last whole walk through the shadow's pages and the memory ids the audit named
+(`AuditMark`), so after its first walk a key's read of the audit starts a day before that
+walk did; an audit row readable more than a day after its time is found only by a process
+that had not walked the shadow. A record has limits: a saga's lives as long as the
+erasure's ledger row, about 90 days after the request, a wait row 90 days after its
+release, and an audit write fails open and the audit's retention drops rows.
 
 Each row whose head the purge took is audited `deleted` (`decision.cascade`, reason
 `source_removed:<cause>`), carrying the label of the row as the pass read it, and counted
 in the pass's `deleted`; a subject names no document, since a `deleted` edge keeps no
-address. Nothing is written to the edges: they read `deleted` already, or are gone.
+address. The edges read `deleted` already, or are gone, and only a purge of both names
+under an erasure cause writes them: it deletes them.
 """
 
 from __future__ import annotations
@@ -80,6 +84,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core import audit_label
+from server.core.ch import decision_reads
 from server.erasure.app import ledger_reads
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.memory.app import decision_cascade_acts, decision_lineage, decision_purge
@@ -91,9 +96,10 @@ from server.memory.domain.lineage import (
     MOVED_CAUSE,
     ORPHANED_CAUSE,
     RESTORED,
+    MemoryKey,
 )
 from server.memory.domain.provenance import pipeline_actor
-from server.memory.store import MemoryRow
+from server.memory.store import MemoryRow, memory_rows_by_identity_keys
 from server.memory.store import decision_sources as store
 from server.memory.store.decision_purge import GROUP_KEYS
 from server.memory.store.decision_sources import ShadowKey
@@ -170,11 +176,15 @@ class Swept(NamedTuple):
 @dataclass(slots=True)
 class _Page:
     """A page's residue keys as the turn judged them: the purge's cause of each, the
-    head read of each that has one at the version the page read, those the turn takes,
-    those it keeps under a privacy cause, and whether a key is left for a later turn."""
+    row judged of each that has one (its head in the shadow at the version the page read,
+    or for a key of `here`, its row under the namespace's name), those the turn takes,
+    those it keeps under a privacy cause, and whether a key is left for a later turn.
+    `here`: the keys whose memory a move stored under the namespace's name, where it lives
+    on (`_living_on`)."""
 
     causes: Mapping[str, str]
     heads: Mapping[str, MemoryRow]
+    here: frozenset[str] = frozenset()
     taken: list[str] = field(default_factory=list)
     kept: list[str] = field(default_factory=list)
     left: bool = False
@@ -207,7 +217,8 @@ def residue_cause(found: ShadowKey, settled_before: int) -> Residue | None:
 def _judged(
     row: MemoryRow | None, residue: Residue, author: str | None
 ) -> Literal["take", "keep", "wait"]:
-    """What the pass does to a residue key whose head in the shadow is `row`, as the
+    """What the pass does to a residue key whose row judged is `row` (its head in the
+    shadow, or its row under the namespace's name where the memory lives on), as the
     cascade judges a served row (`lineage.decide`, R7-R9): a served row a person or a
     process stands behind, or one whose purge marked a restore (no author read), stays;
     one whose author was not read waits; neither holds when a provider's terms or the
@@ -272,9 +283,8 @@ async def sweep(
         counts=counts,
     )
     left = prepared.left or judged.left
-    for start in range(0, len(prepared.ready), GROUP_KEYS):
+    for group in _groups(prepared.ready, judged):
         pass_context.check_stop()
-        group = prepared.ready[start : start + GROUP_KEYS]
         left |= await _purge(org, namespace, group, judged, pass_id, counts)
     return Swept(after if left and not cut else following, cut, left)
 
@@ -348,32 +358,51 @@ async def _audited(
     return hits
 
 
+def _groups(ready: list[str], page: _Page) -> list[list[str]]:
+    """The keys ready to go in groups of at most `GROUP_KEYS`: those whose rows are in the
+    shadow alone, then those living on under the namespace's name by the purge's cause,
+    since one purge of both names takes one cause."""
+    there = [k for k in ready if k not in page.here]
+    runs = [there] + [
+        [k for k in ready if k in page.here and page.causes[k] == cause]
+        for cause in sorted({page.causes[k] for k in ready if k in page.here})
+    ]
+    return [run[i : i + GROUP_KEYS] for run in runs for i in range(0, len(run), GROUP_KEYS)]
+
+
 async def _judge(
     org: str, namespace: str, residues: Mapping[str, Residue], versions: Mapping[str, int]
 ) -> _Page:
     """The residue keys' heads in the shadow, read once, and the authors of the served
-    ones whose purge marked no restore and that no speaker erasure takes whole, each key
-    judged (`_judged`) over a head at the version the page read, or none. A head at
+    rows judged whose purge marked no restore and that no speaker erasure takes whole, each
+    key judged (`_judged`) over a head at the version the page read, or none. A head at
     another version (a write since the page's read, or one whose history has not reached
     `loom.memory_versions` yet) leaves its key for a later turn. A key whose head there is
-    a move's tombstone (`left_by_a_move`: a write, a copy or a declassify stored the memory
-    under the namespace's name, with its id, where it lives on) is no residue, and the pass
-    leaves it as it is."""
+    a move's tombstone is judged by its row under the namespace's name where the memory
+    lives on there (`_living_on`), and otherwise as a tombstone a delete left. A speaker
+    erasure takes no such row whole: its saga's purge took every version under that name,
+    so the row there was written since, and it is judged as a privacy cause's."""
     idents = {k: _ident(org, namespace, k) for k in residues}
     read = await decision_purge.rows_under_other_name(list(idents.values()))
-    heads = {k: read[i] for k, i in idents.items() if i in read}
-    lives_on = {k for k, row in heads.items() if left_by_a_move(row)}
-    moved = {k for k, row in heads.items() if k not in lives_on and int(row.version) != versions[k]}
-    heads = {k: row for k, row in heads.items() if k not in moved and k not in lives_on}
+    there = {k: read[i] for k, i in idents.items() if i in read}
+    rewritten = {k for k, row in there.items() if int(row.version) != versions[k]}
+    there = {k: row for k, row in there.items() if k not in rewritten}
+    here = await _living_on(
+        org, namespace, {k: row for k, row in there.items() if left_by_a_move(row)}
+    )
+    heads = there | here
+    residues = {k: r._replace(whole=False) if k in here else r for k, r in residues.items()}
     served = [
         row
         for k, row in heads.items()
         if decision_lineage.served(row) and not residues[k].restored and not residues[k].whole
     ]
     authors = await decision_lineage.content_authors_of(org, namespace, served) if served else {}
-    page = _Page({k: r.cause for k, r in residues.items()}, heads, left=bool(moved))
+    page = _Page(
+        {k: r.cause for k, r in residues.items()}, heads, frozenset(here), left=bool(rewritten)
+    )
     for k, residue in residues.items():
-        if k in moved or k in lives_on:
+        if k in rewritten:
             continue
         act = _judged(heads.get(k), residue, authors.get(k))
         if act == "take":
@@ -383,24 +412,44 @@ async def _judge(
     return page
 
 
+async def _living_on(
+    org: str, namespace: str, moves: Mapping[str, MemoryRow]
+) -> dict[str, MemoryRow]:
+    """The row under the namespace's name, tombstoned or not, of each key of `moves`
+    (whose head in the shadow is a move's tombstone, `labels.left_by_a_move`) that holds
+    that tombstone's memory id: a keyed write, a copy, a restore or a declassify stored the
+    memory there, where it lives on. A key whose name holds no such row was purged there
+    after the move, and its tombstone in the shadow is a delete's."""
+    found = await _heads_here(org, namespace, list(moves))
+    return {k: row for k, row in found.items() if str(row.memory_id) == str(moves[k].memory_id)}
+
+
+async def _heads_here(org: str, namespace: str, keys: list[str]) -> dict[str, MemoryRow]:
+    """Each key's newest row under the namespace's name, tombstoned or not, in one
+    statement. What it answers decides what the pass takes, so it is a decision read."""
+    if not keys:
+        return {}
+    idents = {_ident(org, namespace, k): k for k in keys}
+    with decision_reads():
+        found = await memory_rows_by_identity_keys(
+            list(idents), sequential=True, include_tombstoned=True
+        )
+    return {idents[i]: row for i, row in found.items()}
+
+
 async def _purge(
     org: str, namespace: str, group: list[str], page: _Page, pass_id: str, counts: Counter[str]
 ) -> bool:
-    """One group purged under the shadow's name over the heads the pass read, then
-    audited, whether or not the purge returned: whether a key of it is left (a head
-    written since, its rows not all gone yet). A key whose head moved since is left out
-    of the group, which runs again without it."""
+    """One group purged over the rows the pass judged, then audited, whether or not the
+    purge returned: whether a key of it is left (a head written since, its rows not all
+    gone yet). A key whose head moved since is left out of the group, which runs again
+    without it."""
     left = False
     try:
         while group:
             try:
                 with pipeline_actor(CASCADE_ACTOR):
-                    confirmed = await decision_purge.purge_other_name(
-                        org,
-                        [(namespace, *EXTRACTOR_WRITER, k) for k in group],
-                        vectors="now",
-                        held_at={k: int(page.heads[k].version) for k in group if k in page.heads},
-                    )
+                    confirmed = await _take(org, namespace, group, page, pass_id)
             except decision_purge.HeadsMoved as e:
                 left = True
                 group = [k for k in group if k not in e.keys]
@@ -414,19 +463,50 @@ async def _purge(
     return left
 
 
+async def _take(
+    org: str, namespace: str, group: list[str], page: _Page, pass_id: str
+) -> list[MemoryKey]:
+    """The purge of one group over the version of each row the pass judged (`held_at`):
+    under the shadow's name alone (`decision_purge.purge_other_name`), or for keys living
+    on under the namespace's name, of the decision under both names with the purge's cause
+    (`decision_purge.purge_keys`), whose confirm finds every edge `deleted` already, or
+    under an erasure cause deletes them. Answers the keys confirmed."""
+    keys = [(namespace, *EXTRACTOR_WRITER, k) for k in group]
+    held = {k: int(page.heads[k].version) for k in group if k in page.heads}
+    if group[0] not in page.here:
+        return await decision_purge.purge_other_name(org, keys, vectors="now", held_at=held)
+    return await decision_purge.purge_keys(
+        org,
+        keys,
+        identity=EXTRACTOR_WRITER,
+        lineage=True,
+        cause=page.causes[group[0]],
+        pass_id=pass_id,
+        vectors="now",
+        held_at=held,
+        both_names=True,
+    )
+
+
 async def _audit_taken(
     org: str, namespace: str, headed: list[str], page: _Page, pass_id: str, counts: Counter[str]
 ) -> None:
-    """Each key of `headed` (those whose head the pass read) whose head is gone when read
-    again, audited `deleted` and counted in the pass's `deleted`: a head the purge left
-    stays unaudited for the turn that takes it."""
+    """Each key of `headed` (those whose row the pass judged) whose row is gone when read
+    again under the name that held it, audited `deleted` and counted in the pass's
+    `deleted`: a row the purge left stays unaudited for the turn that takes it."""
     if not headed:
         return
-    still = await decision_purge.rows_under_other_name([_ident(org, namespace, k) for k in headed])
+    if headed[0] in page.here:
+        still = set(await _heads_here(org, namespace, headed))
+    else:
+        there = await decision_purge.rows_under_other_name(
+            [_ident(org, namespace, k) for k in headed]
+        )
+        still = {ident[5] for ident in there}
     subjects = [
         _subject(org, namespace, page.heads[k], page.causes[k], pass_id)
         for k in headed
-        if _ident(org, namespace, k) not in still
+        if k not in still
     ]
     counts["deleted"] += len(subjects)
     metrics.record_decision_cascade("deleted", len(subjects))

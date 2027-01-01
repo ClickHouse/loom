@@ -314,6 +314,7 @@ from server.memory.app import (
     decision_orphans,
     decision_people_read,
     decision_purge,
+    decision_residue,
     decision_review_rights,
     decision_sample,
     decision_versions_read,
@@ -2857,6 +2858,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # residue a purge of the namespace's name alone left there.
     await decision_sources.shadow_keys("acme", "team", 10, after="k", ch=c)
     await decision_sources.shadow_edges("acme", "team", ["k1"], ch=c)
+    # The rows under the namespace's name of the keys whose head in the shadow is a move's
+    # tombstone: whether the memory lives on there, and after a purge, whether it went.
+    await decision_residue._heads_here("acme", "team", ["k1"])
     # The records of a purge under the erasure cause of a page's keys with no edge: the
     # cascade's audit of it, and the versions there a person wrote, and a completed speaker
     # erasure's ledger row, decision items and decisions step's start, and its wait rows'
