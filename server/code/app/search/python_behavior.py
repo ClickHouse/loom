@@ -215,12 +215,15 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
         r"(?= *\?|,? (?i:what|how|why|when|does|can|will|would)\b)",
         query,
     )
-    # The question can refer back to the factory without repeating its name.
-    if not assignment or re.search(
-        r"\b(?:this|that|the|its|my|our) (?:\w+ ){0,2}"
-        r"(?:call|factory|function|initializer|method)\b"
-        r"|\b(?:it|this|that) (?:return|produce|create|raise|yield|build|do)\b",
-        query,
+    if not assignment:
+        return ""
+    # A later question or an indirect reference can make the call itself
+    # the subject. Do not guess which noun a pronoun refers to.
+    before = re.split(r"(?<=[.?!]) ", query[: assignment.start()])[-1]
+    after = query[assignment.end() :]
+    if "?" in after.rstrip("?") or re.search(
+        r"\b(?:it|its|this|that|calls?|factory|function|initializer|method|returns?)\b",
+        before + " " + after,
         re.I,
     ):
         return ""

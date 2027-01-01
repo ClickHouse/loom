@@ -184,6 +184,20 @@ def _verified_repo(
         ("With size: record.NO_VALUE = record.field(), what does this call return?", False),
         ("With size: record.NO_VALUE = record.field(), what does the factory return?", False),
         (
+            "What happens if I write size: record.NO_VALUE = record.field()? What does it actually return?",
+            False,
+        ),
+        (
+            "What happens if I write size: record.NO_VALUE = record.field()? What is its return type?",
+            False,
+        ),
+        ("What happens to its return type if I use size: record.NO_VALUE = record.field()?", False),
+        ("With size: record.NO_VALUE = record.field(), what does it actually return?", False),
+        (
+            "What happens to the value from this if I use size: record.NO_VALUE = record.field()?",
+            False,
+        ),
+        (
             "What happens if I write size: record.NO_VALUE = record.field()? What does it return?",
             False,
         ),
