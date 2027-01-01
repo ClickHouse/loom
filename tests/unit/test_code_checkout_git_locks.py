@@ -2,10 +2,13 @@
 for good: every pass holds the checkout's lock file, which the git jobs it starts
 inherit, and under it removes a git lock older than its git steps' timeout. A younger
 lock, one a live git holds, and anything outside the checkout's `.git` stay. A stopped
-fetch's `.keep` beside its pack goes the same way."""
+fetch's `.keep` beside its pack goes the same way. A thread a cut pass left running keeps no
+lock. `loom code scip-full` holds the checkout before it resolves it, and a checkout gc that
+finds the checkout held skips it quietly."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import contextlib
 import fcntl
@@ -15,6 +18,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -25,11 +29,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from server.code.app.index import compiler_tier, git_locks, mirrors, sandbox
+from server.cli import code_scip
+from server.code.app.index import compiler_tier, git_locks, mirrors, sandbox, scip_full
 from server.code.app.index.compiler_tier import SHARED_PACK_KEEP
 from server.code.app.index.git_locks import CHECKOUT_LOCK
 from server.code.app.index.mirror_locks import try_lock
 from server.code.domain.index import tier_health
+from server.code.domain.index.repos import checkout_for
+from server.code.store import index as code_index
 from server.core import leases
 from server.settings import settings
 from server.workers import pass_context
@@ -175,7 +182,7 @@ async def _ts_steps(repo: Any, cfg: Any, result: _Result) -> None:
     result.deltas_applied += 1
 
 
-async def _pass(cfg: Any, store: _Store, run_repo: Any = _ts_steps) -> _Result:
+async def _pass(cfg: Any, store: _Store, run_repo: Any = _ts_steps, **options: Any) -> _Result:
     pass_context.begin(WORKER)
     try:
         with (
@@ -184,7 +191,7 @@ async def _pass(cfg: Any, store: _Store, run_repo: Any = _ts_steps) -> _Result:
             patch.object(compiler_tier, "worker_owns", AsyncMock(return_value=True)),
         ):
             return await compiler_tier.run_tier(
-                WORKER, PRODUCER, "scip_commit_ts", _Result(), run_repo
+                WORKER, PRODUCER, "scip_commit_ts", _Result(), run_repo, **options
             )
     finally:
         pass_context.clear()
@@ -214,6 +221,13 @@ def _mode(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> _Leases:
     taken = _Leases()
     monkeypatch.setattr(leases, "take", taken.take)
     return taken
+
+
+def _held_by_another(checkout: Path) -> int:
+    """`checkout`'s lock held by what the test stands for: another process."""
+    fd = os.open(checkout / ".git" / CHECKOUT_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
 
 
 # ---------------------------------------------------------------------------
@@ -385,6 +399,50 @@ async def test_a_second_pass_of_this_process_skips_the_checkout_the_first_holds(
     release.set()
     done = await first
     assert not done.errors and not index_lock.exists() and _head(world) == world.target
+
+
+@pytest.mark.asyncio
+async def test_a_pass_cut_while_its_thread_resolves_the_checkout_leaves_the_checkout_free(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass cut at its deadline while its thread still resolves the checkout: the thread
+    takes the lock after the pass ended, lets it go and stops there, so it shares no packs
+    without the lock and the next pass of this process gets the checkout."""
+    inside, go, done = threading.Event(), threading.Event(), threading.Event()
+    stopped: list[git_locks.CheckoutHeld] = []
+    shared: list[Path] = []
+    check = compiler_tier._checkout_metadata_error
+
+    def held_up(checkout: Path) -> str | None:
+        inside.set()
+        go.wait(30)
+        return check(checkout)
+
+    def resolve(cfg: Any) -> None:
+        try:
+            compiler_tier.resolve_checkout(cfg, PRODUCER)
+        except git_locks.CheckoutHeld as e:
+            stopped.append(e)
+        finally:
+            done.set()
+
+    async def resolving(repo: Any, cfg: Any, result: _Result) -> None:
+        await asyncio.to_thread(resolve, cfg)
+
+    monkeypatch.setattr(compiler_tier, "_checkout_metadata_error", held_up)
+    monkeypatch.setattr(settings, "code_compiler_share_mirror_packs", True)
+    monkeypatch.setattr(compiler_tier, "_share_mirror_packs", lambda tree, _b: shared.append(tree))
+    task = asyncio.create_task(_pass(world.cfg, _Store(), resolving))
+    assert await asyncio.to_thread(inside.wait, 30)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    go.set()
+    assert await asyncio.to_thread(done.wait, 30)
+    assert _free(world.git_dir / CHECKOUT_LOCK)
+    assert len(stopped) == 1 and shared == []
+    async with git_locks.holding(world.checkout, WORKER, at_once=True):
+        pass
 
 
 @pytest.mark.asyncio
@@ -622,6 +680,48 @@ async def test_the_checkout_gc_removes_a_stale_lock_first_and_holds_the_checkout
     assert runs == [("gc", False, True, 1)] and packed.exists() and keep.exists()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_checkout_gc_that_finds_the_checkout_held_skips_quietly(
+    world: _World, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """An entry already current takes no checkout lock, so the gc after it is the first to
+    try it, and another process holds it: the gc is skipped with a DEBUG line, not logged as
+    a failure, and its mark stays for a later pass that finds the checkout free."""
+    taken = _mode(monkeypatch, postgres=postgres)
+    monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 1)
+    monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 0)
+    mark = world.git_dir / mirrors._GC_MARK
+    mark.write_text("")
+    at = time.time() - 7200  # the gc is due
+    os.utime(mark, (at, at))
+    before = mark.stat().st_mtime_ns
+    gc = AsyncMock(return_value=0)
+    monkeypatch.setattr(mirrors, "_low_priority_git", gc)
+
+    async def current(repo: Any, cfg: Any, result: _Result) -> bool:
+        return False
+
+    store = _Store()
+    caplog.set_level(logging.DEBUG)
+    fd = _held_by_another(world.checkout)
+    try:
+        result = await _pass(world.cfg, store, current, gc_checkout=True)
+    finally:
+        os.close(fd)
+    assert not result.errors and not result.skipped
+    loggers = {"loom.code_index.compiler_tier", "loom.code_index.git_locks"}
+    loud = [r for r in caplog.records if r.name in loggers and r.levelno >= logging.WARNING]
+    assert [r.getMessage() for r in loud] == []
+    (skip,) = [r for r in caplog.records if "checkout gc" in r.getMessage()]
+    assert skip.levelno == logging.DEBUG and str(world.git_dir) in skip.getMessage()
+    gc.assert_not_awaited()
+    assert mark.stat().st_mtime_ns == before
+    record = store.record()
+    assert record is not None and record.state == "ok"
+    assert [t.name for t in taken.taken] == (["code_tier:typescript:o/code-x"] if postgres else [])
+
+
 async def _until(check: Callable[[], bool]) -> None:
     while not check():  # noqa: ASYNC110 — other processes change it
         await asyncio.sleep(0.05)
@@ -753,3 +853,110 @@ async def test_a_reflog_lock_a_killed_gc_left_goes_and_the_next_gc_runs(
     async with git_locks.holding(world.checkout, WORKER):
         await compiler_tier.gc_tier_checkout(world.cfg, PRODUCER)
     assert codes == [0] and not lock.exists()
+
+
+# ---------------------------------------------------------------------------
+# `loom code scip-full`: the checkout is held before it is resolved
+# ---------------------------------------------------------------------------
+
+
+def _clang_checkout(world: _World) -> Path:
+    """The C/C++ tier's checkout of the entry, with its own pack of the first commit and a
+    gc mark, beside a mirror repacked into one pack the checkout lacks."""
+    checkout, _, missing = compiler_tier.resolve_checkout(world.cfg, scip_full.PRODUCER)
+    assert missing is None
+    git(checkout, "fetch", "-q", str(world.bare), world.first)
+    git(checkout, "repack", "-adq")
+    (checkout / ".git" / mirrors._GC_MARK).write_text("")
+    git(world.bare, "repack", "-adq")
+    return checkout
+
+
+def _scip_full(monkeypatch: pytest.MonkeyPatch, world: _World) -> AsyncMock:
+    """`loom code scip-full` of the entry with the mirror's packs shared, scip-clang a file,
+    no sandbox needed and the index itself a stub, which it returns."""
+    monkeypatch.setattr(settings, "code_compiler_share_mirror_packs", True)
+    clang = world.root / "scip-clang"
+    clang.write_text("")
+    monkeypatch.setattr(settings, "code_scip_clang_path", str(clang))
+    monkeypatch.setattr(compiler_tier, "unsandboxed_skip", lambda *_a, **_k: "")
+    store = _Store()
+    store.state["git_head"] = world.target
+    monkeypatch.setattr(code_index, "CodeRepo", lambda: store)
+    full_index = AsyncMock(return_value=(SimpleNamespace(model_dump=dict), ""))
+    monkeypatch.setattr(scip_full, "full_index", full_index)
+    return full_index
+
+
+async def _run_scip_full(world: _World) -> int:
+    args = argparse.Namespace(checkout="", jobs=0, apply_delta="", keep_delta="")
+    return await code_scip._scip_full_locked(args, "o", "code-x", world.cfg)
+
+
+@pytest.mark.asyncio
+async def test_scip_full_touches_no_checkout_another_process_holds(
+    world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Resolving the checkout links the mirror's new pack with its `.keep` and drops the gc
+    mark. With the checkout held by another process the command stops before that, and
+    writes nothing there."""
+    full_index = _scip_full(monkeypatch, world)
+    checkout = _clang_checkout(world)
+    packs = checkout / ".git" / "objects" / "pack"
+    before = sorted(os.listdir(packs))
+    fd = _held_by_another(checkout)
+    try:
+        assert await _run_scip_full(world) == 1
+    finally:
+        os.close(fd)
+    assert "checkout held" in capsys.readouterr().err
+    assert sorted(os.listdir(packs)) == before
+    assert (checkout / ".git" / mirrors._GC_MARK).exists()
+    full_index.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [False, True])
+async def test_scip_full_skips_an_entry_the_sandbox_rule_refuses_before_its_checkout(
+    world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], held: bool
+) -> None:
+    """A refused entry is a skip before its checkout is held or resolved, as in the pass: a
+    missing checkout is not made, and one another process holds is still the entry's skip
+    (exit 0), not 'checkout held'."""
+    full_index = _scip_full(monkeypatch, world)
+    refused = compiler_tier.UNSANDBOXED_SKIP
+    monkeypatch.setattr(compiler_tier, "unsandboxed_skip", lambda *_a, **_k: refused)
+    checkout = Path(checkout_for(world.cfg, scip_full.PRODUCER))
+    fd = _held_by_another(_clang_checkout(world)) if held else None
+    try:
+        assert await _run_scip_full(world) == 0
+    finally:
+        if fd is not None:
+            os.close(fd)
+    err = capsys.readouterr().err
+    assert refused in err and "checkout held" not in err
+    assert await asyncio.to_thread(checkout.exists) == held
+    full_index.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_scip_full_shares_the_mirrors_packs_while_it_holds_the_checkout(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mirror's packs are shared into the checkout under the command's own checkout
+    lock, which is free again once the command ends."""
+    full_index = _scip_full(monkeypatch, world)
+    checkout = _clang_checkout(world)
+    share = compiler_tier._share_mirror_packs
+    held: list[bool] = []
+
+    def observed(tree: Path, bare: Path) -> None:
+        held.append(not _free(tree / ".git" / CHECKOUT_LOCK))
+        share(tree, bare)
+
+    monkeypatch.setattr(compiler_tier, "_share_mirror_packs", observed)
+    assert await _run_scip_full(world) == 0
+    assert held == [True]
+    assert full_index.await_args is not None
+    assert full_index.await_args.args[2] == checkout.resolve()
+    assert _free(checkout / ".git" / CHECKOUT_LOCK)

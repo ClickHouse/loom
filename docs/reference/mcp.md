@@ -1332,23 +1332,23 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
 | `core`, `full` | 9 | 118,472 | 118.5 | 29,618 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,607 | 36.6 | 9,151 |
-| `coding`, `standard` | 24 | 42,500 | 42.5 | 10,625 |
-| `coding`, `compact` | 24 | 29,722 | 29.7 | 7,430 |
-| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,007 | 16.0 | 4,001 |
-| `coding`, `plugin` | 21 | 26,815 | 26.8 | 6,703 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,587 | 36.6 | 9,146 |
+| `coding`, `standard` | 24 | 42,480 | 42.5 | 10,620 |
+| `coding`, `compact` | 24 | 29,726 | 29.7 | 7,431 |
+| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,011 | 16.0 | 4,002 |
+| `coding`, `plugin` | 21 | 26,819 | 26.8 | 6,704 |
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
-| `coding`, `plugin`, `mode=code` | 14 | 16,075 | 16.1 | 4,018 |
+| `coding`, `plugin`, `mode=code` | 14 | 16,079 | 16.1 | 4,019 |
 | `recall`, `standard` | 2 | 1,236 | 1.2 | 309 |
 | `atomic`, `standard` | 11 | 25,918 | 25.9 | 6,479 |
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,799 | 74.8 | 18,699 |
-| `assistant`, `standard` | 39 | 73,646 | 73.6 | 18,411 |
+| `assistant`, `standard` | 39 | 73,622 | 73.6 | 18,405 |
 | `all`, `standard` | 89 | 154,642 | 154.6 | 38,660 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
-| `coding+context`, `standard` | 26 | 51,647 | 51.6 | 12,911 |
+| `coding+context`, `standard` | 26 | 51,627 | 51.6 | 12,906 |
 
 Other combinations of the selectors:
 
@@ -1362,15 +1362,15 @@ Other combinations of the selectors:
 | `all`, `compact` | 89 | 114,475 | 114.5 | 28,618 |
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
-| `coding+context`, `compact` | 26 | 39,554 | 39.6 | 9,888 |
+| `coding+context`, `compact` | 26 | 39,558 | 39.6 | 9,889 |
 | `all`, `full` | 89 | 743,166 | 743.2 | 185,791 |
-| `coding+tracker`, `standard` | 34 | 53,558 | 53.6 | 13,389 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 177,494 | 177.5 | 44,373 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,651 | 97.7 | 24,412 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,320 | 44.3 | 11,080 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 178,529 | 178.5 | 44,632 |
-| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,701 | 26.7 | 6,675 |
-| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,961 | 16.0 | 3,990 |
+| `coding+tracker`, `standard` | 34 | 53,538 | 53.5 | 13,384 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 177,474 | 177.5 | 44,368 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,631 | 97.6 | 24,407 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,300 | 44.3 | 11,075 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 178,509 | 178.5 | 44,627 |
+| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,705 | 26.7 | 6,676 |
+| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,965 | 16.0 | 3,991 |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: mcp_footprint -->
@@ -1537,11 +1537,13 @@ Lean grep definitions keep source, matching lines and qualified names. When
 the full body is present, Loom can omit a short name already in the qualified
 name and a signature already in the source declaration.
 
-A `loom_code_search` reply lists places (path, span, definition, `reason` and
+A `loom_code_search` lookup lists places (path, span, definition, `reason` and
 matching lines) within 600 estimated tokens, without `next_cursor`. A question
 about one named function can spend the same budget on its body or an excerpt
-around a matching statement while keeping the other locations. Pass
-`bodies: "auto"` for source and paging
+around a matching statement while keeping the other locations. On a `coding`
+connection, a behavior question that omits both `bodies` and `token_budget`
+can receive a first page of source within 2,400 estimated tokens. Pass
+`bodies: "auto"` to request source on any page
 ([search replies over MCP](../features/code-index/operations.md#search-replies-over-mcp)).
 
 ### Code reads that find nothing

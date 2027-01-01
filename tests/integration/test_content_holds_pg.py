@@ -233,7 +233,7 @@ async def test_a_source_and_a_repository_hold_keep_their_documents_through_an_er
     assert [s for _, s in await _newest(entry, HELD)] == ["superseded", "live"]
     assert [s for _, s in await _newest(entry, FREE)] == ["erased"]
     [erased] = [h for h in await _heads(entry, FREE) if h.state == "erased"]
-    assert {c: erased.row[c] for c in cb.ERASED_COLUMNS} == {**cb.ERASED_COLUMNS, "enc": b""}
+    assert {c: erased.row[c] for c in cb.ERASED_COLUMNS} == cb.ERASED_COLUMNS
 
     # A direct write after the erasure takes the next key number and reads under it.
     assert await cw.submit(entry, [_write(entry, LATER, "written after")]) == [None]
