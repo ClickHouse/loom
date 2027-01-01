@@ -99,10 +99,10 @@ def passing_results() -> dict[str, Any]:
         ],
         "vector_growth": {
             "fit": {"status": "fit", "b": 0.45, "interval": [0.4, 0.5], "proven": True},
-            "parts_per_partition": gates.PARTS,
             "across_shards": {"recall": 0.96, "lone": 0.961, "interval": [-0.01, 0.008]},
             "drift": {"fresh": 0.96, "after_30_days": 0.955},
         },
+        "vector_layout": {"parts_per_partition": gates.PARTS},
         "exhaustive": {
             "sweep": [
                 {
@@ -820,7 +820,6 @@ def test_vector_growth_needs_the_models_planning_line() -> None:
 @pytest.mark.parametrize(
     ("key", "value", "check"),
     [
-        ("parts_per_partition", 12, "parts a partition"),
         (
             "across_shards",
             {"recall": 0.94, "lone": 0.96, "interval": [-0.03, -0.01]},
@@ -836,6 +835,29 @@ def test_vector_growth_fails_each_of_its_other_checks(key, value, check) -> None
     checks = {c.name: c for c in _line("vector_growth", results).checks}
 
     assert checks[check].verdict == "fail"
+
+
+@pytest.mark.parametrize("parts", [1, 4, gates.PARTS, 30])
+def test_vector_growth_records_the_stacks_parts_whatever_the_merges_left(parts) -> None:
+    results = passing_results()
+    results["vector_layout"]["parts_per_partition"] = parts
+
+    found = _line("vector_growth", results)
+
+    check = next(c for c in found.checks if c.name == "parts a partition")
+    assert (check.verdict, check.detail) == ("recorded", f"{parts} after the load")
+    assert found.verdict == "pass"
+
+
+def test_vector_growth_reads_the_parts_from_the_runs_layout_not_the_rigs_section() -> None:
+    results = passing_results()
+    del results["vector_layout"]
+    results["vector_growth"]["parts_per_partition"] = gates.PARTS
+
+    checks = {c.name: c for c in _line("vector_growth", results).checks}
+
+    assert checks["parts a partition"].verdict == "fail"
+    assert "not measured" in checks["parts a partition"].detail
 
 
 def test_exhaustive_takes_the_largest_count_that_fits() -> None:

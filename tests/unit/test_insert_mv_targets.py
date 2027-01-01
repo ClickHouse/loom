@@ -24,6 +24,7 @@ INSERT_VIEWS = {
     "code_term_freq_mv": "code_term_freq",
     "conversation_term_freq_mv": "session_term_freq",
     "document_facet_items_mv": "document_facet_items",
+    "document_label_heads_mv": "document_label_heads",
     "document_link_targets_mv": "document_link_targets",
     "entity_degree_mv": "entity_degree",
     "evidence_term_freq_mv": "session_term_freq",

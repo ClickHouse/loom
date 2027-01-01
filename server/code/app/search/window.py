@@ -11,6 +11,7 @@ from server.code.app import history as code_history
 from server.code.app.search import delivery
 from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.priors import asks_for_tests, query_names_file
+from server.code.app.search.public_import import place_imported
 from server.code.app.search.state import _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.focus import PathFocus
@@ -174,6 +175,7 @@ async def _focus_window(
     allow_forwarded: bool,
 ) -> list[CodeUnit]:
     if allow_forwarded:
+        ranked = await place_imported(repo, org, ns, st, ranked, query)
         return place_forwarded(st, ranked, query)
     result, work = st.result, st.work
     # Explicit session context only breaks ties in a plain relevance ranking.
