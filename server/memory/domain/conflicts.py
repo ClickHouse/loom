@@ -163,7 +163,7 @@ class ConflictResult:
     # of the namespace may not be served when the batch's audit row is listed: the
     # verdict the rows read that carry none reach alone. Where the two differ, the audit
     # row names a merged or refused entry under neither `merged` nor `rejected_pinned`
-    # (`bulk_verdicts.BulkVerdictPlan.audited`). None otherwise.
+    # (`bulk_verdicts.BulkVerdictPlan.file`). None otherwise.
     unlabelled: ConflictResult | None = None
 
 

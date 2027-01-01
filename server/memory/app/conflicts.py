@@ -849,7 +849,8 @@ async def check_on_commit(
     what it reads): when one of those rows carries a removal entry
     (`audit_label.label_of`), `unlabelled` holds the verdict the rows read that carry
     none reach alone, under the same policy, allowlist and duplicate threshold, each read
-    once for both."""
+    once for both; a duplicate threshold that read cannot read is read where each verdict
+    needs it, so the verdict returned is the one the check reaches without `unlabelled`."""
     # Non-searchable types (episodic) carry no embedding → skip cleanly.
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
@@ -886,12 +887,14 @@ async def check_on_commit(
         rows = await without_erased(org, namespace, rows)
         rows = fact_scope.peers_for(rows, write_scope)
         plain = [r for r in rows if audit_label.label_of(r) is None]
-        apart = unlabelled_verdict and len(plain) < len(rows)
-        if apart:
+        carries_removal = unlabelled_verdict and len(plain) < len(rows)
+        if carries_removal:
             # Both verdicts below judge under the same policy, allowlist and duplicate
             # threshold, each read once here. A policy the gate could not read is read
             # again as `_substitution_verdict` would; one still unreadable keeps the
-            # cosine path in both.
+            # cosine path in both. A duplicate threshold this read cannot read is left
+            # unread, and each verdict reads it only where its duplicate step needs it,
+            # as the check of a point write does.
             if resolved_policy is None:
                 try:
                     resolved_policy = await namespace_conflict_policy(
@@ -902,7 +905,12 @@ async def check_on_commit(
             if allowlisted_keys is None:
                 allowlisted_keys = await _allowlisted_keys(org, namespace, memory_key)
             if resolved_duplicate_threshold is None:
-                resolved_duplicate_threshold = await _resolve_duplicate_threshold(org, namespace)
+                try:
+                    resolved_duplicate_threshold = await _resolve_duplicate_threshold(
+                        org, namespace
+                    )
+                except Exception:  # noqa: BLE001 — each verdict reads it where it needs it
+                    resolved_duplicate_threshold = None
         verdict_on = functools.partial(
             _verdict_on,
             org=org,
@@ -924,7 +932,7 @@ async def check_on_commit(
         return dataclasses.replace(
             result,
             read_ids=frozenset(str(r["memory_id"]) for r in rows),
-            unlabelled=await verdict_on(plain) if apart else None,
+            unlabelled=await verdict_on(plain) if carries_removal else None,
         )
 
 

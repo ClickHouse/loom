@@ -2619,16 +2619,17 @@ async def _audit_bulk_write(
 
     The row is listed to every reader of the namespace its rows' labels admit, while a
     peer may carry a removal entry that lapses later or goes unread for a reader at list
-    time. So `merged` and `rejected_pinned`, whose entries no stored row records, leave out
-    an entry such a peer merged or refused where the rows read that carry none reach
-    another verdict alone (`BulkVerdictPlan.audited`): that reader is told of it as of an
-    entry never sent. `duplicates` and `conflicted` count every entry stored so, whatever
-    peer decided it: a reader served the row is served each counted row's `status`. Its
-    labels stay those of the rows it wrote, so its writer is served it whatever the writer
-    holds later."""
+    time. So `merged` and `rejected_pinned`, whose entries no stored row records, name no
+    merge or refusal that turns on such a peer: the rows read that carry none reach
+    another verdict alone (`BulkVerdictPlan.file`), and that reader is told of the entry
+    as of one never sent. `duplicates` and `conflicted` count every stored duplicate and
+    conflict, whatever peer decided it: a reader served the row is served each counted
+    row's `status` or, for a proposal whose conflict mark landed (which keeps `proposed`),
+    its flag in `memory.proposals`' `flagged_total`. Its labels stay those of the rows it
+    wrote, so its writer is served it whatever the writer holds later."""
     from server.observability import audit as _audit
 
-    merged, rejected = plan.audited.merged, plan.audited.rejected_pinned
+    merged, rejected = plan.audited_merged, plan.audited_rejected_pinned
     if not memory_rows and not merged and not rejected:
         return
     named = memory_rows[: labels.AUDITED_ENTRIES]

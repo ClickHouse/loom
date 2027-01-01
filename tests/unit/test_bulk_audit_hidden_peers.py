@@ -1,5 +1,5 @@
-"""A `memory.bulk_set` audit row names no entry a peer carrying a removal entry merged or
-refused.
+"""A `memory.bulk_set` audit row names no merge or refusal that turns on a peer some reader
+of its namespace may not read.
 
 The batch path writes only unlabelled rows, and its conflict check reads the target's own
 rows the writer's label scope admits, less every row that carries a lapsed removal entry
@@ -11,10 +11,11 @@ still lists the row. So the check also reaches the verdict the rows that carry n
 reach alone (`ConflictResult.unlabelled`), and an entry merged or refused where those rows
 alone reach another verdict is named in neither `merged` nor `rejected_pinned`: no stored
 row shows that verdict, and that reader is served the row a batch would leave without the
-peer, an entry the peer kept from landing named as one never sent. An entry an unlabelled
-row merged or refused is named as before, a row carrying a removal entry read beside it or
-not. `duplicates` and `conflicted` count every entry whatever peer decided it: the entry's
-stored row shows that reader its `status`. The row keeps only the labels of the rows it
+peer, an entry the peer kept from landing named as one never sent. An entry merged or
+refused where the unlabelled rows reach the same verdict alone is named as before, a row
+carrying a removal entry read beside them or not. `duplicates` and `conflicted` count
+every entry whatever peer decided it: the entry's stored row shows that reader its
+`status`, or `memory.proposals` its flag. The row keeps only the labels of the rows it
 wrote, so its writer is served it whatever removals the writer holds later.
 
 The two label scopes stand for the two times: `WRITER` is the writer's at the write, when
@@ -24,6 +25,7 @@ the entry lapsed and that reader does not hold it (`unheld`).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from types import SimpleNamespace as NS
@@ -370,7 +372,7 @@ def test_a_repeat_of_a_merged_entry_is_named_as_its_entry_is(
     repeat = _BulkSetResult(memory_key="m", version=1)
     _copy_verdict(NS(restated=[]), plan, _Step(result=repeat, entry=None, row={}, repeats=merged))
     assert plan.merged == ["m", "m"]
-    assert plan.audited.merged == (["m", "m"] if named else [])
+    assert plan.audited_merged == (["m", "m"] if named else [])
 
 
 def test_the_audit_row_names_its_entries_in_the_order_they_were_sent() -> None:
@@ -396,7 +398,7 @@ def test_the_audit_row_names_its_entries_in_the_order_they_were_sent() -> None:
         stale_rows=set(),
         landed_rows={id(r) for r in rows},
     )
-    assert (plan.merged, plan.audited.merged) == (["k", "j", "k"], ["k", "j"])
+    assert (plan.merged, plan.audited_merged) == (["k", "j", "k"], ["k", "j"])
 
 
 # The peers of the cases settled after the insert: L carries a removal entry that lapsed
@@ -524,9 +526,12 @@ async def test_a_conflict_mark_held_on_a_hidden_row_alone_is_counted_as_the_mark
     assert (cleared, missing["conflicted"]) == (set(), 0)
 
 
-async def _check(rows: list[dict[str, Any]], *, batch: bool = True) -> ConflictResult:
-    """The near entry's check, judging the conflict case's value against `rows`, as a
-    batch's check (`batch`) or a point write's."""
+async def _check(
+    rows: list[dict[str, Any]], *, batch: bool = True, verdict: str = "conflict"
+) -> ConflictResult:
+    """The near entry's check, judging the value and run of the case of `verdict` against
+    `rows`, as a batch's check (`batch`) or a point write's."""
+    value, _columns, run_id = _CASES[verdict]
     return await cf.check_on_commit(
         unlabelled_verdict=batch,
         org=ORG,
@@ -534,12 +539,47 @@ async def _check(rows: list[dict[str, Any]], *, batch: bool = True) -> ConflictR
         agent="ag",
         memory_type="semantic",
         memory_key=NEAR,
-        new_value=_CASES["conflict"][0],
+        new_value=value,
+        new_run_id=run_id,
         new_embedding=[0.1, 0.2, 0.3],
         new_user_id="-",
         candidate_rows=rows,
         write_scope=EVERYWHERE_KEY,
     )
+
+
+@pytest.mark.parametrize(
+    "fails", ["", "threshold", "policy"], ids=["reads", "no_threshold", "no_policy"]
+)
+@pytest.mark.parametrize("verdict", list(_CASES))
+async def test_a_batch_check_acts_on_the_verdict_a_point_write_check_reaches(
+    monkeypatch: pytest.MonkeyPatch, gate: list[dict[str, Any]], verdict: str, fails: str
+) -> None:
+    """A batch's check beside a peer carrying a removal entry, handed no policy and no
+    duplicate threshold, returns what the same check without `unlabelled_verdict` returns,
+    `unlabelled` aside, or fails as it fails: with both reads answering, with the
+    threshold's read failing (each verdict reads it only where its duplicate step needs
+    it) and with the policy's read failing. Fails when the reads the second verdict needs
+    change the verdict the batch acts on."""
+
+    async def fail(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("read failed")
+
+    if fails == "threshold":
+        monkeypatch.setattr(cf, "_resolve_duplicate_threshold", fail)
+    elif fails == "policy":
+        monkeypatch.setattr(cf, "namespace_conflict_policy", fail)
+    outcomes: list[Any] = []
+    for batch in (False, True):
+        try:
+            result = await _check([_peer(**_CASES[verdict][1])], batch=batch, verdict=verdict)
+        except RuntimeError as e:
+            outcomes.append(repr(e))
+        else:
+            outcomes.append(dataclasses.replace(result, unlabelled=None))
+    assert outcomes[0] == outcomes[1]
+    if verdict in ("merge", "duplicate"):  # decided before the threshold is needed
+        assert outcomes[1].verdict == verdict
 
 
 @pytest.mark.parametrize(

@@ -20,18 +20,6 @@ from server.memory.domain.conflicts import kept_versions
 # ---------------------------------------------------------------------------
 
 
-@dataclasses.dataclass(slots=True)
-class AuditedVerdicts:
-    """The plan's `merged` and `rejected_pinned` as the batch's audit row names them:
-    without the entries a peer carrying a removal entry merged or refused
-    (`BulkVerdictPlan.file`). No stored row records such an entry, and the peer may be one
-    a reader of the audit row is not served when it lists it. A duplicate or a conflict is
-    counted whatever decided it: the entry's stored row shows its `status`."""
-
-    merged: list[str] = dataclasses.field(default_factory=list)
-    rejected_pinned: list[str] = dataclasses.field(default_factory=list)
-
-
 class BulkVerdictPlan:
     """What the verdicts did to the rows about to be inserted."""
 
@@ -53,22 +41,30 @@ class BulkVerdictPlan:
         # id() of a merged row -> the stored row it merged into, as `reinforced` names it.
         # By row, not key: a key written twice can merge twice.
         self.merged_into: dict[int, tuple[str, str]] = {}
+        # `merged` and `rejected_pinned` as the batch's audit row names them (`file`).
+        self.audited_merged: list[str] = []
+        self.audited_rejected_pinned: list[str] = []
         # By `id()`, the rows merged or refused where the rows read that carry no removal
         # entry reach another verdict alone (`ConflictResult.unlabelled`). A repeat of one
         # is filed as it is (`bulk_rows._copy_verdict`).
         self.decided_apart: set[int] = set()
-        self.audited = AuditedVerdicts()
         self.unchecked: int = 0
 
     def add_refine(self, row: dict[str, Any], key: str, refined: list[Any]) -> None:
         self.refines.append((str(row["memory_id"]), key, refined))
 
-    @staticmethod
-    def file(into: list[str], named: list[str], key: str, *, apart: bool) -> None:
-        """An entry of `key` into one of the plan's lists (`into`), and into the same
-        list as the audit row names it (`named`, of `audited`) unless a peer carrying a
-        removal entry merged or refused it (`apart`)."""
-        into.append(key)
+    def file(self, verdict: str, key: str, *, apart: bool) -> None:
+        """An entry of `key` merged (`verdict` `merge`) or refused (`rejected`) into
+        `merged` or `rejected_pinned`, and into the same list as the batch's audit row
+        names it unless the merge or refusal turns on a peer some reader of the namespace
+        may not read (`apart`: the rows read that carry no removal entry reach another
+        verdict alone). No stored row records such an entry, and the audit row is listed
+        to every reader of the namespace."""
+        if verdict == "merge":
+            kept, named = self.merged, self.audited_merged
+        else:
+            kept, named = self.rejected_pinned, self.audited_rejected_pinned
+        kept.append(key)
         if not apart:
             named.append(key)
 
@@ -137,22 +133,22 @@ def _fold_verdict(
     emb_idx_of: list[int],
 ) -> None:
     """One row's verdict into the plan: a drop, a duplicate stamp, a refine
-    or a conflict to cross-link. `apart`: a merge or a refusal a peer carrying a removal
-    entry decided (`decided_apart`)."""
+    or a conflict to cross-link. `apart`: a merge or a refusal that turns on a peer some
+    reader of the namespace may not read (`decided_apart`)."""
     key = str(row["memory_key"])
     verdict = getattr(v, "verdict", "clear")
     if apart:
         plan.decided_apart.add(id(row))
     if verdict == "merge":
         drop.add(idx)
-        plan.file(plan.merged, plan.audited.merged, key, apart=apart)
+        plan.file("merge", key, apart=apart)
         if getattr(v, "existing_memory_id", ""):
             into = (str(v.existing_namespace), str(v.existing_memory_id))
             plan.reinforced.append(into)
             plan.merged_into[id(row)] = into
     elif verdict == "rejected":
         drop.add(idx)
-        plan.file(plan.rejected_pinned, plan.audited.rejected_pinned, key, apart=apart)
+        plan.file("rejected", key, apart=apart)
     elif verdict == "duplicate":
         row["status"] = "duplicate"
         row["duplicate_of"] = str(getattr(v, "duplicate_of_id", "") or "")
@@ -299,7 +295,7 @@ def apply_bulk_verdicts(
     lands clear and owes no resolver judgement.
     A merge or a refusal where the rows read that carry no removal entry reach another
     verdict alone (`ConflictResult.unlabelled`) is folded as any other and left out of the
-    batch's audit row (`BulkVerdictPlan.audited`)."""
+    batch's audit row (`BulkVerdictPlan.file`)."""
     verdicts = {i: _undisputed(v, memory_rows[i]) for i, v in verdicts.items()}
     plan = BulkVerdictPlan()
     drop: set[int] = set()
