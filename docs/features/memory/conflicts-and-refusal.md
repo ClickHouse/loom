@@ -1540,10 +1540,10 @@ the other facts.
 A copy rule's run writes copies, not `memory.set` writes
 ([run a rule](../namespaces-and-sharing.md#run-a-rule)). Each copy passes the blacklist
 (the memory is `refused` with `blacklisted`), the refusal of a deleted value (`refused`
-with `removed`), the hold of an unfinished erasure, the review fence and the lock on a row
-it would replace (`refused` with `held`). It does not pass conflict surfacing, duplicate
-detection or the pinned-peer check: the copy is a proposal, and the administrator who
-accepts it judges it against what the namespace holds.
+with `removed`), the hold of an unfinished erasure, the review fence and the lock or the
+pin on a row it would replace or supersede (`refused` with `held`). It does not pass
+conflict surfacing, duplicate detection or the pinned-peer check: the copy is a proposal,
+and the administrator who accepts it judges it against what the namespace holds.
 
 | Field          | Values                                                                                                                      |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------- |
