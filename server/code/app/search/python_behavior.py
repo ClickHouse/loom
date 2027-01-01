@@ -39,6 +39,12 @@ _ARGUMENT = re.compile(
     re.I,
 )
 _EFFECT = r"what happens(?: to (?:the )?(?:constructor|class|declaration))?"
+_CONDITION = (
+    r"(?:if|when) (?:I|we) (?:write|use|declare|add|specify|define|set|"
+    r"(?:change|replace) (?:only )?(?:the )?(?:\w+ ){0,2}(?:declaration|field) (?:to|with))"
+)
+_EFFECT_FIRST = re.compile(rf"{_EFFECT}(?: (?:at|during) \w+(?: time)?)? {_CONDITION}", re.I)
+_EXAMPLE_FIRST = re.compile(rf"(?:with|given|{_CONDITION})", re.I)
 _DECLARATION_TAIL = re.compile(
     r"(?: (?:inside|within|on|for|in (?:a|an|the|my|our|your|class)) "
     r"(?:(?:a|an|the|my|our|your) )?\w+)?"
@@ -230,40 +236,27 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
     )
     if not assignment or not (tail := _DECLARATION_TAIL.fullmatch(query[assignment.end() :])):
         return ""
-    # Check the entire request, including imperatives ending in a period.
-    # Only a request about passing an argument can precede the example.
-    before = " ".join(
-        s
-        for s in re.split(r"(?<=[.?!]) ", query[: assignment.start()])
-        if not _ARGUMENT.fullmatch(s)
-    )
-    if "?" in before:
+    # Only a class description and a request about passing an argument
+    # can precede the example. A second request can share a question mark.
+    *setup, before = re.split(r"(?<=[.?!]) ", query[: assignment.start()].strip())
+    prefix = _EXAMPLE_FIRST if tail["question"] else _EFFECT_FIRST
+    if not prefix.fullmatch(before):
         return ""
-    # A request for the value of the expression still needs the factory.
-    # Only transfer space for a question about the declaration's effect.
-    if not tail["question"] and not re.search(
-        rf"\b{_EFFECT}(?: (?:at|during) [\w ]+)? (?:if|when)\b", before, re.I
-    ):
-        return ""
-    subject = before + " " + tail[0]
-    if len(re.findall(r"\b(?:what|how|why|which|where|who|whose)\b", subject, re.I)) != 1:
-        return ""
-    if re.search(
-        rf"\b(?:{re.escape(public)}|it|its|this|that|calls?|factory|function|initializer|"
-        r"method|returns?|implementation|expression|evaluat\w*|right[- ]hand|rhs)\b",
-        subject,
-        re.I,
+    if setup and _ARGUMENT.fullmatch(setup[-1]):
+        setup.pop()
+    description = rf"(?i:my|our|the|a) @?{package}\.\w+ (?i:class (?:declares|defines))"
+    if setup and (
+        len(setup) != 1
+        or not re.fullmatch(rf"{description} [\w.,: ]+\.", setup[0])
+        or re.search(rf"\b(?:{re.escape(public)}|default|whether|return\w*)\b", setup[0], re.I)
     ):
         return ""
     # Only the example's default can be left out of the subject check.
     query = query[: assignment.start("default")] + query[assignment.end("default") :]
     # A class declaration in the setup and a caller supplying an argument
     # describe the example. Leave explicit requests for definitions and callers intact.
-    query = re.sub(
-        rf"^(?i:my|our|the|a) @?{package}\.\w+ (?i:class (?:declares|defines))\b(?=[^?!]*\. )",
-        "class",
-        query,
-    )
+    if setup:
+        query = re.sub(rf"^{description}\b", "class", query)
     return _ARGUMENT.sub(r"\1 \2", query)
 
 

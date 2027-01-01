@@ -201,6 +201,16 @@ def _verified_repo(
         ),
         ("What value is assigned if I write size: record.NO_VALUE = record.field()?", False),
         (
+            "Is the default None, and what happens if I write size: record.NO_VALUE = record.field()?",
+            False,
+        ),
+        ("Tell me whether the default is None. " + _ASSIGNMENT, False),
+        (
+            "Give the default value, then what happens if I use size: record.NO_VALUE = record.field()?",
+            False,
+        ),
+        ("Do we get a value with size: record.NO_VALUE = record.field(), what happens?", False),
+        (
             "With size: record.NO_VALUE = record.field(), what happens to the expression on the right?",
             False,
         ),
