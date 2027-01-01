@@ -685,7 +685,7 @@ async def test_rung_l_runs_as_load_on_a_generator_whose_check_failed(
     saved: list[dict[str, Any]] = []
 
     results = await run._on_stack(
-        args, spec, generator, shard, ch.get_client(), saved.append, kept=[]
+        args, spec, generator, shard, ch.get_client(), saved.append, earlier={}
     )
     await asyncio.gather(*tasks)
 

@@ -775,7 +775,7 @@ def _rung_l(args: argparse.Namespace) -> int:
         print(f"refused: {e}", file=sys.stderr)
         return 2
     out = Path(args.out)
-    kept: list[dict[str, Any]] = []
+    earlier: dict[str, Any] = {}
     if args.resume:
         # The run being resumed saved its spec and draw before loading: a stack loaded from
         # another generator or count holds documents the truth would not, and rows of other
@@ -793,8 +793,7 @@ def _rung_l(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-        kept = earlier.get("searches") or []
-    results = asyncio.run(content_scale_run.rung_l(args, spec, generator, saver(out), kept))
+    results = asyncio.run(content_scale_run.rung_l(args, spec, generator, saver(out), earlier))
     saver(out)(results)
     print(f"wrote {args.out}")
     return 0

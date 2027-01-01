@@ -2396,11 +2396,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   load is CPU-bound in the harness's one process, mostly in the writers' batch work: about
   50 ms of CPU a document, so about 14 hours for 10^6 documents. With `--resume` it
   continues a run on the same stack, `--rig` and `--out`: a document already written is not
-  drawn again, only its vectors that did not land are sent, and the rows the `--out` file
-  holds are kept. It refuses an `--out` file that holds a run of another generator,
-  `--documents`, `--seed`, `--queries` or `--ingest-rate`. The saved `lexical_weight` must
-  match the default of `knowledge.search`. A missing or different weight prevents a resume
-  so the report cannot mix search results from different rankings.
+  drawn again, only its vectors that did not land are sent, and the rows and the
+  `statements` section the `--out` file holds are kept. It refuses an `--out` file that
+  holds a run of another generator, `--documents`, `--seed`, `--queries` or `--ingest-rate`.
+  The saved `lexical_weight` must match the default of `knowledge.search`. A missing or
+  different weight prevents a resume so the report cannot mix search results from different
+  rankings.
 - One document in 2,000 is namespace-wide: every reader reads it, and the term statistics
   count it, as they count namespace-wide documents alone. The others are access-listed.
   The first namespace holds 3 documents in 10, so at 10^6 documents its slice passes the
@@ -2456,7 +2457,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
 - A resumed run whose namespaces hold a version these sections ended waits past the
   recount's settle time and runs the masking pass on the shard before it checks its load.
   The pass deletes those versions' code rows, postings and chunk terms, and the load then
-  writes their documents again, so no search reads a second copy of one.
+  writes their documents again, so the keyed searches read one copy of each chunk. The pass
+  keeps a deleted version's org list rows, which whole-org searches read, so the resumed run
+  keeps the `statements` section the earlier run counted before any pass.
 - Right after the load, `vector_layout` holds the most parts a `vector_codes` partition of
   the run's namespaces holds, which the `vector_growth` gate records at rung `L`: the
   rig's recall and rows scanned do not depend on how the stack's merges split a partition.

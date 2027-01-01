@@ -53,7 +53,8 @@ each one timed. The get section holds each reader's p50, p99 and count.
 
 Once the writer has stopped, this process counts three more sections, in this order: each
 op's most statements a call (`statement_counts`), the masking pass's deletes
-(`erasure_section`) and each search's keyed reads and rounds (`keyed_section`). Right after
+(`erasure_section`) and each search's keyed reads and rounds (`keyed_section`). A resumed
+run keeps the statements section of the run it resumes, when its file holds one. Right after
 the load, vector_layout holds the most parts a `vector_codes` partition of the run's
 namespaces holds, which the vector-growth gate records.
 """
@@ -130,9 +131,11 @@ GETS = 1000  # documents each reader of the get gate gets at most
 # `KEYED_NAMESPACE`, read whole, once a first search's page had its documents' versions
 # ended; the erasure section ends versions there too. No get reads that namespace, and every
 # cell that reads it and the statements section run before. A resumed run has the masking
-# pass take the ended versions' index rows before it writes their documents again, so the
-# searches it counts again read each of their chunks once from the namespaces' lists
-# (`mask_ended`).
+# pass take the ended versions' code rows, postings and chunk terms before it writes their
+# documents again, so the keyed searches it counts again read each of their chunks once from
+# the namespace's lists (`mask_ended`). The pass leaves a deleted version's org list rows,
+# which a whole-org search reads once the org's lists are summed, so a resumed run keeps the
+# statements section the earlier run counted before any pass.
 KEYED_NAMESPACE = SCOPES["five"][1]
 KEYED_SEARCHES = 20
 # The rescoring margin of a worst-case search, in deviations: no stopping rule holds under
@@ -671,13 +674,14 @@ async def rung_l(
     spec: corpus.Spec,
     generator: Results,
     save: Callable[[Results], None],
-    kept: Sequence[Results] = (),
+    earlier: Results,
 ) -> Results:
     """Rung L on the ClickHouse and Postgres this process's settings name, both the ladder's
     own and migrated: content shards live under the Postgres authority. Its corpus is drawn
     from the generator at `spec`, whose section (`rig_generator`) the results hold. `save`
-    takes the results after each row; `kept` are the rows of the run this one resumes, whose
-    cells are not searched again."""
+    takes the results after each row; `earlier` holds the results of the run this one
+    resumes, empty for a fresh run: its rows' cells are not searched again, and its
+    statements section is kept."""
     if not pg.enabled():
         raise SystemExit("rung L needs the Postgres authority: set LOOM_PG_DSN")
     await pg.open_pool()
@@ -687,7 +691,7 @@ async def rung_l(
         writer = args.writer or f"{settings.ch_host}:{settings.ch_port}"
         stack = load.Stack(writer, args.search or writer, args.database, args.target_bytes)
         [shard] = await load.register(stack, resume=args.resume)
-        return await _on_stack(args, spec, generator, shard, cell, save, kept)
+        return await _on_stack(args, spec, generator, shard, cell, save, earlier)
     finally:
         await ch.disconnect_content_shard_clients()
         await cell.disconnect()
@@ -704,8 +708,8 @@ async def _loaded(
     """The corpus loaded by this process as the readable namespaces' writer, their term
     statistics refreshed and their slices trained; the path a search takes in each. The
     writer leases are given up once the training caught up, so nothing writes here while the
-    searches run. A resumed load starts once the versions an earlier run ended left the
-    index (`mask_ended`)."""
+    searches run. A resumed load starts once the masking pass took the code rows, postings
+    and chunk terms of the versions an earlier run ended (`mask_ended`)."""
     async with load.writing():
         if args.resume:
             await mask_ended(shard, readable.values())
@@ -733,8 +737,8 @@ async def mask_ended(shard: int, entries: Iterable[content_directory.Entry]) -> 
     last sections do, the masking pass run on `shard` once that version is past the
     recount's settle time, up to which the pass stages heads: it takes the version's code
     rows, postings and chunk terms, and of a pass that run cut short, what that pass left.
-    A run that ended nothing runs no pass, as a fresh run runs none before its last
-    sections."""
+    The pass leaves a deleted version's org list rows (`census.CONTENT_MASKS`). A run that
+    ended nothing runs no pass, as a fresh run runs none before its last sections."""
     if not await load.any_ended(shard, entries):
         return
     # A second past the settle time, so the servers' clock puts the heads before the cutoff.
@@ -757,7 +761,7 @@ async def _on_stack(
     shard: int,
     cell: Any,
     save: Callable[[Results], None],
-    kept: Sequence[Results],
+    earlier: Results,
 ) -> Results:
     search_client = await content_directory.search_client(shard)
     storage = await load.shard_storage(search_client, args.database)
@@ -770,8 +774,13 @@ async def _on_stack(
         "load_generator": dict(generator),
         "drawn": drawn(args),
         "object_stores": list(storage.stores),
-        "searches": list(kept),
+        "searches": list(earlier.get("searches") or []),
     }
+    # Saved with the first save, so a later resume keeps them too. The run that counted them
+    # had ended no version yet, and a masking pass since left the ended versions' org list
+    # rows, which this run's whole-org searches would read.
+    if earlier.get("statements"):
+        results["statements"] = earlier["statements"]
     save(results)  # before the load, so a resumed run can check it loads the same corpus
     total = results["drawn"]["documents"]
     entries = await load.place(shard, (*load.NAMESPACES, INGEST))
@@ -797,7 +806,7 @@ async def _on_stack(
     )
     servers = await reached(shard, cell)
     results["loaded"] = {k: v for k, v in asdict(loaded).items() if k != "counts"}
-    searched = {(r["class"], r["share"], r["cache"]) for r in kept}
+    searched = {(r["class"], r["share"], r["cache"]) for r in results["searches"]}
     writer = None
     if args.ingest_rate > 0:
         # Past the corpus at a base drawn afresh each run: a resumed run's writer must not
@@ -844,11 +853,12 @@ async def _on_stack(
     # searches end theirs, so it stages its own documents' versions alone.
     async with load.writing():
         with load.generator_embeds(queries):
-            written = total + secrets.randbelow(1 << 40)
-            results["statements"] = await statement_counts(
-                entries[INGEST], spec, layout, written, queries, servers, args.seed
-            )
-            save(results)
+            if "statements" not in results:
+                written = total + secrets.randbelow(1 << 40)
+                results["statements"] = await statement_counts(
+                    entries[INGEST], spec, layout, written, queries, servers, args.seed
+                )
+                save(results)
             results["erasure_lookup"] = await erasure_section(
                 shard, readable[KEYED_NAMESPACE], layout, servers, args.seed
             )

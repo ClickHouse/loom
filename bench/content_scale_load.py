@@ -12,10 +12,11 @@ hourly worker does, each hour of term changes once it has settled (`term_statist
 waits for each slice's training to catch up (`trained`). A run that stopped part way is
 resumed on the same stack: a document already written is not written again, and its vectors
 are sent only where they did not all land; one whose version its last sections ended is
-written again over its ended head, once the masking pass took that version's index rows
-(`content_scale_run.mask_ended`). Rung H2 also places neighbour orgs of the ladder's own
-beside it (`neighbour`). It starts no server and answers no op, and it refuses a directory
-that holds an org not the ladder's: no caller's namespace is ever placed on a shard by it.
+written again over its ended head, once the masking pass took that version's code rows,
+postings and chunk terms (`content_scale_run.mask_ended`); the pass keeps its org list rows.
+Rung H2 also places neighbour orgs of the ladder's own beside it (`neighbour`). It starts no
+server and answers no op, and it refuses a directory that holds an org not the ladder's: no
+caller's namespace is ever placed on a shard by it.
 
 A search is measured in one of three cache states (`Cache`): warm, as the searches before it
 left the caches; cold data, the shards' filesystem caches dropped and every process's caches

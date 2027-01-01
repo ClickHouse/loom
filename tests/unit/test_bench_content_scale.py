@@ -318,9 +318,9 @@ def test_rung_l_runs_on_a_generator_whose_check_failed_or_never_ran_as_load(
 ) -> None:
     seen: list[Any] = []
 
-    async def rung_l(args: Any, spec: corpus.Spec, generator: Any, save: Any, kept: Any) -> Any:
+    async def rung_l(args: Any, spec: corpus.Spec, generator: Any, save: Any, earlier: Any) -> Any:
         seen.append((spec, generator))
-        return await rung_l_saving(args, spec, generator, save, kept)
+        return await rung_l_saving(args, spec, generator, save, earlier)
 
     monkeypatch.setattr(run, "rung_l", rung_l)
     rig_out, out = tmp_path / "rig.json", tmp_path / "l.json"
@@ -375,7 +375,7 @@ async def first_save(monkeypatch, generator: dict[str, Any]) -> dict[str, Any]:
     args = cli.parser().parse_args(["run", "--rig", "rig.json", "--out", "l.json"])
     spec = corpus.Spec(**generator["spec"])
     with pytest.raises(_Saved):
-        await run._on_stack(args, spec, generator, 1, None, save, [])
+        await run._on_stack(args, spec, generator, 1, None, save, {})
     [found] = saved
     return found
 
@@ -393,7 +393,7 @@ async def test_rung_l_saves_its_generator_as_load_generator_apart_from_the_growt
 
 
 async def rung_l_saving(
-    args: Any, spec: corpus.Spec, generator: Any, save: Any, kept: Any
+    args: Any, spec: corpus.Spec, generator: Any, save: Any, earlier: Any
 ) -> dict[str, Any]:
     """`run.rung_l` up to its first save, which a resumed run reads back."""
     saved = {"rung": "L", "load_generator": generator, "drawn": run.drawn(args), "searches": []}
@@ -408,9 +408,9 @@ def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(
     seen: list[Any] = []
 
     async def rung_l(
-        args: Any, spec: corpus.Spec, generator: Any, save: Any, kept: Any
+        args: Any, spec: corpus.Spec, generator: Any, save: Any, earlier: Any
     ) -> dict[str, Any]:
-        seen.append((spec, kept))
+        seen.append((spec, earlier))
         saved = {
             "rung": "L",
             "load_generator": generator,
@@ -419,7 +419,11 @@ def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(
         }
         save(saved)
         assert json.loads(out.read_text())["searches"] == [{"row": 1}]
-        return saved | {"searches": [{"row": 1}, {"row": 2}], "documents": args.documents}
+        return saved | {
+            "searches": [{"row": 1}, {"row": 2}],
+            "statements": {"content.search": 6},
+            "documents": args.documents,
+        }
 
     monkeypatch.setattr(run, "rung_l", rung_l)
     rig_out = _rig(tmp_path, PASSED)
@@ -427,7 +431,7 @@ def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(
     first = ["run", "--rig", rig_out, "--out", str(out), "--documents", "10", "--queries", "5"]
     assert cli.main(first) == 0
 
-    assert seen == [(corpus.Spec(seed=3, topics=1024, doc_spread=0.4), [])]
+    assert seen == [(corpus.Spec(seed=3, topics=1024, doc_spread=0.4), {})]
     found = json.loads(out.read_text())
     assert found["documents"] == 10 and len(found["searches"]) == 2
     assert found["drawn"] == {
@@ -438,9 +442,10 @@ def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(
         "lexical_weight": rig.LEXICAL_WEIGHT,
     }
     assert not (tmp_path / "l.json.part").exists()
-    # A resumed run keeps the rows the earlier one saved.
+    # A resumed run is given the earlier one's results, whose rows and statements it keeps.
     assert cli.main([*first, "--resume"]) == 0
-    assert seen[1][1] == [{"row": 1}, {"row": 2}]
+    assert seen[1][1]["searches"] == [{"row": 1}, {"row": 2}]
+    assert seen[1][1]["statements"] == {"content.search": 6}
     # One with another rig's generator, or with no saved run, is refused before any load.
     other = tmp_path / "other"
     other.mkdir()
@@ -2320,7 +2325,10 @@ async def test_a_refill_searchs_rounds_pass_0_once_its_pages_versions_are_ended(
     assert await rounds() == 1
 
 
-async def test_rung_ls_results_hold_the_layout_and_the_sections_counted_last(monkeypatch) -> None:
+@pytest.mark.parametrize("resumed", [False, True], ids=["fresh", "resumed"])
+async def test_rung_ls_results_hold_the_layout_and_the_sections_counted_last(
+    monkeypatch, resumed
+) -> None:
     spec = KEYED_SPEC
     names = (*load.NAMESPACES, run.INGEST)
     entries = {n: SimpleNamespace(namespace=n, ns_id=i) for i, n in enumerate(names)}
@@ -2374,15 +2382,26 @@ async def test_rung_ls_results_hold_the_layout_and_the_sections_counted_last(mon
     monkeypatch.setattr(run, "statement_counts", section("statements"))
     monkeypatch.setattr(run, "erasure_section", section("erasure_lookup"))
     saved: list[dict[str, Any]] = []
+    held: list[bool] = []
+
+    def save(results: dict[str, Any]) -> None:
+        saved.append(results)
+        held.append("statements" in results)
+
     args = cli.parser().parse_args(["run", "--rig", "r.json", "--out", "l.json", "--queries", "2"])
     args.documents = 50
+    earlier = {"searches": [], "statements": {"counted": "statements"}} if resumed else {}
 
-    found = await run._on_stack(args, spec, _generator_section(), 1, None, saved.append, [])
+    found = await run._on_stack(args, spec, _generator_section(), 1, None, save, earlier)
 
     # The statements before the two sections that end versions, and the masking pass before
-    # the keyed searches end theirs.
-    assert order == ["statements", "erasure_lookup", "keyed_reads"]
-    for name in order:
+    # the keyed searches end theirs. A resumed run keeps the earlier run's statements from
+    # its first save on: they were counted before any masking pass, which leaves a deleted
+    # version's org list rows.
+    last = ["erasure_lookup", "keyed_reads"]
+    assert order == (last if resumed else ["statements", *last])
+    assert held[0] is resumed
+    for name in ("statements", "erasure_lookup", "keyed_reads"):
         assert found[name] == {"counted": name}
     # The most parts a code partition of the run's namespaces holds, read after the load,
     # and recorded whatever the merges left.
