@@ -111,8 +111,8 @@ def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_s
 
 
 def _key_support_sql(term: MemoryTerm, in_scope: str) -> str:
-    """The count of the distinct turns the live links of the live memories at one key
-    (`key_term`) the request is served name (`_count_sql`): of each identity of the key
+    """The count of the distinct turns named by the live links of the live memories at one
+    key (`key_term`) the request is served (`_count_sql`): of each identity of the key
     under each name the request's label condition reads, the memory of its newest version
     while the condition admits that version, inside a narrowed read's predicates
     (`in_scope`), and it is no tombstone, which a delete and a revision under a label leave
