@@ -144,7 +144,7 @@ async def _serve_page(
             bodies=bodies,
             token_budget=token_budget,
             section_tokens=section_tokens,
-            preferred_body=called_body(question, ranked[:top_k]) if prefer else None,
+            preferred_body=called_body(question, ranked, page_size=top_k) if prefer else None,
         )
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)

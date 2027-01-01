@@ -265,14 +265,15 @@ def _owns_call(
     )
 
 
-def called_body(query: str, units: list[CodeUnit]) -> int | None:
+def called_body(query: str, units: list[CodeUnit], *, page_size: int | None = None) -> int | None:
     """Keep the one called function on a tight page, with its actual owner visible."""
     if "```" in query or "~~~" in query:
         return None
     # The search memo treats whitespace variants of the same prose as one request.
     query = " ".join(query.split())
+    page = units[:page_size]
     if (
-        len(units) < 2
+        len(page) < 2
         or "(" not in query
         or not (asks_about_behavior(query) or _RESULT_QUESTION.search(query.rpartition("?")[0]))
         or _LOOKUP.search(query)
@@ -280,12 +281,13 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         or _ASSERTION.search(query)
         or re.search(r"\bconstructor\b", query, re.I)
         or query_names_file(query)
-        or any(u.namespace for u in units)
+        or any(u.namespace for u in page)
     ):
         return None
     parts, _ = spelled_names(query, _MAX_CONTEXT_UNITS + 1)
     if len(parts) > _MAX_CONTEXT_UNITS:
         return None
+    # A stronger owner later in the ranking can rule out a re-export on this page.
     symbols = [unnumbered(u.symbol) for u in units]
     targets = named_targets(query, symbols)
     matches = [
@@ -294,7 +296,7 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         if (owners := targets.get(bare_name(symbol))) is not None
         and (not owners or symbol in owners)
     ]
-    if len(matches) != 1 or not (index := matches[0]):
+    if len(matches) != 1 or not (index := matches[0]) or index >= len(page):
         return None
     unit = units[index]
     name = bare_name(symbols[index])
@@ -303,7 +305,7 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
     # Even a plain word can identify a competing result, as in
     # "What does the build function do before calling parse(x)?"
     leaves = set(_LEAF.findall(query)) - {name}
-    if not leaves.isdisjoint(map(bare_name, symbols)):
+    if not leaves.isdisjoint(map(bare_name, symbols[: len(page)])):
         return None
     if (
         unit.kind != "function"
@@ -321,7 +323,7 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         or asks_for_named_callers(query, name)
     ):
         return None
-    return index if _call_context(query, units, qualified=bool(targets[name])) else None
+    return index if _call_context(query, page, qualified=bool(targets[name])) else None
 
 
 def named_function(symbols: list[str], query: str) -> int | None:

@@ -77,6 +77,25 @@ async def test_the_named_call_keeps_its_body_without_spending_another_place(
     assert cost == sum(map(estimate_unit_tokens, after)) <= budget
 
 
+@pytest.mark.parametrize("later", ["compose", "sibling"])
+async def test_a_better_module_below_the_page_can_disprove_a_reexport(
+    monkeypatch: pytest.MonkeyPatch, later: str
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", False)
+    other = chunk_row(
+        "other", "src/library/ops.py", f"src.library.ops::{later}", 20, lex_score=1, distance=0.5
+    )
+    monkeypatch.setattr(_Steps, "rows", (*_Steps.rows, other))
+    query = "What does library.ops.compose(clean, save) pass to the last function?"
+    page, pool, _ = await _find(query, token_budget=0)
+    assert [r.unit_id for r in pool] == ["first", "call", "other"]
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = estimate_unit_tokens(page[0]) + estimate_unit_tokens(cards[1])
+    limited, again, _ = await _find(query, token_budget=cap)
+    assert limited == [page[0], cards[1]]
+    assert again == pool
+
+
 def _body(symbol: str, *, kind: str = "function", path: str = "src/flow.ts") -> CodeUnit:
     return CodeUnit(
         symbol=symbol,
