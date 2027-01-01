@@ -7,7 +7,7 @@
         "type": "String"
       },
       {
-        "name": "quarter",
+        "name": "month",
         "type": "Date"
       },
       {
@@ -33,23 +33,23 @@
       ],
       [
         "crash",
-        "2026-04-01",
+        "2026-02-01",
         18
       ],
       [
         "slow",
-        "2026-04-01",
+        "2026-02-01",
         29
       ],
       [
         "timeout",
-        "2026-04-01",
+        "2026-02-01",
         50
       ]
     ],
     "row_count": 6,
     "truncated": false,
-    "sql_digest": "sha256:d957dd3e7df3bdd4e712d6eaa90df7b95b0cb230907d8dd96a224714d4a33b6b/439",
+    "sql_digest": "sha256:98b2ce8b80f6deb6f1bc82c4ffc77a6e7a3da95f51d9cbc013a89d0e1c26e42a/419",
     "doc_sets": [
       {
         "name": "crash",
@@ -70,6 +70,15 @@
         "resolve_ms": 15
       },
       {
+        "name": "tickets",
+        "documents": 202,
+        "from_mirrors": 4,
+        "form": "external",
+        "truncated": false,
+        "cut": null,
+        "resolve_ms": 22
+      },
+      {
         "name": "timeout",
         "documents": 100,
         "from_mirrors": 0,
@@ -81,7 +90,7 @@
         "resolve_ms": 40
       }
     ],
-    "statement": "-- docs_crash: documents matching crash\n-- docs_slow: documents matching slow\n-- docs_timeout: documents matching timeout\nSELECT 'timeout' AS symptom, toStartOfQuarter(dated_at) AS quarter, count() AS n FROM docs_timeout GROUP BY quarter UNION ALL SELECT 'crash', toStartOfQuarter(dated_at), count() FROM docs_crash GROUP BY 2 UNION ALL SELECT 'slow', toStartOfQuarter(dated_at), count() FROM docs_slow GROUP BY 2 ORDER BY quarter, symptom",
+    "statement": "-- docs_crash: documents matching crash\n-- docs_slow: documents matching slow\n-- docs_tickets: documents tagged ticket\n-- docs_timeout: documents matching timeout\nSELECT multiIf(source_uri IN docs_timeout, 'timeout', source_uri IN docs_crash, 'crash', source_uri IN docs_slow, 'slow', 'other') AS symptom, toStartOfMonth(dated_at) AS month, count() AS n FROM docs_tickets GROUP BY symptom, month ORDER BY month, symptom",
     "coverage": {
       "complete": false,
       "legs": [
