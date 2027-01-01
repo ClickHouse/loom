@@ -244,11 +244,13 @@ class Backfill(NamedTuple):
 
 async def run(worker: str = WORKER) -> dict[str, Any]:
     """One pass; its outcome counts the edges backfilled, the decisions retired, deleted
-    and kept, the decision makers emptied, and the namespaces reached. A candidate page
-    cut at its bound or a stop at the deadline share marks the pass behind; purges waiting
-    on a mutation do not. The pass has no caller: each write judges its peers as no
-    principal (`label_scope.peers_judged_as`), and reads the decision's own row, held to
-    its hash, as it would outside."""
+    and kept (`retired` also counts a row under a decision's other name that no verdict
+    judges and that a version plan's pass tombstones, so one decision can count under it
+    and under `versions`), the decision makers emptied, and the namespaces reached. A
+    candidate page cut at its bound or a stop at the deadline share marks the pass
+    behind; purges waiting on a mutation do not. The pass has no caller: each write
+    judges its peers as no principal (`label_scope.peers_judged_as`), and reads the
+    decision's own row, held to its hash, as it would outside."""
     from server.workers.registry import pass_deadline_seconds
 
     global _first_pass_at
