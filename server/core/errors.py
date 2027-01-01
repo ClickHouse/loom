@@ -3254,6 +3254,15 @@ class GovernanceOutboxUnavailable(BackendUnavailableError):
         )
 
 
+class MoveHoldsWriters(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE` with `reason: "move_holds_writers"` and a 30 s wait: a move
+    of a content namespace holds the writers a write needs, from its step 4 to its flip.
+    Retry once the move hands them back."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason="move_holds_writers", retry_after_s=30)
+
+
 class BackendTimeoutError(LoomServerError):
     """504 — a ClickHouse statement ran past its class deadline (reads 30 s,
     writes 60 s, DDL 300 s). The slot is released and the

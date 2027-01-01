@@ -30,7 +30,12 @@ from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain import marks
 from server.knowledge.domain.marks import BodyMarks, EpisodeKey, Mark, Part
-from server.knowledge.store.documents import excluded_sql, prefixes_sql
+from server.knowledge.store.documents import (
+    excluded_sql,
+    judged_and,
+    outranked_and,
+    prefixes_sql,
+)
 
 EPISODES = "loom.document_marks"
 OPEN = "loom.document_open_marks"
@@ -688,35 +693,64 @@ def served_open_term(
     )
 
 
-def _served_open_set(scope: label_scope.LabelScope, params: dict[str, Any], marked: str) -> str:
+def _served_open_set(
+    scope: label_scope.LabelScope,
+    params: dict[str, Any],
+    marked: str,
+    *,
+    names: Sequence[str] | None = None,
+) -> str:
     """'FROM <open table> FINAL WHERE …': the open rows, narrowed by `marked` (' AND …'
     terms over the open table), that `scope` serves, as a stale list's page keeps them
     (`stale_page`): under every name it reads documents under, a readable shadow included
-    (`label_scope.key_sql`), a shadow's only where its episode is served
-    (`served_open_rows`), and only those of a document the condition admits
-    (`_admitted_documents`, over the addresses of the open rows before the episode test,
-    which the outer test narrows)."""
-    shadows = label_scope.reads_shadows(scope, scope.targets or ())
-    names = label_scope.key_sql(scope, params)
-    open_set = (
-        f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND {names}"
-        f" AND tombstoned_at IS NULL{marked}"
-    )
+    (`label_scope.key_sql`), or under `names` alone (its targets' own names and readable
+    shadows), a shadow's only where its episode is served (`served_open_rows`), and only
+    those of a document the condition admits (`_admitted_documents`, over the addresses of
+    the open rows before the episode test, which the outer test narrows)."""
+    if names is None:
+        shadows = label_scope.reads_shadows(scope, scope.targets or ())
+        keys = label_scope.key_sql(scope, params)
+        open_set = (
+            f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND {keys}"
+            f" AND tombstoned_at IS NULL{marked}"
+        )
+    else:
+        params["names"] = list(names)
+        shadows = [ns for ns in names if naming.is_shadow(ns)]
+        open_set = (
+            f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND namespace IN"
+            f" {{names:Array(String)}} AND tombstoned_at IS NULL{marked}"
+        )
     served = served_open_rows(scope, shadows, params, prefix="so")
     return open_set + served + _admitted_documents(scope, params, open_set)
 
 
-def _served_event_set(scope: label_scope.LabelScope, params: dict[str, Any], window: str) -> str:
+def _served_event_set(
+    scope: label_scope.LabelScope,
+    params: dict[str, Any],
+    window: str,
+    *,
+    names: Sequence[str] | None = None,
+) -> str:
     """'FROM <events table> WHERE …': the mark events of `window` (' AND …' terms over the
-    events' columns) that `scope` serves, as `_served_open_set` keeps an open row. An
-    event carries no label: one under a shadow's name is kept only where its episode is
-    served (`served_open_rows`, over the episodes of the window's events in the readable
+    events' columns) that `scope` serves, as `_served_open_set` keeps an open row, under
+    every name the scope reads documents under or under `names` alone. An event carries
+    no label: one under a shadow's name is kept only where its episode is served
+    (`served_open_rows`, over the episodes of the window's events in the readable
     shadows), since the episode carries the label of the document version it describes,
     and every event only where the condition admits its document (`_admitted_documents`,
     read over the documents the window's events name)."""
-    shadows = label_scope.reads_shadows(scope, scope.targets or ())
-    names = label_scope.key_sql(scope, params)
-    events = f"FROM {EVENTS} WHERE org = {{org:String}}{window} AND {names}"
+    if names is None:
+        shadows = label_scope.reads_shadows(scope, scope.targets or ())
+        keys = label_scope.key_sql(scope, params)
+        events = f"FROM {EVENTS} WHERE org = {{org:String}}{window} AND {keys}"
+    else:
+        params["names"] = list(names)
+        shadows = [ns for ns in names if naming.is_shadow(ns)]
+        events = (
+            f"FROM {EVENTS} WHERE org = {{org:String}}{window}"
+            " AND namespace IN {names:Array(String)}"
+        )
     within = (
         "(namespace, source_uri, cause, mark_id) IN (SELECT namespace, source_uri, cause,"
         f" mark_id FROM {EVENTS} WHERE org = {{org:String}}{window}"
@@ -830,57 +864,64 @@ async def repo_namespaces_page(
 async def served_mark_namespaces(
     org: str, namespaces: Sequence[str], repo_id: str, *, ch: _CHClient | None = None
 ) -> list[str]:
-    """Those of `namespaces`, in order, that hold an open mark in `repo_id`, or a decision
-    mark of one of its documents, that the request's label scope serves, under the
-    namespace's name or a shadow of it the scope reads, as a stale list's page keeps one
-    (`stale_page`): a mark of a document the condition admits, and of a shadow's only
-    one whose episode it admits (`served_open_rows`). A `repo` list, and inspect's
-    repository totals and flag precision, judge their readable candidates
-    (`repo_namespaces_page`, read without a label condition, each under its own name) by
-    it before they count toward the cap (`_served_names`). Its caller holds the request's
-    store figures back before its first page of candidates and runs this judgement apart
-    from the request, as private work (`marks_read._served_marks`)."""
-    params: dict[str, Any] = {"org": org}
-    return await _served_names(
-        org,
-        namespaces,
-        params,
-        lambda scope: _served_open_set(scope, params, _repo_term(params, repo_id)),
-        ch,
-    )
+    """Those of `namespaces`, in order, under which `repo_id` holds an open mark, or a
+    decision mark of one of its documents, that the request's label scope serves, as a
+    stale list's page keeps one (`stale_page`): a mark of a document the condition
+    admits, and under a shadow's name only one whose episode it admits
+    (`served_open_rows`). A `repo` list, and inspect's repository totals and flag
+    precision, judge their readable candidates by it before they count toward the cap
+    (`_served_names`): the names their pages read (`repo_namespaces_page`, without a label
+    condition), each a namespace's own name or its derived shadow's, which stands for its
+    target. Its caller holds the request's store figures back before its first page of
+    candidates and runs this judgement apart from the request, as private work
+    (`marks_read._served_marks`)."""
+
+    def marks(scope: label_scope.LabelScope, params: dict[str, Any], names: list[str]) -> str:
+        return _served_open_set(scope, params, _repo_term(params, repo_id), names=names)
+
+    return await _served_names(org, namespaces, marks, ch)
 
 
 async def _served_names(
     org: str,
     namespaces: Sequence[str],
-    params: dict[str, Any],
-    served: Callable[[label_scope.LabelScope], str],
+    served: Callable[[label_scope.LabelScope, dict[str, Any], list[str]], str],
     ch: _CHClient | None,
 ) -> list[str]:
-    """Those of `namespaces`, in order, with a row in `served(scope)` ('FROM … WHERE …'
-    over a mark table, its values bound in `params`, under the namespace's name or a shadow
-    of it `scope` reads). A candidate's row under its own name is served unless the scope
-    leaves out rows stored there (`LabelScope.leaves_out`: a row carrying a removal the
-    caller does not hold, or any removal where the removals could not be read, and every
-    row under a read of shadows alone), so only those candidates are judged, in one
-    statement under their own scope; the rest are kept with no read of the rows, and where
-    none is judged no statement is sent, though the scopes' builds read the label state
-    as any build does."""
+    """Those of `namespaces` (each a namespace's own name or its derived shadow's), in
+    order, under which `served(scope, params, names)` ('FROM … WHERE …' over a mark table
+    under the names `names` alone, its values bound in `params`) holds a row, under the
+    scope of their targets. Each name is judged by the rows stored under it alone, so a
+    row under a namespace's own name that the caller is not served decides nothing of the
+    rows of its shadow. A target's own name is kept unless the scope leaves out rows
+    stored there (`LabelScope.leaves_out`: a row carrying a removal the caller does not
+    hold, or any removal where the removals could not be read, and every row under a
+    read of shadows alone), and then judged. A shadow's name is judged where the scope
+    reads a set of it (`label_scope.reads_shadows`), and dropped unread where it reads
+    none or its target's own name is kept unread here. The judged names are read in one
+    statement under their targets' scope; where nothing is judged no statement is sent,
+    though the scopes' builds read the label state as any build does."""
     if not namespaces:
         return []
-    scope = await label_scope.scope(org, namespaces)
-    judged = [ns for ns in namespaces if scope.leaves_out(ns)]
+    targets = list(dict.fromkeys(naming.target_of(ns) for ns in namespaces))
+    scope = await label_scope.scope(org, targets)
+    kept = {ns for ns in namespaces if not naming.is_shadow(ns) and not scope.leaves_out(ns)}
+    readable = set(label_scope.reads_shadows(scope, targets))
+    judged = [
+        ns
+        for ns in namespaces
+        if naming.target_of(ns) not in kept and (ns in readable or not naming.is_shadow(ns))
+    ]
     if not judged:
-        return list(namespaces)
-    if len(judged) < len(namespaces):
-        scope = await label_scope.scope(org, judged)
-    params["n"] = 2 * len(judged)
+        return [ns for ns in namespaces if ns in kept]
+    if (judged_targets := list(dict.fromkeys(map(naming.target_of, judged)))) != targets:
+        scope = await label_scope.scope(org, judged_targets)
+    params: dict[str, Any] = {"org": org, "n": len(judged)}
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT namespace {served(scope)} LIMIT {{n:UInt32}}", params
+        f"SELECT DISTINCT namespace {served(scope, params, judged)} LIMIT {{n:UInt32}}", params
     )
-    found = {naming.target_of(str(r["namespace"])) for r in rows}
-    left = set(namespaces) - set(judged)
-    return [ns for ns in namespaces if ns in found or ns in left]
+    found = {str(r["namespace"]) for r in rows}
+    return [ns for ns in namespaces if ns in kept or ns in found]
 
 
 async def event_namespaces_page(
@@ -921,23 +962,21 @@ async def served_event_namespaces(
     last: date,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """Those of `namespaces`, in order, in which a code mark opened or closed in `repo_id`
-    from `first` to `last` (UTC days) in an event the request's label scope serves, under
-    the namespace's name or a shadow of it the scope reads (`_served_event_set`), as
-    `served_mark_namespaces` judges a `repo` list's candidates: inspect's trend judges its
-    readable candidates (`event_namespaces_page`, read without a label condition, each
-    under its own name) by it before they count toward its cap (`_served_names`). Its
+    """Those of `namespaces`, in order, under which a code mark opened or closed in
+    `repo_id` from `first` to `last` (UTC days) in an event the request's label scope
+    serves (`_served_event_set`), as `served_mark_namespaces` judges a `repo` list's
+    candidates: inspect's trend judges its readable candidates by it before they count
+    toward its cap (`_served_names`), the names its pages read (`event_namespaces_page`,
+    without a label condition), each a namespace's own name or its derived shadow's. Its
     caller holds the request's store figures back before its first page of candidates and
     runs this judgement apart from the request, as private work
     (`marks_read._served_events`)."""
-    params: dict[str, Any] = {"org": org, "repo": repo_id, "first": first, "last": last}
-    return await _served_names(
-        org,
-        namespaces,
-        params,
-        lambda scope: _served_event_set(scope, params, _REPO_CODE_DAYS),
-        ch,
-    )
+
+    def events(scope: label_scope.LabelScope, params: dict[str, Any], names: list[str]) -> str:
+        params.update({"repo": repo_id, "first": first, "last": last})
+        return _served_event_set(scope, params, _REPO_CODE_DAYS, names=names)
+
+    return await _served_names(org, namespaces, events, ch)
 
 
 async def namespace_open_counts(
@@ -1136,7 +1175,20 @@ async def stale_page(
     past `after`, whose addresses bound its read of `loom.documents`. Those reads take
     every open row and document of the names in their granules, a hidden one's too, so
     the request's store figures are decided by the scope and the org before the statement
-    (`request_work.decided_scope`), whatever it finds."""
+    (`request_work.decided_scope`), whatever it finds.
+
+    A labelled write that moved a document into the derived shadow left a tombstone under
+    the namespace, whose open marks stay open until the delete's effects close them. Where
+    such a tombstone may be (`documents.judges_deleted_heads`), the page keeps a deleted
+    document only where its address is judged by it across the namespace and the shadow,
+    whatever the scope reads, so the tombstone takes no place on the page for any caller.
+    The judgement reads the rows of both names at the shadow's addresses that hold a mark
+    the page keeps. With no `documents_term`, a scope that leaves rows out judges in its
+    read of the documents (`documents.judged_and`); the plain filter, which admits marks
+    without reading their documents, leaves out the namespace's marked addresses whose
+    deleted row the judgement would not keep (`documents.outranked_and`), so a marked
+    address with no document row keeps its place. A `documents_term` judges with
+    `include_superseded`, and keeps no deleted document without."""
     scope = await request_work.decided_scope(org, namespaces)
     params: dict[str, Any] = {
         "org": org,
@@ -1146,21 +1198,30 @@ async def stale_page(
         "c_uri": after[3],
         "lim": int(limit),
     }
-    marked = _repo_term(params, repo_id) + _cause_term(params, cause)
-    marked += prefixes_sql(params, uri_prefixes, contains=uri_contains)
+    prefixes = prefixes_sql(params, uri_prefixes, contains=uri_contains)
+    marked = _repo_term(params, repo_id) + _cause_term(params, cause) + prefixes
     shadows = label_scope.reads_shadows(scope, scope.targets or ())
     marked += served_open_rows(scope, shadows, params, prefix="so")
     where = marked + excluded_sql(params, documents_term)
     names = label_scope.key_sql(scope, params)
-    if not scope.plain and documents_term is None:
-        admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
-        where += (
-            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
-            f" FINAL WHERE org = {{org:String}} AND {admitted} AND (namespace, source_uri) IN"
-            f" (SELECT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
+    if documents_term is None:
+        kept = (
+            f"SELECT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
             f" AND {names} AND tombstoned_at IS NULL{marked}"
-            f" GROUP BY namespace, source_uri HAVING {_PAST_CURSOR}))"
+            f" GROUP BY namespace, source_uri HAVING {_PAST_CURSOR}"
         )
+        # The judgement reads the shadow's rows only at the addresses of kept marks.
+        at_marks = f"{prefixes} AND source_uri IN (SELECT source_uri FROM ({kept}))"
+        if scope.plain:
+            where += await outranked_and(params, org, namespaces, scope, prefixes=at_marks)
+        else:
+            judged = await judged_and(params, org, namespaces, scope, prefixes=at_marks)
+            admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
+            where += (
+                " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM"
+                f" loom.documents FINAL WHERE org = {{org:String}} AND {admitted}"
+                f" AND (namespace, source_uri) IN ({kept}){judged})"
+            )
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri, min(ifNull(oldest_alarm_at, opened_at)) AS since,

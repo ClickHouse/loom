@@ -383,7 +383,7 @@ async def test_a_caller_whose_labels_may_hide_a_chunk_is_served_no_postings_coun
         assert "postings" not in stubs.calls
         answers.append(_answered(out))
     assert answers[0] == answers[1]
-    (answered,) = answers[:1]
+    answered = answers[0]
     assert answered["postings"] is None
     assert f"postings: {ki.POSTINGS_UNSERVED}" in answered["skipped"]
     assert not any(char.isdigit() for char in ki.POSTINGS_UNSERVED)

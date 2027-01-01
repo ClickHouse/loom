@@ -795,10 +795,12 @@ async def test_a_runs_trace_keys_are_read_in_pages_from_its_start() -> None:
 @pytest.fixture(autouse=True)
 def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """The shadow's live label sets, read past the scope's copy when a hit is judged by its
-    name (`namespace_labels.live_set_ids`), and its rows of any other set
-    (`shadow_holds_other_sets`): none, as no test here stores a set."""
+    name (`namespace_labels.live_set_ids`), its rows of any other set
+    (`shadow_holds_other_sets`), and the namespace's live shared copies at the keys judged
+    (`shared.live_keys`): none, as no test here stores a set or a copy."""
     from server.auth import namespace_labels
     from server.memory import store
+    from server.memory.store import shared
 
     async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
         return frozenset()
@@ -806,5 +808,9 @@ def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_other_sets(*_a: object, **_kw: object) -> bool:
         return False
 
+    async def no_copies(*_a: object, **_kw: object) -> set[str]:
+        return set()
+
     monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
     monkeypatch.setattr(store, "shadow_holds_other_sets", no_other_sets)
+    monkeypatch.setattr(shared, "live_keys", no_copies)
