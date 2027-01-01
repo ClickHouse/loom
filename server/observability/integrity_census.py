@@ -480,3 +480,12 @@ def readings(walk: Walk | None) -> dict[str, int]:
     if walk.last_seconds is not None:
         out["census_walk_seconds"] = walk.last_seconds
     return out
+
+
+async def stored_reading(name: str, *, ch: Any) -> int:
+    """The reading of the count `name` (`readings`) from the stored walk, through the
+    server's client, for a pass that acts only on a count above 0: 0 when the walk counted
+    none, and where no walk is stored (no census has run in this deployment)."""
+    row = await ch.query_one(STATE_SQL)
+    walk = _parse(str((row or {}).get("detail") or ""))
+    return readings(walk).get(name, 0)

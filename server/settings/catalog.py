@@ -6362,8 +6362,9 @@ class MemorySettings(BaseModel):
     sensitivity_sweep_interval_seconds: int = 86400
     # Days back the sensitivity sweep re-labels rows created in.
     sensitivity_sweep_window_days: int = 2
-    # Rows one sensitivity sweep pass re-labels, and the keys per page it reads
-    # (at least 1).
+    # Rows one sensitivity sweep pass re-labels, the keys per page it reads, and the keys
+    # of live `high` rows one pass retires embedding rows and chunks for; also the page
+    # size of that retire in `loom sensitivity-sweep --apply` (at least 1).
     sensitivity_sweep_max_rows_per_pass: int = Field(default=500, ge=1)
     # Pages one sensitivity sweep pass reads at most, each of
     # `sensitivity_sweep_max_rows_per_pass` keys (1 to 1000).

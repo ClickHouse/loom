@@ -5671,7 +5671,11 @@ and phone-shaped rows) are cleared by the operator's `loom sensitivity-sweep --a
 which pages through its whole scope until `--limit` candidates are found, in pages of at
 least `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS` keys. The sweep reads unlabelled rows
 only: a row already labelled `medium` that also holds a `high` shape stays `medium` until
-it is set again with `sensitivity: "high"`.
+it is set again with `sensitivity: "high"`. For a live `high` memory whose key still has a
+live embedding row, which a write that stopped before its follow-ups leaves, the command
+with `--apply` also retires each live embedding row, entity vector and chunk the key has,
+and so does a worker pass while the integrity census counts such a row
+(`loom.integrity.high_with_embedding` above 0).
 
 A worker pass is bounded:
 
@@ -5719,6 +5723,16 @@ A worker pass is bounded:
   and `PIN` or `PIN code` takes a 3-5 digit value. So epoch timestamps, 19-digit ids,
   prose that names a credential word (`I forgot my password`) and postal codes
   (`PIN: 560001`) are not selected.
+- Once its cursor is stored, it retires what live `high` memories with a live embedding
+  row still have, only while the integrity census reads
+  `loom.integrity.high_with_embedding` above 0: the list of their keys reads both tables
+  whole, and the census has counted them in slices. It tries up to
+  `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS` keys of the orgs this process takes work for,
+  in the table's sort key order from the first and whatever the window, within half the
+  time the pass has left. A key whose head was deleted, relabelled or written again since
+  the pass listed it is left. The pass keeps no cursor for these keys, so keys behind that
+  many that fail or are left every time wait for `loom sensitivity-sweep --apply`, which
+  reads every such key in its scope, as does every such key where no census runs.
 
 A redaction (`memory.redact`) scrubs the version it names, that key's derived rows, and
 every version of the user's profiles whose trace names the memory: the structured profile

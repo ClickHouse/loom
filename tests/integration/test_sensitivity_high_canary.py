@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from tests.integration._eventually import wait_until
+from tests.integration._eventually import eventually, wait_until
 from tests.integration._resources import from_outside, unique_org
 
 
@@ -571,3 +571,103 @@ def test_a_high_value_is_never_mined_into_the_entity_graph(
     _wait(lambda: plain in keys())
     _wait(lambda: declared in keys())
     assert secret not in keys()
+
+
+async def test_the_sweep_command_retires_a_live_embedding_row_under_a_live_high_head(
+    control_plane_url: str, ch_client, token: str
+) -> None:
+    """`loom sensitivity-sweep --apply` retires, for a live `high` memory, each live
+    embedding row its key still has: the row is stored tombstoned without its text, and
+    the invariant reads 0 for the namespace."""
+    import argparse
+
+    from server.cli.ops import _sensitivity_sweep_run
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.core.hashing import sha256_value
+    from server.memory.app.sensitivity_sweep import HIGH_WITH_EMBEDDING_SQL
+    from server.memory.store.rows import build_embedding_row
+    from server.settings import settings
+
+    key = f"vault_leftover_{uuid.uuid4().hex[:6]}"
+    ident = {"org": ORG, "namespace": NAMESPACE, "agent": "canary", "memory_key": key}
+    r = _post(
+        control_plane_url,
+        token,
+        "memory.set",
+        {**ident, "value": f"the leftover vault {key} token is {_CANARY_SECRET}"},
+    )
+    assert r.status_code == 200, r.text
+
+    def _high_heads() -> int:
+        return int(
+            ch_client.query(
+                "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} "
+                "AND namespace = {n:String} AND memory_key = {k:String} "
+                "AND tombstoned_at IS NULL AND sensitivity = 'high'",
+                parameters={"o": ORG, "n": NAMESPACE, "k": key},
+            ).result_rows[0][0]
+        )
+
+    def _under_high() -> int:
+        return int(
+            ch_client.query(
+                f"SELECT count() FROM ({HIGH_WITH_EMBEDDING_SQL}) WHERE org = {{o:String}} "
+                "AND namespace = {n:String}",
+                parameters={"o": ORG, "n": NAMESPACE},
+            ).result_rows[0][0]
+        )
+
+    async def _settles(held: Callable[[], bool]) -> None:
+        async def check() -> bool:
+            return held()
+
+        await eventually(check, max_wait=20.0, interval=0.5)
+
+    await _settles(lambda: _high_heads() == 1)
+    assert _live_vectors(ch_client, key) == 0
+    # The row a write that stopped before its follow-ups leaves.
+    excerpt = f"a leftover search document of {key}"
+    leftover = build_embedding_row(
+        **ident,
+        user_id="-",
+        session_id="-",
+        memory_type="semantic",
+        scope="private",
+        content_excerpt=excerpt,
+        content_sha256=sha256_value(excerpt),
+        embedding_model="leftover-model",
+        embedding_dim=settings.embedding_dim,
+        embedding=[0.1, 0.2, 0.3] + [0.0] * (settings.embedding_dim - 3),
+    )
+    ch = get_client()
+    await ch.connect()
+    try:
+        await ch.insert("loom.memory_embeddings", [leftover])
+        await _settles(lambda: _live_vectors(ch_client, key) == 1)
+        assert _under_high() == 1
+        args = argparse.Namespace(
+            org=ORG,
+            namespace=NAMESPACE,
+            since_days=0,
+            limit=100,
+            show=5,
+            dry_run=False,
+            only_shape=None,
+        )
+        assert await _sensitivity_sweep_run(ch, args) == 0
+    finally:
+        await ch.disconnect()
+        await pg.close_pool()
+
+    await _settles(lambda: _live_vectors(ch_client, key) == 0)
+    assert _under_high() == 0
+    stored = ch_client.query(
+        "SELECT tombstoned_at IS NOT NULL, content_excerpt, embedding_dim, version "
+        "FROM loom.memory_embeddings FINAL WHERE org = {o:String} AND namespace = {n:String} "
+        "AND memory_key = {k:String} AND embedding_model = 'leftover-model'",
+        parameters={"o": ORG, "n": NAMESPACE, "k": key},
+    ).result_rows
+    assert [(bool(t), text, int(dim)) for t, text, dim, _ in stored] == [(True, "", 0)]
+    assert int(stored[0][3]) > int(leftover["version"])
+    assert _high_heads() == 1  # the memory itself is as it was

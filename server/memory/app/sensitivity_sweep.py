@@ -22,7 +22,12 @@ The sweep is the detector, run late:
      place the tier rides on the table search reads. Each relabelled row
      is announced to the namespace's webhooks as `memory.revised`.
 
-Read-only by construction until `apply`; `scan` is what `--dry-run` prints.
+`retire_under_high` holds the same invariant for a row that is already `high`: a write
+that stopped before its follow-ups can leave a live embedding row or chunks under a live
+`high` head, which no scan reads, since it reads unlabelled rows only.
+
+Read-only by construction until `apply` and `retire_under_high`; `scan` is what
+`--dry-run` prints.
 """
 
 from __future__ import annotations
@@ -39,8 +44,10 @@ from time import monotonic
 from typing import Any
 
 from server.core import pg
+from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
+from server.core.errors import caller_text
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.app import intent_marks, webhooks
 from server.memory.app.high_fence import (
@@ -84,11 +91,13 @@ from server.memory.store.rows import (
     IdentityKey,
     MemoryRow,
     build_memory_version_row,
+    identity_key,
     version_over,
 )
 from server.memory.store.sensitivity_sweep_sql import (
     AGENT_KEY,
     SORT_KEY,
+    high_with_embedding_keys_sql,
     keys_sql,
     past_agent,
     scan_sql,
@@ -802,18 +811,8 @@ async def apply(candidates: list[SweepCandidate], *, ch: _CHClient | None = None
                     await _close_owed_now(key, c.memory_id, version, owed, ch=ch)
                     # Again now the label is in: a chunk writer re-checks the head after its
                     # insert, and so does a reindex, so chunks or a vector that landed before
-                    # the relabel saw an unlabelled head and stayed (under Postgres the read
-                    # is the authority's, so this holds while the publish is pending). The
-                    # retire takes a version drawn now: a reindexed row sits above the fence.
-                    await tombstone_chunks_of([key], ch=ch)
-                    heads = await memory_repo.memory_rows_by_identity_keys(
-                        [key], ch=ch, sequential=True
-                    )
-                    head = heads.get(key)
-                    if head is not None and head.version == version:  # still this relabel
-                        await memory_repo.retire_vectors_for_keys(
-                            [(key, memory_repo.next_version())], ch=ch, bare=True
-                        )
+                    # the relabel saw an unlabelled head and stayed.
+                    await _retire_under_high_head(key, version, ch=ch)
                 else:
                     result.medium += 1
                     result.embeddings_tagged += await _tag_embeddings(c, ch=ch)
@@ -822,6 +821,143 @@ async def apply(candidates: list[SweepCandidate], *, ch: _CHClient | None = None
     finally:
         await webhooks.announce(relabelled)
     return result
+
+
+async def _retire_under_high_head(key: IdentityKey, version: int, *, ch: _CHClient) -> int | None:
+    """Retire what the key of a live `high` head at `version` still has: its live set
+    chunks, then its live embedding rows and entity vectors. The head is read again between
+    the two, strong (under Postgres the read is the authority's, so this holds while a
+    publish is pending): when it is no longer at `version` a later write owns the key's
+    vectors, none is retired and the answer is None. The embedding tombstones hold none of
+    the row's text and take a version drawn now, so a row written above the head's fence is
+    retired too. Returns the embedding rows retired."""
+    import server.memory.store as memory_repo
+
+    await tombstone_chunks_of([key], ch=ch)
+    heads = await memory_repo.memory_rows_by_identity_keys([key], ch=ch, sequential=True)
+    head = heads.get(key)
+    if head is None or head.version != version:
+        return None
+    return await memory_repo.retire_vectors_for_keys(
+        [(key, memory_repo.next_version())], ch=ch, bare=True
+    )
+
+
+@dataclass
+class HighRetireResult:
+    """What `retire_under_high` did."""
+
+    retired: int = 0  # keys whose embedding rows and chunks were retired
+    embeddings_tombstoned: int = 0
+    left: int = 0  # keys whose head was no longer the live `high` row the list read
+    errors: list[str] = field(default_factory=list)  # one line per key that failed
+
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "retired": self.retired,
+            "embeddings_tombstoned": self.embeddings_tombstoned,
+            "left": self.left,
+            "errors": len(self.errors),
+        }
+
+
+async def retire_under_high(
+    *,
+    org: str | None = None,
+    namespace: str | None = None,
+    page_size: int,
+    keys: int | None,
+    seconds: float | None = None,
+    takes: Callable[[str], bool] | None = None,
+    ch: _CHClient | None = None,
+) -> HighRetireResult:
+    """Retire what a live `high` memory still has: for each key the sensitivity invariant
+    lists in `org` and `namespace` (a live `high` head with a live embedding row), the
+    key's live embedding rows, entity vectors and set chunks, as a `high` relabel retires
+    them, then the fence a `high` write leaves. A write that stopped before its follow-ups
+    leaves such rows. The fence is written once, after the retire: a key whose fence fails
+    is reported in `errors`, and no later run writes it, since the key is no longer listed.
+
+    Reads pages of `page_size` keys in sort-key order, each after the last key of the one
+    before, so a key that fails or is left is read once a run, until no key is left,
+    `keys` keys were tried (`None`: no cap) or `seconds` have passed (`None`: no time
+    cap). `takes` says which orgs' keys are retired (`None`: every org's); a key of another
+    org is passed over, and counts neither in the result nor toward `keys`.
+
+    A key is retired only while its head, read strong, is the live `high` row at the
+    version the list read: a head deleted, relabelled or written again since is left as
+    its writer left it. One key's failure is reported in `errors` and the next is tried."""
+    ch = ch or _default_client()
+    result = HighRetireResult()
+    stop_at = None if seconds is None else monotonic() + seconds
+
+    def out_of_time() -> bool:
+        return stop_at is not None and monotonic() >= stop_at
+
+    after: dict[str, Any] = {}
+    tried = 0
+    while not out_of_time():
+        rows = await _high_with_embedding_keys(org, namespace, after, page_size, ch=ch)
+        for row in rows:
+            if out_of_time() or (keys is not None and tried >= keys):
+                return result
+            if takes is None or takes(str(row["org"])):
+                tried += 1
+                await _retire_listed(row, result, ch=ch)
+        if len(rows) < page_size or (keys is not None and tried >= keys):
+            break
+        after = {col: rows[-1][col] for col in SORT_KEY}
+    return result
+
+
+async def _high_with_embedding_keys(
+    org: str | None, namespace: str | None, after: dict[str, Any], limit: int, *, ch: _CHClient
+) -> list[dict[str, Any]]:
+    """One page of the invariant's keys after `after` (from the first key when empty), each
+    with the version of the head read."""
+    params: dict[str, Any] = {"lim": limit}
+    if org:
+        params["org"] = org
+    if namespace:
+        params["ns"] = namespace
+    params |= {f"after_{col}": value for col, value in after.items()}
+    sql = high_with_embedding_keys_sql(org=org, namespace=namespace, after=tuple(after))
+    with decision_reads():  # the list decides which keys' rows are retired
+        return await ch.query_all(sql, params=params)
+
+
+async def _retire_listed(row: dict[str, Any], result: HighRetireResult, *, ch: _CHClient) -> None:
+    """Retire what the listed key `row` still has, into `result`."""
+    import server.memory.store as memory_repo
+
+    key = identity_key(row)
+    try:
+        heads = await memory_repo.memory_rows_by_identity_keys([key], ch=ch, sequential=True)
+        head = heads.get(key)
+        # The version too: a head written since the list read it has its own follow-ups,
+        # and under Postgres one ClickHouse does not hold yet is not the row the list read.
+        if head is None or head.sensitivity != HIGH or head.version != int(row["version"]):
+            result.left += 1
+            return
+        tombstoned = await _retire_under_high_head(key, head.version, ch=ch)
+        if tombstoned is None:
+            result.left += 1
+            return
+        result.retired += 1
+        result.embeddings_tombstoned += tombstoned
+        # The fence a `high` write leaves after its row, which a write that stopped before
+        # its follow-ups did not: the tombstones above cover the models and scopes that
+        # held a row, the fence the served model's whether or not one did. It runs last, as
+        # on a ClickHouse relabel, so its re-check finds no live row to retire with text.
+        await fence_high([(key, head.version)], ch=ch)
+    except Exception as e:  # noqa: BLE001 — one key's failure never stops the retire
+        log.warning(
+            "sensitivity_sweep: retiring what the high row %s/%s still has failed: %s",
+            key[1],
+            key[5],
+            error_summary(e),
+        )
+        result.errors.append(f"{key[1]}/{key[5]}: {caller_text(e)}")
 
 
 # The sensitivity invariant ("a high row has no embedding row"), as a count (SQL shared with
@@ -850,10 +986,12 @@ async def high_with_embedding_count(
 __all__ = [
     "HIGH_WITH_EMBEDDING_SQL",
     "ApplyResult",
+    "HighRetireResult",
     "SweepCandidate",
     "SweepReport",
     "apply",
     "coarse_shape_re",
     "high_with_embedding_count",
+    "retire_under_high",
     "scan",
 ]

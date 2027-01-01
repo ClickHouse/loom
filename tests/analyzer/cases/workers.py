@@ -76,6 +76,12 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
             for stop in bounds[1:]
         ),
         sw.HIGH_WITH_EMBEDDING_SQL,
+        *(  # a page of the keys whose live `high` head has a live embedding row
+            sweep_sql.high_with_embedding_keys_sql(
+                org=ORG if scoped else None, namespace=NS if scoped else None, after=after
+            )
+            for after in bounds[:2]
+        ),
         reinforcement_lookup_sql(),
         folds_by_memory_sql(),
         REGISTRY_CLASS_SQL,
