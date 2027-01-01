@@ -12505,7 +12505,9 @@ default 20) bounds the listed documents and every finding's samples.
   write no job row, so that job no longer says what search serves. A metadata edit,
   with or without `reindex`, and a write of the text the document holds with no new
   original keep the row's `ingested_at` and replace nothing. A draft's publish stores
-  the time of the publish, whatever its text, and counts as a text write.
+  the time of the publish, whatever its text, and counts as a text write. The document
+  row is the one the caller is served at the address, so a source counts once in these
+  figures where the caller reads a person's kept version beside the shared document.
 - **`ingest_findings`**: one per check, in the same shape, each sample a `source_uri`
   with its job's id in `ingestion_ids`, and `without_document` counting the sources with
   no live document. A source is judged by its current job, and a `replaced` one by none
@@ -12548,7 +12550,12 @@ default 20) bounds the listed documents and every finding's samples.
   `section: reason`; an unread section's fields are null or empty, not zero. Under the
   Postgres authority it also says what a section that was read may miss (storage authority:
   [documents](../architecture/storage-authority.md#knowledge-documents),
-  [jobs](../architecture/storage-authority.md#ingestion-jobs)).
+  [jobs](../architecture/storage-authority.md#ingestion-jobs)). There, in an org that may
+  hold labelled rows, a section that judges a moved document's tombstone (`documents`,
+  `documents.retired_versions`, `chunks`, the ingestion sections, the listed jobs and
+  longer addresses, and the one document's report) gives the reason `ShadowOwedTooMany`
+  when more than 1,000 heads of the namespace's derived shadow wait on their publication
+  to ClickHouse, and the Postgres error's class when Postgres did not answer.
 
 Documents and their jobs are the namespace's under any read scope, as every `knowledge.*`
 read serves them (`knowledge.ingest_status` answers any job of the namespace by id).
