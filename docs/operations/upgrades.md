@@ -121,6 +121,15 @@ The journal, numbering, runner directives and the rules for writing a migration 
   existing rows and tombstones. It cannot recover a copy already lost in a merge.
   Restart any evidence export that spans the upgrade. The server refuses an incompatible
   chunk cursor with `CURSOR_INVALID` and the CLI stops if a server resets a page.
+- **Code links of restored copies.** Migration 559 adds the writer of the memory row to
+  the sort keys of `memory_code_links` and `memory_event_refs`, so a copy restored into
+  its namespace under another agent keeps links and PR and issue refs of its own. On an
+  installation with rows, run the table rebuild above for each populated table before
+  the deploy; the previous release serves throughout
+  ([rolling upgrades](../architecture/rolling-upgrades.md)). Verify the rows and drop
+  each rollback copy with the same tool and `--drop-pre-rebuild --yes` before an erasure
+  runs: erasure cannot reach those copies. A link or a ref a merge dropped before the
+  rebuild comes back at its row's next write.
 - **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
   `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
   five times, about 35 s in all. Every schema change a file makes to an existing table
@@ -692,6 +701,20 @@ the upgrade. Until then boot and `loom doctor` warn of it; no first documents bu
 placed, a set of `hnsw` that would place one is refused, no `ivf` band is allocated, and
 `loom.vector_index.parts` and `loom.vector_index.part_budget` are not reported. Searches,
 writes and placed indexes go on.
+
+## The remote-replica grant for erasure
+
+On a self-hosted replicated cluster, every erasure reads each replica before it records a
+step: `system.mutations` for each delete, a vector index table's partitions before a
+partition drop, and `loom.namespaces` for an org deletion
+([replicated MergeTree tables](./deployment.md#replicated-mergetree-tables)). The user on
+each remote replica needs `SELECT` on `system.mutations` and on the Loom tables. Before
+the upgrade, grant it as step 4 of that section lists, for example
+`GRANT SELECT ON loom.* TO <user>` on each replica beside the system tables it already
+reads. Without it, each erasure step that reads the replicas fails with code 497, every
+attempt counts, and the saga ends abandoned after its attempts: once the grant is in
+place, resume each one with `loom erasure-re-verify --resume`. A deployment on one server,
+or on ClickHouse Cloud, needs no step.
 
 ## Embedding key at boot
 

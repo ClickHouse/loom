@@ -1,6 +1,8 @@
 """A memory write takes one free refusal stripe of each scope its rows are in, whatever
 its row count, and none while a deletion holds the scope's gate
-(`refusals.fence_slots` through `lease_writes.fenced_many(slots=...)`).
+(`refusals.fence_slots` through `lease_writes.fenced_many(slots=...)`). A row is in the
+organization's scope, its user's, and the namespace scope of both names its key is held
+under: its namespace and that namespace's derived shadow.
 
 Each test runs on a fake lock table and a fake clock (`tests/unit/claims_fake.py`):
 `asyncio.sleep` advances the clock and records what it slept, and the table derives every
@@ -114,8 +116,9 @@ async def test_two_bulk_publications_of_one_org_are_admitted_together(store) -> 
     if holder.done():
         await holder  # the first publication was refused: its error
     async with _publication(store, second):  # no wait: admitted at once or refused
-        # namespace b is its own; the organization and user '-' scopes hold one each
-        assert _scopes_held(store, second) == [1, 2, 2] and len(store.mine()) == 6
+        # namespace b and its shadow are its own; the organization and user '-' scopes
+        # hold one each
+        assert _scopes_held(store, second) == [1, 1, 2, 2] and len(store.mine()) == 8
     finish.set()
     await holder
     assert store.keys == {}
@@ -128,8 +131,8 @@ async def test_a_publication_takes_one_stripe_of_each_scope_whatever_its_row_cou
 ) -> None:
     rows = _rows("a", count)
     async with _publication(store, rows, wait_s=1):
-        assert _scopes_held(store, rows) == [1, 1, 1]
-        assert len(store.mine()) == 3
+        assert _scopes_held(store, rows) == [1, 1, 1, 1]
+        assert len(store.mine()) == 4
     assert store.keys == {}
 
 
@@ -137,7 +140,7 @@ async def test_a_publication_takes_one_stripe_of_each_scope_whatever_its_row_cou
 async def test_a_zero_wait_publication_takes_its_stripes(store) -> None:
     rows = _rows("a", 36)
     async with _publication(store, rows, wait_s=0):
-        assert _scopes_held(store, rows) == [1, 1, 1] and len(store.mine()) == 3
+        assert _scopes_held(store, rows) == [1, 1, 1, 1] and len(store.mine()) == 4
 
 
 @pytest.mark.asyncio
@@ -148,7 +151,7 @@ async def test_a_publication_is_admitted_in_two_statements_and_released_in_one(s
         admitted = list(store.timeline)
     assert [statement_kind(sql) for _, sql, _ in admitted] == ["held", "insert_wave"]
     read = admitted[0][2]["names"]
-    # One read names every stripe of its three scopes and their gates.
+    # One read names every stripe of its four scopes and their gates.
     assert sorted(read) == sorted({g.gate for g in groups} | {s for g in groups for s in g.slots})
     assert store.kinds()[2:] == ["release_wave"]
 
@@ -169,7 +172,7 @@ async def test_a_publisher_defers_to_a_live_gate(store) -> None:
 async def test_a_stale_gate_does_not_hold_back_a_publisher(store) -> None:
     store.hold(_gate("namespace", "a"), idle_s=141 + 1)  # past its TTL
     async with _publication(store, _rows("a", 3)):
-        assert len(store.mine()) == 3
+        assert len(store.mine()) == 4
 
 
 @pytest.mark.asyncio
@@ -177,7 +180,7 @@ async def test_a_gate_past_its_block_deadline_does_not_hold_back_a_publisher(sto
     gate = _gate("namespace", "a")
     store.hold(gate, idle_s=LEFT_BY_A_DEAD_HOLDER_S)  # not stale: its TTL has 30 s left
     async with _publication(store, _rows("a", 3)):
-        assert len(store.mine()) == 3
+        assert len(store.mine()) == 4
     assert store.holder(gate) == ClockedLockTable.OTHER
 
 
@@ -199,10 +202,11 @@ async def test_a_publisher_takes_another_stripe_when_its_pick_is_held(store, mon
         assert store.mine() == {
             _stripe("org", "", 31),
             _stripe("namespace", "a", 1),
+            _stripe("namespace", "a~derived", 0),
             _stripe("user_id", "-", 1),
         }
-    # in the order of the scopes: namespace a, the organization, user '-'
-    assert [len(names) for names in candidates] == [31, 1, 31]
+    # in the order of the scopes: namespace a, its shadow, the organization, user '-'
+    assert [len(names) for names in candidates] == [31, 32, 1, 31]
     assert not any(store.holder(name) for names in candidates for name in names)
 
 
@@ -236,7 +240,7 @@ async def test_a_stale_key_fence_is_taken_over_in_the_same_admission(clock, stor
         admitted = store.kinds()
         inserted = next(p["names"] for _, sql, p in store.timeline if "arrayJoin" in sql)
     assert admitted == ["held", "insert_wave", "holder", "takeover", "holder"]
-    assert set(inserted) & set(keys) == {keys[0], keys[2]} and len(inserted) == 5
+    assert set(inserted) & set(keys) == {keys[0], keys[2]} and len(inserted) == 6
     assert store.keys == {}
 
     store.timeline.clear()
@@ -314,7 +318,7 @@ async def test_a_refused_publication_logs_its_kind_and_fence(store, caplog) -> N
 async def test_a_gated_publisher_retries_with_growing_jitter(clock, store) -> None:
     store.hold(_gate("namespace", "a"), until=clock.t + 3)  # a forget releases it at 3 s
     async with _publication(store, _rows("a", 3), wait_s=60):
-        assert len(store.mine()) == 3
+        assert len(store.mine()) == 4
     naps = [seconds for _, seconds in clock.naps]
     assert 0.025 <= naps[0] <= 0.05
     assert all(nap <= min(0.05 * 1.5**i, 1.0) for i, nap in enumerate(naps))
@@ -327,7 +331,7 @@ async def test_a_full_scope_retries_with_growing_jitter(clock, store) -> None:
     for n in range(32):
         store.hold(_stripe("org", "", n), until=clock.t + 3)
     async with _publication(store, _rows("a", 3), wait_s=60):
-        assert len(store.mine()) == 3
+        assert len(store.mine()) == 4
     naps = [seconds for _, seconds in clock.naps]
     assert 0.025 <= naps[0] <= 0.05
     assert all(nap <= min(0.05 * 1.5**i, 1.0) for i, nap in enumerate(naps))
@@ -345,8 +349,8 @@ async def test_a_busy_key_fence_past_the_first_wave_releases_what_it_took(clock,
     clock.on_sleep = lambda: held_while_asleep.append(store.mine())
     rows = _rows("a", 3)
     async with _publication(store, rows, keys=keys, wait_s=1):
-        assert set(keys) <= store.mine() and len(store.mine()) == 23
-        assert _scopes_held(store, rows) == [1, 1, 1]
+        assert set(keys) <= store.mine() and len(store.mine()) == 24
+        assert _scopes_held(store, rows) == [1, 1, 1, 1]
     assert held_while_asleep and all(held == set() for held in held_while_asleep)
     assert [seconds for _, seconds in clock.naps] == [pytest.approx(0.1)] * 4
     assert store.keys == {}
@@ -391,7 +395,7 @@ async def test_a_refusal_block_refuses_a_nested_refusal_admission(store) -> None
         async with writes.fenced_many(["definition.writer/o"], ch=store, wait_s=1):
             pass
     async with _publication(store, _rows("a", 1)):
-        assert len(store.mine()) == 3
+        assert len(store.mine()) == 4
 
 
 @pytest.mark.asyncio
@@ -435,7 +439,7 @@ async def test_a_task_its_refusal_block_does_not_wait_for_is_admitted(store, cas
         else:
             task = asyncio.create_task(take_its_own())
         if case in ("deferred task", "after-write task"):
-            assert await task == [1, 1, 1]  # while the block is still open
+            assert await task == [1, 1, 1, 1]  # while the block is still open
     exited.set()
-    assert await task == [1, 1, 1]
+    assert await task == [1, 1, 1, 1]
     assert store.keys == {}

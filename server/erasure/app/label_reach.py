@@ -11,20 +11,23 @@ row keeps for a replay after a restore (`replay.PG_STEPS`). The step erases the 
 plan admits with every version, a thread losing its title alone: the Postgres heads of
 every namespace first, then a namespace at a time, in a derived shadow the turns those rows
 name (`_turns`) and the ClickHouse rows, then the documents of each: one whose latest
-version it admits through the document steps, which take every version, and one whose
-latest version stays, or that its page finds written again, by the versions read alone,
-with their vector copies, the rows of the revisions only they hold and the originals only
-they name. In a derived shadow then go the reached episodes whose label no version left
-carries, each with its open row and every version. A document a hold covers stays, with a
-`WAIT_SCOPE` wait row naming the versions the step would take, which the release leg takes
-once no hold keeps it (`release_reached`); a derived shadow's documents are held by its
-target's holds, and so are the episodes at a held address, which the step neither takes
-nor counts. It counts the rows its plan leaves into `detail` as `label_outside`, less what
-the release takes, which the receipt answers as `derived_outside_scope`. A rerun
-recomputes the same rows, so it erases nothing twice. A row an earlier erasure left
-outside its requester's plan is reached again by a later erasure of the name, since every
-earlier incarnation is. The reads that decide what the step erases and counts are
-decision statements (`ch.decision_reads`).
+version it admits through the document steps, which take every version and the address's
+drafts, and one whose latest version stays, or that its page finds written again, by the
+versions read alone, with their vector copies, the rows of the revisions only they hold
+and the originals only they name. In a derived shadow then go the reached episodes whose
+label no version left carries, each with its open row and every version; elsewhere each
+document draft with such a version, whole. A document a hold covers stays, with a
+`WAIT_SCOPE` wait row naming the versions the step would take, which the release leg
+takes once no hold keeps it (`release_reached`); a derived shadow's documents are held by
+its target's holds. The episodes and the drafts at a held address stay too, and the
+release takes them: the episodes with the document or by the labels of its versions, and
+the drafts by the ids their address's wait row names, a `DRAFT_WAIT_SCOPE` row. It counts
+the rows its plan leaves into `detail` as `label_outside`, less what the release takes,
+which the receipt answers as `derived_outside_scope`. A rerun recomputes the same rows,
+so it erases nothing twice. A row an earlier erasure left outside its requester's plan is
+reached again by a later erasure of the name, since every earlier incarnation is. The
+reads that decide what the step erases and counts are decision statements
+(`ch.decision_reads`).
 """
 
 from __future__ import annotations
@@ -73,6 +76,14 @@ OUTSIDE_KEY: Final = "label_outside"
 # no decision key.
 WAIT_SCOPE: Final = "label_reached"
 VERSION_KEY: Final = "version:"
+# The scope type of the wait row of an address where the step holds reached drafts. Its
+# `decision_keys` name those drafts, each as `DRAFT_KEY` and the draft's id, and the
+# versions of a document the step holds there too. A build that runs no release of its
+# own for it leaves it waiting, where its release of a `WAIT_SCOPE` row would take the
+# address whole through the document steps when the row names no version, and leave the
+# drafts when it takes named versions alone.
+DRAFT_WAIT_SCOPE: Final = "label_reached_drafts"
+DRAFT_KEY: Final = "draft:"
 
 # The request row of the running namespace saga, whose `detail` holds the plan.
 _ROW: ContextVar[RequestRow | None] = ContextVar("label_reach_row", default=None)
@@ -136,7 +147,7 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
     `detail`. Nothing without a plan (a row an older build registered). The Postgres heads
     of every namespace go first; then, a namespace at a time, a derived shadow before its
     target (`_by_plan`), the turns of a shadow (`_turns`) and right after them the
-    ClickHouse rows of the namespace; then the documents and episodes of each
+    ClickHouse rows of the namespace; then the documents, episodes and drafts of each
     (`_erase_documents_of`). So the turns are judged on the heads every namespace keeps,
     before the rows that name them go, the shadow's and its target's alike. The rows
     erased."""
@@ -174,21 +185,22 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
 
 
 async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> dict[str, int]:
-    """The namespace census's count of what the step leaves, by `REACHED_RESIDUE` key and
-    table: for the erased label names of the scope, read again as the step reads them, the
-    reached rows the request's plan admits that each other namespace still stores: in each
-    table the step erases from, the document versions at an address no hold covers, and
-    under the Postgres authority the heads it erases or blanks. None once the step ran, but
-    a row stored after its read by a write that checked its label against the names'
-    incarnations right before the bump and inserted after the read, or that stores a label
-    as rows carry it (`labels.record_write`), or by a derivation that read a reached row
-    before the step: the census fails the saga with it, and the step runs again. A row
-    stored after the census stays (`loom erasure-re-verify --completed-since`). In a
-    derived shadow it also counts the turns a capture stored apart that the reached rows
-    still stored there name, as the step reads them (`_turns`), and only those. Not
-    counted: an episode, which a version that stays may still carry, and a row the plan
-    leaves, which the step records for `outside`. Nothing without a plan. Decision
-    statements."""
+    """The namespace census's count of what the step leaves, by `REACHED_RESIDUE` key
+    and table: for the erased label names of the scope, read again as the step reads
+    them, the reached rows the request's plan admits that each other namespace still
+    stores: in each table the step erases from, the document versions at an address no
+    hold covers, in a namespace other than a derived shadow the document drafts at such
+    an address (`_reached_drafts`), and under the Postgres authority the heads it erases
+    or blanks. None once the step ran, but a row stored after its read by a write that
+    checked its label against the names' incarnations right before the bump and inserted
+    after the read, or that stores a label as rows carry it (`labels.record_write`), or
+    by a derivation that read a reached row before the step: the census fails the saga
+    with it, and the step runs again. A row stored after the census stays
+    (`loom erasure-re-verify --completed-since`). In a derived shadow it also counts the
+    turns a capture stored apart that the reached rows still stored there name, as the
+    step reads them (`_turns`), and only those. Not counted: an episode, which a version
+    that stays may still carry, and a row the plan leaves, which the step records for
+    `outside`. Nothing without a plan. Decision statements."""
     out: dict[str, int] = {}
     with decision_reads():
         passes = await _planned(org, namespace, row)
@@ -206,6 +218,10 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
             held = await legal_holds.held_documents(org, n, [d.uri for d in docs]) if docs else {}
             if versions := sum(len(d.versions) for d in docs if d.uri not in held):
                 counts[steps_labels.DOCUMENTS] = versions
+            if not is_shadow(n):  # a derived shadow stores no draft
+                drafts, held_drafts = await _reached_drafts(org, n, r, admitted)
+                if left := sum(len(ids) for u, ids in drafts.items() if u not in held_drafts):
+                    counts[steps_labels.DRAFTS] = left
             if pg.enabled():
                 kept = None if admitted is None else tuple(admitted)
                 reach = pg_steps.LabelReach(sets, entries, kept)
@@ -309,16 +325,65 @@ async def _erase_documents_of(
     admitted: Sequence[int] | None,
     reference: str,
 ) -> tuple[int, dict[str, tuple[int, ...]]]:
-    """The documents of `n` with a version `admitted` admits, and in a derived shadow then
-    the reached episodes no version left carries the label of (`_erase_episodes`). A held
-    document's wait row carries `reference`. The documents and document versions erased,
-    a held document not one of them, and the versions each held document's wait row
-    names."""
+    """The documents of `n` with a version `admitted` admits, then in a derived shadow the
+    reached episodes no version left carries the label of (`_erase_episodes`), and
+    elsewhere the document drafts with such a version (`_erase_drafts`; a derived shadow
+    stores none). A held address's wait row carries `reference`. The documents, document
+    versions and drafts erased, a held one not one of them, and the versions each held
+    document's wait row names."""
     docs = await steps_labels.reached_documents(org, n, r.label_set_ids, r.entries, admitted)
     taken, waiting = await _erase_documents(org, erasure_id, n, docs, reference=reference)
     if is_shadow(n):  # a target's episodes carry no label
         await _erase_episodes(org, n, r, admitted)
-    return taken, waiting
+        return taken, waiting
+    # After the documents, so the wait row of an address that holds a document and drafts
+    # ends as a `DRAFT_WAIT_SCOPE` row, which no earlier build releases.
+    drafted = await _erase_drafts(org, erasure_id, n, r, admitted, reference=reference)
+    return taken + drafted, waiting
+
+
+async def _erase_drafts(
+    org: str,
+    erasure_id: str,
+    n: str,
+    r: labels.Reached,
+    admitted: Sequence[int] | None,
+    *,
+    reference: str,
+) -> int:
+    """The document drafts of `n` with a version `r` reaches that `admitted` admits, each
+    whole (`steps_labels.delete_drafts`): a draft's next version keeps the removals of the
+    version it builds on (`drafts.drafted_label`), as its text keeps what that version
+    drew on, and its publish would store the erased incarnation's removal on a document.
+    Run after the documents: one taken whole took its drafts with it. One at an address a
+    hold covers stays, uncounted, named on its address's wait row (`DRAFT_KEY`), which
+    becomes a `DRAFT_WAIT_SCOPE` row keeping the versions it named, carries `reference`,
+    and the release takes it (`release_reached`). Meanwhile no read serves it: the
+    removal it carries names an incarnation no reader holds. The drafts' rows erased."""
+    found, held = await _reached_drafts(org, n, r, admitted)
+    if not found:
+        return 0
+    await hold_waits.record_waits(
+        org,
+        n,
+        erasure_id,
+        DRAFT_WAIT_SCOPE,
+        held,
+        reference=reference,
+        decision_keys={uri: draft_keys(found[uri]) for uri in held},
+    )
+    ids = [i for uri, of_uri in found.items() if uri not in held for i in of_uri]
+    return await steps_labels.delete_drafts(org, n, ids) if ids else 0
+
+
+async def _reached_drafts(
+    org: str, n: str, r: labels.Reached, admitted: Sequence[int] | None
+) -> tuple[dict[str, list[str]], dict[str, tuple[int, ...]]]:
+    """The document drafts of `n` with a version `r` reaches that `admitted` admits, by
+    address (`steps_labels.reached_drafts`), and those of their addresses a hold covers
+    (`legal_holds.held_documents`), as the step and the census read them."""
+    found = await steps_labels.reached_drafts(org, n, r.label_set_ids, r.entries, admitted)
+    return found, (await legal_holds.held_documents(org, n, sorted(found)) if found else {})
 
 
 async def _turns(
@@ -601,6 +666,23 @@ def version_keys(versions: Iterable[int]) -> list[str]:
     return [f"{VERSION_KEY}{v}" for v in sorted(versions)]
 
 
+def draft_keys(draft_ids: Iterable[str]) -> list[str]:
+    """A wait row's `decision_keys` naming the drafts `draft_ids` (`DRAFT_KEY`)."""
+    return [f"{DRAFT_KEY}{i}" for i in sorted(draft_ids)]
+
+
+def _named_drafts(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """address -> the drafts each wait row of `rows` names (`DRAFT_KEY`)."""
+    return {
+        str(r["source_uri"]): [
+            str(k).removeprefix(DRAFT_KEY)
+            for k in r.get("decision_keys") or ()
+            if str(k).startswith(DRAFT_KEY)
+        ]
+        for r in rows
+    }
+
+
 def _named_versions(rows: Sequence[Mapping[str, Any]]) -> dict[str, frozenset[int]]:
     """address -> the versions each wait row of `rows` names (`VERSION_KEY`)."""
     return {
@@ -621,32 +703,36 @@ async def release_reached(
     erasure_id: str,
     rows: Sequence[Mapping[str, Any]],
 ) -> None:
-    """A released hold's documents the step left held (`WAIT_SCOPE`): the versions each
-    wait row names, those the step would have taken. Their stored versions are read first:
-    a document whose stored versions are all named goes whole through the document steps,
-    with any version written after the read; one written again during the hold before the
-    read loses the named versions alone, since the release cannot judge the newer ones. In
-    a derived shadow, before those versions go, go the open row and every version of each
-    episode with a version of a taken version's label that no other version carries
-    (`_sweep`): the labels are read from the rows of `loom.documents` the versions' delete
-    takes last, so a release stopped part way reads them again while one is left. The sweep
-    runs again once the versions went, with the labels read: a wave that read a taken
-    version's label while its row was stored (a pass raising an episode from its parse,
-    still in force) may have written an episode of it since. A wave that read the label
-    before the row went and writes after the second sweep, or one that writes between the
-    rows' delete and a second sweep a failure stopped, leaves its episode, served to no
-    reader. An episode at such an address whose label is none of theirs stays, as one of a
-    label whose version went before the hold. Both note their vector copies for the leg's
-    index rebuild (`hold_waits.note_index_due`), whose rows wait until the copies are gone.
-    ReleaseLeft for those still held or left by a step. Decision statements: a short read
-    erases a document a hold still keeps."""
-    named = _named_versions(rows)
+    """A released hold's addresses the step left held (`WAIT_SCOPE`, `DRAFT_WAIT_SCOPE`):
+    the drafts each wait row names, each whole by its id, then the versions it names,
+    those the step would have taken. An address whose row names no version holds no
+    document of the step's, and the document steps do not run there. The stored versions
+    are read first: a document whose stored versions are all named goes whole through the
+    document steps, with any version written after the read; one written again during the
+    hold before the read loses the named versions alone, since the release cannot judge
+    the newer ones. In a derived shadow, before those versions go, go the open row and
+    every version of each episode with a version of a taken version's label that no other
+    version carries (`_sweep`): the labels are read from the rows of `loom.documents` the
+    versions' delete takes last, so a release stopped part way reads them again while one
+    is left. The sweep runs again once the versions went, with the labels read: a wave
+    that read a taken version's label while its row was stored (a pass raising an episode
+    from its parse, still in force) may have written an episode of it since. A wave that
+    read the label before the row went and writes after the second sweep, or one that
+    writes between the rows' delete and a second sweep a failure stopped, leaves its
+    episode, served to no reader. An episode at such an address whose label is none of
+    theirs stays, as one of a label whose version went before the hold. Both note their
+    vector copies for the leg's index rebuild (`hold_waits.note_index_due`), whose rows
+    wait until the copies are gone. ReleaseLeft for those still held or left by a step.
+    Decision statements: a short read erases a document or draft a hold still keeps."""
+    named, drafted = _named_versions(rows), _named_drafts(rows)
     with decision_reads():
         held = await legal_holds.held_documents(org, namespace, docs)
-        free = [uri for uri in docs if uri not in held]
-        stored = await steps_labels.stored_versions(org, namespace, free)
+        if ids := [i for uri in docs if uri not in held for i in drafted.get(uri, ())]:
+            await steps_labels.delete_drafts(org, namespace, ids)
+        free = [uri for uri in docs if uri not in held and named.get(uri)]
+        stored = await steps_labels.stored_versions(org, namespace, free) if free else {}
         empty: frozenset[int] = frozenset()
-        whole = [u for u in free if stored.get(u, empty) <= named.get(u, empty)]
+        whole = [u for u in free if stored.get(u, empty) <= named[u]]
         written = set(free) - set(whole)  # each has a stored version the row does not name
         taken = {u: sorted(named.get(u, empty) & stored[u]) for u in sorted(written)}
         left = list(held)
@@ -677,3 +763,4 @@ async def _sweep(
 
 
 hold_waits.RELEASE_RUNNERS[WAIT_SCOPE] = hold_waits.ReleaseRunner(run=release_reached)
+hold_waits.RELEASE_RUNNERS[DRAFT_WAIT_SCOPE] = hold_waits.ReleaseRunner(run=release_reached)

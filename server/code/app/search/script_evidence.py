@@ -18,9 +18,9 @@ from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit, budget_units
 
-_MAX_UNITS = 512
-_MAX_BODY = 8192
-_MAX_READS = 8
+_MAX_UNITS = 512  # not a setting: the largest ranked pool one query scans for a method
+_MAX_BODY = 8192  # not a setting: bound the text parsed for one method
+_MAX_READS = 8  # not a setting: cap sibling methods and implementation candidates separately
 _CALL = re.compile(r"""(?<![\w.$'"])(?:(\w*)\.)?([a-zA-Z_]\w*)\s*\(([^()]*)\)""")
 _LOOKUP = re.compile(
     r"(?:^|[.?!]\s+)where\b|"

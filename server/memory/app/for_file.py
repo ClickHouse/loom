@@ -38,7 +38,7 @@ from server.memory.app.decision_trust import (
     apply_trust,
     declared_trust_fields,
     facts_of,
-    trust_fields,
+    trust_by_row,
 )
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs, row_targets
@@ -196,9 +196,13 @@ ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updat
 _ORDER = f"{_ORDER_BY}LIMIT {{lim:UInt32}}\n"
 # The tail of a read's statement: which of its namespaces' rows it keeps, their order and
 # their limit. `_naming_file` keeps those naming the file; this, those its code links name,
-# each by the name it is stored under and its id (`code_links.stored_at`): a person's kept
-# version in the derived shadow holds the id of the row beside it, and links of its own.
-_LINKED = f"  AND (namespace, memory_id) IN {{linked:Array(Tuple(String, UUID))}}{_ORDER}"
+# each by its stored row (`code_links.stored_at`): a person's kept version in the derived
+# shadow and a copy restored under another agent hold the id of another row, and links of
+# their own.
+_LINKED = (
+    "  AND (namespace, agent, user_id, session_id, memory_key, memory_id)"
+    f" IN {{linked:Array(Tuple(String, String, String, String, String, UUID))}}{_ORDER}"
+)
 # Rows that name no repository, or one the request's `repo:` tags name.
 _IN_REPO = (
     "(NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
@@ -1275,7 +1279,7 @@ async def _rows_for(
     requested: bool = True,
 ) -> list[dict[str, Any]]:
     """One namespace's rows on `line` naming the file or linked to code still in it
-    (`linked`: name and id -> its links here, read alongside the files match; None when that
+    (`linked`: stored row -> its links here, read alongside the files match; None when that
     read failed), each with the namespace it is stored under (`_select`), those links
     (`links`), their worst state and the commit that put it there.
     `whole_only` keeps decisions and constraints only (the rows printed whole);
@@ -1310,31 +1314,14 @@ async def _rows_for(
         found = found + await query_all_sliced(
             ch, _namespace_sql(names, _LINKED), params | {"linked": shown}, "linked"
         )
-    unique = {
-        (
-            str(r["memory_id"]),
-            r["memory_key"],
-            r["agent"],
-            r["source_user_id"],
-            r["source_session_id"],
-        )
-        if include_source_links
-        else str(r["memory_id"]): r
-        for r in found
-    }
+    # One row a stored memory of the namespace or its shadow: the rows of one writer and id
+    # under both names are a person's kept version and the row beside it.
+    unique = {code_links.stored_at(r)._replace(namespace=""): r for r in found}
     out = []
     for r in sorted(unique.values(), key=_order_key):
         links = links_of.get(code_links.stored_at(r), [])
         source_links = []
         if include_source_links:
-            links = [
-                link
-                for link in links
-                if link["memory_key"] == r["memory_key"]
-                and link["agent"] == r["agent"]
-                and link["user_id"] == r["source_user_id"]
-                and link["session_id"] == r["source_session_id"]
-            ]
             if links:
                 source_links = _links_for_served_row(input.org, r, links)
             if not (source_links or r["matched_files"]):
@@ -1424,11 +1411,11 @@ async def _documents(input: MemoryForFileInput, path: str) -> covering.HookDocum
 async def _linked(
     input: MemoryForFileInput, path: str, nss: list[str]
 ) -> dict[StoredAt, list[LinkRow]] | None:
-    """(namespace, memory id) (`code_links.stored_at`) -> the links to code in `path` of
-    the memories stored under the names a read of `nss` reads rows of, read from the trunk
-    links of the repository the call is about (`_request_trunks`). None named: no links.
-    None when the read failed, the request's scope unloaded among the causes, before any
-    link is read. The names are those a symbol's lessons read links under
+    """Stored row (`code_links.stored_at`: its namespace, writer and id) -> the links to
+    code in `path` of the memories stored under the names a read of `nss` reads rows of,
+    read from the trunk links of the repository the call is about (`_request_trunks`). None
+    named: no links. None when the read failed, the request's scope unloaded among the
+    causes, before any link is read. The names are those a symbol's lessons read links under
     (`code_plane_reads.lesson_names`): `nss` and each derived shadow of them the request
     reads a row of on loom.memory, with no version an open publication request lets in. A
     shadow row's links carry the shadow's name, and a caller who reads no set of a shadow
@@ -1437,11 +1424,11 @@ async def _linked(
     no label column and sorts by code path, then by symbol, before memory namespace, so
     `code_links.for_paths` reads the links of every memory namespace linked to the file,
     those of the namespaces and sets the caller cannot read among them: the names prune
-    nothing inside the path's granules. So the read counts in none of the request's
-    figures (`ch.uncounted_in_request`), in any org. Whether the heads read runs follows
-    the links too, so `lesson_names` holds the request's store figures back by the scope
-    and the org before the links are read (`request_work.withhold_store_parts_under`), as
-    the reads of their rows beside this one do (`_held_terms`)."""
+    nothing inside the path's granules. So the read counts in none of the request's figures
+    (`ch.uncounted_in_request`), in any org. Whether the heads read runs follows the links
+    too, so `lesson_names` holds the request's store figures back by the scope and the org
+    before the links are read (`request_work.withhold_store_parts_under`), as the reads of
+    their rows beside this one do (`_held_terms`)."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
     from server.memory.app.code_plane_reads import lesson_names
 
@@ -1464,8 +1451,8 @@ async def _linked(
 
 
 def _shown_at(links_of: dict[StoredAt, list[LinkRow]]) -> list[StoredAt]:
-    """The (namespace, memory id) of each row its links bring into the read: all but those
-    whose every link is `missing`."""
+    """The stored row of each memory its links bring into the read: all but those whose
+    every link is `missing`."""
     return sorted(
         at for at, links in links_of.items() if {a["state"] for a in links} != {"missing"}
     )
@@ -1666,8 +1653,8 @@ async def _read_own(
         )
     rows = []
     # One row a key in a namespace (`_namespace_of`), the best first, as the request's own
-    # rows are told apart; a copy restored into another namespace keeps its id, and a
-    # row's links are those stored at its name and id.
+    # rows are told apart; a copy restored under another agent or namespace keeps its id,
+    # and a row's links are those stored at its row.
     best: dict[tuple[str, str], dict[str, Any]] = {}
     for r in sorted(found, key=_order_key):
         best.setdefault((_namespace_of(r), str(r["memory_key"])), r)
@@ -1908,15 +1895,16 @@ async def guided_file_rows(
     want: frozenset[str] = GUIDANCE_WIRE,
     names: bool = False,
     namespace: str = "",
-) -> dict[str, TrustFields]:
+) -> list[TrustFields | None]:
     """Project guidance from visible memory revisions, independently of their path links,
     and set each out-of-date row's `event` (`guidance_event_flags`) and the newest
     change of each row a memory it rests on changed (`upstream_change`,
     `upstream.row_flags`). A row in `unchecked` was served from trunk's state, so no
     code state vouches for it. A decision's trust fields, the ones `want` names and
-    those its guidance is decided with, are read beside the guidance reads: answered by
-    memory_id. `names` also sets on each row its marks of a replaced decision
-    (`names_replaced`), which a listing of standing guidance has no legend for.
+    those its guidance is decided with, are read beside the guidance reads and answered
+    in the order of `rows`, each row its own (`trust_by_row`). `names` also sets on each
+    row its marks of a replaced decision (`names_replaced`), which a listing of standing
+    guidance has no legend for.
     `namespace` is the one the read addresses: a definition saved for the whole of it
     reads its dispute as a search hit does (`dispute_mark.row_marks`), beside the other
     reads. With none, as for rows read across namespaces, a definition reads `unknown`.
@@ -1940,7 +1928,7 @@ async def guided_file_rows(
             guidance_source_states(org, rows),
             guidance_event_flags(org, as_read),
             row_flags(org, rows, op="memory.for_file"),
-            trust_fields(org, as_read, want=want | GUIDANCE_WIRE),
+            trust_by_row(org, as_read, want=want | GUIDANCE_WIRE),
             names_replaced.marks(
                 org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
             ),
@@ -1948,8 +1936,8 @@ async def guided_file_rows(
         _set_procedure_fields(org, rows),
         dispute_mark.row_marks(org, namespace, rows),
     )
-    for row, state, source_state, flag, (upstream_state, changed), mark in zip(
-        rows, code_states, source_states, flags, upstream, marks, strict=True
+    for row, state, source_state, flag, (upstream_state, changed), mark, t in zip(
+        rows, code_states, source_states, flags, upstream, marks, trust, strict=True
     ):
         if (
             local_code_changes
@@ -1974,7 +1962,7 @@ async def guided_file_rows(
             pursuit=record_kinds.state_value(
                 str(row.get("memory_type") or ""), row.get("tags") or ()
             ),
-            discussion=facts_of(trust.get(str(row.get("memory_id")))),
+            discussion=facts_of(t),
         )
         row["use_guidance"] = dispute_mark.marked(guidance, mark)
     return trust
@@ -2074,8 +2062,10 @@ def _located_names(links: list[LinkRow]) -> list[str]:
 
 
 def _with_ids(hit: _MemoryForFileHit, row: dict[str, Any]) -> dict[str, Any]:
-    """The hit with the row fields a reader needs that are not on the wire: `memory_id` and
-    `supersedes_ids` (to leave a superseded row out with its superseder),
+    """The hit with the row fields a reader needs that are not on the wire: `memory_id`,
+    `user_id` and `session_id` (with the hit's namespace, agent and key, the stored row its
+    links were made from, `code_links.stored_at`), `supersedes_ids` (to leave a superseded
+    row out with its superseder),
     `code_changed_since` (the commit that put its worst link in a changed, unresolved or
     missing state), `code_rev` (the commit that link was anchored at), `created_at`
     (when the row was first written), `links` (its links to code in the file, which
@@ -2083,6 +2073,8 @@ def _with_ids(hit: _MemoryForFileHit, row: dict[str, Any]) -> dict[str, Any]:
     row is wrong, `user_contradicted.mark_rows`)."""
     return hit.model_dump() | {
         "memory_id": str(row.get("memory_id") or ""),
+        "user_id": str(row["user_id"]),
+        "session_id": str(row["session_id"]),
         "supersedes_ids": row.get("supersedes_ids") or [],
         "code_changed_since": row.get("code_changed_since", ""),
         "code_rev": row.get("code_rev", ""),
@@ -2183,11 +2175,11 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
 
     hits: list[_MemoryForFileHit] = []
     to_render: list[dict[str, Any]] = []
-    for r in served:
+    for r, t in zip(served, trust, strict=True):
         hit = _hit(r, input)
         hits.append(hit)
         # Before the row is laid out: an unconfirmed meeting decision's label reads them.
-        apply_trust(hit, trust.get(str(r["memory_id"])))
+        apply_trust(hit, t)
         row = _with_ids(hit, r) | {"own": bool(r.get("own"))}
         # A taken-up row is read by its `files` alone, so it is never marked `unlinked`.
         to_render.append(row | {"taken_up": True} if r.get("taken_up") else _as_printed(row))

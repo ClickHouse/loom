@@ -59,6 +59,7 @@ served head's held rows retired as private work."""
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import dataclasses
 import json
@@ -66,7 +67,7 @@ import logging
 import re
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -86,7 +87,7 @@ from server.core import (
 )
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import codes_only
-from server.core.errors import ValidationError
+from server.core.errors import ValidationError, classified
 from server.core.event_source import STORE_PARTS_WITHHELD
 from server.core.logging_config import request_id_var
 from server.core.per_item_scope import Items, PerItemScope, Rows
@@ -96,6 +97,10 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeAddOutput,
     KnowledgeBulkAddInput,
     KnowledgeBulkAddOutput,
+    KnowledgeBulkDeleteInput,
+    KnowledgeBulkDeleteOutput,
+    KnowledgeDeleteInput,
+    KnowledgeDeleteOutput,
     KnowledgeUpsertInput,
     KnowledgeUpsertOutput,
 )
@@ -2890,3 +2895,451 @@ async def test_an_add_in_an_org_with_no_labelled_row_keeps_its_store_parts(
     assert re.search(rf'ch;dur=[0-9.]+;desc="{counted} statements?, ', timing)
     assert STORE_PARTS_WITHHELD not in ledger
     assert ledger[event_args.RESULT_PREFIX + "ch_statements"] == str(counted)
+
+
+# Scopes that cannot tell the documents their caller reads from those it does not: the
+# org's removals unread, a gate check of a lapsed entry unverified, or more removals than
+# one read takes. Each hides a row carrying an entry its caller may hold.
+UNJUDGED = pytest.mark.parametrize(
+    ("unjudged", "refusal"),
+    [
+        (
+            {"summary_unread": True, "removals_unverified": True},
+            namespace_labels.LabelStateUnavailable,
+        ),
+        (
+            {"unheld": {NS: (REMOVAL,)}, "removals_unverified": True},
+            namespace_labels.LabelStateUnavailable,
+        ),
+        ({"summary_unread": True}, namespace_labels.LabelSetsPastBound),
+    ],
+    ids=["unread", "unverified", "past-bound"],
+)
+
+
+def _unjudged(monkeypatch: pytest.MonkeyPatch, unjudged: dict[str, Any]) -> None:
+    """The op's label scope of the target, built with `unjudged`."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={}, **unjudged)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+async def _refused[E: Exception](
+    seam: _Seam, op: Callable[[], Awaitable[Any]], refusal: type[E]
+) -> tuple[E, Sent]:
+    """The refusal `op` answers, of exactly the type `refusal`, and the statements it
+    sent first."""
+    start = len(seam.sent)
+    with pytest.raises(refusal) as refused:
+        await _sent(seam, op)
+    assert type(refused.value) is refusal
+    return refused.value, seam.sent[start:]
+
+
+async def _delete_op(uri: str = HIDDEN[1]) -> KnowledgeDeleteOutput:
+    """A knowledge.delete of `uri`, as its op runs it."""
+    return await writes.handle_knowledge_delete(
+        KnowledgeDeleteInput(org=ORG, namespace=NS, source_uri=uri)
+    )
+
+
+async def _bulk_delete_op(uri: str = HIDDEN[1]) -> KnowledgeBulkDeleteOutput:
+    """A knowledge.bulk_delete of `uri` alone, as its op runs it."""
+    return await writes.handle_knowledge_bulk_delete_op(
+        KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=[uri])
+    )
+
+
+# Every op that writes or removes a document under its caller's label scope of the target.
+SCOPED_WRITES = pytest.mark.parametrize(
+    "op",
+    [_upsert_op, _wire_add_op, _batch_op, _delete_op, _bulk_delete_op],
+    ids=["upsert", "add", "bulk-add", "delete", "bulk-delete"],
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@SCOPED_WRITES
+@UNJUDGED
+async def test_a_scope_that_cannot_judge_the_documents_refuses_the_write_first(
+    monkeypatch: pytest.MonkeyPatch,
+    op: Callable[[], Awaitable[Any]],
+    unjudged: dict[str, Any],
+    refusal: type[namespace_labels.LabelStateUnavailable],
+) -> None:
+    """A labelled write or delete at an address whose live document carries a removal
+    entry, under a label scope that cannot tell whether its caller holds that entry: the
+    scope hides the document though the caller may read it. Fails when the op decides
+    over it as a document its caller is not served, removing it unannounced, past its
+    protection, and landing its row as at an empty address, or when the refusal reads the
+    address first, names it, or differs from the one at an address that holds nothing: it
+    is decided on the scope alone, 503 `label_state_unavailable`, the document left live."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, op)
+    _unjudged(monkeypatch, unjudged)
+    served = _doc(
+        HIDDEN[1],
+        namespace=NS,
+        reach_removed=[REMOVAL],
+        superseded_at=None,
+        protected_by="human:bob",
+        protected_at=AT,
+    )
+    names[NS][HIDDEN[1]] = served
+    refused, over_document = await _refused(seam, op, refusal)
+    assert names[NS][HIDDEN[1]] == served and len(names[NS]) == 1
+    assert not any("documents." in what for what, _ in over_document)
+    assert HIDDEN[1] not in str(refused)
+    _emptied(docs, seam, names)
+    at_empty, sent = await _refused(seam, op, refusal)
+    assert (str(at_empty), at_empty.extra) == (str(refused), refused.extra)
+    assert over_document == sent
+    assert not names[NS]
+
+
+# Scopes that may hide a document of the derived shadow its caller reads, which no read of
+# the sets at the address by their ids settles: the shadow's label sets went unread, or a
+# set that carries items was refused without a check of every item.
+SPLIT = pytest.mark.parametrize(
+    ("unjudged", "refusal"),
+    [
+        ({"shadows_unread": True}, namespace_labels.LabelStateUnavailable),
+        ({"items_unchecked": True}, namespace_labels.LabelStateUnavailable),
+    ],
+    ids=["shadows-unread", "items-unchecked"],
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@SCOPED_WRITES
+@SPLIT
+async def test_a_scope_that_may_hide_a_shadow_document_refuses_the_write_first(
+    monkeypatch: pytest.MonkeyPatch,
+    op: Callable[[], Awaitable[Any]],
+    unjudged: dict[str, Any],
+    refusal: type[namespace_labels.LabelStateUnavailable],
+) -> None:
+    """A write or delete in the target at an address whose live document, which a person
+    protected, is stored in the derived shadow under a label set the scope did not judge,
+    so it reads as one the caller is not served though the caller may read it. Fails when
+    the op removes it as the other name's document its caller is not served, unannounced
+    and past its protection, or when the refusal reads the address first, names it, or
+    differs from the one at an address that holds nothing: it is decided on the scope
+    alone, marked safe to resend, the document left live."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, op)
+    _unjudged(monkeypatch, unjudged)
+    theirs = _theirs(protected_by="human:bob", protected_at=AT)
+    names[SHADOW][HIDDEN[1]] = theirs
+    refused, over_document = await _refused(seam, op, refusal)
+    assert names[SHADOW][HIDDEN[1]] == theirs and len(names[SHADOW]) == 1
+    assert not names[NS]
+    assert not any("documents." in what for what, _ in over_document)
+    assert HIDDEN[1] not in str(refused) and "bob" not in str(refused)
+    assert refused.extra["retryable"] is True
+    _emptied(docs, seam, names)
+    at_empty, sent = await _refused(seam, op, refusal)
+    assert (str(at_empty), at_empty.extra) == (str(refused), refused.extra)
+    assert over_document == sent
+    assert not names[SHADOW]
+
+
+# Scopes that read the derived shadow short: more label sets than one read loads, whose
+# unloaded sets it admits none of that carries items, or past a bound on the items the
+# request checks. Each may hide a document of the shadow its caller reads; the op judges
+# the sets of the documents at its addresses by their ids instead.
+NARROWED = pytest.mark.parametrize(
+    "short",
+    [{"capped": frozenset({SHADOW})}, {"items_past_bound": True}],
+    ids=["capped", "items-past-bound"],
+)
+
+
+def _whole(monkeypatch: pytest.MonkeyPatch, *, reads: bool) -> None:
+    """The op's label scope of the target, which loads every set of the shadow and reads
+    the set 7 when `reads`."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows={SHADOW: (7,)} if reads else {},
+            loaded={SHADOW: frozenset({7})},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+def _checking(
+    targets: tuple[str, ...] | None,
+    short: dict[str, Any],
+    checked: Collection[tuple[str, int]],
+    *,
+    reads: bool,
+) -> label_scope.LabelScope:
+    """The op's label scope of the target, built with `short` by a build that checks the
+    items of the sets `checked` alone, as a citation's does (`namespace_labels.citing`):
+    one that checks the set 7's loads it, as read by its id, and reads it when `reads`;
+    one that checks other sets' reads none. Each leaves out the rows of the target that
+    `short` leaves out (`unheld`), which no check of the shadow's sets changes."""
+    kept = {"capped": short.get("capped", frozenset()), "unheld": short.get("unheld", {})}
+    if (SHADOW, 7) not in checked:
+        return label_scope.LabelScope(targets=targets, shadows={}, **kept)
+    return label_scope.LabelScope(
+        targets=targets,
+        shadows={SHADOW: (7,)} if reads else {},
+        loaded={SHADOW: frozenset({7})},
+        items_judged={SHADOW: frozenset({7})},
+        **kept,
+    )
+
+
+def _judged_by_id(
+    monkeypatch: pytest.MonkeyPatch, short: dict[str, Any], *, reads: bool
+) -> dict[str, label_scope.LabelScope]:
+    """The op's label scope of the target, built with `short`, until the op judges the sets
+    at its address (`namespace_labels.citing`): a build that checks the set 7's items alone
+    loads it, as read by its id, and reads it when `reads`; one that checks no set's items
+    reads none. After that, the request's reads take the last scope the citation built, as
+    the request's scopes then serve it (`namespace_labels.judged_at`). The dict holds that
+    scope; clear it for a new request."""
+    built: dict[str, label_scope.LabelScope] = {}
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        checked = per_item_scope.current().checked_sets
+        if checked is None:
+            return built.get("cited") or label_scope.LabelScope(
+                targets=targets, shadows={}, **short
+            )
+        return _checking(targets, short, checked, reads=reads)
+
+    real = namespace_labels._cited_scope
+
+    async def cited_scope(org: str, namespace: str) -> label_scope.LabelScope:
+        built["cited"] = await real(org, namespace)
+        return built["cited"]
+
+    async def by_id(org: str, shadow: str, ids: frozenset[int]) -> tuple[Any, ...]:
+        return ()
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(namespace_labels, "_cited_scope", cited_scope)
+    monkeypatch.setattr(namespace_labels, "_unloaded_sets", by_id)
+    return built
+
+
+async def _outcome(seam: _Seam, op: Callable[[], Awaitable[Any]]) -> tuple[Any, Sent]:
+    """What `op` answers, less what differs between runs (`_stripped`), or the refusal it
+    raises, and the statements it sent, run as a request of its own (in a task, so
+    nothing it judged outlives it)."""
+
+    async def run() -> Any:
+        return await op()
+
+    start = len(seam.sent)
+    try:
+        out, _ = await _sent(seam, lambda: asyncio.create_task(run()))
+    except Exception as e:  # noqa: BLE001 — a refusal is an outcome to compare
+        return (type(e), str(e), getattr(e, "extra", None)), seam.sent[start:]
+    return _stripped(out.model_dump()), seam.sent[start:]
+
+
+def _stripped(value: Any) -> Any:
+    """`value`, an answer's fields, less those that differ between runs (`_DIFFER`), at
+    any depth."""
+    if isinstance(value, dict):
+        return {k: _stripped(v) for k, v in value.items() if k not in _DIFFER}
+    if isinstance(value, list):
+        return [_stripped(v) for v in value]
+    return value
+
+
+def _held(names: dict[str, dict[str, DocumentRow]]) -> dict[str, Any]:
+    """What each name holds at each address: whose document, under which set, live or
+    not, and its text."""
+    return {
+        name: {
+            uri: (row.label_set_id, row.user_id, row.superseded_at is None, row.content)
+            for uri, row in held.items()
+        }
+        for name, held in names.items()
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@SCOPED_WRITES
+@NARROWED
+@pytest.mark.parametrize("reads", [True, False], ids=["served", "hidden"])
+async def test_a_short_scope_decides_the_address_by_its_own_sets(
+    monkeypatch: pytest.MonkeyPatch,
+    op: Callable[[], Awaitable[Any]],
+    short: dict[str, Any],
+    reads: bool,
+) -> None:
+    """A write or delete in the target at an address whose live document is stored in the
+    derived shadow under the set 7, past what the caller's scope reads of the shadow
+    (`capped`, where a set that carries items is never admitted unloaded, or
+    `items_past_bound`). Fails when the op decides otherwise than under a scope that reads
+    the shadow whole: removing a document the caller reads as one it is not served, or
+    refusing the write for the namespace's bound; or when, over a document the caller may
+    not read, its answer or counted statements differ from those at an address that holds
+    nothing. The op reads the heads at its address and judges their sets by their ids
+    (`writes.judge_addresses`)."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, op)
+    _whole(monkeypatch, reads=reads)
+    names[SHADOW][HIDDEN[1]] = _theirs()
+    whole, _ = await _outcome(seam, op)
+    after_whole = _held(names)
+    _emptied(docs, seam, names)
+    built = _judged_by_id(monkeypatch, short, reads=reads)
+    names[SHADOW][HIDDEN[1]] = _theirs()
+    narrowed, over_document = await _outcome(seam, op)
+    assert (narrowed, _held(names)) == (whole, after_whole)
+    if reads:
+        return
+    _emptied(docs, seam, names)
+    built.clear()
+    at_empty, sent = await _outcome(seam, op)
+    assert narrowed == at_empty
+    assert _counted(over_document) == _counted(sent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@pytest.mark.parametrize(
+    "op",
+    # `knowledge.bulk_add` leaves a document stored under the other name of its address.
+    [_upsert_op, _wire_add_op, _delete_op, _bulk_delete_op],
+    ids=["upsert", "add", "delete", "bulk-delete"],
+)
+async def test_a_document_stored_since_the_write_judged_its_address_refuses_it(
+    monkeypatch: pytest.MonkeyPatch, op: Callable[[], Awaitable[Any]]
+) -> None:
+    """A write or delete under a capped scope, which reads another set of the shadow,
+    that judged its address while it held nothing, and then finds a document there in the
+    shadow under a set it neither judged nor loaded (one stored since). Fails when the op
+    decides over it as one its caller is not served, removing it unannounced though the
+    caller may read it, or answering it as missing: it refuses, marked safe to resend, and
+    leaves the document live (`write_labels.unjudged`)."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, op)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows={SHADOW: (5,)},
+            loaded={SHADOW: frozenset({5})},
+            capped=frozenset({SHADOW}),
+        )
+
+    async def by_id(org: str, shadow: str, ids: frozenset[int]) -> tuple[Any, ...]:
+        return ()
+
+    def held_nothing(uris: Any, heads: Any, scope: Any) -> write_labels.Judged:
+        # The address as the write judged it, before the document was stored.
+        return write_labels.Judged(frozenset(uris), ())
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(namespace_labels, "_unloaded_sets", by_id)
+    monkeypatch.setattr(write_labels, "judgement", held_nothing)
+    theirs = _theirs(label_set_id=9)
+    names[SHADOW][HIDDEN[1]] = theirs
+    outcome, _ = await _outcome(seam, op)
+    assert names[SHADOW][HIDDEN[1]] == theirs and not names[NS]
+    assert outcome[0] is namespace_labels.LabelStateUnavailable, outcome
+    assert outcome[1] == write_labels.UNJUDGED_DOCUMENT_TEXT
+    assert outcome[2]["retryable"] is True
+
+
+def test_a_write_judges_a_document_at_its_address_by_what_it_judged_there() -> None:
+    """`write_labels.unjudged` over the documents at an address a write judged: the sets
+    of 7 (read) and 8 (hidden) were judged there, the scope loads and reads 7. Fails when
+    a row the scope reads, one under a set judged hidden, one of the target, one at
+    another address or one outside the write is refused, or when one under a set judged
+    read that a scope hides, or one under a set stored since that the scope neither loads
+    nor judges by its entries, is not."""
+    scope = label_scope.LabelScope(
+        targets=(NS,),
+        shadows={SHADOW: (7,)},
+        loaded={SHADOW: frozenset({7})},
+        capped=frozenset({SHADOW}),
+    )
+    entries = ["r1#0"]
+    plain_set = label_scope.label_identity(entries, 0)
+    loads_plain = dataclasses.replace(scope, loaded={SHADOW: frozenset({7, plain_set})})
+    heads = ({"label_set_id": 7}, {"label_set_id": 8})
+    with write_labels.deciding_in_block():
+        write_labels.deciding(
+            NS, write_labels.Judged(frozenset({HIDDEN[1]}), heads, frozenset({7}))
+        )
+        assert not write_labels.unjudged(_theirs(), scope)
+        assert not write_labels.unjudged(_theirs(label_set_id=8), scope)
+        assert not write_labels.unjudged(_doc(HIDDEN[1], namespace=NS, label_set_id=0), scope)
+        assert not write_labels.unjudged(
+            _doc("kb/other.md", namespace=SHADOW, label_set_id=9), scope
+        )
+        assert not write_labels.unjudged(
+            _theirs(label_set_id=plain_set, input_namespaces=entries), loads_plain
+        )
+        assert write_labels.unjudged(_theirs(), dataclasses.replace(scope, shadows={}))
+        assert write_labels.unjudged(_theirs(label_set_id=9), scope)
+        assert write_labels.unjudged(
+            _theirs(label_set_id=plain_set, input_namespaces=entries), scope
+        )
+    assert not write_labels.unjudged(_theirs(label_set_id=9), scope)
+
+
+# Each bound a refusal can name: the org's removal entries, then the shadow's sets that
+# carry items and their item rows per request, then the shadow's sets per read.
+_BOUNDS = ("LOOM_LABEL_REMOVALS_MAX", "(1,000)", "(20,000)", "(50,000)")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refused", "named"),
+    [
+        ({"summary_unread": True}, {"LOOM_LABEL_REMOVALS_MAX"}),
+        ({"items_past_bound": True}, {"(1,000)", "(20,000)"}),
+        ({"capped": frozenset({SHADOW})}, {"(50,000)"}),
+        ("address", {"(1,000)", "(20,000)"}),
+    ],
+    ids=["removals", "items", "sets", "address"],
+)
+async def test_each_refusal_past_a_bound_names_that_bound_and_what_lifts_it(
+    monkeypatch: pytest.MonkeyPatch, refused: dict[str, Any] | str, named: set[str]
+) -> None:
+    """Fails when a refusal past a bound names another bound than the one passed, or not
+    what lifts it, or is marked otherwise than below: the org's removal entries past
+    `label_removals_max`, which an operator raises (`namespace_labels.short_scope`); the
+    shadow's sets that carry items or their item rows past what one request checks, or
+    its sets past what one read loads, which no setting raises, each marked safe to
+    resend, as raised before the op ran, after `retry_after_s`; and the sets of the
+    documents at a write's own addresses past the item bounds
+    (`namespace_labels.judged_at`), marked not `retryable`, with no retry hint and of the
+    `configuration` category, which no SDK resends, since the same write is refused
+    again."""
+    done = "nothing was changed."
+    if refused == "address":
+
+        @asynccontextmanager
+        async def past(*_: Any, **__: Any) -> Any:
+            raise namespace_labels.LabelSetsPastBound("past")
+            yield
+
+        monkeypatch.setattr(namespace_labels, "citing", past)
+        with pytest.raises(namespace_labels.LabelSetsPastBound) as raised:
+            await namespace_labels.judged_at(ORG, NS, [_theirs().model_dump()], done)
+        error: Exception | None = raised.value
+    else:
+        assert isinstance(refused, dict)
+        error = namespace_labels.short_scope(label_scope.LabelScope(targets=(NS,), **refused), done)
+    assert type(error) is namespace_labels.LabelSetsPastBound
+    text = str(error)
+    assert {b for b in _BOUNDS if b in text} == named, text
+    lifts = "an operator raises" if "LOOM_LABEL_REMOVALS_MAX" in named else "no setting raises"
+    assert lifts in text and done in text
+    resent = refused != "address"
+    detail = classified(error.to_detail(), 503)
+    assert (detail["retryable"], detail.get("retry_after_s")) == (resent, 5 if resent else None)
+    assert (detail["category"] == "configuration") is not resent

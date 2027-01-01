@@ -3,6 +3,9 @@
 The comparison of a day with the stored day before it, the keys that did not run and
 the keys a role is not shown live in the statement, so each test stores literal rows in
 clickhouse-local and reads them through the handler and the statement the server runs.
+The pass that stores the counts has no caller and counts every row of the namespace, so
+a caller whose label scope may leave one out is answered none of them, decided before
+the stored rows are read.
 """
 
 from __future__ import annotations
@@ -13,6 +16,8 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope, naming
+from server.core.label_scope import LabelScope
 from server.identity.api.models_findings_history import (
     NamespaceFindingsHistoryInput,
     NamespaceFindingsHistoryOutput,
@@ -510,3 +515,128 @@ async def test_a_row_whose_maps_disagree_is_answered_and_fails_nothing(
     assert today.counts == {"audit.a": 2, "audit.b": 5}
     # Version 0 on both days compares; version 0 against 1 is a changed rule.
     assert (today.rose, today.rule_changed) == (["audit.b"], ["audit.a"])
+
+
+# Scopes that may leave out a row the pass counted: a lapsed removal the caller does not
+# hold, removals that could not be read, the shadow's sets unread, a set of the shadow the
+# caller does not read, and a shadow none of whose sets it reads. Each sets one cause
+# alone, as the loader sets unread removals apart from unread sets. The pass reads no row
+# of the shadow, yet a caller who misses a set of it is withheld the counts too, by the
+# rule of a pass's figures.
+SHADOW, READ_SET = naming.shadow_of(NS), 7
+HIDES_REMOVAL = LabelScope(targets=(NS,), unheld={NS: ("finance#0:default_label",)})
+REMOVALS_UNREAD = LabelScope(targets=(NS,), summary_unread=True)
+SETS_UNREAD = LabelScope(targets=(NS,), shadows_unread=True)
+MISSES_SET = LabelScope(
+    targets=(NS,),
+    shadows={SHADOW: (READ_SET,)},
+    loaded={SHADOW: frozenset({READ_SET, READ_SET + 1})},
+)
+READS_NO_SET = LabelScope(targets=(NS,), loaded={SHADOW: frozenset({READ_SET})})
+HIDING = pytest.mark.parametrize(
+    "scope",
+    [HIDES_REMOVAL, REMOVALS_UNREAD, SETS_UNREAD, MISSES_SET, READS_NO_SET],
+    ids=["hides_removal", "removals_unread", "sets_unread", "misses_a_set", "reads_no_set"],
+)
+# Scopes that keep every row: the plain filter, and every set of the shadow read.
+READS_EVERY_SET = LabelScope(
+    targets=(NS,), shadows={SHADOW: (READ_SET,)}, loaded={SHADOW: frozenset({READ_SET})}
+)
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> list[tuple[str, ...] | None]:
+    """Every read takes `scope` as the request's label scope. Returns the targets each
+    load named."""
+    loads: list[tuple[str, ...] | None] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        assert org == ORG
+        loads.append(targets)
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    return loads
+
+
+@needs_clickhouse
+@HIDING
+async def test_a_caller_whose_labels_may_hide_a_row_is_answered_no_stored_count(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+) -> None:
+    """Fails when a caller whose label scope may leave out a row of the namespace is
+    answered a stored day, code, count or kind: the pass that stored them has no caller
+    and counts every row, a row that carries a removal the caller does not hold included,
+    so each can turn on a row the caller is not served."""
+    monkeypatch.setattr(worklist, "KINDS", (*worklist.KINDS, ADMIN_KIND))
+    loads = _scoped(monkeypatch, scope)
+    out = await _read(monkeypatch, _sealed_rows(), role="viewer")
+    assert (out.days, out.codes, out.not_shown) == ([], [], [])
+    assert out.counts_withheld is True
+    assert loads == [(NS,)]
+    # What the namespace's settings decide, and no row, is still answered.
+    assert (out.window_days, out.cadence_seconds) == (10, settings.curator_cadence_seconds)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "scope", [LabelScope(targets=(NS,)), READS_EVERY_SET], ids=["plain", "reads_every_set"]
+)
+async def test_a_caller_whose_labels_keep_every_row_is_answered_the_stored_counts(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+) -> None:
+    """Fails when a caller whose label scope keeps every row of the namespace and of its
+    shadow, or a request with no caller (the plain filter), is withheld the counts."""
+    _scoped(monkeypatch, scope)
+    out = await _read(monkeypatch, [_stored(0, {"audit.a": 5}), _stored(1, {"audit.a": 3})])
+    assert out.counts_withheld is False
+    assert [(d.counts, d.rose) for d in out.days] == [
+        ({"audit.a": 5}, ["audit.a"]),
+        ({"audit.a": 3}, []),
+    ]
+
+
+@HIDING
+async def test_the_stored_rows_are_not_read_for_a_caller_withheld_them(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+) -> None:
+    """Fails when the stored rows are read for a caller who is withheld their counts: the
+    label state decides before any read, so the statements a call sends and their figures
+    are the same whatever the namespace stored."""
+
+    async def caller(org: str, namespace: str) -> Caller:
+        return Caller("admin", "ann")
+
+    def unread() -> None:
+        raise AssertionError("the stored counts were read")
+
+    _scoped(monkeypatch, scope)
+    monkeypatch.setattr(handler, "caller_on", caller)
+    monkeypatch.setattr(store, "get_client", unread)
+    out = await handler.handle_namespace_findings_history(
+        NamespaceFindingsHistoryInput(org=ORG, namespace=NS, days=30)
+    )
+    assert out.counts_withheld is True and out.days == []
+
+
+async def test_a_label_state_that_cannot_be_read_fails_the_call_before_any_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a label state that cannot be loaded answers the stored counts, or reads
+    them, instead of failing the call."""
+
+    async def caller(org: str, namespace: str) -> Caller:
+        return Caller("admin", "ann")
+
+    async def broken(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        raise RuntimeError("grants unreadable")
+
+    def unread() -> None:
+        raise AssertionError("the stored counts were read")
+
+    monkeypatch.setattr(label_scope, "_loader", broken)
+    monkeypatch.setattr(handler, "caller_on", caller)
+    monkeypatch.setattr(store, "get_client", unread)
+    with pytest.raises(RuntimeError, match="grants unreadable"):
+        await handler.handle_namespace_findings_history(
+            NamespaceFindingsHistoryInput(org=ORG, namespace=NS, days=30)
+        )
