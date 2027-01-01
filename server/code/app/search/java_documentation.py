@@ -542,6 +542,9 @@ def _return_contract(pool: list[CodeUnit], unit: CodeUnit, owner: str, method: s
     # duplicate pool too, even if their outline missed the first page.
     opening = re.compile(rf"\b{method}\s*\(")
     returns = re.compile(rf"\b{owner}\s+{method}\s*\(")
+    # A subclass can override this call with a narrower return type.
+    subclass = re.compile(rf"\bclass\s+\w+(?:\s*<[^{{}}]+>)?\s+extends\s+(?:\w+\s*\.\s*)*{owner}\b")
+    override = re.compile(rf"\bpublic\b[^;{{}}()=]*\b{method}\s*\(\s*\)")
     for u in pool:
         if (
             u.kind == "function"
@@ -563,9 +566,9 @@ def _return_contract(pool: list[CodeUnit], unit: CodeUnit, owner: str, method: s
             or '"""' in u.body
         ):
             return False
-        code = _INERT.sub(" ", u.body)
+        code = _INERT.sub(" ", u.body.removeprefix(continuation_prefix("//")))
         if u.path != unit.path:
-            if returns.search(code):
+            if returns.search(code) or (subclass.search(code) and override.search(code)):
                 return False
         elif len(opening.findall(code)) != int(u is unit) or re.search(
             r"""["']|/\*|\*/|\b(?:class|interface|enum|record)\s+\w+|\bnew\s+[^;{}]+\)\s*{""",

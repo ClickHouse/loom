@@ -65,6 +65,45 @@ async def test_the_return_contract_gets_the_body_without_changing_the_cursor(
     assert st.result.units == budget_units(order[1:5], cap)[0]
 
 
+@pytest.mark.parametrize(
+    "header",
+    ["class Leaf extends Task", continuation_prefix("//") + "public class Leaf extends pkg.Task"],
+)
+async def test_a_covariant_override_keeps_the_subclass_contract(header: str) -> None:
+    rows, st = _page(), _state()
+    override = "    /** @return this leaf */\n    public Leaf detach() { return this; }\n"
+    rows[0].body = header + " {\n" + override + rows[0].body.partition("\n")[2]
+    rows[2].body = rows[2].body.replace("the first waiting task", "a task or null")
+    query = _QUESTION.replace("picked == first", "picked == leaf")
+    order = await _order(st, rows, query)
+    ordinary, _ = budget_units(order[:5], 825)
+    assert [u.unit_id for u in ordinary if u.body] == ["1"]
+    await _serve(st, order, query, 825)
+    assert st.result.units == ordinary
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "/** See {@link #detach()} */\n    public Leaf detach(int i) { return this; }",
+        "public Task first() { return detach(); }",
+    ],
+)
+def test_a_reference_or_an_overload_does_not_override_the_call(member: str) -> None:
+    rows, st = _page(), _state()
+    rows[0].body = rows[0].body.replace("}\n", "    " + member + "\n}\n")
+    place_java_context(st, rows, _QUESTION, [])
+    assert st.body_group == ("3",)
+
+
+def test_a_type_bound_does_not_make_the_other_class_a_subclass() -> None:
+    rows, st = _page(), _state()
+    rows[1].body = rows[1].body.replace("class Batch", "class Batch<T extends Task>")
+    place_java_context(st, rows, _QUESTION, [])
+    assert st.body_group == ("3",)
+
+
 def test_an_unannotated_method_with_an_inline_return_tag() -> None:
     rows, st = _page(), _state()
     rows[2].body = "class Task {\n    /** @return the next task */\n" + _METHOD.replace(
