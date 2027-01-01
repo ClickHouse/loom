@@ -36559,7 +36559,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_copy_rule_run.py` and `tests/unit/test_copy_rule_preview.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1377. **A memory's code links are joined to the row stored under their name with their
+1379. **A memory's code links are joined to the row stored under their name with their
       id** (no migration, no setting, no stored form, no wire field;
       `store.code_links.stored_at`). N matches a link to a memory head by the namespace it
       stores and its memory id wherever links meet heads (the code state of `memory.get`,
