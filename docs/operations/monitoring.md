@@ -351,6 +351,15 @@ Any other caller gets each of the three as `warn`, with `data.read` `not_permitt
 caller's own reach is no health problem, and counts an `unread` one, a read that failed,
 as a warning.
 
+`embedding_stubs` and `procedure_plane` count only the rows the caller's labels let it
+read: a memory row or stub under a removal entry the caller does not hold counts for
+none. A named namespace's counts include the rows of its derived shadow under the label
+sets the caller reads; the org's include no derived shadow's rows. A procedure run counts
+only where the caller reads every procedural row of its key, and `procedures_run` counts
+each namespace's key once. Where the caller's label scope cannot be read, both checks
+answer `warn` with `data.read` `unread` and nothing counted
+([health counts](../architecture/labels.md#health-counts)).
+
 ### Capacity class
 
 A capacity class is the size a deployment is admitted to: `10m` holds up to ten million

@@ -7314,6 +7314,33 @@ caller counts every row. Where the caller's label scope cannot be read,
   since the retirement would serve that row to nobody
   ([consolidating duplicate registrations](document-sources.md#consolidating-duplicate-registrations)).
 
+### Health counts
+
+`ops.health`'s `embedding_stubs` and `procedure_plane` checks count rows of
+`loom.memory_embeddings`, `loom.memory` and `loom.procedure_runs` under the caller's label
+scope, with no version a publication request lets in (`ops._label_scope`): over the
+namespace the call names, its readable shadow included, or with none over the whole org,
+whose condition reads no derived shadow, so no shadow row counts there.
+
+- A pending stub and an active or quarantined procedure count only where the condition
+  admits the row, in the statement (`ops_store.embedding_stub_count`,
+  `procedure_plane_health.procedure_plane`).
+- A run row carries no label, and a run of a kept version or of a labelled copy is
+  recorded under the target's name and the key. So the procedure read takes every
+  procedural row of the names it counts, those the condition leaves out too, tests the
+  condition on each, and a run counts, with its success and retention pair, only where
+  the caller is served every procedural row of its key. A run of a key with no
+  procedural row counts for no caller.
+- The packs are calls, counted from their ledger rows. A pack that touched a labelled row
+  keeps no arguments (`args_withheld`), as every reader of the ledger sees it, so it counts
+  among the packs and shows no procedure.
+- The procedure read takes the rows the condition leaves out, and both reads grow with
+  them, so the request holds its store figures back where the scope or the org's label
+  state may hide a row (`request_work.withhold_store_parts_under`).
+- A label scope that cannot be read counts neither: both checks answer `warn` with
+  `data.read` `unread`, as a reach that cannot be read answers
+  ([`ops.health`](../operations/monitoring.md#opshealth)).
+
 ### The request ledger of labelled rows
 
 A request's row in `loom.agent_events` is filed under the namespace the request names, the

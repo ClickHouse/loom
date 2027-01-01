@@ -39239,6 +39239,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_review_op.py` and `tests/unit/test_audit_label.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1455. **`ops.health`'s `embedding_stubs` and `procedure_plane` checks count only the rows
+      their caller's label scope admits** (no migration, no setting, no stored form, no
+      wire field; `ops._label_scope`, `ops_store.embedding_stub_count`,
+      `procedure_plane_health.procedure_plane`). N counts a stub and a procedure only
+      where the condition admits its row, and a run only where the caller is served every
+      procedural row of its key; with no namespace it counts no derived shadow's row, and
+      with one it counts the rows of the shadow's label sets the caller reads. N-1 counts
+      every row of the namespace's own name, or of every name of the org. Where such rows
+      exist the builds answer differently: N's counts can be lower, or higher for a
+      namespace whose shadow the caller reads, and N's `procedures_run` counts each
+      namespace's key once where N-1's counts keys across namespaces once. N answers both
+      checks `warn` with `data.read` `unread` where the caller's label scope cannot be
+      read, where N-1 answers the counts, and N holds the request's store figures back in
+      an org that may hold a labelled row. On 1,200,000 memory rows and vector rows and
+      1,000,000 runs, N's org-wide procedure read took 268 ms and 47 MB where N-1's took
+      213 ms and 32 MB, and its stub count 39 ms and 16 MB read where N-1's took 26 ms and
+      4.8 MB. A dashboard of either build renders either answer, and neither build stores
+      anything, so an upgrade and a rollback need no step.
+      `tests/unit/test_ops_health_label_counts_local_ch.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
