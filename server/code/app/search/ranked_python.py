@@ -13,7 +13,7 @@ from server.code.domain.extract.py_layouts import is_vendored
 from server.code.domain.symbol_body import python_function, retained_source_lines
 from server.code.domain.units import CodeUnit
 
-_MAX_PIECES = 4
+_MAX_PIECES = 4  # not a setting: keep the same definition limit as the search window
 
 
 def production_source(unit: CodeUnit, *, methods: bool = False) -> bool:
