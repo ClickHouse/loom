@@ -38163,7 +38163,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_review_queue_sql.py` and `tests/unit/test_review_queue.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1428. **`namespace.findings_history` serves the stored finding counts only to a caller
+1429. **`namespace.findings_history` serves the stored finding counts only to a caller
       whose label scope keeps every row of the namespace and of its shadow** (no
       migration, no setting, no stored form; one wire field added, `counts_withheld`;
       `namespace_findings_history.handle_namespace_findings_history`). N decides by the
