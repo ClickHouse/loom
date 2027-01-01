@@ -7,8 +7,10 @@ and an undeleted one before a deleted one where the read serves both. A newer ro
 shadow under a label set the reader does not hold answers only where the read tests no
 label condition and its caller judges the row: the key of an id, a declared list's heads.
 An id under two keys of the namespace, one of them deleted since, answers by its live key,
-and is a conflict peer its reader may be named while the scope admits that key.
-`test_corrections.py` holds the picked entries the newest live versions leave out."""
+and is a conflict peer its reader may be named while the scope admits that key. A deleted
+id stays such a peer while the scope admits a key's tombstone: that check tests no deleted
+flag. `test_corrections.py` holds the picked entries the newest live versions leave
+out."""
 
 from __future__ import annotations
 
