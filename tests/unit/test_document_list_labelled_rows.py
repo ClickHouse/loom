@@ -1,8 +1,8 @@
 """A labelled document is stored in its target's derived shadow, and so are its parse
 record, its open marks and its chunks' retirements. A list filter that reads those side
-rows (`property_equals`, `stale`, the stale_since page, `protected`) keeps each document
-the caller's label scope admits under either name, as the list by time serves it, and none
-it hides; a list row under a protected prefix of its target says so; a page read at its
+rows (`property_equals`, `stale`, the stale_since page, `protected`, a `repo` list's
+namespaces) keeps each document the caller's label scope admits under either name, as the
+list by time serves it, and none it hides; a list row under a protected prefix of its target says so; a page read at its
 addresses serves no row the scope hides; and an upsert's duplicate chunk count counts the
 chunks the caller reads and no other. The statements run on clickhouse-local against the
 real tables, under a loader that answers as the real one does: a scope of a target reads
@@ -232,6 +232,33 @@ async def test_the_stale_since_page_holds_the_served_documents_and_no_hidden_one
         ch=_local(*_every_document()),
     )
     assert {(k.namespace, k.source_uri) for k in page} == SERVED
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("kept", "listed"),
+    [({"a.md", "b.md", "c.md", "d.md"}, [NS]), ({"b.md"}, [NS]), ({"c.md", "d.md"}, [])],
+    ids=["every document", "a served document in the shadow", "hidden documents alone"],
+)
+async def test_a_repo_candidate_is_kept_only_for_a_mark_the_scope_serves(
+    kept: set[str], listed: list[str]
+) -> None:
+    """A `repo` list's readable candidate namespace counts toward its cap only when it
+    holds an open mark in the repository that the scope serves, under its name or its
+    shadow's: fails when a namespace whose marks are all on hidden documents is kept, or
+    one whose only served mark is stored in its shadow is dropped."""
+    rows = [
+        statement
+        for n, (namespace, uri, label, removed) in enumerate(DOCS, start=1)
+        if uri in kept
+        for statement in (
+            _doc(namespace, uri, label, removed),
+            _mark(n, namespace, uri),
+            _episode(n, namespace, uri, label),
+        )
+    ]
+    found = await document_marks.served_mark_namespaces(ORG, [NS], "r1", ch=_local(*rows))
+    assert found == listed
 
 
 @needs_clickhouse

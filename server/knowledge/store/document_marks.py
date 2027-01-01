@@ -747,6 +747,45 @@ async def repo_namespaces_page(
     return [str(r["namespace"]) for r in rows]
 
 
+async def served_mark_namespaces(
+    org: str, namespaces: Sequence[str], repo_id: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """Those of `namespaces`, in order, that hold an open mark in `repo_id`, or a decision
+    mark of one of its documents, that the request's label scope serves, under the
+    namespace's name or a shadow of it the scope reads, as a stale list's page keeps one
+    (`stale_page`): a mark of a document the condition admits, and of a shadow's only
+    one whose episode it admits (`served_open_rows`). A `repo` list judges its readable
+    candidates (`repo_namespaces_page`, read without a label condition) by it before
+    they count toward its cap. A scope that leaves no row of `namespaces` out keeps them
+    all, with no read. The request's store figures are decided by the scope and the org
+    first (`request_work.decided_scope`)."""
+    if not namespaces:
+        return []
+    scope = await request_work.decided_scope(org, namespaces)
+    if scope.plain:
+        return list(namespaces)
+    params: dict[str, Any] = {"org": org, "n": 2 * len(namespaces)}
+    marked = _repo_term(params, repo_id)
+    shadows = label_scope.reads_shadows(scope, scope.targets or ())
+    marked += served_open_rows(scope, shadows, params, prefix="so")
+    names = label_scope.key_sql(scope, params)
+    admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
+    open_set = (
+        f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND {names}"
+        f" AND tombstoned_at IS NULL{marked}"
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT namespace {open_set}"
+        " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+        f" FINAL WHERE org = {{org:String}} AND {admitted}"
+        f" AND (namespace, source_uri) IN (SELECT namespace, source_uri {open_set}))"
+        " LIMIT {n:UInt32}",
+        params,
+    )
+    found = {naming.target_of(str(r["namespace"])) for r in rows}
+    return [ns for ns in namespaces if ns in found]
+
+
 async def event_namespaces_page(
     org: str,
     repo_id: str,

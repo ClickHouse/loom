@@ -1655,9 +1655,20 @@ and applies the condition after the merge, so a namespace whose only document is
 caller reads more rows and bytes than one that holds no document, though both answer the same
 page, folder counts and cursor. A later read of the page's addresses (`documents.list_rows_at`,
 the chunk counts, parse records and marks) reads under the same targets, so the list's decision
-covers it. A `mine` list decides before it reads the stewardship items (`stewardship.attention`)
-and a list of deleted documents before its statement (`documents.judged_scope`), so each answers
-with the figures of a namespace that holds no document.
+covers it. A `mine` list decides before it reads the stewardship items (`stewardship.attention`),
+so it answers with the figures of a namespace that holds no document. A list of deleted documents
+holds its figures back on every page, since it reads on past the documents removed for privacy.
+
+A `repo` list, and the repository totals of `knowledge.inspect`, find their namespaces in the
+org's open marks of every namespace, with no label condition and whatever namespace the caller
+reads (`marks_read.repo_namespaces`, `document_marks.repo_namespaces_page`, and the mark events
+`event_namespaces` reads), so each holds the request's figures back on every call, before its
+first page. A candidate the caller reads counts toward the cap of 200 only when it holds a mark in
+the repository that its label scope serves, under its name or a shadow of it the scope reads, as
+the stale page keeps one (`document_marks.served_mark_namespaces`): a namespace whose marks there
+are all on documents hidden from the caller is not listed, cuts no other and is not noted as
+`repo_namespaces_capped`. A scope that leaves no row of the candidates out keeps them all and sends
+no statement for it.
 
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by
