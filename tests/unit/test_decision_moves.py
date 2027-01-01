@@ -578,7 +578,7 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
         assert kw == {"scrubbed": [40, 41], "scrubbed_at": key, "keeping": {"sha-now"}}
         return {3: "sha-old"}
 
-    async def redact(org: str, key: Any, texts: Any, **kw: Any) -> Any:
+    async def redact_there(org: str, key: Any, texts: Any, **kw: Any) -> Any:
         assert kw["found"] == {3: "sha-old"}
         return decision_purge.Redaction(left=w.redaction_left, refused=0)
 
@@ -643,7 +643,7 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
     monkeypatch.setattr(m, "content_authors_of", authors)
     monkeypatch.setattr(m.decision_purge, "whole_texts", whole_texts)
     monkeypatch.setattr(m.decision_purge, "stating_under_other_name", stating)
-    monkeypatch.setattr(m.decision_purge, "redact_other_name", redact)
+    monkeypatch.setattr(m.decision_purge, "redact_other_name", redact_there)
     return w
 
 
