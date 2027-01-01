@@ -146,6 +146,31 @@ async def test_an_ambiguous_callee_cannot_move() -> None:
     assert await _order(_state(), rows, _READ) == rows
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "I used current::Label::read. What does legacy::Label::read return?",
+        "Does legacy::Label::read accept x?",
+        "What does Label::read return?",
+    ],
+)
+async def test_a_second_crate_can_supply_the_requested_entry(query: str) -> None:
+    def in_crate(name: str) -> list[CodeUnit]:
+        units = _forwarded()
+        for unit in units:
+            unit.path = f"{name}/{unit.path}"
+            unit.symbol = unit.symbol.replace("crate::", f"{name}::")
+            unit.unit_id = f"{name}.{unit.unit_id}"
+        return units
+
+    current = in_crate("current")
+    legacy = in_crate("legacy")
+    rows = [current[0], legacy[0], legacy[5], *current[1:]]
+    assert await _order(_state(), rows, query) == rows
+    if "current::" in query:
+        assert await _order(_state(), current, query) == current
+
+
 @pytest.mark.parametrize("index", [0, 5])
 async def test_library_and_binary_do_not_share_a_crate_root(index: int) -> None:
     rows = _forwarded()

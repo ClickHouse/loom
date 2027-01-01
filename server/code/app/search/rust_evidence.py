@@ -108,7 +108,7 @@ class _Pool:
         crate = first.path.split("/")
         if "src" not in crate:
             return
-        prefix = first.path.rpartition("src/")[0] + "src/"
+        prefix = "/".join(crate[: crate.index("src") + 1]) + "/"
         paths: dict[str, str] = {}
         for u in hits:
             path = u.path
@@ -280,6 +280,23 @@ def _displays(
     return selected
 
 
+def _unique_calls(prose: str, calls: list[tuple[str, str]], hits: list[CodeUnit]) -> bool:
+    # A crate-local pool cannot choose between two identically spelled
+    # entry points. Check qualifiers and all hits before narrowing to a crate.
+    if not calls:
+        return True
+    if len(calls) > 2:
+        return False
+    qualified = re.findall(r"\b(?:\w+::)*[A-Z]\w*::[a-z_]\w*\b", prose)
+    if len(set(qualified)) != len(calls):
+        return False
+    for typ, name in calls:
+        suffix = f"::{typ}::{name}"
+        if sum(u.path.endswith(".rs") and unnumbered(u.symbol).endswith(suffix) for u in hits) != 1:
+            return False
+    return True
+
+
 def select_rust(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> RustSelection | None:
@@ -306,6 +323,8 @@ def select_rust(
     if re.search(r"::\s*<|\b\w+\s*(?:\(|!\s*[\[({])", rest):
         return None
     hits = ranked + duplicates
+    if not _unique_calls(prose, calls, hits):
+        return None
     pool = _Pool(first, hits)
     if formatting:
         # A conversion inside a factory's arguments describes the input.
