@@ -1949,11 +1949,13 @@ A version whose newest head is `erased` or scrubbed is not read again, so a run 
 completes leaves none to find. A writer's refusal fails the step, which runs again, and so
 does a namespace of the org being restored when the step starts, or when a page that read it
 is about to write (`namespace_restoring`). That refusal does not count the erasure's
-attempt: a restore ends, or waits for an operator, so it never abandons the erasure. The
-earlier head rows that still name the user, among them the batch's row below a user's
-`withdrawn` version that the erasure stripped, and an erased version's segments, vectors and
-code rows, stay on the shard, refused by the head check, until the masking pass deletes them
-([the masking pass](#the-masking-pass)).
+attempt: a restore ends, or waits for an operator, so it never abandons the erasure. A page
+whose writers a move holds, from its step 4 to its flip, fails the step the same way without
+counting its attempt (`move_holds_writers`): a split holds them for its range's `term_df`
+recount, up to an hour. The earlier head rows that still name the user, among them the
+batch's row below a user's `withdrawn` version that the erasure stripped, and an erased
+version's segments, vectors and code rows, stay on the shard, refused by the head check,
+until the masking pass deletes them ([the masking pass](#the-masking-pass)).
 
 `content_shards.drop`, a namespace erasure's step after `pg_knowledge.delete`, runs for
 each namespace of the scope that has a directory row, its shadow and mirrors among them:
@@ -3092,6 +3094,11 @@ namespaces already back write while the others come back. At 1 the statements ru
 another. The commands read the setting from their own environment or settings file, not from
 the deployment's runtime overrides.
 
+The content scale gates judge a full shard of the layout whose recount gains only from the
+namespaces at once: 10^4 namespaces of 10^5 chunks, each one range at the default
+`knowledge_content_recount_range_postings`, restored on writer replicas of 2 × 32 vCPU at
+the default 8. They fail a run set up otherwise (`bench/content_scale_gates.py`).
+
 A namespace whose step fails is logged as it fails while the others go on, and stays
 `restoring`, named in `coverage`, if it failed before it was set `active`. The run then
 fails with the error of the smallest namespace that failed, leaving the namespaces not yet
@@ -3455,9 +3462,14 @@ which a split's flip reads its shards under): it would put the backup's copy of 
 buckets in place of the one a lost target sets the buckets back on, and a set-back replays
 the batch logs from an hour before the flip alone.
 
-A split's pause is steps 4 to 7, which read only the rows written since `t1` and the
-target's own counts. Its candidate statements stay one a shard: no key range splits one
-shard's statement, and the lever on a statement's cost is the chunks a shard holds.
+A split's pause is steps 4 to 7, which read the rows written since `t1` and recount the
+target's `term_df` from what it holds, about 39 minutes for half a full shard with 8 ranges
+at once on a target scaled for it ([restore](#restore)). The content scale gates hold a
+split's pause to an hour, and a whole namespace's move, which recounts nothing, to 5 minutes
+(`bench/content_scale_gates.py`). A user erasure's page that meets the pause runs again
+without counting the erasure's attempt ([erasure](#erasure)). A split's candidate statements
+stay one a shard: no key range splits one shard's statement, and the lever on a statement's
+cost is the chunks a shard holds.
 
 ## Registries
 

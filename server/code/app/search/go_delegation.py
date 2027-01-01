@@ -115,6 +115,7 @@ def place_forwarded(st: _SearchState, ranked: list[CodeUnit], query: str) -> lis
             out = ranked.copy()
             out[i] = impl.model_copy(update={"score": other.score})
             out[j] = other.model_copy(update={"score": impl.score})
+            st.body_group = (first.unit_id, impl.unit_id)
             prior = st.result.score_explanation_extra
             st.result.score_explanation_extra = f"{prior}, forwarded" if prior else "forwarded"
             return out

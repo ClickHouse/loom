@@ -239,7 +239,11 @@ def _refuse_a_paged_count(input: MemoryProposalsInput) -> None:
 
 
 async def _admit_proposals(org: str, namespace: str) -> bool:
-    """Wait for the queue's memory rows and return whether to read sequentially."""
+    """Wait for the queue's memory rows and return whether to read sequentially. The wait
+    reads the deliveries owed under every name the scope reads, a shadow's rows of each
+    label set among them, and comes before the listing's reads hold the request's store
+    figures back (`proposals._pending`), so it holds them back first, by the same scope
+    (`request_work.withhold_store_parts_under`)."""
     from server.core import pg
     from server.memory.app.search import pg_validation
 
@@ -248,6 +252,7 @@ async def _admit_proposals(org: str, namespace: str) -> bool:
     # A copy rule can propose into the destination's readable shadow, and the statements it
     # guards read the caller's own kept captures there (`own`, or a set a limit clamps).
     scope = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, scope)
     namespaces = label_scope.read_names(scope, table="loom.memory")
     # Of a name whose rows the scope may leave out, only the revisions it admits hold the
     # queue, so neither its 503 nor its wait depends on a row the caller does not read. The
