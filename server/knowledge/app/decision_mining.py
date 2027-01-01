@@ -13,9 +13,14 @@ backfilled: its stored documents are paged into `pending` rows over as many pass
 they take, and it is mined only once its whole backlog is known, so its newest documents
 go first. A native source's first backfill takes the revisions its sync state records as
 mined, so nothing is mined again. A removed document's row is deleted when the scan reads
-its tombstone. Orgs are scanned in turn while the pass's first half lasts, and a backfill
-pages only then, resuming at the next pass where it stands; an org not scanned in it
-mines the sources its last scan left ready.
+its tombstone. The scan and the backfills read each home's derived shadow too, where a
+document written under a label that names a namespace or a person, or carries items, is
+stored: no decision is mined from one, since a decision is kept only in its namespace
+itself, so it takes no row, and the pass's outcome counts those of its sources with no
+live document at their address in the home (`stored_apart`), naming none. Orgs are
+scanned in turn while the pass's first half lasts, and a backfill pages only then,
+resuming at the next pass where it stands; an org not scanned in it mines the sources its
+last scan left ready.
 
 Uploads. A namespace whose `mine_uploads` is on mines its uploads, the documents no
 source wrote, as one more source of the org (`mining.uploads_source`): the scan matches
@@ -104,7 +109,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.code.app.anchor_reads import Cursor
 from server.code.app.reads import code_index
-from server.core import instances, leases, org_registry, source_context
+from server.core import instances, leases, naming, org_registry, source_context
 from server.core.background import TaskSet, gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
@@ -234,6 +239,10 @@ class MiningPassResult:
     # (`no_entry`), as the table holds them after the pass.
     held_notice: int = 0
     held_no_entry: int = 0
+    # (org, shadow, address) of each document of a mining source the scans and backfills
+    # found stored in its home's derived shadow alone (`_stored_apart`): never mined, and
+    # counted with no address in the outcome.
+    stored_apart: set[tuple[str, str, str]] = field(default_factory=set)
     errors: list[str] = field(default_factory=list)
     # What stops every org's mining: a hold on every org's calls, no model, or a stop.
     stop: str = ""
@@ -503,9 +512,9 @@ async def discover(
 ) -> list[Mining]:
     """Make pending the documents of `sources` written since the org's last scan, and page
     each source in backfill further while `clock`'s discovery share lasts; the sources
-    whose backfill has ended, which may be mined. One scan of the sources' homes, never one
-    a source, by one process at a time: while another scans the org, the sources its last
-    scan left ready."""
+    whose backfill has ended, which may be mined. One scan of the sources' homes and their
+    derived shadows (`_Homes.scanned`), never one a source, by one process at a time: while
+    another scans the org, the sources its last scan left ready."""
     try:
         async with leases.cluster_lease(_discovery_lease(org), ttl_s=MINING_LEASE_TTL_S):
             return await _discover(org, sources, clock, result)
@@ -558,7 +567,7 @@ async def _discover(
         )
     for _ in range(DISCOVERY_PAGES):
         found = await documents.written_since(
-            org, version, limit=DISCOVERY_PAGE, namespaces=homes.namespaces
+            org, version, limit=DISCOVERY_PAGE, namespaces=homes.scanned
         )
         await _pend(org, homes, [(ns, uri) for ns, uri, _ in found], result)
         if len(found) < DISCOVERY_PAGE:
@@ -606,7 +615,10 @@ async def _forget_stopped(kept: set[str], result: MiningPassResult) -> None:
 class _Homes:
     """Where an org's mining sources' documents live: each source by its home (`home`: its
     namespace, or a per-item source's mirror) and the tag that marks a document its own
-    (`copy_tag`), and a namespace's uploads by the namespace."""
+    (`copy_tag`), and a namespace's uploads by the namespace. A home that is no mirror has
+    a derived shadow, where a document of its sources written under a label that names a
+    namespace or a person, or carries items, is stored (`shadows`, by name): the scan reads
+    it beside the homes (`scanned`), to count what it holds and never mine it."""
 
     def __init__(self, sources: Iterable[Mining]) -> None:
         sources = list(sources)
@@ -618,6 +630,10 @@ class _Homes:
         for namespace, m in self.uploads.items():
             self.by_namespace[namespace].append(m)
         self.namespaces = sorted(self.by_namespace)
+        self.shadows = {
+            naming.shadow_of(ns): ns for ns in self.namespaces if not naming.is_reserved_name(ns)
+        }
+        self.scanned = sorted([*self.namespaces, *self.shadows])
 
     def owner(self, namespace: str, head: MiningHead) -> Mining | None:
         """The mining source a live document of `namespace` is the sync's copy of, or the
@@ -637,29 +653,47 @@ async def _backfill(m: Mining, homes: _Homes, clock: PassClock, result: MiningPa
     """Page `m`'s stored documents (a namespace's uploads: its live uploads) into pending
     rows from where its backfill stands, up to BACKFILL_PAGES pages while `clock`'s
     discovery share lasts, keeping where it stands after each full page; whether the source
-    has no more. A source's documents are read at its home (`home`)."""
+    has no more. A source's documents are read at its home (`home`), and those stored in
+    the home's derived shadow beside them, which are counted and never mined (`_pend`): a
+    page of each name from the same address, the page ending at the smaller last address
+    of the full reads, so neither name's addresses past it are skipped."""
     src = m.src
     key = _position_key(m.sid)
     stored_at = src.namespace if m.is_uploads else home(src)[0]
+    shadow = naming.shadow_of(stored_at)
+    names = [stored_at, *([shadow] if shadow in homes.shadows else [])]
     # Its last writer, a reset at the start or a page, may be another process's pass a
     # moment ago: a replica behind on a reset answers where an earlier backfill ended.
     with sequential_reads():
         after = await code_index().get_state(src.org, src.namespace, key)
     for _ in range(BACKFILL_PAGES):
-        if m.is_uploads:
-            uris = await source_store.upload_addresses(src.org, src.namespace, after, BACKFILL_PAGE)
-        else:
-            uris = await source_store.page_addresses(
-                src.org, stored_at, copy_tag(src), after, BACKFILL_PAGE
-            )
-        await _pend(src.org, homes, [(stored_at, u) for u in uris], result)
-        if len(uris) < BACKFILL_PAGE:
+        pages = [await _page(m, name, after) for name in names]
+        end = min((uris[-1] for uris in pages if len(uris) == BACKFILL_PAGE), default=None)
+        keys = [
+            (name, u)
+            for name, uris in zip(names, pages, strict=True)
+            for u in uris
+            if end is None or u <= end
+        ]
+        await _pend(src.org, homes, keys, result)
+        if end is None:
             return True
-        after = uris[-1]
+        after = end
         await code_index().set_state(src.org, src.namespace, key, after)
         if not clock.time_to_scan():
             break
     return False
+
+
+async def _page(m: Mining, namespace: str, after: str) -> list[str]:
+    """The next BACKFILL_PAGE addresses past `after` in `namespace`, a home of `m` or its
+    derived shadow, that hold a document of `m`: a copy its sync wrote, or an upload."""
+    src = m.src
+    if m.is_uploads:
+        return await source_store.upload_addresses(src.org, namespace, after, BACKFILL_PAGE)
+    return await source_store.page_addresses(
+        src.org, namespace, copy_tag(src), after, BACKFILL_PAGE
+    )
 
 
 async def _import_mined(m: Mining) -> None:
@@ -794,11 +828,18 @@ async def _pend(
 ) -> None:
     """Bring the rows of the documents `keys` (namespace, address) up to their heads: a
     removed document's row is deleted, a live one whose revision is neither the row's nor
-    the one last mined becomes pending. A document no mining source wrote is left out."""
+    the one last mined becomes pending. A document no mining source wrote is left out, and
+    one in a home's derived shadow takes no row (`_stored_apart`)."""
     by_ns: dict[str, set[str]] = defaultdict(set)
+    apart: dict[str, set[str]] = defaultdict(set)
     for ns, uri in keys:
         if ns in homes.by_namespace:
             by_ns[ns].add(uri)
+        elif ns in homes.shadows:
+            apart[ns].add(uri)
+    for shadow, uris in sorted(apart.items()):
+        found = await _stored_apart(org, homes, shadow, sorted(uris))
+        result.stored_apart.update((org, shadow, uri) for uri in found)
     for ns, uris in sorted(by_ns.items()):
         heads = await documents.mining_heads(org, ns, sorted(uris))
         live = [(m, h) for h in heads if not h["gone"] and (m := homes.owner(ns, h))]
@@ -830,6 +871,24 @@ async def _pend(
         ]
         await store.write(org, writes)
         result.discovered += len(writes)
+
+
+async def _stored_apart(org: str, homes: _Homes, shadow: str, uris: Sequence[str]) -> list[str]:
+    """Those of `uris` whose live document in `shadow`, a home's derived shadow, is a
+    mining source's (`_Homes.owner`) while the home holds no live document there: one
+    stored under a label that names a namespace or a person, or carries items. No decision
+    is mined from it, since a decision is kept only in its namespace itself and would carry
+    that label (`decision_extract.extract_document` refuses one), so it takes no row: the
+    pass counts it. One beside a live document of the home, a person's kept version of
+    it, is no such document: the home's is mined. Keyed reads of the heads, no text."""
+    target = homes.shadows[shadow]
+    heads = await documents.mining_heads(org, shadow, uris)
+    owned = [h["source_uri"] for h in heads if not h["gone"] and homes.owner(target, h)]
+    if not owned:
+        return []
+    shared = await documents.mining_heads(org, target, owned)
+    live = {h["source_uri"] for h in shared if not h["gone"]}
+    return [uri for uri in owned if uri not in live]
 
 
 async def _rows(

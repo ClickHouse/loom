@@ -40,7 +40,7 @@ from server.core.past_time import (
 )
 from server.core.read_envelope import Coverage
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
-from server.memory.domain.past_time import LadderVersion, takes_over
+from server.memory.domain.past_time import LadderVersion, overtaken, takes_over
 from server.memory.domain.read_receipts import DOCUMENT, MEMORY, SKILL
 from server.tasks.api.models_run import (
     RunRelianceNow,
@@ -234,23 +234,31 @@ def _served_shared(found: SharedServed) -> RunRelianceServed:
 def _ended_by(
     row: Any, key_id: KeyId, held: Sequence[LadderVersion], serving: Collection[str]
 ) -> list[int]:
-    """The versions of the ladder above `row`, the version a receipt matched under the
-    identity `key_id`, that end it, as a read at another time dates it
-    (`past_time._dated`): under its own name any version, and under another name whose
-    head the check serves (`serving`) one a read by key takes over it (`takes_over`). A
-    version there the caller may not read, a delete, or one of an unserved status above a
-    served one does not end it."""
+    """When each version of the ladder above `row`, the version a receipt matched under the
+    identity `key_id`, that ends it counts from (`LadderVersion.at`), as a read at another
+    time dates it (`past_time._dated`): under its own name any version, and under another
+    name whose head the check serves (`serving`) one a read by key takes over it
+    (`takes_over`). A version there the caller may not read, a delete, or one of an
+    unserved status above a served one does not end it. A judged retirement ends it when
+    it took effect, after its stamp, and one that a newer version of its name overtook
+    before then (`overtaken`) ends nothing: a name's list holds its newest versions, so
+    every version above one it lists."""
+    of_key = [v for v in held if v.key_id == key_id]
     return [
-        v.version
-        for v in held
-        if v.key_id == key_id
-        and v.version > row.version
+        v.at
+        for v in of_key
+        if v.version > row.version
         and (
             v.namespace == row.namespace
             or (
                 v.namespace in serving
                 and takes_over(
                     row.status, by_status=v.status, readable=v.readable, deleted=v.deleted
+                )
+                and not overtaken(
+                    v.version,
+                    v.at,
+                    ((o.version, o.at) for o in of_key if o.namespace == v.namespace),
                 )
             )
         )
@@ -613,15 +621,21 @@ def reliance_coverage(
     kept: bool,
     truncated: bool,
     content: Content | None,
+    unread: bool = False,
 ) -> Coverage:
     """The block of a `run.reliance` answer: receipts at `identified`, and every reason
     the list may be incomplete. `kept` is false when the namespace holds no receipt as
-    old as the run's start: its receipts may never have been kept. An answer with no
-    served item, or with reported items the record does not hold, lists `not_recorded`,
-    so it is never complete. With `content`, the kinds read and what they left out."""
+    old as the run's start: its receipts may never have been kept. `unread` when the
+    memory items and the report's keys were not judged against the caller's labels and
+    none is listed (`access_unchecked`; `degraded` names `stored_keys_unread`). An answer
+    with no served item, or with reported items the record does not hold, lists
+    `not_recorded`, so it is never complete. With `content`, the kinds read and what they
+    left out."""
     gaps: list[Gap] = []
     if not kept:
         gaps.append(Gap(kind="receipts", reason="before_retained_history"))
+    if unread:
+        gaps.append(Gap(kind="memory", reason="access_unchecked"))
     reported_alone = unrecorded(items)
     if reported_alone:
         gaps.append(Gap(kind="receipts", reason="not_recorded", count=reported_alone))
@@ -661,7 +675,11 @@ def reliance_coverage(
         gaps=gaps,
         todays=todays,
         retention_days=None if content is None else content.retention_days,
-        gap_phrases={"not_recorded": "a read left no receipt, or its revision is not retained"},
+        gap_phrases={
+            "not_recorded": "a read left no receipt, or its revision is not retained",
+            "access_unchecked": "memory items are left out, as they could not be checked "
+            "against access",
+        },
     )
 
 

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "../../test/
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonRemoved } from "../../api/person";
-import { ApiError } from "../../lib/errors";
+import { ApiError, MAY_HAVE_SAVED } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
 import { isPerson, RemovePersonAction } from "./RemovePerson";
 
@@ -128,6 +128,124 @@ describe("RemovePersonAction", () => {
     const shown = await screen.findByRole("dialog", { name: "kim removed" });
     expect(within(shown).getByText(/none was erased/)).toBeInTheDocument();
     expect(within(shown).getByText(/could not be read/)).toBeInTheDocument();
+  });
+
+  it.each(["removal_unfinished", "erasure_unfinished"])(
+    "shows a removal's own 503 (%s) in the server's words, which say what to send next",
+    async (reason) => {
+      api.previewRemoval.mockResolvedValue(plan());
+      const said = "the revocation after the release did not finish: send the removal again";
+      api.removePerson.mockRejectedValue(
+        new ApiError({
+          status: 503,
+          code: "BACKEND_UNAVAILABLE",
+          message: said,
+          detail: { category: "dependency", retryable: false, reason },
+        }),
+      );
+      render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
+      const dialog = await ask();
+      await confirm(dialog);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Remove person" }));
+      const alert = await within(dialog).findByRole("alert");
+      expect(alert.textContent).toBe(`${said}.`);
+      expect(within(dialog).queryByText(/Before it stopped/)).toBeNull();
+    },
+  );
+
+  it.each([
+    {
+      failure: "a removal's own 503",
+      error: {
+        status: 503,
+        code: "BACKEND_UNAVAILABLE",
+        message:
+          "the second read of their namespaces did not finish: send the removal again for each of 'kim', 'kim@acme.example'",
+        detail: {
+          category: "dependency",
+          retryable: false,
+          reason: "removal_unfinished",
+          erasure_ids: ["e-own", "e-rows"],
+          released: ["personal-kim", "kim"],
+        },
+      },
+      finished: "Before it stopped, the removal completed erasures e-own, e-rows and released personal-kim, kim.",
+    },
+    {
+      failure: "a 403 of a namespace the second read found",
+      error: {
+        status: 403,
+        code: "AUTH_INSUFFICIENT",
+        message: "the person's own namespace 'personal-kim-2' is restricted",
+        detail: { erasure_ids: ["e-own"], released: [] },
+      },
+      finished: "Before it stopped, the removal completed erasure e-own.",
+    },
+  ])("names what the removal finished before $failure, under the server's words", async ({ error, finished }) => {
+    api.previewRemoval.mockResolvedValue(plan());
+    api.removePerson.mockRejectedValue(new ApiError(error));
+    render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
+    const dialog = await ask();
+    await confirm(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove person" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(error.message);
+    expect(alert).toHaveTextContent(finished);
+  });
+
+  // Pins the contract with the server's dry-run body (no reason, retryable, the cause's
+  // wait): the preview reads its error as any read's, which this case keeps.
+  it("words a dry run's unread check as a read's, with the server's wait and no removal to send", async () => {
+    api.previewRemoval.mockRejectedValue(
+      new ApiError({
+        status: 503,
+        code: "BACKEND_UNAVAILABLE",
+        message: "whether this caller reads 'personal-kim' could not be read",
+        detail: { category: "dependency", retryable: true, retry_after_s: 5 },
+      }),
+    );
+    render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
+    const dialog = await ask();
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("could not be read. Try again in 5 s.");
+    expect(alert).not.toHaveTextContent(/send the removal|may have been saved/);
+  });
+
+  it.each([
+    {
+      failure: "a 500",
+      error: { status: 500, code: "INTERNAL_ERROR", message: "request_id=r-1", detail: { retryable: false } },
+      shown: ["Loom hit an internal error.", MAY_HAVE_SAVED],
+    },
+    {
+      failure: "a store's 503 the removal did not word",
+      error: {
+        status: 503,
+        code: "BACKEND_UNAVAILABLE",
+        message: "ClickHouse is unavailable",
+        detail: { category: "dependency", retryable: false },
+      },
+      shown: ["A service Loom relies on failed: ClickHouse is unavailable.", MAY_HAVE_SAVED],
+    },
+    {
+      failure: "a store's 503 that can be retried",
+      error: {
+        status: 503,
+        code: "BACKEND_UNAVAILABLE",
+        message: "the lease is held",
+        detail: { category: "dependency", retryable: true, retry_after_s: 5 },
+      },
+      shown: ["A service Loom relies on failed: the lease is held.", "Try again in 5 s."],
+    },
+  ])("keeps the lead-in and tail on $failure", async ({ error, shown }) => {
+    api.previewRemoval.mockResolvedValue(plan());
+    api.removePerson.mockRejectedValue(new ApiError(error));
+    render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
+    const dialog = await ask();
+    await confirm(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove person" }));
+    const alert = await within(dialog).findByRole("alert");
+    for (const words of shown) expect(alert).toHaveTextContent(words);
   });
 
   it("keeps the dialog open with the server's refusal", async () => {

@@ -94,8 +94,12 @@ def decision_filter_where(
     """The predicates of a decision read's people and origin over a leg's rows (`alias.` on
     each column; "" for none), [] for no filter: the people tags' `hasAny` and the origin's
     semi-join on the edges of the names `label` reads (`decision_filters.people_origin_sql`). Its
-    window is the search's own `since` and `until`. `params` gains the values it binds."""
-    return people_origin_sql(f, label, params, alias=alias) if f is not None else []
+    window is the search's own `since` and `until`. `params` gains the values it binds. A
+    leg reads the search copy, which holds no `high` row and no `sensitivity` column, so
+    the people's predicate tests the tags alone."""
+    if f is None:
+        return []
+    return people_origin_sql(f, label, params, alias=alias, high_rows=False)
 
 
 def agent_filter(agent: Any) -> str:
@@ -144,7 +148,8 @@ def reads_whole_namespace(q: Any) -> bool:
 
 def label_of(q: SearchQuery) -> LabelScope:
     """What `q` may read of its namespace: the request's label scope, which
-    `retrieval.label.labelled` loads where a search starts. While a loader is installed, a
+    `retrieval.label.labelled` loads where a search starts. While a loader answers
+    `label_scope.scope` (`label_scope.scoped`: one installed, or a `judged_as` binding), a
     query that skipped the load is refused, so no leg reads past the request's lapsed
     removals. Without one (unit tests, the CLI) it reads the namespace's plain filter, as
     `label_scope.scope` answers there. A scope loaded for another namespace is refused
@@ -153,7 +158,7 @@ def label_of(q: SearchQuery) -> LabelScope:
         if q.label.targets != (q.namespace,):
             raise RuntimeError("a memory search leg read a label scope of another namespace")
         return q.label
-    if label_scope.installed():
+    if label_scope.scoped():
         raise RuntimeError("a memory search leg read a query whose label scope was not loaded")
     return label_scope.every_row(q.namespace)
 

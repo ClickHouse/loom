@@ -281,6 +281,68 @@ async def _keys_held(monkeypatch: pytest.MonkeyPatch) -> Any:
     return await key_holders.keys_held(_ORG, _NS, ["k"])
 
 
+async def _trace_hits_read(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The served-hit check of a search's trace (`key_holders.trace_hits_read`), whose wait
+    covers the namespace and its readable shadow; given no hit it reads no row past the
+    wait."""
+    from server.memory.app import key_holders
+
+    return await key_holders.trace_hits_read(_ORG, _NS, set())
+
+
+async def _run_keys_served(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The keys a run was served (`key_holders.run_keys_served`), whose one wait covers the
+    namespace and its readable shadow, over a trace that lists no key."""
+    import server.memory.store as memory_repo
+    from server.memory.app import key_holders
+
+    monkeypatch.setattr(memory_repo, "run_trace_keys", AsyncMock(return_value=[]))
+    return await key_holders.run_keys_served(_ORG, _NS, "r1", 5)
+
+
+async def _run_list(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """run.list's one wait before it judges the keys its rows store
+    (`run._stored_keys_published`), which covers the namespace and its readable shadow: a
+    wait that runs out answers the lists unread, `degraded` naming `stored_keys_unread`,
+    rather than a 503. Its answer: whether the wait passed, and the notes it left."""
+    from contextlib import AsyncExitStack
+
+    from server.observability import degradations
+    from server.tasks.app import run
+
+    with degradations.scoped():
+        async with AsyncExitStack() as held:
+            published = await run._stored_keys_published("run.list", _ORG, [_NS], held)
+        return published, [note.split(" (")[0] for note in degradations.current()]
+
+
+async def _run_reliance(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """run.reliance's one wait before it judges the keys a run's row and receipts store
+    (`run._stored_keys_published`), over every namespace the request names, another one
+    first, and their readable shadows, under one scope loaded over all of them: the world's
+    scope answers a load whose targets hold the namespace it is of, and any other load the
+    plain namespace filter, which reads no shadow's set. A wait that runs out lists no
+    memory item, `degraded` naming `stored_keys_unread`, rather than a 503. Its answer:
+    whether the wait passed, and the notes it left."""
+    from contextlib import AsyncExitStack
+
+    from server.observability import degradations
+    from server.tasks.app import run
+
+    world = label_scope.scope
+
+    async def loaded(org: str, targets: Any) -> label_scope.LabelScope:
+        if targets is not None and _NS in targets:
+            return await world(org, targets)
+        return label_scope.LabelScope(targets=None if targets is None else tuple(targets))
+
+    monkeypatch.setattr(label_scope, "scope", loaded)
+    with degradations.scoped():
+        async with AsyncExitStack() as held:
+            published = await run._stored_keys_published("run.reliance", _ORG, ["m", _NS], held)
+        return published, [note.split(" (")[0] for note in degradations.current()]
+
+
 async def _validate(monkeypatch: pytest.MonkeyPatch) -> Any:
     """namespace.validate, whose checks read the namespace and its readable shadow: a wait
     that runs out is a `skipped` line of its report rather than a 503."""
@@ -356,6 +418,10 @@ _ADMIT = [
 _PUBLISHED_READS = [
     pytest.param(_inventory, False, id="namespace.inventory"),
     pytest.param(_keys_held, False, id="key-holders"),
+    pytest.param(_trace_hits_read, True, id="served-hits"),
+    pytest.param(_run_keys_served, True, id="run-served-keys"),
+    pytest.param(_run_list, True, id="run.list"),
+    pytest.param(_run_reliance, True, id="run.reliance"),
     pytest.param(_validate, True, id="namespace.validate"),
 ]
 _REVIEW_ROWS = [pytest.param(_proposals, True, id="memory.proposals")]
@@ -493,21 +559,44 @@ async def test_a_parked_revision_is_named_only_when_the_caller_reads_it(
     assert readable == (False, [], ["parked"])
 
 
-async def test_an_org_wide_wait_waits_for_the_revisions_the_scope_admits_alone(
+async def test_an_org_wide_wait_under_a_scope_waits_for_every_revision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A wait over every namespace of the org under an org-wide scope. Fails when a
-    revision of a namespace the scope leaves out holds it, or one it reads does not."""
+    """A wait over every namespace of the org, which no read made for a caller takes,
+    waits at the barrier under a scope too. Fails when a revision the scope leaves out
+    does not hold it: such a wait would end before a revision it never judged."""
     org_wide = label_scope.LabelScope(targets=None, unheld={_NS: (_ENTRY,)})
 
-    async def sweep(monkeypatch: pytest.MonkeyPatch) -> Any:
+    async def wait(monkeypatch: pytest.MonkeyPatch) -> Any:
         return await pg_validation.admit(_ORG, None, owed=pg_memory.MEMORY_ROW, scope=org_wide)
 
-    assert await _outcome(monkeypatch, sweep, org_wide) == (False, [], [])
-    hidden = _owed(_NS, _REMOVED_ROW)
-    assert await _outcome(monkeypatch, sweep, org_wide, hidden) == (False, [], [])
-    readable = _owed("m", _row("m"))
-    assert (await _outcome(monkeypatch, sweep, org_wide, readable))[0] == ProjectionBehindError.code
+    assert await _outcome(monkeypatch, wait, org_wide) == (False, [], [])
+    for owed in (_owed(_NS, _REMOVED_ROW), _owed("m", _row("m"))):
+        assert (await _outcome(monkeypatch, wait, org_wide, owed))[0] == ProjectionBehindError.code
+
+
+@pytest.mark.parametrize(
+    ("inner", "held"),
+    [
+        pytest.param(_HIDES, False, id="under-the-scope"),
+        pytest.param(None, True, id="every-revision"),
+    ],
+)
+async def test_a_nested_wait_follows_how_the_enclosing_one_waited(
+    monkeypatch: pytest.MonkeyPatch, inner: label_scope.LabelScope | None, held: bool
+) -> None:
+    """A `published_reads` inside one that waited under a scope, in a world holding a
+    revision that scope leaves out. Fails when a nested wait for every revision takes the
+    enclosing wait as its own, which did not wait for that revision, or when one under the
+    scope is held by it."""
+
+    async def nested(monkeypatch: pytest.MonkeyPatch) -> str:
+        async with pg_validation.published_reads(_ORG, [_NS], scope=_HIDES):
+            async with pg_validation.published_reads(_ORG, [_NS], scope=inner):
+                return "read"
+
+    answer = (await _outcome(monkeypatch, nested, _HIDES, _owed(_NS, _REMOVED_ROW)))[0]
+    assert answer == (ProjectionBehindError.code if held else "read")
 
 
 async def test_a_shadow_marker_on_shared_merge_tree_leaves_the_read_as_it_was(
@@ -774,52 +863,14 @@ async def test_a_shadow_holding_more_parked_deliveries_than_a_read_takes_refuses
         await read(monkeypatch)
 
 
-@pytest.mark.parametrize(
-    ("scope", "reader"),
-    [
-        pytest.param("org", label_scope.LabelScope(targets=None), id="org"),
-        pytest.param("global", label_scope.LabelScope(targets=None), id="global"),
-        pytest.param("namespace", label_scope.LabelScope(targets=(_NS,)), id="auth-off"),
-    ],
-)
-async def test_a_sweep_waits_for_every_revision_it_may_tombstone(
-    monkeypatch: pytest.MonkeyPatch, scope: str, reader: label_scope.LabelScope
-) -> None:
-    """A blacklist sweep tombstones the matches its caller does not read too (an org-wide
-    scope reads no shadow; with auth off the plain scope admits none of the shadow's sets).
-    Fails when a matching shadow row ClickHouse lacks does not hold the sweep: the match
-    query would miss it, and nothing sweeps it later."""
-    from server.memory.app import blacklist_sweep
-
-    class _Unanswered:
-        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
-            raise RuntimeError("the match query ran")
-
-    async def sweep(monkeypatch: pytest.MonkeyPatch) -> str:
-        result = await blacklist_sweep.sweep_pattern(
-            org=_ORG,
-            namespace=_NS,
-            pattern_id="p",
-            pattern="secret",
-            pattern_type="substring",
-            scope=scope,
-            ch=_Unanswered(),
-        )
-        return result.error
-
-    quiet = await _outcome(monkeypatch, sweep, reader)
-    assert quiet[0].startswith("the match query failed")
-    held = await _outcome(monkeypatch, sweep, reader, _owed(_SHADOW, _THEIR_SHADOW_ROW))
-    assert held[0] == ProjectionBehindError.code
-
-
 async def test_the_scope_a_wait_loads_notes_nothing_the_reads_did_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A read that loads its caller's label scope for the wait alone. Fails when that load
-    notes what the scope lets in (the shadows on the reply, the audience's cut, the
-    platform grants on the call's audit rows), which no read of the call served; a read
-    that takes the scope still notes it."""
+    notes what the scope lets in (the shadows on the reply, the platform grants on the
+    call's audit rows), which no read of the call served; a read that takes the scope still
+    notes it. The real loader's case, with an audience cut, is in
+    `test_namespace_labels_items.py`."""
     from server.auth import namespace_labels
 
     noted: list[label_scope.LabelScope] = []
@@ -840,11 +891,8 @@ async def test_the_scope_a_wait_loads_notes_nothing_the_reads_did_not(
 # The callers that wait for every revision of their names, whatever their caller reads,
 # by (file, function), with the reason.
 _EVERY_REVISION = {
-    ("server/memory/app/blacklist_sweep.py", "sweep_pattern"): (
-        "the sweep tombstones the matches its caller does not read too"
-    ),
     ("server/memory/app/apply_everywhere.py", "_undo_tags"): (
-        "an undo decides over every version of the key, read with the head's reach"
+        "an undo decides a write from the head's two newest versions, read with its reach"
     ),
     ("server/memory/app/namespace_rollback.py", "_wait_apart"): (
         "the pass after the answer writes the keys its caller does not read"
@@ -859,7 +907,7 @@ _EVERY_REVISION = {
     ("server/memory/app/team_promotion.py", "_groups"): (
         "every supporting copy decides the publication, whoever reads it"
     ),
-    ("server/memory/app/past_time_records.py", "_history_start"): (
+    ("server/memory/app/record_admission.py", "_writers_published"): (
         "a record is judged by its writer's row, which hides the record only once published"
     ),
 }

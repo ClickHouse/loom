@@ -9,6 +9,7 @@ version winning; under the Postgres authority a Postgres table of the same colum
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -85,3 +86,30 @@ async def all_rows() -> list[dict[str, Any]]:
             "WHERE base_url != '' OR admitted_host != ''"
         )
     return rows
+
+
+async def opted_in_of(orgs: Sequence[str]) -> dict[str, dict[str, str]]:
+    """The namespaces of each of `orgs` whose own admin opted them in to the org's
+    embedding routes, each with the endpoint host it consented to (the namespace setting
+    `embedding_route_host`), in one statement that forces no consistency: for a copy whose
+    own refresh interval bounds its staleness."""
+    if pg.enabled():
+        from server.core import pg_registry
+
+        rows = await pg_registry.select(
+            ("org", "namespace", "embedding_route_host"),
+            "org = ANY($1::text[]) AND active AND embedding_route_host <> ''",
+            list(orgs),
+        )
+    else:
+        from server.core.ch import get_client
+
+        rows = await get_client().query_all(
+            "SELECT org, namespace, embedding_route_host FROM loom.namespaces FINAL "
+            "WHERE org IN {orgs:Array(String)} AND active AND embedding_route_host != ''",
+            params={"orgs": list(orgs)},
+        )
+    found: dict[str, dict[str, str]] = {org: {} for org in orgs}
+    for r in rows:
+        found[str(r["org"])][str(r["namespace"])] = str(r["embedding_route_host"])
+    return found

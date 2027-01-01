@@ -82,7 +82,7 @@ import {
   takesRetention,
   takesTermsAttestation,
   termsAttested,
-  typedCounts,
+  pendingWhat,
   revocationLine,
   revokedSourceLines,
   silentLine,
@@ -98,6 +98,7 @@ import {
   syncRequestWords,
   STORE_WORDS,
   startedStoreCheck,
+  SOURCE_COUNTS_WITHHELD,
   storeCheckRowLine,
   storeHeldLines,
   unconvertedDetail,
@@ -126,11 +127,13 @@ import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
 import type { LegalHold } from "../api/legalHolds";
 import { schemesFor } from "../api/sourcePush";
 import {
+  DEFERRED_WITHHELD,
   holdLink,
   openHoldItems,
   placeHoldItems,
   useHoldFacts,
   usePlacement,
+  WAITING_WITHHELD,
   waitingDeletions,
 } from "../lib/legalHolds";
 import { momentAhead } from "../lib/format";
@@ -410,6 +413,9 @@ function SourceRow({
   const daysLine = retentionLine(s);
   const retention = daysLine || retentionSummary(s);
   const undated = daysLine ? (s.retention_unknown_time ?? 0) : 0;
+  // The server did not count the source's documents for a caller whose labels may hide
+  // one: its 0 is not a count.
+  const uncounted = !!daysLine && s.counts_withheld === true;
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
@@ -506,8 +512,8 @@ function SourceRow({
             </span>
           )}
           {excluded && <span className="text-xs text-text-muted">{excluded}</span>}
-          {/* An admin's link to the values its documents hold aside; a mirrored source,
-              whose count is not answered, opens them from its row menu. */}
+          {/* An admin's link to the values its documents hold aside; a mirrored source, or
+              one whose count was not read, opens them from its row menu. */}
           {admin && (s.sync.held_now ?? 0) > 0 && (
             <Link component="button" type="button" size="sm" disabled={!idle} onClick={onHeld}>
               {heldLinkText(s.sync.held_now ?? 0)}
@@ -563,7 +569,7 @@ function SourceRow({
             {changes.map((c, i) => (
               <span key={c.id}>
                 {retention || i > 0 ? " · " : ""}
-                {typedCounts(c.by_type, c.documents)} will be deleted {momentAhead(c.deletes_at)}
+                {pendingWhat(c)} will be deleted {momentAhead(c.deletes_at)}
                 {admin && (
                   <>
                     {" · "}
@@ -572,7 +578,7 @@ function SourceRow({
                       type="button"
                       size="sm"
                       disabled={!idle}
-                      aria-label={`Cancel the deletion of ${typedCounts(c.by_type, c.documents)} from ${s.name}`}
+                      aria-label={`Cancel the deletion of ${pendingWhat(c)} from ${s.name}`}
                       onClick={() => onStopDeletion(c)}
                     >
                       Cancel
@@ -583,7 +589,8 @@ function SourceRow({
             ))}
           </div>
         )}
-        {undated > 0 && (
+        {uncounted && <div className="text-xs text-text-muted">{SOURCE_COUNTS_WITHHELD}</div>}
+        {!uncounted && undated > 0 && (
           <div className="text-xs text-text-muted">
             {undated} {undated === 1 ? "document has" : "documents have"} no date and {undated === 1 ? "is" : "are"}{" "}
             kept.
@@ -654,12 +661,22 @@ function SourceRow({
             )}
           </div>
         )}
-        {deferred.total > 0 && (
+        {s.hold_counts_withheld && s.on_hold ? (
+          // Deferred deletions count every document's records, read or not: a withheld count
+          // is never shown as none.
           <div className="text-xs text-text-muted">
-            <TipTarget tip={deferred.byCause} underline>
-              {deferred.total} {deferred.total === 1 ? "deletion" : "deletions"} deferred by legal holds
+            <TipTarget tip={WAITING_WITHHELD} underline>
+              {DEFERRED_WITHHELD}
             </TipTarget>
           </div>
+        ) : (
+          deferred.total > 0 && (
+            <div className="text-xs text-text-muted">
+              <TipTarget tip={deferred.byCause} underline>
+                {deferred.total} {deferred.total === 1 ? "deletion" : "deletions"} deferred by legal holds
+              </TipTarget>
+            </div>
+          )
         )}
         {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
         {tipLine && <div className="text-xs text-text-muted break-words">{tipLine}</div>}
@@ -924,12 +941,13 @@ function ScopedSourcesList({
     // A namespace admin's, on a source Loom reads with its own client, and on a connected
     // source its owner's alone; an assigned source's rate is in Edit assignment.
     const rate: RowMenuItem = { label: "Rate…", icon: "speed", onSelect: act("rate") };
-    // A mirrored source's list answers no held count, so its row has no Held link: an
-    // admin opens its held values here, before Privacy and retention….
+    // An admin opens held values here for a source with no Held link: a mirrored one, or a
+    // namespace one whose count was not read (null; an older server answers none).
     const held: RowMenuItem = { label: "Held values…", icon: "lock", onSelect: act("held") };
+    const uncounted = s.access === "mirrored" || (s.access === "namespace" && s.sync.held_now === null);
     const withPrivacy = (items: SourceMenuItem[]): SourceMenuItem[] => {
       const at = items.findIndex((item) => item.label === retire.label);
-      const added = s.access === "mirrored" ? [held, privacy] : [privacy];
+      const added = uncounted ? [held, privacy] : [privacy];
       return manageable && at >= 0 ? [...items.slice(0, at), ...added, ...items.slice(at)] : items;
     };
     // An ended session gives every item a reason, which keeps each focusable; otherwise

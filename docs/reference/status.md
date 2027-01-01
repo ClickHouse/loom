@@ -117,7 +117,7 @@ default is `off`) are not listed here.
 | `LOOM_ASSISTANT_PROVIDER_COMPACTION` | Let the anthropic provider clear old tool results once a request's input tokens pass an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts. |
 | `LOOM_AUTH_DELEGATION_ENABLED` | Lets bots registered with delegation consented ask people for consent to read as them, records each approval and issues the tokens it allows. |
 | `LOOM_CH_LOG_COMMENT_SEQ_SITE` | Append `seq@<module.function>` to the `log_comment` of a sequentially consistent read: the code that asked for it, which entered its innermost sequential scope or set the setting on the statement. |
-| `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST` | Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment` ("&lt;op> &lt;request_id>"), so query_log rows group by shape. |
+| `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST` | Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment` ("&lt;op> &lt;request_id> &lt;call tag>"), so query_log rows group by shape. |
 | `LOOM_CODE_CALIBRATION_ENABLED` | Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change), or holds one recorded as taken from the fixed corpus that its… |
 | `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` | Hard-link each compiler-tier checkout's packs to its mirror's, so a tier costs its working tree, not a second copy. |
 | `LOOM_CODE_COVERAGE_IMPORT_ENABLED` | Import per-test line coverage from an instrumented CI run into the test map (`method='coverage'`) and the per-file executed lines (`code_coverage_files`). |
@@ -161,7 +161,7 @@ default is `off`) are not listed here.
 | `LOOM_MCP_CODE_TOOLS` | List code.* tools on the MCP surface (core toolset union). |
 | `LOOM_MCP_CODE_UPLOAD_TOOLS` | Serve the upload ops (code.scip_ingest, code.scip_status, code.paths_ingest, code.paths_status) over MCP, which hides them when off. |
 | `LOOM_MEMORY_ASK_CONSISTENCY_CHECK` | After synthesis one judge call (the cheap client when the cascade is on, else the synth client) labels the answer entailed / neutral / contradicted against the memories it cites (consistency… |
-| `LOOM_MEMORY_ASK_PRECEDENTS` | Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and… |
+| `LOOM_MEMORY_ASK_PRECEDENTS` | Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key, and for a superseded row… |
 | `LOOM_MEMORY_ASK_PREMISE_CHECK` | When the window holds a pinned or human-verified memory, one judge call asks whether the question presupposes something it contradicts; if so the synthesizer holds the trusted fact and corrects the… |
 | `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS` | Whether extraction files an assistant's rules about itself as learnings to review; a request can only turn it off. |
 | `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` | Whether memory.set_from_messages takes a declared `source_class` downgrade (`imported`); false refuses it. |

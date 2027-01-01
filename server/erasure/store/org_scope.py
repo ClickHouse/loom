@@ -8,8 +8,9 @@ org, and its count reads it (`count_orgs`). A table of `ORG_KEPT` keeps the org'
 one of `ORG_STEP` is reached by an erasure step the job calls once per org, and one of
 `ORG_DERIVED` is rebuilt from tables the delete takes. Each table with no `org` column is in
 `ORG_LESS` with its class (`expiry`, `deployment` or `dropped`) and its reason, or in
-`ORG_STEP`; of those, `BATCH_LOGS` goes beside the coalesced delete and count, by the content
-ids the orgs' deletions recorded (`delete_batch_logs`, `count_batch_logs`).
+`ORG_STEP`. `BATCH_LOGS`, in `ORG_STEP`, goes beside the coalesced delete and count, by the
+content ids the orgs' deletions recorded (`delete_batch_logs`, `count_batch_logs`): a row
+written before the cell's upgrade to this build carries `org` ''.
 tests/unit/test_org_deletion.py holds the lists to schemas/schema.sql.
 
 Postgres. Each table with an `org` column is in `PG_ORG_BATCHES`, deleted in transactions
@@ -558,6 +559,10 @@ PG_ORG_CONTENT: dict[str, str] = {
         "the content shard step, once no shard holds a row of the org: each row names where "
         "the org's rows are (`content_directory.forget_org`)."
     ),
+    "loom.content_moves": (
+        "the content shard step, before the namespaces' rows: a flipped move's row names the "
+        "source copy the step waits for (`content_directory.forget_org`)."
+    ),
     "loom.content_shards": (
         "the content shard step, once each dedicated database is dropped "
         "(`content_directory.forget_org`)."
@@ -606,10 +611,6 @@ _MARK = "'loom.org_delete' = 'loom.org_delete'"
 # its source reads (`cleanLastPartNode`; not measured), takes the part's name out of Keeper
 # only after its wait for the replicas, and a wait that fails would leave it there.
 NAMESPACES = "loom.namespaces"
-DROP_NAMESPACES_PARTITION = (
-    "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
-    "SETTINGS alter_sync = 0, max_partition_size_to_drop = 0"
-)
 _DROP_S = 10.0  # not a setting: the least time a drop is given, which is metadata only
 # Why an org's drop did not end: its time ran out, ClickHouse refused it, or it was not sent
 # or found ClickHouse unable to take it now.
@@ -728,7 +729,11 @@ async def _drop_partitions(orgs: Sequence[str], *, wait_s: float, ch: _CHClient)
             break
         try:
             async with asyncio.timeout(max(time_left / (len(orgs) - i + 1), _DROP_S)):
-                await ch.execute(DROP_NAMESPACES_PARTITION, params={"org": org})
+                await ch.execute(
+                    "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
+                    "SETTINGS alter_sync = 0, max_partition_size_to_drop = 0",
+                    params={"org": org},
+                )
         except TimeoutError:
             left[org] = "cut"
             errors.setdefault("did not end in its time", []).append(org)

@@ -477,9 +477,9 @@ async def _write_file_rows(reads: Any, run: _Run, live: list[PathSnapshot]) -> N
     """Write the file rows of a round's path snapshots, each when a shipped column
     differs from the live row's, in one insert that has landed before any other row of
     the round is written: a path's file row is the first row the apply writes (the
-    invariant at `_retire_unlisted`). A round's own writes go out a table at a time, in
-    the order the round first wrote to each, and an insert that fails drops the tables
-    behind it, so a file row left to the round's end could be the one that is lost."""
+    invariant at `_retire_unlisted`). A round's own writes go out a table at a time, its
+    file rows last, and an insert that fails drops the tables behind it, so a file row
+    left to the round's end could be the one that is lost."""
     org, ns = run.org, run.ns
     rows = []
     for record in live:

@@ -26,6 +26,7 @@ import {
   type CuratorStatus,
   curatorStatus,
   type OpinionOnProposal,
+  opinionKey,
   opinionsByProposal,
 } from "../../api/curator";
 import { reviewDecided, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
@@ -503,19 +504,22 @@ export function ProposalsPanel({ scopeReason = null }: { scopeReason?: string | 
     signal: AbortSignal,
     leads: boolean,
   ): Promise<"open" | "ended" | null> => {
-    const ids = page.map((p) => p.memory_id).slice(0, OPINION_IDS_MAX);
+    const rows = page.slice(0, OPINION_IDS_MAX);
+    const ids = rows.map((p) => p.memory_id);
     if (!readsOpinions || ids.length === 0) return Promise.resolve(null);
     const asked = ++readsAsked.current;
     // The page's rows take what this read answers; the rows of other pages keep theirs,
-    // and so does a row that shows the answer of a read asked after this one.
+    // and so does a row that shows the answer of a read asked after this one. The answer
+    // is keyed by row (`opinionKey`): one id can be listed at several keys.
     const land = (read: Map<string, OpinionOnProposal>) => {
       const shown = shownRead.current;
-      const newer = new Set(ids.filter((id) => (shown.get(id) ?? 0) > asked));
-      for (const id of ids) if (!newer.has(id)) shown.set(id, asked);
+      const keys = rows.map(opinionKey);
+      const newer = new Set(keys.filter((key) => (shown.get(key) ?? 0) > asked));
+      for (const key of keys) if (!newer.has(key)) shown.set(key, asked);
       setOpinions((held) => {
         const next = new Map(held);
-        for (const id of ids) if (!newer.has(id)) next.delete(id);
-        for (const [id, opinion] of read) if (!newer.has(id)) next.set(id, opinion);
+        for (const key of keys) if (!newer.has(key)) next.delete(key);
+        for (const [key, opinion] of read) if (!newer.has(key)) next.set(key, opinion);
         return next;
       });
     };
@@ -921,7 +925,7 @@ export function ProposalsPanel({ scopeReason = null }: { scopeReason?: string | 
             <ProposalFacts
               proposal={review.proposal}
               reader={writerKeeps(review.proposal, own === true) ? "" : reviewer}
-              opinion={opinions.get(review.proposal.memory_id)}
+              opinion={opinions.get(opinionKey(review.proposal))}
               citations={review.citations}
               // The read by key opens that proposal's review, or says why it opens none.
               onOpen={(key) => {
@@ -1191,7 +1195,7 @@ export function ProposalsPanel({ scopeReason = null }: { scopeReason?: string | 
                               {notes.get(p.memory_id)}
                             </div>
                           )}
-                          <ProposalOpinion opinion={opinions.get(p.memory_id)} />
+                          <ProposalOpinion opinion={opinions.get(opinionKey(p))} />
                         </div>
                       ),
                       overflowMode: "wrap",

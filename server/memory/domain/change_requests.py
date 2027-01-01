@@ -10,7 +10,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core.hashing import canonical_json, sha256_text, valid_unicode
 from server.core.naming import named
@@ -23,6 +23,10 @@ TABLE: Final = "loom.memory_change_requests"
 # The migration that creates the table. No row is written, and no refusal offers a
 # request, until every live replica runs it: an older one's erasure has no step for it.
 CHANGE_REQUESTS_MIGRATION: Final = 375
+# The migration that adds the label of what an asker read (`AskLabel`). No labelled ask is
+# written until every live replica runs it: an older one lists every ask to the memory's
+# readers and accepts it under the person's label alone.
+LABEL_MIGRATION: Final = 558
 
 # not a setting: the open requests one namespace holds, past which a new one is refused
 MAX_OPEN: Final = 200
@@ -36,6 +40,12 @@ CARD_SUGGESTIONS: Final = 20
 _REQUESTER_HEX: Final = 32
 # The `requester` of the decision row.
 DECISION: Final = ""
+# The refusal of an accept of an ask a build that records no label filed.
+UNRECORDED_TEXT: Final = (
+    "This change was asked before Loom recorded what the asking agent had read, so its "
+    "text may hold what this memory's readers may not read, and it is not accepted. "
+    "Reject it, and ask the agent to suggest the change again."
+)
 
 State = Literal["open", "accepted", "rejected", "closed"]
 
@@ -154,6 +164,49 @@ class History:
         )
 
 
+@dataclass(frozen=True, order=True)
+class AskLabel:
+    """The label of what an asker read: the label columns of the row its own revision of
+    the memory would store (`write.revision_label`), as `loom.memory` stores them, and
+    whether the asking build recorded one (`recorded`; an older build records none)."""
+
+    input_namespaces: tuple[str, ...] = ()
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
+    recorded: bool = True
+
+    @property
+    def columns(self) -> dict[str, Any]:
+        """The label columns, as a row of the label carries them."""
+        return {
+            "input_namespaces": list(self.input_namespaces),
+            "label_set_id": self.label_set_id,
+            "reach_removed": list(self.reach_removed),
+        }
+
+    @classmethod
+    def of(cls, row: Mapping[str, Any]) -> AskLabel:
+        """The label an ask's row carries (its label columns and `label_recorded`)."""
+        return cls(
+            tuple(str(e) for e in row["input_namespaces"] or ()),
+            int(row["label_set_id"] or 0),
+            tuple(str(e) for e in row["reach_removed"] or ()),
+            bool(row["label_recorded"]),
+        )
+
+
+class Asked(NamedTuple):
+    """The last ask of a change: its text (JSON, '' for a change of no text), its reason
+    and its label."""
+
+    text: str
+    reason: str
+    label: AskLabel
+
+
+NOT_ASKED: Final = Asked("", "", AskLabel(recorded=False))
+
+
 @dataclass(frozen=True)
 class Group:
     """One asked change of one memory, every ask of it counted: a row of the open page. It
@@ -176,6 +229,9 @@ class Group:
     agents: int
     last_asked: datetime
     last_version: int
+    # The label of each ask that names a namespace, a removal or an item, once each: a
+    # reader is shown the change only when it is served every one.
+    labels: tuple[AskLabel, ...] = ()
 
 
 @dataclass(frozen=True)

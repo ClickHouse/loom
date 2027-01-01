@@ -50,7 +50,6 @@ comparison waits for the next mining."""
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -1174,7 +1173,7 @@ async def _prepared(target: _Target, *, ordered: bool) -> _Target | None:
     if authored is None:
         return target
     said = await decision_current.stamp_said(
-        org, target.row.namespace, target.key, target.record_id, authored
+        org, target.row.namespace, target.key, target.record_id, authored, row=target.row
     )
     if said is None:
         return None
@@ -1212,20 +1211,21 @@ async def _audited(
 ) -> None:
     """The audit row of a version or a proposal this document placed onto the target, and
     whether this document's edge on it landed. The document is named by its address's
-    hash, as `decision.cascade` names one: an audit row outlives the document's erasure."""
-    await decision_current.audit_version(
-        ctx.org,
-        target.row.namespace,
-        {
-            "memory_key": target.key,
-            "action": where,
-            "record_id": record_id,
-            "base_record_id": target.record_id,
-            "doc_namespace": ctx.doc_namespace,
-            "address_sha256": address_sha256(ctx.source_uri),
-            "edge_landed": edge_landed,
-        },
-    )
+    hash, as `decision.cascade` names one: an audit row outlives the document's erasure.
+    It carries the label of the target's row as `_reread` read it, which holds every
+    removal entry of the document's label (`decision_current.audit_version`), so only a
+    reader of the decision is served it, in a run outside a request or worker pass too
+    (`loom decisions extract`), where no read or write notes the row."""
+    subject = {
+        "memory_key": target.key,
+        "action": where,
+        "record_id": record_id,
+        "base_record_id": target.record_id,
+        "doc_namespace": ctx.doc_namespace,
+        "address_sha256": address_sha256(ctx.source_uri),
+        "edge_landed": edge_landed,
+    }
+    await decision_current.audit_version(ctx.org, target.row.namespace, subject, row=target.row)
 
 
 async def _propose(
@@ -1241,13 +1241,18 @@ async def _propose(
     time breaking a tie), which turn `superseded` first, so the key never holds two; else
     `superseded` at once. Answers its id; None, with nothing stored, when a pending
     proposal moved since its read (the caller reads the target again). A record the
-    blacklist refuses raises before anything is written, as its current version would.
-    The proposal stores the class its statement declares (`source_class`, '' for none),
-    so an accept stores its version as `write_version` stores one the statement writes."""
+    blacklist refuses raises before anything is written, as its current version would,
+    and so does one that holds a value a field refuses (`svc.check_values`): the proposal
+    stores a record a version can be written from, in a text written as a record's is
+    (`stored_record_json`). It stores the class its statement declares (`source_class`,
+    '' for none), so an accept stores its version as `write_version` stores one the
+    statement writes."""
     from server.memory.app.decision import check_version_blacklist
+    from server.memory.app.records import stored_record_json
 
     org = ctx.org
     await check_version_blacklist(org, target.row.namespace, payload)
+    svc.check_values(payload)
     pending = await _pending(org, target.memory_key)
     now = utc_now()
     later = [
@@ -1259,7 +1264,7 @@ async def _propose(
         key=decision_proposals.stored_key(target.memory_key),
         proposal_id=str(uuid.uuid4()),
         base_record_id=target.record_id,
-        record_json=json.dumps(payload, sort_keys=True, default=str),
+        record_json=stored_record_json(payload),
         source_class=source_class or "",
         said_at=said,
         doc_namespace=ctx.doc_namespace,

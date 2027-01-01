@@ -9,7 +9,9 @@ from server.code.api.models_search import CodeDeliveredRange
 from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
 from server.code.app.search import delivery
+from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.priors import asks_for_tests, query_names_file
+from server.code.app.search.public_import import place_imported
 from server.code.app.search.state import _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.focus import PathFocus
@@ -37,6 +39,7 @@ async def _order_window(
     exclude_unit_ids: list[str] | None,
     focus_paths: list[str] | None = None,
     delivered_ranges: list[CodeDeliveredRange] | None = None,
+    allow_forwarded: bool = False,
 ) -> list[CodeUnit]:
     """After relevance: history anchors, the caller's fan-in ordering and
     floor, the seen-set, per-symbol diversity and per-file saturation;
@@ -138,7 +141,17 @@ async def _order_window(
         result.pick_confidence = ""
 
     ranked = await _focus_window(
-        repo, org, ns, st, ranked, query, focus_paths, delivered_ranges, sort_by, min_fan_in
+        repo,
+        org,
+        ns,
+        st,
+        ranked,
+        query,
+        focus_paths,
+        delivered_ranges,
+        sort_by,
+        min_fan_in,
+        allow_forwarded=allow_forwarded,
     )
 
     # Cursor offsets must address the order used for the served page.
@@ -158,7 +171,12 @@ async def _focus_window(
     delivered_ranges: list[CodeDeliveredRange] | None,
     sort_by: str,
     min_fan_in: int,
+    *,
+    allow_forwarded: bool,
 ) -> list[CodeUnit]:
+    if allow_forwarded:
+        ranked = await place_imported(repo, org, ns, st, ranked, query)
+        return place_forwarded(st, ranked, query)
     result, work = st.result, st.work
     # Explicit session context only breaks ties in a plain relevance ranking.
     # Never move a picked unit, named definition, history anchor or exact lookup.

@@ -261,6 +261,32 @@ async def test_a_search_counts_a_head_the_history_holds_no_row_of(
     assert [(q.namespace, q.agent, q.user_id) for q in scopes] == [("ns", "a", "*")]
 
 
+async def test_a_search_does_not_count_a_head_of_a_candidate_the_guards_judged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A candidate the guards judged answers as a read of that key does, by the head that
+    read serves, so a head of the same key under its other name that the history holds no
+    row of is not counted again; a key that is no candidate still is. Fails when the
+    search counts every head the heads statement returns: it returns the key and counts
+    it `pending` too."""
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+
+    async def _heads(*_a: Any, **_k: Any) -> Any:
+        return {key: _head(INSTANTS.record_ns - 1) for key in (KEY, ("a", "-", "-", "cut"))}
+
+    async def _no_fence(*_a: Any, **_k: Any) -> reads.Fence:
+        return reads.Fence()
+
+    monkeypatch.setattr(reads.store, "heads_behind", _heads)
+    monkeypatch.setattr(reads, "_fence", _no_fence)
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert [h.memory_key for h in out.results] == ["k"]
+    assert out.coverage is not None
+    assert [(g.kind, g.reason, g.count) for g in out.coverage.gaps] == [("memory", "pending", 1)]
+
+
 async def test_the_two_legs_are_in_flight_together(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each leg waits, inside its statement, until the other has started. Fails by the
     timeout when the legs run one after the other: the first then waits for a leg the

@@ -20,6 +20,7 @@ import pytest_asyncio
 
 from server.code.domain.units import reply_chars
 from tests.fixtures.live.canary import assert_canary_absent, tables_holding
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     LiveTargets,
     host,
@@ -206,7 +207,8 @@ async def test_a_large_result_pages_from_its_handle_for_its_caller_alone(
     erased = await post(served, admin, "erasure.request", asked)
     assert erased.status_code == 200, erased.text[:400]
     assert erased.json()["status"] == "completed", erased.text[:400]
-    assert erased.json()["residue_count"] == 0, erased.json()["residue"]
+    # The answer withholds its census from its signed-in caller: the census is read here.
+    erasure_counts.withheld(erased.json())
     from server.erasure.store import census
 
     residue = await census.residue_census(org, "namespace", "analytics", ch=store)

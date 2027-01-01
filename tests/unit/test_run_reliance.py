@@ -47,7 +47,13 @@ from server.tasks.domain.reliance import (
 )
 from server.tasks.store import runs as runs_store
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
-from tests.unit.test_run_ledger import T0, _FakeCH, _run_row
+from tests.unit.test_run_ledger import (
+    T0,
+    _FakeCH,
+    _none_hidden,
+    _run_row,
+    _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
+)
 from tests.unit.test_run_reads_statement_sql import (
     SESSION_RUN,
     _opened,
@@ -78,8 +84,9 @@ def _served(
 
 
 def _listed(key_id: tuple[str, str, str, str], version: int, sha256: str) -> LadderVersion:
-    """A version the memory ladder lists, in the namespace, readable, live and active."""
-    return LadderVersion(key_id, version, sha256, "n", True, False, "active")
+    """A version the memory ladder lists, in the namespace, readable, live and active, counting
+    from its stamp."""
+    return LadderVersion(key_id, version, sha256, "n", True, False, "active", version)
 
 
 def _triples(seen: list[tuple[str, int]]) -> list[tuple[str, int, bool]]:
@@ -558,10 +565,10 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     async def admitted(*_a: Any, **_k: Any) -> None:
         return None
 
-    named: list[tuple[Any, int]] = []
+    whole: list[tuple[Any, int]] = []
 
-    async def versions_naming(org: str, namespace: str, asked: Any, *_a: Any, **_k: Any) -> dict:
-        named.extend(asked)
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
+        whole.extend(kw["whole"])
         return {}
 
     mine = _listed(("writer-a", "-", "-", "k"), V1, H1)
@@ -589,8 +596,8 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     [revision] = content.revisions[(MEMORY, "k")]
     assert (revision.match, revision.served) == ("none", None)
     assert content.nearest is False and content.cut == {"memory"}
-    # No version is named for its text: a key read for its guards alone names none.
-    assert [(key[0], version) for key, version in named if version] == []
+    # No version is read for its text: a key read for its guards alone names none whole.
+    assert whole == []
     assert content.not_recorded == {"memory": 1}
 
 
@@ -641,12 +648,12 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         return read
 
     named: list[tuple[Any, int]] = []
+    whole: list[tuple[Any, int]] = []
 
-    async def versions_naming(
-        org: str, namespace: str, asked: Any, record_ns: int, **_: Any
-    ) -> dict:
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
         named.extend(asked)
-        return {holder: [r for r in history if r.version <= record_ns]}
+        whole.extend(kw["whole"])
+        return {(key, v): [r for r in history if r.version <= v] for key, v in asked}
 
     bounds = store.KeyBounds(
         newest=V3,
@@ -685,8 +692,8 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     assert (revision.match, revision.served) == ("none", None)
     today = content.now[(MEMORY, "k")]
     assert (today.found, today.version) == ((False, "") if erasure else (True, str(V3)))
-    # The key's versions are read with no version named for its text.
-    assert named == [(holder, 0)]
+    # The key's versions are read at its newest version, with no version read for its text.
+    assert (named, whole) == ([(holder, V3)], [])
 
 
 def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
@@ -956,8 +963,17 @@ async def test_a_reliance_read_through_another_party_masks_its_passages(
 # ------------------------------------------------------- the handler and the read
 
 
+@pytest.fixture(autouse=True)
+def _caller_reads_every_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The keys of a run's report and of the memory items its receipts name take run.get's
+    judgment: the caller reads every row at each, unless a case says otherwise."""
+    from server.memory import store as memory_repo
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
+
+
 @pytest.fixture
-def env():
+def env(monkeypatch: pytest.MonkeyPatch):
     from server.tasks.app import run as h
 
     fake = _FakeCH()
@@ -1049,6 +1065,7 @@ def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> N
         "org": "o",
         "ns": "n",
         "nss": ["n"],
+        "memory_in": ["n"],
         "rid": "r1",
         "opened": T0,
         "closed": params["closed"],
@@ -1057,7 +1074,8 @@ def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> N
         "memory": MEMORY,
         "recalled": [MEMORY, DOCUMENT, SKILL, CODE_CATCH_UP],
         "pairs": runs_store.RECEIPT_PAIRS + 1,
-        "lim": runs_store.DERIVED_LIMIT + 1,
+        # Every item the judgment may take, so one left out holds no place in the cut.
+        "lim": h.STORED_KEYS_JUDGED_MAX + 1,
     }
 
 
@@ -1497,6 +1515,7 @@ def test_a_run_with_no_session_label_reads_one_label(env, metadata: str) -> None
         "org",
         "ns",
         "nss",
+        "memory_in",
         "rid",
         "opened",
         "closed",
@@ -1641,9 +1660,17 @@ def test_another_namespaces_item_with_a_reported_key_sorts_after_the_runs_report
     )
     window = (opened, opened + timedelta(seconds=5))
 
-    served, cut = asyncio.run(
-        runs_store.receipted_items(
-            ch, "o", "n", runs_store.run_label("r1", window), [Reported("k")], others=["team"]
+    served, cut = runs_store.cut_receipts(
+        asyncio.run(
+            runs_store.receipted_items(
+                ch,
+                "o",
+                "n",
+                runs_store.run_label("r1", window),
+                [Reported("k")],
+                others=["team"],
+                memory_in=["n", "team"],
+            )
         )
     )
 
@@ -1821,9 +1848,16 @@ def test_the_two_label_statement_returns_the_union_of_the_two_single_label_reads
     window = (opened, opened + timedelta(seconds=5))
 
     def read(run_id: str, session_run: str = "") -> dict[str, Served]:
-        served, cut = asyncio.run(
-            runs_store.receipted_items(
-                ch, "o", "n", runs_store.run_label(run_id, window, session_run), []
+        served, cut = runs_store.cut_receipts(
+            asyncio.run(
+                runs_store.receipted_items(
+                    ch,
+                    "o",
+                    "n",
+                    runs_store.run_label(run_id, window, session_run),
+                    [],
+                    memory_in=["n"],
+                )
             )
         )
         assert cut is False

@@ -1,6 +1,7 @@
 """SQL for the run ledger: `loom.agent_runs` and the reads a run derives from
 the planes that carry its `run_id` / `session_id` (`loom.memory`,
-`loom.search_trace_log`, `loom.agent_turn_usage`, `loom.read_receipts`).
+`loom.agent_turn_usage`, `loom.read_receipts`). The keys a run's searches served are the
+memory plane's read (`server.memory.store.run_traces`).
 
 `loom.agent_runs` is a ReplacingMergeTree on (org, namespace, run_id): every
 write is a whole version row (`run_row` fills the columns a partial row
@@ -469,6 +470,12 @@ HOLLOW = (
     f"(status != 'active' AND empty(memories_used) AND empty(memories_written)"
     f" AND NOT {OFF_RECORD})"
 )
+# The same two folds for a caller served no key a run's row stores
+# (`key_holders.names_served`: labels that may hide a row of the namespace, a live label set
+# of its shadow they do not read, or a shadow row of a set no longer stored): every run's
+# lists answer it empty, so they read none.
+MEMORY_ACTIVE_UNSERVED = f"(status = 'active' OR {OFF_RECORD})"
+HOLLOW_UNSERVED = f"(status != 'active' AND NOT {OFF_RECORD})"
 
 
 async def sessions_with_runs(ch: Any, org: str, ns: str, session_ids: list[str]) -> set[str]:
@@ -547,15 +554,30 @@ async def request_rows(
 
 
 # run.list's orders. Each ends on started_at and run_id (unique in a namespace under
-# FINAL), so an OFFSET page boundary never repeats or skips a run.
+# FINAL), so an OFFSET page boundary never repeats or skips a run. `{duration}` is the
+# duration a run sorts by (`list_runs`).
 LIST_ORDERS: dict[str, str] = {
     "started_desc": "started_at DESC, run_id DESC",
     "started_asc": "started_at ASC, run_id ASC",
-    "duration_desc": "duration_ms DESC, started_at DESC, run_id DESC",
-    "duration_asc": "duration_ms ASC, started_at ASC, run_id ASC",
+    "duration_desc": "{duration} DESC, started_at DESC, run_id DESC",
+    "duration_asc": "{duration} ASC, started_at ASC, run_id ASC",
     "relied_on_desc": "length(memories_used) DESC, started_at DESC, run_id DESC",
     "relied_on_asc": "length(memories_used) ASC, started_at ASC, run_id ASC",
 }
+# The order each relied-on order takes for a caller served no key a run's row stores: it
+# reads every run's `memories_used` as empty, so the order falls to its ties.
+UNSERVED_ORDERS: dict[str, str] = {
+    "relied_on_desc": "started_desc",
+    "relied_on_asc": "started_asc",
+}
+
+# The duration a curator pass sorts by for a caller not served its figures: 0, the one its
+# row serves (`run_privacy.withhold_pass_figures`), so where a pass falls in an order by
+# duration tells nothing of how long it ran. The shape is `is_pass_run_id`'s; the prefix
+# test first spares every other run the pattern.
+_WITHHELD_DURATION = (
+    "if(startsWith(run_id, 'cur-') AND match(run_id, '^cur-[0-9]{10}$'), 0, duration_ms)"
+)
 
 
 async def list_runs(
@@ -568,11 +590,14 @@ async def list_runs(
     limit: int,
     offset: int,
     order_by: str,
+    pass_figures: bool,
 ) -> list[RunLedgerRow]:
     """One page of the namespace's runs matching the extra `where` fragments, in
-    `order_by` order (a key of LIST_ORDERS), `offset` runs in."""
+    `order_by` order (a key of LIST_ORDERS), `offset` runs in. `pass_figures`: the
+    caller is served the figures of a curator pass, its duration included."""
     # The order is written into the statement: only a LIST_ORDERS key gets that far.
-    order = LIST_ORDERS[order_by]
+    duration = "duration_ms" if pass_figures else _WITHHELD_DURATION
+    order = LIST_ORDERS[order_by].format(duration=duration)
     clauses = ["org = {org:String}", "namespace = {ns:String}", *where]
     rows: list[RunLedgerRow] = await ch.query_all(
         f"""
@@ -923,20 +948,6 @@ async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> da
     return last
 
 
-async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str]:
-    """Distinct keys memory.search returned under the run, from the trace log."""
-    rows = await ch.query_all(
-        """
-        SELECT DISTINCT arrayJoin(returned_keys) AS memory_key
-        FROM loom.search_trace_log
-        WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {rid:String}
-        LIMIT {lim:UInt32}
-        """,
-        params={"org": org, "ns": ns, "rid": run_id, "lim": DERIVED_LIMIT},
-    )
-    return [str(r["memory_key"]) for r in rows if r.get("memory_key")]
-
-
 @dataclass(frozen=True)
 class ReceiptLabel:
     """Which receipts a read of `loom.read_receipts` takes: those under a run's labels,
@@ -1014,16 +1025,20 @@ async def receipted_items(
     label: ReceiptLabel,
     reported: Sequence[Reported],
     *,
+    memory_in: Sequence[str],
     others: Sequence[str] = (),
     keys: Sequence[str] = (),
-) -> tuple[list[Served], bool]:
-    """The items the receipts under `label` name in `ns` and in `others`, the reported
-    ones of `ns` first, then last served first, each with its recorded (hash, version,
-    past time) triples, those of the version its report names and then the highest; and
-    whether the answer is cut (more than DERIVED_LIMIT items over every namespace, or
-    more than RECEIPT_PAIRS triples of one). `others` are the other namespaces the
-    caller named and may read: a receipt of one counts only inside the label's window.
-    `keys` keeps the items of those keys alone."""
+    limit: int = DERIVED_LIMIT,
+) -> list[Served]:
+    """The items the receipts under `label` name in `ns` and in `others`, a memory item
+    only in a namespace of `memory_in`, the reported ones of `ns` first, then last served
+    first, each with its recorded (hash, version, past time) triples, those of the version
+    its report names and then the highest: at most `limit` items and `RECEIPT_PAIRS`
+    triples of each, with one more of each where there are more, so `cut_receipts` tells
+    a cut answer. `others` are the other namespaces the caller named and may read: a
+    receipt of one counts only inside the label's window. `keys` keeps the items of those
+    keys alone. A memory item of a namespace `memory_in` leaves out takes no place in the
+    limit."""
     # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The triples are sorted
     # before they are cut, or which of them survive would differ between two calls. Of
@@ -1043,15 +1058,20 @@ async def receipted_items(
         "org": org,
         "ns": ns,
         "nss": [ns, *others],
+        "memory_in": list(memory_in),
         "reported": [entry.key for entry in reported],
         "named": [entry.version for entry in reported],
         "memory": MEMORY,
         "recalled": list(RECALLED_KINDS),
         "pairs": RECEIPT_PAIRS + 1,
-        "lim": DERIVED_LIMIT + 1,
+        "lim": limit + 1,
     }
     narrow = f"fewer namespaces, or {label.narrow}" if others else label.narrow
-    where = ["kind IN {recalled:Array(String)}", label.sql]
+    where = [
+        "kind IN {recalled:Array(String)}",
+        "(kind != {memory:String} OR namespace IN {memory_in:Array(String)})",
+        label.sql,
+    ]
     if label.window is not None:
         where.insert(0, f"(namespace = {{ns:String}} OR ({_IN_WINDOW}))")
     if keys:
@@ -1084,21 +1104,28 @@ async def receipted_items(
         """
     with caller_shaped(narrow):
         rows = await ch.query_all(statement, params=params)
-    cut = len(rows) > DERIVED_LIMIT or any(len(r["seen"]) > RECEIPT_PAIRS for r in rows)
-    served = [
+    return [
         Served(
             str(r["namespace"]),
             str(r["kind"]),
             str(r["item_key"]),
             [
                 (str(sha256), int(version), bool(past_time))
-                for sha256, version, past_time in r["seen"][:RECEIPT_PAIRS]
+                for sha256, version, past_time in r["seen"]
             ],
             r["last_served"],
         )
-        for r in rows[:DERIVED_LIMIT]
+        for r in rows
     ]
-    return served, cut
+
+
+def cut_receipts(items: Sequence[Served]) -> tuple[list[Served], bool]:
+    """`items`, as `receipted_items` reads them, cut as an answer keeps them: the first
+    `DERIVED_LIMIT` items, each with its first `RECEIPT_PAIRS` triples; and whether that
+    cut any."""
+    kept = items[:DERIVED_LIMIT]
+    cut = len(items) > DERIVED_LIMIT or any(len(item.seen) > RECEIPT_PAIRS for item in kept)
+    return [item._replace(seen=item.seen[:RECEIPT_PAIRS]) for item in kept], cut
 
 
 async def receipts_kept_by(ch: Any, org: str, ns: str, start: datetime) -> bool:
@@ -1212,9 +1239,11 @@ __all__ = [
     "ACTIVE_HEAD_COLUMNS",
     "DERIVED_LIMIT",
     "HOLLOW",
+    "HOLLOW_UNSERVED",
     "LINKED_HEAD_COLUMNS",
     "LIST_ORDERS",
     "MEMORY_ACTIVE",
+    "MEMORY_ACTIVE_UNSERVED",
     "NOT_A_CURATOR_ROW",
     "NOT_A_REQUEST",
     "OFF_RECORD",
@@ -1224,7 +1253,9 @@ __all__ = [
     "RUN_COLUMNS",
     "RUN_HEAD_COLUMNS",
     "RUN_TEXT_MATCH",
+    "UNSERVED_ORDERS",
     "count_runs",
+    "cut_receipts",
     "fetch_run",
     "idle_client_runs",
     "insert_runs",
@@ -1242,6 +1273,5 @@ __all__ = [
     "runs_by_id",
     "runs_served",
     "runs_to_grade",
-    "traced_recall_keys",
     "written_keys",
 ]
