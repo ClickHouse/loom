@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from server.core.ch import class_timeout_s
+from server.core.ch_params import folded_names, spelled
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
@@ -125,16 +126,16 @@ async def test_scrub_events_by_user_no_final_clause(monkeypatch: pytest.MonkeyPa
     *mutations, (wait, _) = ch.execute_calls
     assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
     audience = (
-        "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
+        f"has(arrayMap(s -> concat('user:', s), {folded_names('spellings')}), lowerUTF8(audience))"
     )
     # The end of the column terms: the audience, then the `subject` and the
     # `impersonated_by` that name the user under the entry list.
     by_column = (
         f"OR subject = {{p:String}} OR {audience} "
         "OR (NOT startsWith(subject, 'user:') "
-        "AND has({naming:Array(String)}, lowerUTF8(subject))) "
+        f"AND {spelled('subject', 'naming')}) "
         "OR ((subject = {p:String} OR NOT startsWith(subject, 'user:')) "
-        "AND has({naming:Array(String)}, lowerUTF8(impersonated_by))))"
+        f"AND {spelled('impersonated_by', 'naming')}))"
     )
     for table, (sel_sql, sel_params), (mut_sql, mut_params) in zip(
         ("loom.agent_events", "loom.agent_events_private"),

@@ -1559,6 +1559,27 @@ def test_a_spelling_that_holds_no_bracket_is_cleaned_once_for_each_heading_text(
     assert len(cleaned) == 32
 
 
+def test_a_spelling_that_holds_a_character_that_renders_as_nothing_adds_its_escaped_form() -> None:
+    """A line of the file hook writes a character that renders as nothing as `⟨U+XXXX⟩`
+    before a mask reads it. Fails when the forms of a spelling that holds such a
+    character lack the spelling so written, when only the stored spelling is so written
+    and no other form of it, or when a spelling that holds no such character gains a
+    form."""
+    assert list(field_masking._forms(["validate\u200cToken"])) == ["validate⟨U+200C⟩Token"]
+    assert list(field_masking._forms(["ACME  Co\u200crp   east"])) == [
+        "ACME  Co⟨U+200C⟩rp   east",
+        "ACME Co\u200crp east",
+        "ACME Co⟨U+200C⟩rp east",
+    ]
+    # U+00E9 composed, U+0065 U+0301 decomposed, each beside a zero width space.
+    assert list(field_masking._forms(["caf\u00e9\u200bbar"])) == [
+        "caf\u00e9⟨U+200B⟩bar",
+        "cafe\u0301\u200bbar",
+        "cafe\u0301⟨U+200B⟩bar",
+    ]
+    assert list(field_masking._forms(["ACME Corp", "validateToken"])) == []
+
+
 async def test_a_passage_masked_whole_is_counted_under_the_classes_its_masks_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -3325,7 +3325,14 @@ restatement of the same value is a copy too) or its live head is reached: they a
 scrubbed with it (`redaction_lineage`), and a restore of a key so deleted answers
 `redacted: true` and writes nothing. Text written anew later is reached by redacting
 that later version. The named version takes the latest redaction's time and reason; a copy
-keeps its first. A copy that an earlier build redacted and left its rejection reason in is
+keeps its first. Where an `anonymize` expiry stamped the named version, its reason stays as
+stored, `expired:anonymize` and what follows it, in the heads, the journal and ClickHouse;
+its `memory_redactions` row holds the call's reason, and a read that serves ClickHouse's
+copy scrubbed by that row serves the reason the copy stores. A later copy or a profile
+version that carries the expiry's stamp is scrubbed like the named version, not like a copy
+redacted before: it takes each call's time and keeps its reason as stored, in the same
+stores, and its `memory_redactions` row takes the call's time and reason while the journal
+holds the version. A copy that an earlier build redacted and left its rejection reason in is
 scrubbed again in ClickHouse, which clears the rejection reason
 ([rolling upgrades](rolling-upgrades.md#the-rules)), and keeps its first redaction time and
 reason there, as in its Postgres rows, which store no rejection reason: the boot cleared it
@@ -3625,14 +3632,18 @@ A text write answers either before it stores the original's bytes, embeds or ins
 chunk, from a read of the head's version it makes before it reads the document and again
 after it; a list delete, and a single delete of a source with no live row served, answer
 it where the same two reads around a read of the document find the head, and the 409 of
-a moved head where a write committed while the delete read. `knowledge.bulk_delete`
-answers neither over a head of the target its caller is not served, judged by the removals
-the head read returns, at an address where the caller is served no live document: it
-answers that address as it does without that head, but neither answers nor retires a chunk
-there ([labels](labels.md#one-current-version-per-key)). A single delete of an older live
-row is refused at the commit of its tombstone and answers the same 409 with the
-reason, or that of a moved head, by the same reads. The one case: a `knowledge.delete`
-at an address that holds a served document under each name
+a moved head where a write committed while the delete read. A single delete reads such a
+head under the namespace the call names that carries a removal its caller does not hold,
+a head it would not be served ([labels](labels.md#one-current-version-per-key)), as none
+and runs over what ClickHouse holds below it as with no head above, but retires none of
+the chunks there, which may be that head's own. `knowledge.bulk_delete` answers neither
+over a head of the target its caller is not served, judged by the removals the head read
+returns, at an address where the caller is served no live document: it answers that
+address as it does without that head, but neither answers nor retires a chunk there
+([labels](labels.md#one-current-version-per-key)). A single delete of an older live row
+is refused at the commit of its tombstone and answers the same 409 with the reason, or
+that of a moved head, by the same reads. The one case: a `knowledge.delete` at an address
+that holds a served document under each name
 ([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
 served, and answers that 409 when the commit refuses the tombstone of the other, which
 stays live, and a read of the address serves it next. Another writer of the source (the

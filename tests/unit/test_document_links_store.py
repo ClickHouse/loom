@@ -165,17 +165,18 @@ async def test_a_read_on_read_takes_its_keys_before_any_edge_is_checked(
 def test_a_reverse_read_merges_in_blocks_of_one_granule_of_the_reverse_table() -> None:
     """Fails when the reverse table's granule changes and the read's block does not: a
     wider block reads past the read's limit, a narrower one only adds blocks."""
-    block = re.search(r"max_block_size = (\d+)", store._REVERSE_IN_ORDER)
+    block = re.search(r"max_block_size = (\d+)", rules.REVERSE_IN_ORDER)
     assert block is not None
     granule = re.findall(r"index_granularity = (\d+)", ddl("document_link_targets"))
     assert granule == [block[1]]
 
 
 @pytest.mark.asyncio
-async def test_only_a_reverse_read_of_one_target_key_runs_on_one_thread() -> None:
-    """Fails when a reverse read of several target keys runs on one thread: it reads every
-    row of each past its cursor however it runs, so one thread only slows it. A keys read
-    and a resting read of one key take the settings, of two keys neither does."""
+async def test_a_keys_or_resting_read_of_several_target_keys_keeps_its_threads() -> None:
+    """Fails when a keys read (LIMIT BY each target key) or a resting read (its rows sorted
+    by document) of several target keys runs on one thread: either reads every row of each
+    key past its cursor however it runs, so one thread only slows it. Each of them takes
+    the settings for one key, for two neither does."""
     ch = RecordingCH(strict=False)
     one, two = [(NS, SOURCE)], [(NS, SOURCE), (NS, "kb/other.md")]
     decisions = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
@@ -183,7 +184,7 @@ async def test_only_a_reverse_read_of_one_target_key_runs_on_one_thread() -> Non
         await store.reverse_keys(ORG, targets, kind="derived_from", per_target=101, ch=ch)
     for keys in (decisions[:1], decisions):
         await store.resting_pages(ORG, NS, keys, limit=1000, ch=ch)
-    tails = [" ".join(s.sql.split()).endswith(store._REVERSE_IN_ORDER.strip()) for s in ch.calls]
+    tails = [" ".join(s.sql.split()).endswith(rules.REVERSE_IN_ORDER.strip()) for s in ch.calls]
     assert tails == [True, False, True, False]
 
 

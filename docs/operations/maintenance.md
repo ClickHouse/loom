@@ -309,6 +309,13 @@ written before it: such an erasure may have left them computed from erased vecto
 With `--resume` each is re-centred from the rows left, one namespace at a time under
 its clusters lease and beside the documents a legal hold covers, and those rows are deleted
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
+For a namespace saga it also counts the rows of other namespaces whose labels name an
+erased namespace at an earlier incarnation and that the request's plan admits: those a
+write that checked its label before the erasure, or a derivation that read a reached row
+before the saga's `label_reached.erase` step, stored after the saga's census, and, from a
+build whose census did not count them, those stored after that step read what the name
+reaches. With `--resume` the saga's `label_reached.erase` step runs again under the
+request's plan ([labels](../architecture/labels.md#erasure)).
 For a saga whose `steps_completed` names no `document_label_heads.delete`, as one a build
 without that step completed, it also counts the scope's rows of
 `loom.document_label_heads` whose document holds no row at that version in

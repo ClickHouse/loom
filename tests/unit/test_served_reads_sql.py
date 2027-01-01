@@ -25,6 +25,7 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse
 M1 = "00000000-0000-0000-0000-0000000000a1"
 M2 = "00000000-0000-0000-0000-0000000000a2"
 M3 = "00000000-0000-0000-0000-0000000000a3"
+M4 = "00000000-0000-0000-0000-0000000000a4"
 OWN_U1 = ReadFilters(scope="own_user", user_id="u1", session_id=None)
 
 
@@ -585,10 +586,11 @@ def test_health_counts_a_read_that_landed_on_a_copy_it_does_not_list(
 
 
 def test_the_grouped_read_and_the_single_read_agree(tmp_path: Path) -> None:
-    """Fails when the grouped sum differs from the single one for a namespace, when rows
-    of one `(memory, agent, day)` that no merge has folded yet are not all counted, when
-    a namespace with no row in the window is in the map, or when a row dated on `since`
-    is counted."""
+    """Under a plain label scope, as in an org with no label set and no removal entry: fails
+    when the grouped sum differs from the single one for a namespace, when rows of one
+    `(memory, agent, day)` that no merge has folded yet are not all counted, when a
+    namespace with no row in the window is in the map, when a row dated on `since` is
+    counted, or when either reads `loom.memory`, which the fixture does not create."""
     db = KeptCH(tmp_path, ddl("memory_served_daily"))
     today = naive_utc_now().date()
     since = today - timedelta(days=7)
@@ -615,8 +617,97 @@ def test_the_grouped_read_and_the_single_read_agree(tmp_path: Path) -> None:
         f" last_at) VALUES ('other', 'team', '{M1}', 'a', today(), 1000, now())",
     )
     names = ["team", "home", "old", "never"]
-    sums = asyncio.run(served.served_sums("o", names, since, ch=db))  # type: ignore[arg-type]
+    sums = asyncio.run(served.read_sums("o", names, since, ch=db))  # type: ignore[arg-type]
     assert sums == {"team": 9, "home": 5}
     for namespace in names:
-        single = asyncio.run(served.served_sum("o", namespace, since, ch=db))  # type: ignore[arg-type]
+        single = asyncio.run(served.read_sum("o", namespace, since, ch=db))  # type: ignore[arg-type]
         assert single == sums.get(namespace, 0), namespace
+
+
+def test_the_grouped_sum_takes_a_readable_shadows_reads_into_its_target(
+    labelled: KeptCH,
+) -> None:
+    """Fails when the grouped sum answers a shadow apart from its target, or sums other
+    reads than the single sum of the target does: the target's own row and the shadow copy
+    the caller may read."""
+    since = naive_utc_now().date() - timedelta(days=30)
+    sums = asyncio.run(served.read_sums("o", ["n"], since, ch=labelled))  # type: ignore[arg-type]
+    assert sums == {"n": _read_sum(labelled)} == {"n": 3}
+
+
+# A removal entry that lapsed for `team` and that the request does not hold.
+REMOVED = "hr#0:everyone"
+
+
+def _removals_world(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool, erased: bool = False
+) -> None:
+    """`team`'s row M1, served twice in the window, and `home`'s M3, served once, as the
+    default client; with `hidden`, `team`'s row M2 too, which carries `REMOVED`, served
+    five times; with `erased`, four reads of `home`'s M4, a row no longer stored. The
+    request's scope leaves out each row of `team` that carries `REMOVED`, and reads `home`
+    as the plain filter does."""
+    db = KeptCH(tmp_path, ddl("memory"), ddl("memory_served_daily"))
+    today = naive_utc_now().date().isoformat()
+
+    def memory(namespace: str, mid: str, removed: list[str]) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            " memory_id, value, version, updated_at, reach_removed) VALUES ('o',"
+            f" '{namespace}', 'w', '-', '-', 'k-{mid[-2:]}', '{mid}', 'v', 1,"
+            f" '2026-01-01 00:00:00', {removed})"
+        )
+
+    def read(namespace: str, mid: str, n: int) -> str:
+        return (
+            "INSERT INTO loom.memory_served_daily (org, namespace, memory_id, agent, day,"
+            f" served, last_at) VALUES ('o', '{namespace}', '{mid}', 'codex', '{today}', {n},"
+            f" '{today} 12:00:00')"
+        )
+
+    db.create(
+        memory("team", M1, []), memory("home", M3, []), read("team", M1, 2), read("home", M3, 1)
+    )
+    if hidden:
+        db.create(memory("team", M2, [REMOVED]), read("team", M2, 5))
+    if erased:
+        db.create(read("home", M4, 4))
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        unheld = {"team": (REMOVED,)} if "team" in (targets or ()) else {}
+        return LabelScope(targets=targets, unheld=unheld)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr("server.core.repo_base._default_client", lambda: db)
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["without", "with-hidden-row"])
+def test_the_summaries_served_figures_leave_out_the_reads_of_a_hidden_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Fails when `namespace.summary`'s `served_7d` (`served_reads.served_7d`) or the Flow
+    summary's per-namespace figures (`served_7d_by_namespace`) count the reads of a row
+    whose removal entry the caller does not hold: the ledger holds no label column, and
+    each figure must be the one a world without that row answers."""
+    from server.memory.app import served_reads
+
+    _removals_world(tmp_path, monkeypatch, hidden=hidden)
+    single = asyncio.run(served_reads.served_7d("o", "team"))
+    grouped = asyncio.run(served_reads.served_7d_by_namespace("o", ["team", "home"]))
+    assert (single, grouped) == (2, {"team": 2, "home": 1})
+
+
+def test_a_plain_namespace_beside_a_labelled_one_sums_as_it_does_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the Flow summary's figure of a namespace the request reads as the plain
+    filter does (`home`) differs from `namespace.summary`'s because another namespace of
+    the list (`team`) is labelled: alone it is summed from the ledger, the reads of a row
+    since erased included, and beside `team` it must be too, while `team`'s leaves out
+    its hidden row's reads."""
+    from server.memory.app import served_reads
+
+    _removals_world(tmp_path, monkeypatch, hidden=True, erased=True)
+    single = {ns: asyncio.run(served_reads.served_7d("o", ns)) for ns in ("team", "home")}
+    grouped = asyncio.run(served_reads.served_7d_by_namespace("o", ["team", "home"]))
+    assert grouped == single == {"team": 2, "home": 5}

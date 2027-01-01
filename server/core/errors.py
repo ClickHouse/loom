@@ -1576,8 +1576,10 @@ class PreconditionFailedError(LoomServerError):
     "cluster_too_large"` when the names' clusters are larger than one identity read
     gathers, which no retry changes.
     `knowledge.draft_decide` answers it with `reason: "draft_decided"` and the `state` of
-    a draft already decided the other way, and with `reason: "draft_live"` for a draft
-    whose text the live revision already holds: reject it with a note.
+    a draft already decided the other way, with `reason: "draft_live"` for a draft
+    whose text the live revision already holds: reject it with a note, and with `reason:
+    "draft_label_unknown"` for a draft that does not record the label of what its author
+    read: reject it, or ask its author to send the same text again.
     `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it from a
     server of an older release that cannot place holds (`reason:
     "holds_not_in_release"`): it reads and releases holds; a later release places them.
@@ -3012,7 +3014,18 @@ class BackendUnavailableError(LoomServerError):
 
     Any request answers it with `reason: "label_state_unavailable"` and a 5 s wait when its
     org's namespace label settings could not be read, or hold more rows than one read takes
-    (docs/architecture/labels.md): nothing was decided, so resend the call.
+    (docs/architecture/labels.md): nothing was decided, so resend the call. A labelled
+    memory write (`memory.set`, a `memory.bulk_set` entry written alone, an update, a
+    restore, a copy, a share of a kept row with `memory.update_by_id` and
+    `per_item_outcome: labelled`, its dry run too, a labelled row's disclosure by id, its
+    preview too, and a kept row's disclosure preview by its person to its own target while
+    `memory.set` is served that row) answers it so when the label sets of its target's
+    derived shadow, or a grant one of them or the write's own set names, could not be read
+    and the request's label scope does not read the write's own set: its pin guard cannot
+    tell whether the caller reads that set, so nothing was written, whatever pinned
+    memories the set holds. An update or a restore of a row whose label carries items
+    answers it so too where the request's check of the item sets could not be verified and
+    neither read nor refused that row's set.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it
     when the directory's read of that handle ended at its bound with no handle that is

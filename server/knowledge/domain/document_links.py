@@ -77,6 +77,17 @@ def target_key(org: str, namespace: str, source_uri: str) -> int:
     return int.from_bytes(digest[:8], "big") or 1
 
 
+# The settings of a FINAL read of `loom.document_link_targets` in that table's key order,
+# under which it stops near its LIMIT: one thread, and blocks of one granule of the table
+# (index_granularity 1024). By default its merge emits blocks of max_block_size rows,
+# about 65,000, and its threads read their ranges ahead, so each read on from a cursor
+# would read every row of its keys past it. A read takes them only when its rows come in
+# the table's key order: one that limits each target key apart (LIMIT BY) or sorts the
+# rows of several keys in another order reads every row of each past its cursor however
+# it runs, so it keeps its threads.
+REVERSE_IN_ORDER: Final = " SETTINGS max_threads = 1, max_block_size = 1024"
+
+
 class DecisionOwner(Protocol):
     """What the writer of a rests_on edge reads of its decision."""
 

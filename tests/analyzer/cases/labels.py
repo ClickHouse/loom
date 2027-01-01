@@ -1,8 +1,8 @@
 """The reads of labelled tables under a label scope that leaves rows out.
 
-With nothing to leave out a read's namespace condition is the plain namespace filter,
-which every other case renders. A request that does not hold a lapsed removal ("unheld")
-renders a removal test on `reach_removed`, and one whose removal summary could not be read
+With nothing to leave out a read's namespace condition is the plain namespace filter, which
+every other case renders. A request that does not hold a lapsed removal ("unheld") renders
+a removal test on `reach_removed`, and one whose removal summary could not be read
 ("unread") a test that the row carries none; each goes where the statement resolves
 versions. A search under `own` rows whose scope reads a shadow set that carries items
 ("own") reads the caller's own rows of it: by the writer on `loom.memory`, and on its
@@ -12,23 +12,29 @@ duplicate and successor steps, and the lookups and reports beside search do too.
 cases drive the cases that read memory rows again under each form, with the loader
 answering `label_scope.scope` and a leg driven alone reading the same scope
 (`_common.NARROWING`), so the analyzer resolves the label columns in every place a
-statement puts them. A read under a scope an open publication
-request widens renders the requested version's term (`label.requested`), and the counts of
-what an audience withheld for their label read those rows alone (`label.withheld_count`,
-`label.record_audience`). A list's change watermark reads the newest version among a
-shadow's rows under the scope (`label.list_watermark`). The reads of memory at a past time
-run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
-version, bounds and reduction statements leave out the other's rows
-(`label.kept.memory_repo.past_time`). A source's held list and its count keep each held
-row by its document's newest row (`label.held_rows`).
+statement puts them. A read under a scope an open publication request widens renders the
+requested version's term (`label.requested`), and the counts of what an audience withheld
+for their label read those rows alone (`label.withheld_count`, `label.record_audience`). A
+list's change watermark reads the newest version among a shadow's rows under the scope
+(`label.list_watermark`). The Flow summary's served sums over a namespace read plainly
+beside a narrowed one sum the first from the ledger alone and match the second to its rows
+(`label.served_sums_split`). A native withhold's tags read of one document's address
+judges the names whose heads the scope admits, and under the Postgres authority those its
+heads give a say too (`label.served_tags`). The reads of memory at a past time run again
+under a scope that reads one of a shadow's two kept sets ("kept"), so their version, bounds
+and reduction statements leave out the other's rows (`label.kept.memory_repo.past_time`).
+A source's held list and its count keep each held row by its document's newest row
+(`label.held_rows`). The pinned rows that hold a write's key are read in the target and,
+for a labelled write, among the shadow rows of its own set (`label.pinned_key_holders`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import patch
 
 from server.core import label_scope, naming, per_item_scope
 from server.core.label_scope import LabelScope
@@ -106,6 +112,7 @@ _BASES = (
     "memory_repo.finders",
     "handlers.namespace_inventory",
     "handlers.namespace_worklist",
+    "served.sums",
     "handlers.memory_curation",
     "handlers.memory_query",
     "handlers.memory_ops",
@@ -454,6 +461,21 @@ async def _count_carriers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await label_removals.distinct_carried(ORG, NS)
 
 
+async def _served_sums_split(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The Flow summary's served sums over a namespace the request reads plainly beside one
+    whose removal it does not hold: the first summed from the ledger alone, the second
+    matched to its rows, in one statement."""
+    from server.memory.store import served
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        unheld = {NS: ("team#0:everyone",)} if NS in (key or ()) else {}
+        return LabelScope(targets=key, unheld=unheld)
+
+    with _installed(load):
+        await served.read_sums(ORG, [NS, "other"], datetime(2026, 1, 1, tzinfo=UTC).date(), ch=ch)
+
+
 async def _carried_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import label_sets
 
@@ -461,16 +483,86 @@ async def _carried_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The part of a list's change watermark read in its namespace's shadow: the newest
-    version among the rows of the sets a scope reads there, less those a removal entry the
-    request does not hold leaves out, and among the rows of a person's kept sets alone."""
+    """A list's change watermark: the newest version among the namespace's rows a scope
+    reads, less those a removal entry the request does not hold leaves out, and among the
+    rows of the sets it reads in the namespace's shadow and of a person's kept sets alone;
+    each inside a read scope bound to a user's session, and with none."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.memory.store import reads
 
     label = LabelScope(
         targets=(NS,), shadows={naming.shadow_of(NS): (3, 4)}, unheld={NS: ("team#0:everyone",)}
     )
-    await reads.readable_shadow_version(ORG, label, ch=ch)
-    await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
+    session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    for within in (WHOLE_NAMESPACE, session):
+        await reads.namespace_version(ORG, NS, label=label, scope=within, ch=ch)
+        await reads.readable_shadow_version(ORG, label, scope=within, ch=ch)
+        await reads.readable_shadow_version(ORG, label, kept_sets=(3,), scope=within, ch=ch)
+
+
+async def _not_held(_org: str, _entries: Sequence[str]) -> bool:
+    """The gate's answer for an entry the label scope did not find held: not held now
+    (`conflict_candidates.pinned_key_holders`'s `held_now`)."""
+    return False
+
+
+async def _pinned_key_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The pinned rows that hold a write's key, under a scope that reads one set of the
+    target's shadow: an unlabelled write's in the target alone, a labelled one's beside
+    them the rows of its own set (`label_scope.beside_write`). Where the shadow's sets
+    could not be read, a labelled write reads no row and is refused, 503
+    `label_state_unavailable`."""
+    from server.memory.store import conflict_candidates
+    from server.memory.store.rows import Identity
+
+    entries = ("r1#0",)
+    written = conflict_candidates.WrittenLabel(label_scope.label_identity(entries, 0), entries)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        read = (written.label_set_id,)
+        return LabelScope(targets=key, shadows={naming.shadow_of(t): read for t in key or (NS,)})
+
+    writer = Identity(org=ORG, namespace=NS, agent="bot", user_id="alice", session_id="s1")
+    with _installed(load):
+        await conflict_candidates.pinned_key_holders(
+            ch,
+            writer,
+            ["k1"],
+            ["everywhere"],
+            written=conflict_candidates.UNLABELLED if c["set"] == "none" else written,
+            held_now=_not_held,
+        )
+
+
+async def _served_tags(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A native withhold's tags read of one document's address under a scope that leaves
+    a row out and reads a shadow set (`documents.served_tags`): under the ClickHouse
+    authority, and under the Postgres authority, whose heads of the target at one address
+    and of the shadow at the other, committed and not published yet, each give their name
+    a say."""
+    from server.core import pg
+    from server.knowledge.store import documents, pg_documents
+
+    shadow = naming.shadow_of(NS)
+    label = LabelScope(targets=(NS,), shadows={shadow: (3,)}, unheld={NS: ("team#0:everyone",)})
+    uris = ["kb://a.md", "kb://b.md"]
+    held = {
+        NS: {"source_uri": uris[0], "namespace": NS, "label_set_id": 0},
+        shadow: {"source_uri": uris[1], "namespace": shadow, "label_set_id": 3},
+    }
+
+    async def heads(
+        org: str, namespace: str, asked: list[str], *, columns: Any = ()
+    ) -> dict[str, pg_documents.Head]:
+        row = {"version": 2, "superseded_at": None, "reach_removed": [], **held[namespace]}
+        return {row["source_uri"]: pg_documents.Head(row, owed=True)}
+
+    with (
+        patch.object(pg, "enabled", return_value=c["authority"] == "postgres"),
+        patch.object(pg_documents, "heads", heads),
+    ):
+        await documents.served_tags(ORG, label, uris, ch=ch)
 
 
 async def _held_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -552,6 +644,25 @@ def cases() -> list[Case]:
         Case("label.carried_removals", "server.memory.store.label_sets", _carried_removals, {})
     )
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
+    out.append(
+        Case("label.served_sums_split", "server.memory.store.served", _served_sums_split, {})
+    )
+    out.append(
+        Case(
+            "label.pinned_key_holders",
+            "server.memory.store.conflict_candidates",
+            _pinned_key_holders,
+            {"set": ("none", "own")},
+        )
+    )
+    out.append(
+        Case(
+            "label.served_tags",
+            "server.knowledge.store.documents",
+            _served_tags,
+            {"authority": ("clickhouse", "postgres")},
+        )
+    )
     for name in _OWN_BASES:
         base = by_name[name]
         out.append(
