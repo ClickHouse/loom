@@ -229,7 +229,10 @@ async def test_nested_handler_needs_no_separate_callback_body() -> None:
     assert repo.reads == [repo.root["scope"], repo.nested[0]["scope"]]
 
 
-@pytest.mark.parametrize("bind", ["deliver = other", "self = other"])
+@pytest.mark.parametrize(
+    "bind",
+    ["deliver = other", "self = other", "self.report = other", "setattr(self, 'report', other)"],
+)
 async def test_a_reassigned_callback_or_receiver_keeps_the_original_results(bind: str) -> None:
     repo = _worker()
     repo.root["content"] = repo.root["content"].replace("schedule(", f"{bind}; schedule(")
@@ -389,7 +392,7 @@ async def test_research_reconstructs_one_pool_and_keeps_existing_provenance() ->
 
 
 @pytest.mark.parametrize(
-    "failure", ["moved", "read", "late", "stale", "revision", "cap", "compiler", "head"]
+    "failure", ["moved", "read", "late", "stale", "revision", "cap", "compiler", "head", "span"]
 )
 async def test_skipped_reads_keep_the_ranking_out_of_the_memo(failure: str) -> None:
     repo = _Packets()
@@ -408,6 +411,8 @@ async def test_skipped_reads_keep_the_ranking_out_of_the_memo(failure: str) -> N
         )
     elif failure == "revision":
         repo.function_chunk_starts = AsyncMock(return_value={})
+    elif failure == "span":
+        repo.leaders.append(dict(repo.defs[1], start_line=40, end_line=43))
     elif failure == "cap":
         repo.calls *= 13
     elif failure == "head":
@@ -432,6 +437,49 @@ async def test_a_refusal_during_an_optional_read_reaches_the_caller() -> None:
     repo.edges_for_symbols = AsyncMock(side_effect=PermissionError())
     with pytest.raises(PermissionError):
         await _find(repo)
+
+
+@pytest.mark.parametrize(
+    "parameter",
+    ["offset: () => number", "offset = fallback", "{offset}: Config", "[offset]: Config"],
+)
+async def test_a_parameter_can_hide_a_same_file_declaration(parameter: str) -> None:
+    repo = _Packets()
+    repo.root["content"] = repo.root["content"].replace("bytes: number[]", f"bytes: number[], {parameter}")
+    result = await _find(repo)
+    assert not any(u.via == "connectivity" for u in result.pool)
+    assert not repo.reads
+
+
+async def test_a_helper_can_bind_its_own_parameter() -> None:
+    repo = _Packets()
+    repo.defs[1]["content"] = repo.defs[1]["content"].replace("offset()", "offset(framed = fallback)")
+    result = await _find(repo)
+    assert not any(u.via == "connectivity" for u in result.pool)
+
+
+@pytest.mark.parametrize("case", ["both", "reversed", "conflict", "stale", "revision"])
+async def test_agreement_on_a_call_site_keeps_the_compiler_freshness_check(case: str) -> None:
+    repo = _Packets()
+    original = repo.edges_for_symbols
+
+    async def tagged(*args: Any, **kwargs: Any):
+        rows = await original(*args, **kwargs)
+        copy = [dict(r, tier="scip") for r in rows]
+        if case == "conflict":
+            copy[0]["to_symbol_id"] += "-another"
+        if case == "revision":
+            copy[0]["indexed_commit"] = "d" * 40
+        return copy + rows if case == "reversed" else rows + copy
+
+    repo.edges_for_symbols = tagged
+    repo.scip_stale_paths = AsyncMock(return_value={_PATH} if case == "stale" else set())
+    with degradations.scoped():
+        result = await _find(repo)
+        assert degradations.keepable() is (case not in ("stale", "revision"))
+    assert result.retrieval_work.get("called_helpers", 0) == (
+        3 if case in ("both", "reversed") else 0
+    )
 
 
 async def test_fanout_members_do_not_use_a_local_graph() -> None:

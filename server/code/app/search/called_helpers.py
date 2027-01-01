@@ -62,7 +62,9 @@ def _script_sites(unit: CodeUnit, lines: list[str], *, entry: bool = False) -> _
             match = _GUARD.match(text)
         if not match and "<" in text:
             match = _TYPED.match("".join(lines[i:]))
-        if match:
+        # A parameter or local can shadow a same-file declaration even
+        # when the graph has just one outgoing edge for this call.
+        if match and len(re.findall(rf"\b{re.escape(match[1])}\b", unit.body)) == 1:
             sites.add((unit.symbol, unit.start_line + i, match[1]))
     return sites
 
@@ -294,8 +296,15 @@ def _place(ranked: list[CodeUnit], index: int, helpers: list[CodeUnit]) -> list[
     for helper in helpers:
         unit = existing.get((helper.path, helper.symbol))
         if unit is not None:
-            if unit in keep or unit.unit_id != helper.unit_id or unit.body != helper.body:
+            if unit in keep:
                 return ranked
+            if (
+                unit.unit_id != helper.unit_id
+                or unit.body != helper.body
+                or unit.start_line != helper.start_line
+                or unit.end_line != helper.end_line
+            ):
+                raise graph._Gap("stale definition")
         elif any(u.unit_id == helper.unit_id for u in ranked):
             return ranked
         else:
