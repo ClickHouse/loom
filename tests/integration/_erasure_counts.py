@@ -10,8 +10,8 @@ every count is read from where it is kept: the steps and census from the
 `erasure.completed` audit row (`kept`), the census, the stores reached, the rows a label
 reach plan left outside and the owner notices' documents from the terminal ledger row
 (`ledger_census`, `ledger_reached`, `derived_outside`, `notice_documents`), and the
-documents a legal hold keeps from the erasure's waiting rows (`held_documents`). Each takes the suite's ClickHouse client, or
-None for one on the store the server writes to."""
+documents a legal hold keeps from the erasure's waiting rows (`held_documents`). Each
+takes the suite's ClickHouse client, or None for one on the store the server writes to."""
 
 from __future__ import annotations
 

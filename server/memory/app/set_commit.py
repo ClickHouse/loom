@@ -581,15 +581,20 @@ async def commit_set_rows(
         head_keys=tuple(guard),
         absent_keys=tuple(k for k, head in guard.items() if head is None),
     )
+    # The scope the verdict's peers are read under, which the gap check and `absorb` judge
+    # the gap's revisions under: None for a write whose commit judges no gap.
+    label = None
     if semantic and w.peer_rows is not None:
+        label = await pg_admission.peer_scope(w.input.org, w.input.namespace, _label_set_id(w))
         admission.gap_check = pg_admission.set_gap_check(
             memory_type=w.input.memory_type,
             memory_key=w.input.memory_key,
             embedding=w.embedding,
             reach=w.max_distance,
-            peer_ids={str(p.get("memory_id")) for p in w.peer_rows},
+            peers=w.peer_rows,
             user_id=w.input.user_id,
             write_scope=_write_scope(w.input),
+            label=label,
         )
     try:
         return await pg_publish.commit(
@@ -602,7 +607,7 @@ async def commit_set_rows(
     except AdmissionMoved as moved:
         pg_admission.restart_on_policy(moved.generations)
         absorbed = None
-        if semantic and w.peer_rows is not None and not isinstance(moved, PeerErased):
+        if label is not None and w.peer_rows is not None and not isinstance(moved, PeerErased):
             assert w.admission_deadline is not None  # set where its verdict rounds start
             absorbed = await pg_admission.absorb(
                 captured=admission.generations,
@@ -617,7 +622,7 @@ async def commit_set_rows(
                 user_id=w.input.user_id,
                 write_scope=_write_scope(w.input),
                 deadline=w.admission_deadline,
-                label_set_id=_label_set_id(w),
+                label=label,
             )
         if absorbed is None:
             w.generations, w.peer_rows = {}, None
