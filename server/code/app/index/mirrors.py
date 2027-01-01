@@ -512,12 +512,13 @@ async def gc_if_due(git_dir: str, *, hold: Sequence[int] = ()) -> None:
     with its mirror) is never rewritten. Between gcs, more than `code_mirror_gc_pack_limit`
     packs get a geometric repack, which merges the small ones and leaves the large one,
     under the same room check. The git job inherits the descriptors in `hold` (the lock
-    of the checkout it runs in, `git_locks`). First it deletes the stale partial pack
-    files a killed gc, repack or fetch left (`_remove_stale_pack_temps`)."""
+    of the checkout it runs in, `git_locks`). First, with the gc on or off, it deletes
+    the stale partial pack files a killed gc, repack or fetch left
+    (`_remove_stale_pack_temps`)."""
+    await asyncio.to_thread(_remove_stale_pack_temps, git_dir)
     hours = float(settings.code_mirror_gc_interval_h)
     if hours <= 0:
         return
-    await asyncio.to_thread(_remove_stale_pack_temps, git_dir)
     due = _mark_age_s(git_dir, _GC_MARK) >= hours * 3600
     if not due and _unkept_packs(git_dir) <= int(settings.code_mirror_gc_pack_limit):
         return

@@ -607,5 +607,24 @@ async def test_the_partial_pack_a_killed_gc_left_goes_at_the_next_gc(
     monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 0.0)
     monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 168.0)
     await mirrors.gc_if_due(str(git_dir))
-    assert (git_dir / mirrors._GC_MARK).exists()  # the gc ran
+    assert (git_dir / mirrors._GC_MARK).exists()  # the gc was due
     assert sorted(p.name for p in packs.iterdir() if "tmp" in p.name) == ["tmp_pack_b"]
+
+
+def test_the_partial_pack_a_killed_fetch_left_goes_with_the_gc_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the gc interval at 0 no gc runs, but a killed fetch's partial pack still goes
+    at the next round."""
+    git_dir = tmp_path / "r.git"
+    git(tmp_path, "init", "-q", "--bare", str(git_dir))
+    left = git_dir / "objects" / "pack" / "tmp_pack_a"
+    left.write_text("x")
+    at = time.time() - 601
+    os.utime(left, (at, at))
+    monkeypatch.setattr(settings, "code_mirror_gc_timeout_s", 60)
+    monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 600)
+    monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 0.0)
+    asyncio.run(mirrors.gc_if_due(str(git_dir)))
+    assert not left.exists()
+    assert not (git_dir / mirrors._GC_MARK).exists()  # no gc was due
