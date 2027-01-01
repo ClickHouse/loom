@@ -1085,8 +1085,8 @@ kinds and its `open_total` the open suggestions across them, so `loom worklist` 
 - **A typed path follows every open triple.** `facts.path` with `labeled` or `relations` crosses a triple on its
   interval alone, so it can cross one whose row was deleted. `facts.list`, `facts.related`, a walk and a path over
   pairs do not: they serve a fact only while a live row states it.
-- **A rollback restates no triple.** A triple a revision ended stays ended when `memory.rollback` or
-  `namespace.rollback` brings the earlier value back: it is listed again once a later write states it.
+- **A rollback restates no triple.** A triple a revision ended stays ended when `namespace.rollback` brings the
+  earlier value back: it is listed again once a later write states it.
 - **The neighbours of a hub cost its triples.** `facts.related` sums every triple an entity is an end of before it
   ranks, with the test or without it. On synthetic rows an entity with 100,000 triples, a tenth of them stated by
   deleted rows, answered in 0.5 s (0.2 s where the test does not apply). Where the entity's strongest neighbours

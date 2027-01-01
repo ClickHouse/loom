@@ -23,9 +23,9 @@ _QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|(?<!\w)'[^']*'(?!\w)""")
 
 # Only the physical lines of one declaration count. Raw strings can span lines.
 _INERT = re.compile(r"""//[^\n]*|/\*(?s:.*?)\*/|`[^`]*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""")
-_DECL = re.compile(
-    r"func (?:\(([^\W\d]\w*) \*?([^\W\d]\w*)\) )?([^\W\d]\w*)\([^(){}\n]*\)[^{}\n]*\{"
-)
+_HEAD = r"func (?:\(([^\W\d]\w*) \*?([^\W\d]\w*)\) )?([^\W\d]\w*)"
+_DECL = re.compile(_HEAD + r"\([^(){}\n]*\)[^{}\n]*\{")
+_VISITOR = re.compile(_HEAD + r"\(\w+ func\(\*?\w+\)\) \{")
 _CALL = re.compile(r"(?<![\w.])(?:(\w+)\.)?(\w+)\(")
 _RANGE = re.compile(r"\bfor _, (\w+) := range (\w+)\.(\w+) \{\s*if [(! ]*(?=\1\.)")
 
@@ -92,11 +92,11 @@ def _clean(lines: list[str]) -> str:
     return code
 
 
-def _declaration(unit: CodeUnit) -> tuple[str, str] | None:
+def _declaration(unit: CodeUnit, *, visitor: bool = False) -> tuple[str, str] | None:
     if unit.kind != "function":
         return None
     code = _clean(_lines(unit))
-    head = _DECL.match(code)
+    head = (_VISITOR if visitor else _DECL).match(code)
     if not head or not code.endswith("}"):
         return None
     receiver, owner, name = head.groups("")

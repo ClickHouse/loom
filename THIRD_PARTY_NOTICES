@@ -71,6 +71,40 @@ revision and sha256 pinned in server/embedding/local_models.py.
 
 The Apache License 2.0 text is in the repository's LICENSE file.
 
+cl100k_base encoding file
+-------------------------
+
+File: /app/tiktoken/9b5ad71b2ce5302211f9c61530b329a4922fc6a4 in the server image
+Project: tiktoken, https://github.com/openai/tiktoken
+Source material:
+https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken, the
+file tiktoken fetches for its cl100k_base encoding
+License: MIT (tiktoken's LICENSE, below); the file carries no license of its own
+Changes: none; the file is byte-identical to the sha256 pinned in the
+Dockerfile, under the name tiktoken looks it up by in TIKTOKEN_CACHE_DIR.
+
+MIT License
+
+Copyright (c) 2022 OpenAI, Shantanu Jain
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 WordNet 3.0 noun lexicon
 ------------------------
 

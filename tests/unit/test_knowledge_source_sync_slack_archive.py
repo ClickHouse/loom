@@ -770,9 +770,14 @@ def test_an_author_the_source_excludes_by_id_never_reaches_the_screen(
 
 
 @pytest.mark.parametrize(
-    ("channels", "skipped", "documents"),
-    [([], {"bot_thread": 2}, 1), ([DESIGN], {}, 2)],
-    ids=["left_out", "kept_channel"],
+    ("channels", "prefixes", "name", "skipped", "documents"),
+    [
+        ([], [], "design", {"bot_thread": 2}, 1),
+        ([DESIGN], [], "design", {}, 2),
+        ([], ["des"], "design", {}, 2),
+        ([], ["des"], "talk", {"bot_thread": 2}, 1),
+    ],
+    ids=["left_out", "kept_channel", "kept_by_name", "renamed_away"],
 )
 def test_a_thread_no_person_wrote_in_is_left_out_of_an_import_as_live_sync_leaves_it(
     world: _World,
@@ -780,15 +785,23 @@ def test_a_thread_no_person_wrote_in_is_left_out_of_an_import_as_live_sync_leave
     leg: Leg,
     monkeypatch: pytest.MonkeyPatch,
     channels: list[str],
+    prefixes: list[str],
+    name: str,
     skipped: dict[str, int],
     documents: int,
 ) -> None:
     # Under the bot thread rule a thread only a bot wrote in plans nothing, and one a
-    # person replied in is planned; in a channel the rule keeps, both are.
+    # person replied in is planned; in a channel the rule keeps, by its id or by a prefix
+    # of the name the turn's lookup read (the channel's current name), both are.
     _excluding(monkeypatch)
     src = _added(world, links=LINKS)
+    world.slack.channel(DESIGN, name)
     world.set_controls(src)
-    world.controls[src.name] |= {"bot_threads_exclude": 1, "bot_threads_keep_channels": channels}
+    world.controls[src.name] |= {
+        "bot_threads_exclude": 1,
+        "bot_threads_keep_channels": channels,
+        "bot_threads_keep_channel_prefixes": prefixes,
+    }
     alone = _thread(world, DESIGN, OLD, [OLD + timedelta(hours=1)])
     for m in world.slack.threads[(DESIGN, alone)]:
         m.update(user=HELPER, bot_id=HELPER_BOT)
@@ -798,6 +811,30 @@ def test_a_thread_no_person_wrote_in_is_left_out_of_an_import_as_live_sync_leave
 
     assert row.state == "previewed" and counts.skipped == skipped
     assert counts.documents == documents
+
+
+def test_an_import_keeps_a_bot_thread_by_its_channel_s_name_and_never_by_its_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import keeps a bot-only thread of a channel whose name the turn did
+    not read, through a prefix its id starts with (the id is what a title falls back to),
+    or leaves out one whose channel's name starts with a kept prefix."""
+    from server.knowledge.domain.source_controls import BotThreads
+
+    # A thread the rule does not keep is judged on its render, whose every turn is a bot's.
+    monkeypatch.setattr(source_sync_slack._ArchiveSide, "_rendered", lambda *_: "rendered")
+    monkeypatch.setattr(source_sync_slack.slack_domain, "bot_written", lambda r: r == "rendered")
+    rule = BotThreads(True, keep_channel_prefixes=(DESIGN[:5].lower(), "des"))
+    t: Any = SimpleNamespace(bot_threads=rule, entries={DESIGN: {"name": "design"}})
+    t.channel_name = lambda cid: source_sync_slack._Turn.channel_name(t, cid)
+    t.name = lambda cid: source_sync_slack._Turn.name(t, cid)
+    side = source_sync_slack._ArchiveSide(cast(Any, t), cast(Any, None), TEAM, 1)
+    item: Any = SimpleNamespace(messages=[_msg(OLD, "disk full", HELPER, bot_id=HELPER_BOT)])
+    people = {HELPER: Person(HELPER, "alerts", non_human=True)}
+    assert not asyncio.run(side._bot_thread(DESIGN, item, tuple(item.messages), people))
+    for entries in ({}, {DESIGN: {"name": ""}}):
+        t.entries = entries
+        assert asyncio.run(side._bot_thread(DESIGN, item, tuple(item.messages), people))
 
 
 def test_a_source_rule_keeps_out_a_bot_thread_before_the_bot_thread_rule(
