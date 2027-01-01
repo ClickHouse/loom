@@ -15,6 +15,8 @@ figures were held when it was asked."""
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -26,7 +28,7 @@ from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.store import documents
 from server.memory.api.models_crud import MemoryRestoreOutput
-from server.memory.app import decision_lineage
+from server.memory.app import decision_lineage, decision_review
 from server.memory.app import restore as memory_restore
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge
 from server.memory.store import decision_sources, reads
@@ -200,6 +202,11 @@ class _World:
             self.calls.append(("set_edge_state", sorted(e.memory_id for e in written)))
             return len(written)
 
+        @contextlib.asynccontextmanager
+        async def review_lease(org: str, memory_id: str, **kw: Any) -> AsyncIterator[None]:
+            self.calls.append(("review_lease", memory_id))
+            yield
+
         async def emit_many(event: str, *, namespace: str, subjects: Any, **kw: Any) -> None:
             self.calls.append(("audit", event, namespace, [s["memory_id"] for s in subjects]))
 
@@ -207,6 +214,7 @@ class _World:
         monkeypatch.setattr(decision_sources, "edges_of_decisions", edges_of_decisions)
         monkeypatch.setattr(decision_sources, "content_authors", authors)
         monkeypatch.setattr(decision_sources, "set_edge_state", set_edge_state)
+        monkeypatch.setattr(decision_review, "review_lease", review_lease)
         monkeypatch.setattr(document_state, "head_facts", head_facts)
         monkeypatch.setattr(documents, "label_hidden", label_hidden)
         monkeypatch.setattr(decision_lineage, "row_in_scope", in_scope)

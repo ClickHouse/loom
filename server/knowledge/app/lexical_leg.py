@@ -294,8 +294,8 @@ async def ranked_in(
 ) -> list[search.Ranked]:
     """The `q.top_k` chunks under `where`, bound in `common`, ranked from their text by
     the score the leg ranks by (`lexical.ranked`), each its address and its score, no
-    text: for a count of what an assistant answer's audience withheld beside the leg's
-    page (`search.answer_counted`), which ranks a page, as the vector and date counts do,
+    text: for a count of what an audience withheld beside the leg's page
+    (`search.audience_counted`), which ranks a page, as the vector and date counts do,
     and not the two pages the leg ranks to order a tie group at its cut. Empty, with no
     statement, without a token the leg scores."""
     # not served: only the rows' addresses are counted; no text leaves here
