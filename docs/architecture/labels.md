@@ -2990,8 +2990,9 @@ The other labelled tables follow the same placement:
   the other heads beside the ladder: a kept head among them that the statement did not
   see, or saw at another version, was written between the two and cuts the identity. On a
   read's upstream notes the statement runs outside their 50 ms slice, whose clock stops
-  while it runs, under the Postgres statement timeout (`LOOM_PG_STATEMENT_TIMEOUT_MS`) the
-  authority's other reads use, and one that fails or overruns answers the notes unknown.
+  while it runs, inside a budget of 300 ms times `LOOM_LATENCY_BUDGET_MULTIPLIER` shared
+  by every such statement of the read, and one that fails or outruns that budget answers
+  the notes unknown, as a read that fails inside the slice does.
   Whenever the request has a kept set of the shadow it does not read, whatever the asked
   keys hold, the statement reads the journal rows of the asked keys inside the read scope,
   by the journal's row key index (`memory_journal_by_key`), and the delivery of each by

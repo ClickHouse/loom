@@ -15,10 +15,10 @@ wait. Only a namespace read again once its writes are published reads sequential
 see what the wait published. The reader's read scope bounds every row counted or named.
 
 `notes_for_rows` never raises: a read that fails or outruns its slice (`SLICE_S` times
-`latency_budget_multiplier`, which leaves out the kept heads' statement, bounded by the
-Postgres statement timeout instead), a history cut below the reference time, or a Postgres
-head the history still lacks after that wait answers `unknown`, never `changed`, and names
-`upstream_unavailable` in `degraded`.
+`latency_budget_multiplier`, which leaves out the kept heads' statements, bounded by
+`KEPT_HEADS_S` times the multiplier instead), a history cut below the reference time, or a
+Postgres head the history still lacks after that wait answers `unknown`, never `changed`,
+and names `upstream_unavailable` in `degraded`.
 
 `edge_notes`, the worklist's read of many rows at once, `key_notes`, what
 `memory.set_aside` settles, and `still_changed`, which judges a row against a decision it
@@ -31,8 +31,8 @@ import asyncio
 import itertools
 import logging
 from collections import Counter
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -101,17 +101,29 @@ log = logging.getLogger(__name__)
 # notes it settles reads them without it (`key_notes`).
 # Under the Postgres authority a request that reads a set of the shadow also sends one
 # Postgres statement for each 512 asked keys before the versions
-# (`pg_memory.kept_heads_at_keys`). It plans and locks every journal partition, about 100
+# (`pg_memory.kept_heads_at_keys`): for each namespace of the read, for each hop of
+# `_read_moves` that finds a key a row moved to, and again when the read is made once more
+# after the writes are published. Each plans and locks every journal partition, about 100
 # at the defaults and about 390 with weekly backups, since no constant bound on the commit
-# time keeps every owed or parked revision: the slice, sized for the ClickHouse statements
-# above, leaves it out, and its clock stops while the statement runs (`_outside_slice`).
-# The statement runs under the statement timeout every pooled Postgres connection pins
-# (`pg_statement_timeout_ms`), as the authority's other reads of a served read do; a
-# failure or an overrun answers unknown, as a failed read inside the slice does. It is not
-# sent beside the versions: a revision delivered between the two reads would then be in
-# neither (`read_ladder`).
-# not a setting: the most one read of the notes takes
+# time keeps every owed or parked revision. The slice, sized for the ClickHouse statements
+# above, leaves them out: while one runs, the clock of the whole read's slice stops, for
+# every namespace of the read (`_outside_slice`). They share a budget of their own instead,
+# `KEPT_HEADS_S` times `latency_budget_multiplier` for one read of the notes, each
+# statement's wait for a pooled connection included. 300 ms is
+# chosen to cover planning and locking about 390 partitions with room to spare; it is not
+# measured here, and `tests/integration/test_past_time_heads_pg.py` checks one statement's
+# planning and execution against it. A statement past the budget, one that fails, and one
+# past the statement timeout every pooled connection pins (`pg_statement_timeout_ms`)
+# answer unknown, as a failed read inside the slice does. A statement is not sent beside
+# the versions: a revision delivered between the two reads would then be in neither
+# (`read_ladder`).
+# not a setting: the most each pass of a read of the notes over its rows takes
+# (`_read_notes`, made once more after the writes are published), its kept heads'
+# statements apart (`KEPT_HEADS_S`); `latency_budget_multiplier` scales it
 SLICE_S: Final = 0.05
+# not a setting: the most the kept heads' statements of one read of the notes take in all;
+# `latency_budget_multiplier` scales it
+KEPT_HEADS_S: Final = 0.3
 # not a setting: the changes memory.get lists, newest first
 GET_CHANGES: Final = 10
 # not a setting: rounds of value reads for versions whose hashes differ
@@ -192,11 +204,18 @@ async def notes_for_rows(
         by_ns.setdefault(ref.namespace, []).append(ref)
     if not by_ns:
         return {}
-    out, progress, failure = await _read_notes(org, by_ns, scope, slice_s, with_others)
+    kept = _KeptBudget(KEPT_HEADS_S * settings.latency_budget_multiplier)
+    out, progress, failure = await _read_notes(org, by_ns, scope, slice_s, with_others, kept)
     behind = [ns for ns, p in progress.items() if p.unknown_reason == "projection_lag"]
     if behind and not failure and await _published(org, naming.every_key_name(behind)):
         again, read_again, failure = await _read_notes(
-            org, {ns: by_ns[ns] for ns in behind}, scope, slice_s, with_others, sequential=True
+            org,
+            {ns: by_ns[ns] for ns in behind},
+            scope,
+            slice_s,
+            with_others,
+            kept,
+            sequential=True,
         )
         out = {ref: notes for ref, notes in out.items() if ref.namespace not in behind}
         out.update(again)
@@ -211,11 +230,13 @@ async def _read_notes(
     scope: ReadFilters,
     slice_s: float,
     with_others: bool,
+    kept: _KeptBudget,
     *,
     sequential: bool = False,
 ) -> tuple[dict[RowRef, RowNotes], dict[str, Progress], str]:
-    """One read of the notes of `by_ns`'s rows within one slice: the notes, each
-    namespace's progress, and the kind of the failure that ended the read, "" if none."""
+    """One read of the notes of `by_ns`'s rows within one slice, its kept heads' statements
+    within what is left of `kept`: the notes, each namespace's progress, and the kind of
+    the failure that ended the read, "" if none."""
     progress = {ns: Progress() for ns in by_ns}
     out: dict[RowRef, RowNotes] = {}
     budget = slice_s * settings.latency_budget_multiplier
@@ -229,7 +250,7 @@ async def _read_notes(
     try:
         with sequential_reads() if sequential else plain_reads(), statement_timeout(budget):
             async with asyncio.timeout(budget) as limit:
-                with _in_slice(limit):
+                with _in_slice(limit, kept):
                     await asyncio.gather(*(one(ns, refs) for ns, refs in by_ns.items()))
     except Exception as e:  # noqa: BLE001 — an unread upstream answers unknown, never fails the read
         log.debug("upstream notes unavailable: %s", type(e).__name__)
@@ -243,15 +264,25 @@ async def _read_notes(
 
 
 @dataclass(slots=True)
+class _KeptBudget:
+    """What one read of the notes has left for its kept heads' statements, in seconds."""
+
+    left: float
+
+
+@dataclass(slots=True)
 class _Slice:
-    """One read's slice (`_read_notes`): its timeout, whether the read is still inside it,
-    the reads outside it under way (`_outside_slice`), and the time it had left when the
-    first of them started."""
+    """One read's slice (`_read_notes`): its timeout, the budget of its kept heads'
+    statements, whether the read is still inside it, the statements under way
+    (`_outside_slice`), the time the slice had left when the first of them started, and
+    when that was."""
 
     limit: asyncio.Timeout
+    kept: _KeptBudget
     open: bool = True
     outside: int = 0
     left: float = 0.0
+    since: float = 0.0
 
 
 # The slice of the notes read the current task runs in; None outside one.
@@ -259,11 +290,11 @@ _SLICE: ContextVar[_Slice | None] = ContextVar("upstream_notes_slice", default=N
 
 
 @contextmanager
-def _in_slice(limit: asyncio.Timeout) -> Iterator[None]:
-    """Run the block as one read of the notes inside `limit`, whose clock a read outside
-    the slice stops; the slice closes when the block ends, so a namespace's read still
-    under way after another's failed ended the read leaves `limit` alone."""
-    current = _Slice(limit)
+def _in_slice(limit: asyncio.Timeout, kept: _KeptBudget) -> Iterator[None]:
+    """Run the block as one read of the notes inside `limit`, its kept heads' statements
+    inside `kept`. The slice closes when the block ends: a namespace's read that runs on
+    after another namespace's failure ended the block leaves `limit`, exited, alone."""
+    current = _Slice(limit, kept)
     token = _SLICE.set(current)
     try:
         yield
@@ -272,27 +303,39 @@ def _in_slice(limit: asyncio.Timeout) -> Iterator[None]:
         _SLICE.reset(token)
 
 
-@contextmanager
-def _outside_slice() -> Iterator[None]:
-    """Run the block with the clock of the current slice of the notes stopped, where one
-    runs: the block's time is not the slice's, and once the last such block of the read
-    ends the slice has what it had left when the first began. Outside a slice the block
+@asynccontextmanager
+async def _outside_slice() -> AsyncIterator[None]:
+    """Run the block, a kept heads' statement, outside the current slice of the notes,
+    where one runs, and inside what is left of the read's budget for those statements.
+    While any such block runs, the clock of the whole read's slice stops, for every
+    namespace of the read, and once the last one ends the slice has what it had left when
+    the first began; the time between counts against the budget once, however many blocks
+    overlap it. A slice that has run out, or a budget spent, raises `TimeoutError` before
+    the block, and a block that outruns the budget raises it too. Outside a slice the block
     runs as it is."""
     current = _SLICE.get()
     if current is None or not current.open:
         yield
         return
     loop = asyncio.get_running_loop()
+    now = loop.time()
     if not current.outside:
-        current.left = cast(float, current.limit.when()) - loop.time()
+        current.left = cast(float, current.limit.when()) - now
+        if current.left <= 0 or current.kept.left <= 0:
+            raise TimeoutError
         current.limit.reschedule(None)
+        current.since = now
     current.outside += 1
     try:
-        yield
+        async with asyncio.timeout(current.kept.left - (now - current.since)):
+            yield
     finally:
         current.outside -= 1
-        if not current.outside and current.open:
-            current.limit.reschedule(loop.time() + current.left)
+        if not current.outside:
+            end = loop.time()
+            current.kept.left -= end - current.since
+            if current.open:
+                current.limit.reschedule(end + current.left)
 
 
 async def _published(org: str, namespaces: list[str]) -> bool:
@@ -369,7 +412,8 @@ async def read_ladder(
     ladder leaves out, with the revisions of their row keys the history lacks
     (`upstream_reads.pg_kept_heads`), are read before the ladder: a revision delivered
     between the two reads is then in the ladder, where read the other way round it would be
-    in neither. On a read's notes that read runs outside their slice (`_outside_slice`).
+    in neither. On a read's notes that read runs outside their slice, inside a budget of
+    its own (`_outside_slice`).
     The other heads are read beside the ladder. Such a revision is weighed against the
     history's newest version of its row key that the ladder read, and a kept head that
     first read did not see cuts the identity (`upstream_reads.heads_beside`)."""
@@ -377,7 +421,7 @@ async def read_ladder(
     if pg.enabled():
         if label is None:
             label = await label_scope.scope(org, [namespace])
-        with _outside_slice():
+        async with _outside_slice():
             kept = await upstream_reads.pg_kept_heads(
                 org, namespace, head_keys, scope=scope, label=label
             )

@@ -250,15 +250,16 @@ async def test_an_authority_head_the_history_lacks_with_no_delivery_owing_it_giv
 async def test_a_kept_head_written_over_between_the_reads_gives_no_head(
     served_by: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Another person's kept version is the row key's authority head when the kept heads
-    are read. Before the authority's heads are read, a shared write the history lacks and
-    another kept version over it commit, so the last read finds the row key's kept head at
-    another version. The row key gives no head under the shadow, and the head check drops
-    the key, as the ladder cuts such an identity: the history's head would stand for a line
-    whose newest version, the head a namespace that never held the kept versions holds,
-    the history lacks and the kept heads' read never saw. Fails when the kept head the
-    last read finds is not compared with the one the first read saw, so the history's
-    shared delete is served."""
+    """Another person's kept version (V3) is the row key's authority head when the kept
+    heads are read. Before the authority's heads are read, another kept version (V4) is
+    stored over it, so the last read finds the row key's kept head at another version. The
+    row key gives no head under the shadow, and the head check drops the key, as the ladder
+    cuts such an identity: the read cannot tell this from a shared revision committed
+    between the reads with a kept version over it, whose line the history lacks and the
+    kept heads' read never saw, so it gives no head rather than the history's. A namespace
+    that never held the kept versions would take the history's shared delete (V2) as the
+    head here. Fails when the kept head the last read finds is not compared with the one
+    the first read saw, so the shared delete is served."""
     over = _row(SHADOW, V4, "C", label=KEPT)
     heads, verdict, calls, _ = await _judged(
         _kept(), READER, served_by, monkeypatch, written=[over]

@@ -270,11 +270,16 @@ async def test_what_a_write_settles_is_read_past_the_slice(
 
 
 def _kept_heads(
-    monkeypatch: pytest.MonkeyPatch, *, delay: float = 0.0, fail: Exception | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    delay: float = 0.0,
+    fail: Exception | None = None,
+    wait: Callable[[str], Any] | None = None,
 ) -> list[str]:
     """Under the Postgres authority, the read of the shadow's kept heads before the ladder
-    (`upstream_reads.pg_kept_heads`) takes `delay` seconds, then raises `fail` or finds no
-    kept head; the namespaces it is sent for. The slice is `SLICE_S` alone."""
+    (`upstream_reads.pg_kept_heads`) takes `delay` seconds, and then awaits `wait` of its
+    namespace where given, then raises `fail` or finds no kept head; the namespaces it is
+    sent for. The slice is `SLICE_S` alone."""
     from server.core import label_scope
 
     sent: list[str] = []
@@ -282,6 +287,8 @@ def _kept_heads(
     async def kept_heads(org: str, namespace: str, *_: Any, **__: Any) -> dict:
         sent.append(namespace)
         await asyncio.sleep(delay)
+        if wait is not None:
+            await wait(namespace)
         if fail is not None:
             raise fail
         return {}
@@ -294,6 +301,27 @@ def _kept_heads(
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(upstream_reads, "pg_kept_heads", kept_heads)
     return sent
+
+
+def _other_namespace(
+    store: Store, monkeypatch: pytest.MonkeyPatch, *, delay: float = 0.0, fail: bool = False
+) -> upstream.RowRef:
+    """A row in a second namespace, `other`, that holds what `NS` holds; its ladder takes
+    `delay` seconds, then fails with `fail`. The row."""
+    ladder = store.ladder_versions
+
+    async def ladder_versions(org: str, namespace: str, keys: list[str], **kw: Any) -> Any:
+        if namespace != "other":
+            return await ladder(org, namespace, keys, **kw)
+        await asyncio.sleep(delay)
+        if fail:
+            raise RuntimeError("the statement failed")
+        read = await ladder(org, NS, keys, **kw)
+        moved = {k: [replace(v, namespace="other") for v in vs] for k, vs in read.versions.items()}
+        return read._replace(versions=moved)
+
+    monkeypatch.setattr(upstream_reads, "ladder_versions", ladder_versions)
+    return upstream.RowRef("other", "a", "-", "-", "decisions/db")
 
 
 async def test_the_kept_heads_read_runs_outside_the_slice(
@@ -333,6 +361,107 @@ async def test_a_failed_kept_heads_read_answers_unknown(
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
     assert found[DEP].state == "unknown" and sent == [NS] and store.ladder_reads == 0
     assert degraded == [("memory.search", "upstream_unavailable", "PostgresUnavailableError")]
+
+
+async def test_a_kept_heads_read_past_its_budget_answers_unknown(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a kept heads' read runs past the budget of the notes' kept heads'
+    statements: it ends at the budget, not when Postgres answers, and the row answers
+    unknown."""
+    monkeypatch.setattr(upstream, "KEPT_HEADS_S", 0.1)
+    sent = _kept_heads(monkeypatch, delay=1.0)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert loop.time() - start < 0.5
+    assert found[DEP].state == "unknown" and sent == [NS] and store.ladder_reads == 0
+    assert degraded == [("memory.search", "upstream_unavailable", "TimeoutError")]
+
+
+async def test_the_budget_spans_the_read_made_again(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read made again once the writes are published gets a budget of its
+    own: each kept heads' read takes most of the budget, so the second one runs out of it
+    and the row answers unknown where the history then holds its upstream's revision."""
+    monkeypatch.setattr(upstream, "KEPT_HEADS_S", 0.2)
+    revised = ver("assumption/pg", "up", 6, "u3")
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", revised.version)}
+    waits = _publication(monkeypatch, lambda: store.versions.append(revised))
+    sent = _kept_heads(monkeypatch, delay=0.13)
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "unknown" and len(waits) == 1 and sent == [NS, NS]
+    assert store.ladder_reads == 1
+    assert degraded == [("memory.search", "upstream_unavailable", "TimeoutError")]
+
+
+async def test_a_namespace_pausing_stops_the_whole_reads_clock(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The slice is the whole read's: while one namespace's kept heads are read, another
+    namespace's ladder, past the slice on its own, runs with the clock stopped, and both
+    rows answer."""
+    slow = {NS: upstream.SLICE_S * 3}
+
+    async def wait(namespace: str) -> None:
+        await asyncio.sleep(slow.get(namespace, 0.0))
+
+    sent = _kept_heads(monkeypatch, wait=wait)
+    other = _other_namespace(store, monkeypatch, delay=upstream.SLICE_S * 2)
+    found = await upstream.notes_for_rows("o", [DEP, other], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "changed" and found[other].state == "changed"
+    assert sorted(sent) == sorted([NS, "other"]) and degraded == []
+
+
+async def test_a_namespace_failing_while_another_is_paused_ends_the_read(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace's kept heads' read that ends after another namespace's
+    failure ended the read starts the closed slice's clock again, which raises in that
+    namespace's read: both rows answer unknown with the failure named, and the paused
+    namespace's read goes on to its ladder."""
+    failed = asyncio.Event()
+    laddered = asyncio.Event()
+
+    async def wait(namespace: str) -> None:
+        if namespace == NS:
+            await failed.wait()
+            await asyncio.sleep(0.01)
+
+    _kept_heads(monkeypatch, wait=wait)
+    other = _other_namespace(store, monkeypatch, fail=True)
+    ladder = upstream_reads.ladder_versions
+
+    async def ladder_versions(org: str, namespace: str, keys: list[str], **kw: Any) -> Any:
+        if namespace == "other":
+            try:
+                return await ladder(org, namespace, keys, **kw)
+            finally:
+                failed.set()
+        laddered.set()
+        return await ladder(org, namespace, keys, **kw)
+
+    monkeypatch.setattr(upstream_reads, "ladder_versions", ladder_versions)
+    found = await upstream.notes_for_rows("o", [DEP, other], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "unknown" and found[other].state == "unknown"
+    assert degraded == [("memory.search", "upstream_unavailable", "RuntimeError")]
+    await asyncio.wait_for(laddered.wait(), 1.0)
+    await asyncio.sleep(0.05)  # the paused namespace's read ends before the fakes go
+
+
+async def test_a_slice_that_ran_out_is_not_paused() -> None:
+    """Fails when a kept heads' read starts on a slice whose time is up but whose timeout
+    has not fired yet: the read would stop the clock and wait for Postgres before the read
+    ends in `TimeoutError` anyway."""
+    loop = asyncio.get_running_loop()
+    async with asyncio.timeout(10) as limit:
+        with upstream._in_slice(limit, upstream._KeptBudget(1.0)):
+            limit.reschedule(loop.time() - 1)
+            with pytest.raises(TimeoutError):
+                async with upstream._outside_slice():
+                    pass
+            limit.reschedule(loop.time() + 10)
 
 
 def _publication(monkeypatch: pytest.MonkeyPatch, published: Any) -> list[tuple]:

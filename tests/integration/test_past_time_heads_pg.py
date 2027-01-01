@@ -27,8 +27,10 @@ import pytest
 from server.core import hourly_partitions, label_scope, naming, pg
 from server.core.label_scope import LabelScope, RequestedRow
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.app import upstream
 from server.memory.app.past_time import served_head
 from server.memory.store import past_time, pg_journal, pg_memory, reads
+from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 from tests.integration._stored_memory import seal_as_boot
@@ -936,9 +938,11 @@ async def test_a_kept_heads_statement_of_many_keys_reads_the_partitions_up_to_no
     statement's planning and execution times, the journal rows and partitions it read and
     the partitions left out when the plan starts (`Subplans Removed`) in the junit report,
     a passing run's included (`record_property`): the measurement of what the asked keys'
-    descents cost a read. It also prints the plan (shown under `-s` or `-rP`). The time is
-    not asserted. Fails when a partition with rows is read by anything but that index, the
-    deliveries by anything but their primary key, or a partition ahead is read."""
+    descents cost a read. It also prints the plan (shown under `-s` or `-rP`). Fails when a
+    partition with rows is read by anything but that index, the deliveries by anything but
+    their primary key, or a partition ahead is read, and when the ladder's statement plans
+    and runs in more than the upstream notes give their kept heads' statements in all
+    (`upstream.KEPT_HEADS_S` times `latency_budget_multiplier`)."""
     org = unique_org("past-time-many-keys-pg")
     keys = [f"k{n}" for n in range(pg_memory.KEPT_KEYS_MAX)]
     await _write(
@@ -1057,3 +1061,6 @@ async def test_a_kept_heads_statement_of_many_keys_reads_the_partitions_up_to_no
     assert sum(_read_rows(n) for n in journal) == len(keys)
     delivered = [n for n in nodes if n.get("Relation Name") == "memory_deliveries"]
     assert delivered and all(_through(n, {"memory_deliveries_pkey"}) for n in delivered)
+    if read == "ladder":
+        budget_ms = upstream.KEPT_HEADS_S * settings.latency_budget_multiplier * 1000
+        assert plan["Planning Time"] + plan["Execution Time"] < budget_ms, plan
