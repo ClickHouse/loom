@@ -362,6 +362,29 @@ def _page_source_input(input: MemorySearchInput, payload: dict[str, Any]) -> Mem
     return input.model_copy(update=filters)
 
 
+def _parked_total(
+    rows: Sequence[dict[str, Any]],
+    denied: set[int],
+    readable: set[str],
+    same_scope: bool,
+    stored: int,
+) -> tuple[set[int], int]:
+    """The indexes of `rows` its reader cannot read, `denied` among them, and the page's
+    `candidates_total`: `stored`, or, with any such row, the readable rows not marked `apart`."""
+    hidden = denied | {
+        i
+        for i, row in enumerate(rows)
+        if row.get("namespace", "") not in readable
+        or not hit_in_read_scope(
+            row.get("row_identity"),
+            allow_unidentified=same_scope and row.get("source") not in (None, "fact", "anchor"),
+        )
+    }
+    if not hidden:
+        return hidden, stored
+    return hidden, sum(i not in hidden and not row.get("apart") for i, row in enumerate(rows))
+
+
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     """`page=<handle>` serves the next slice of a ranked tail an
     earlier call parked. No retrieval runs; the list is read by (org,
@@ -415,18 +438,11 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     hits, nxt, stale_dropped = await _parked_slice(
         input, payload, offset, readable, label_denied=tail_denied, served_at=served_at
     )
-    withheld = len(denied) + sum(
-        1
-        for row in parked_rows
-        if row.get("namespace", "") not in readable
-        or not hit_in_read_scope(
-            row.get("row_identity"),
-            allow_unidentified=same_scope and row.get("source") not in (None, "fact", "anchor"),
-        )
-    )
     # Rows the authority no longer serves stay in it, counted per page in `stale_dropped`;
     # a shared definition withheld since the first page stays in it too, counted nowhere.
-    total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
+    hidden, total = _parked_total(
+        parked_rows, denied, readable, same_scope, int(payload.get("candidates_total") or 0)
+    )
     if input.snippet_chars is not None:
         input = input.model_copy(update={"query": payload.get("query") or input.query})
     # Read with the flagged rows: a page that omits them all has not exhausted the list.
@@ -463,11 +479,19 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     out._pass_type_check = None if checked is None else checked.model_copy(deep=True)
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters.from_payload(payload)
-    # A reply cut of this page takes the scope of every row left out so far, this page's
-    # included: a page keeps no place for a left-out row, so none can be told apart.
+    # A reply cut of this page takes the scope of every row left out so far, the ones left
+    # out before this page marked `apart` (`_parked_total`), less those `total` already lacks.
+    omitted_rows = payload.get("omitted_scope") or []
     out._omit_choice, out._omitted_rows = (
         left_out is not None,
-        (*(payload.get("omitted_scope") or []), *(left_out or ())),
+        (
+            *(
+                {**row, "apart": True}
+                for i, row in enumerate(omitted_rows, len(parked_rows) - len(omitted_rows))
+                if i not in hidden
+            ),
+            *(left_out or ()),
+        ),
     )
     out._page_query = str(payload.get("query") or "")
     omitted = frozenset(payload.get("history_omitted") or ())

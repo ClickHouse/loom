@@ -549,3 +549,56 @@ async def test_a_reply_cut_of_a_later_page_is_not_told_of_an_omitted_row(
 
     _reads(monkeypatch, "ns")
     assert await _later_total(cut.arguments["page"]) == 2
+
+
+async def _cut_to_one_row(page: str) -> str:
+    """Read the parked `page`, cut its reply to one row and answer the handle of the rest."""
+    asked = _asked(page=page)
+    answer = await handler.handle_memory_search_op(asked)
+    parker = search_pages.memory_search_parker(answer, None, asked)
+    cut = await parker([{}] * (len(answer.results) - 1), 1)
+    assert cut is not None
+    return cut.arguments["page"]
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])
+async def test_a_cut_of_a_later_page_recounts_no_row_left_out_before_it(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, omit: bool
+) -> None:
+    _reads(monkeypatch, "ns", "team")
+    _hold(world, w=0.2, a=0.6, c=0.5, d=0.45)
+    world.hits_by_ns["team"] = [_team_row("t", 0.6, 0.885)]
+    first = await _a_page_over_two_namespaces(world, omit_below_threshold=omit)
+    page = await _cut_to_one_row(first.next_page)
+    _reads(monkeypatch, "ns")
+
+    assert await _later_total(page) == 2
+
+
+async def test_a_cut_of_a_cut_is_still_recounted_over_a_row_left_out_before_it(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reads(monkeypatch, "ns", "team")
+    _hold(world, a=0.6, b=0.5, c=0.5, d=0.45)
+    world.hits_by_ns["team"] = [_team_row("w", 0.2, 0.895)]
+    first = await _a_page_over_two_namespaces(world, omit_below_threshold=True)
+    page = await _cut_to_one_row(await _cut_to_one_row(first.next_page))
+    assert await _later_total(page) == 5
+    _reads(monkeypatch, "ns")
+
+    assert await _later_total(page) == 2
+
+
+async def test_a_page_already_counted_without_a_row_keeps_its_total_when_cut(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reads(monkeypatch, "ns", "team")
+    _hold(world, a=0.6, b=0.5, c=0.5, d=0.45)
+    world.hits_by_ns["team"] = [_team_row("w", 0.2, 0.895)]
+    first = await _a_page_over_two_namespaces(world, omit_below_threshold=True)
+    _reads(monkeypatch, "ns")
+    assert await _later_total(first.next_page) == 4
+
+    page = await _cut_to_one_row(first.next_page)
+    assert await _later_total(page) == 4
+    assert await _later_total(await _cut_to_one_row(page)) == 4
