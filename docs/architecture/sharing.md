@@ -647,8 +647,8 @@ hidden value:
   `properties` key of its name. A cell that holds a list reads `["masked"]` and any other
   `masked`, so an answer keeps its shape. A key that is a text of the item and no field's
   name, the gone name a checkout line of the file hook stands under (`still_names`), is
-  read by whole words as a content field is, and an entry whose key holds a spelling is
-  left out with its line unread;
+  read by whole words as a content field is, and an entry is left out, its line unread,
+  where that read replaces any of its key;
 - every content field of the answer (`server.operations.content`: title, description,
   content, tags, sections, spans, marks, drafts, passages, discussion names, link
   attributes) and the few id fields that spell the item's text (a speaker, a

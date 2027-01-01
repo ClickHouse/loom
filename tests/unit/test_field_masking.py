@@ -1516,26 +1516,31 @@ async def test_a_mapping_keyed_by_a_text_leaves_out_each_entry_whose_key_the_mas
     """A mapping keyed by a text of the item (`_TEXT_KEYED`) is walked without each entry
     whose key the item's masking replaces any of: the key is read by whole words and
     counted as any text is, and the line under it is not read. Fails when the line of an
-    entry is read before its key is, or a key is read and not counted; when the value
-    under a key that is the name of a hidden field does not read `masked`; when a mapping
-    that keeps every entry is copied; or when a key is read only for an item whose values
-    were all read."""
+    entry is read before its key is, or a key is read and not counted; when a key is read
+    with a cut side, or is compared with its masked text in place of the ranges replaced;
+    when the value under a key that is the name of a hidden field does not read `masked`;
+    when a mapping that keeps every entry is copied; or when a key is read only for an
+    item whose values were all read."""
     world.value("t/1", "validate")
+    world.value("t/1", "masked")
     item = ("support", "t/1")
     kept = "  - x: the section still names validated"
+    dated = "  - x: the section still names date"
     lines = _still(
         {
             "validate": "  - x: the section still names validate",
             "parse.validate": "  - x: the section still names parse.validate",
             "validated": kept,
+            "masked": "  - x: the section still names masked",
+            "date": dated,
             "customer": "  - x: the section still names customer",
         }
     )
 
     await field_masking.mask_answers(ORG, [(item, lines)], "outline")
 
-    assert lines.still_names == {"validated": kept, "customer": MASKED}
-    assert world.counted == [("customer_id", "outline", 3)]  # two keys and one cell
+    assert lines.still_names == {"validated": kept, "date": dated, "customer": MASKED}
+    assert world.counted == [("customer_id", "outline", 4)]  # three keys and one cell
 
     world.counted.clear()
     whole = _still({"validated": kept, "parse": "  - x: the section still names parse"})

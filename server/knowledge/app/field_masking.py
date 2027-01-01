@@ -188,9 +188,8 @@ _COMPOSED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     CheckoutLinesOut: frozenset({"changes", "still_names", "predates"}),
     AnchoredSection: frozenset({"edit_line", "edit_line_short"}),
 }
-# Mappings keyed by a text of the item, where every other mapping the walk reads is
-# keyed by a cell's name: an entry whose key the item's masking replaces any of is
-# left out, its value unread (`_whole_keyed`).
+# Mappings keyed by a text of the item and no cell's name: an entry whose key the
+# item's masking replaces any of is left out, its value unread (`_whole_keyed`).
 _TEXT_KEYED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     CheckoutLinesOut: frozenset({"still_names"}),
 }
