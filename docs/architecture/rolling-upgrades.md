@@ -36087,7 +36087,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_rows_private.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1358. **A source read answers its governance counts only to a caller whose labels hide no
+1363. **A source read answers its governance counts only to a caller whose labels hide no
       document of the namespace, and in an org that may hold a labelled row a change waits
       its hour by its values alone** (no migration, no setting, no stored form; wire field
       `counts_withheld` on a `knowledge.source.list` entry and on `knowledge.source.inspect`;
