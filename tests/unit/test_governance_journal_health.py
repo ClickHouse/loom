@@ -458,13 +458,14 @@ def test_doctor_closes_the_postgres_pool_of_its_own_loop(
         assert health_mod.POSTGRES_LIMITATION in detail
 
 
-def test_doctor_closes_the_pool_when_the_client_close_runs_past_the_bound(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("client_s", "pool_s"), [(1.0, 0.0), (0.0, 1.0)])
+def test_doctor_closes_the_pool_when_a_close_runs_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch, client_s: float, pool_s: float
 ) -> None:
-    """The journal answers at once under a 0.5 s bound and the client's close takes a
-    second: the line is the journal's, the close runs to its end and the pool of the read's
-    loop is closed after it. Fails with 'not checked: TimeoutError', the close cut and the
-    pool left open."""
+    """The journal answers at once under a 0.5 s bound, then the client's close or the
+    pool's takes a second: the line is the journal's, and both closes run to their end, the
+    pool's on the read's loop. Fails with ('FAIL', 'not checked: TimeoutError') and the slow
+    close cut."""
     from server.cli import doctor
     from tests.unit.test_cli_doctor import slow_doctor_close
 
@@ -472,6 +473,7 @@ def test_doctor_closes_the_pool_when_the_client_close_runs_past_the_bound(
     loops: list[asyncio.AbstractEventLoop] = []
 
     async def close_pool() -> None:
+        await asyncio.sleep(pool_s)
         closed.append(asyncio.get_running_loop())
 
     async def health(**_: Any) -> health_mod.JournalHealth:
@@ -485,7 +487,7 @@ def test_doctor_closes_the_pool_when_the_client_close_runs_past_the_bound(
     monkeypatch.setattr(health_mod, "health", health)
     monkeypatch.setattr(health_mod, "store_setup", setup)
     monkeypatch.setattr(journal_store, "configured", lambda: "postgres")
-    closes = slow_doctor_close(monkeypatch, 1.0)
+    closes = slow_doctor_close(monkeypatch, client_s)
     monkeypatch.setattr(doctor, "_GOVERNANCE_JOURNAL_READ_S", 0.5)
     name, grade, detail = doctor._doctor_governance_journal_check()
     assert (name, grade) == ("governance_journal", "PASS")

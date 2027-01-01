@@ -1623,9 +1623,12 @@ def test_a_probe_statement_quoted_in_the_doctors_line_shows_no_password(
     assert "sha256_password BY '…'" in detail and "Aa1-" not in detail
 
 
-def slow_doctor_close(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[str]:
+def slow_doctor_close(
+    monkeypatch: pytest.MonkeyPatch, seconds: float, *, interrupted: bool = False
+) -> list[str]:
     """The doctor's client as a stand-in whose connect does nothing and whose close
-    (`doctor.disconnect`) takes `seconds`. The list answered gets 'closed' when the close
+    (`doctor.disconnect`) takes `seconds`; when `interrupted`, the close first cancels its
+    task, as Ctrl-C cancels `asyncio.run`'s. The list answered gets 'closed' when the close
     ends, or 'cut' when it is cancelled."""
     from server.cli import doctor
     from server.core import ch as ch_module
@@ -1636,6 +1639,8 @@ def slow_doctor_close(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[s
         return None
 
     async def disconnect(_client: Any) -> None:
+        if interrupted and (task := asyncio.current_task()):
+            task.cancel()
         try:
             await asyncio.sleep(seconds)
         except asyncio.CancelledError:
@@ -1649,65 +1654,86 @@ def slow_doctor_close(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[s
     return closes
 
 
-@pytest.mark.parametrize("line", ["sql_surface", "session_search", "postgres_read"])
-def test_a_close_past_the_reads_bound_ends_and_the_line_is_the_reads(
-    monkeypatch: pytest.MonkeyPatch, line: str
-) -> None:
-    """A read that answers at once under a 0.5 s bound, then a close that takes a second:
-    the line is the read's answer and the close runs to its end. sql_surface and the
-    Postgres read serve the Postgres mode, session_search ClickHouse-only too. Fails with
-    'not checked: TimeoutError' (the Postgres read raising it) and the close cut."""
+def instant_pg_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`pg.dedicated` as a session that opens and closes at once, and the doctor's Postgres
+    read bounded at 0.5 s for `statement_s=0.25`: the statement's 0.25 s and 0.25 s to open
+    the session."""
     import contextlib
-    import time
     from collections.abc import AsyncIterator
 
     from server.cli import doctor
     from server.core import pg
-    from server.insights.api.models_ops import OpsHealthCheck
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_k: Any) -> AsyncIterator[Any]:
+        yield object()
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(doctor, "_DOCTOR_PG_READ_S", doctor._DOCTOR_PG_STATEMENT_S + 0.25)
+
+
+def test_the_sql_surface_line_is_its_reads_when_the_close_runs_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres, the SQL surface answers at once under a 0.5 s bound and the client's
+    close takes a second: the line is the surface's answer and the close runs to its end.
+    Fails with 'not checked: TimeoutError' and the close cut."""
+    from server.cli import doctor
+    from server.core import pg
+    from server.insights.app import sql_surface_pg
 
     closes = slow_doctor_close(monkeypatch, 1.0)
-    run: Callable[[], Any]
-    if line == "sql_surface":
-        from server.insights.app import sql_surface_pg
+    answered = [("sql_surface", doctor.PASS, "the surface answers")]
 
-        answered = [("sql_surface", doctor.PASS, "the surface answers")]
+    async def surface(_client: Any) -> list[tuple[str, str, str]]:
+        return answered
 
-        async def surface(_client: Any) -> list[tuple[str, str, str]]:
-            return answered
-
-        monkeypatch.setattr(pg, "enabled", lambda: True)
-        monkeypatch.setattr(sql_surface_pg, "doctor_checks", surface)
-        monkeypatch.setattr(doctor, "_SQL_SURFACE_READ_S", 0.5)
-        run, expected = doctor._sql_surface_checks, answered
-    elif line == "session_search":
-        from server.insights.app import ops
-
-        check = OpsHealthCheck(name="session_search", status="ok", detail="sessions search")
-
-        async def checks(_client: Any, **_k: Any) -> list[OpsHealthCheck]:
-            return [check]
-
-        monkeypatch.setattr(ops, "session_search_checks", checks)
-        monkeypatch.setattr(doctor, "_SESSION_SEARCH_READ_S", 0.5)
-        run = doctor._doctor_session_search_checks
-        expected = [("session_search", doctor.PASS, "sessions search")]
-    else:
-
-        @contextlib.asynccontextmanager
-        async def dedicated(**_k: Any) -> AsyncIterator[Any]:
-            yield object()
-
-        async def read(_conn: Any) -> int:
-            return 7
-
-        monkeypatch.setattr(pg, "dedicated", dedicated)
-        # A 0.5 s bound: the statement's 0.25 s and 0.25 s to open the session.
-        monkeypatch.setattr(doctor, "_DOCTOR_PG_READ_S", doctor._DOCTOR_PG_STATEMENT_S + 0.25)
-        run, expected = (lambda: doctor._doctor_pg_read(read, statement_s=0.25)), 7
-    started = time.monotonic()
-    assert run() == expected
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(sql_surface_pg, "doctor_checks", surface)
+    monkeypatch.setattr(doctor, "_SQL_SURFACE_READ_S", 0.5)
+    assert doctor._sql_surface_checks() == answered
     assert closes == ["closed"]
-    assert time.monotonic() - started < 5
+
+
+def test_the_session_search_line_is_its_reads_when_the_close_runs_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse-only, session search answers at once under a 0.5 s bound and the client's
+    close takes a second: the line is the search's answer and the close runs to its end.
+    Fails with 'not checked: TimeoutError' and the close cut."""
+    from server.cli import doctor
+    from server.insights.api.models_ops import OpsHealthCheck
+    from server.insights.app import ops
+
+    closes = slow_doctor_close(monkeypatch, 1.0)
+
+    async def checks(_client: Any, **_k: Any) -> list[OpsHealthCheck]:
+        return [OpsHealthCheck(name="session_search", status="ok", detail="sessions search")]
+
+    monkeypatch.setattr(ops, "session_search_checks", checks)
+    monkeypatch.setattr(doctor, "_SESSION_SEARCH_READ_S", 0.5)
+    assert doctor._doctor_session_search_checks() == [
+        ("session_search", doctor.PASS, "sessions search")
+    ]
+    assert closes == ["closed"]
+
+
+def test_a_postgres_read_answers_when_the_close_runs_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Postgres read answers at once under a 0.5 s bound and the client's close takes a
+    second: the read's answer, and the close runs to its end. Fails with TimeoutError and
+    the close cut."""
+    from server.cli import doctor
+
+    closes = slow_doctor_close(monkeypatch, 1.0)
+    instant_pg_session(monkeypatch)
+
+    async def read(_conn: Any) -> int:
+        return 7
+
+    assert doctor._doctor_pg_read(read, statement_s=0.25) == 7
+    assert closes == ["closed"]
 
 
 def test_a_read_past_its_bound_is_not_checked_and_its_close_ends(
@@ -1734,12 +1760,59 @@ def test_a_read_past_its_bound_is_not_checked_and_its_close_ends(
     assert closes == ["closed"]
 
 
+def test_a_cancel_during_the_close_after_a_read_past_its_bound_goes_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Postgres read past its 0.5 s bound, then a cancel of the running task while the
+    client's close runs, as Ctrl-C cancels `asyncio.run`'s task: the cancel goes through
+    and the doctor stops. A close handler that catches BaseException fails it with the
+    read's TimeoutError, which reads as a line not checked and lets the doctor go on."""
+    from server.cli import doctor
+
+    closes = slow_doctor_close(monkeypatch, 1.0, interrupted=True)
+    instant_pg_session(monkeypatch)
+
+    async def never(_conn: Any) -> int:
+        await asyncio.Event().wait()
+        raise AssertionError("the event is never set")
+
+    with pytest.raises(asyncio.CancelledError):
+        doctor._doctor_pg_read(never, statement_s=0.25)
+    assert closes == ["cut"]
+
+
+def test_a_close_that_fails_after_a_failed_read_keeps_the_reads_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that fails, then a close that fails too: the line names the read's error. A
+    plain `finally` fails it with the close's RuntimeError."""
+    from server.cli import doctor
+    from server.core import pg
+    from server.insights.app import sql_surface_pg
+
+    slow_doctor_close(monkeypatch, 0.0)
+
+    async def refused(_client: Any) -> list[tuple[str, str, str]]:
+        raise OSError("the surface refused")
+
+    async def broken(_client: Any) -> None:
+        raise RuntimeError("the close failed")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(sql_surface_pg, "doctor_checks", refused)
+    monkeypatch.setattr(doctor, "disconnect", broken)
+    assert doctor._sql_surface_checks() == [
+        ("sql_surface", doctor.WARN, "not checked: OSError: the surface refused")
+    ]
+
+
 class _Pool:
-    """A Postgres pool whose close takes `seconds`: how many closes started and ended."""
+    """A Postgres pool whose close takes `seconds`: how many closes started and ended, and
+    how many times it was terminated."""
 
     def __init__(self, seconds: float) -> None:
         self.seconds = seconds
-        self.started = self.ended = 0
+        self.started = self.ended = self.terminations = 0
 
     async def close(self) -> None:
         self.started += 1
@@ -1747,7 +1820,7 @@ class _Pool:
         self.ended += 1
 
     def terminate(self) -> None:
-        raise AssertionError("a close that ends terminates nothing")
+        self.terminations += 1
 
 
 def test_a_pool_close_past_the_reads_bound_ends_and_the_next_line_closes_its_own(
@@ -1755,12 +1828,10 @@ def test_a_pool_close_past_the_reads_bound_ends_and_the_next_line_closes_its_own
 ) -> None:
     """Under the Postgres authority, a read that opened its loop's pool, whose close takes a
     second, under a 0.5 s bound; then another line's read on a loop of its own. The real
-    `disconnect` closes each pool to its end and forgets it. Fails with the first line's
-    TimeoutError, the second's ProcessStopping ('Another event loop still owns Postgres
-    state') and the first pool left on its closed loop."""
-    import contextlib
-    from collections.abc import AsyncIterator
-
+    `disconnect` closes each pool to its end, terminating none, and forgets it. The second
+    read is there because a pool the first left on its closed loop would make its pool
+    close refuse with ProcessStopping ('Another event loop still owns Postgres state').
+    Fails with the first line's TimeoutError and its pool close cut."""
     from server.cli import doctor
     from server.core import ch as ch_module
     from server.core import pg
@@ -1769,17 +1840,12 @@ def test_a_pool_close_past_the_reads_bound_ends_and_the_next_line_closes_its_own
         async def disconnect(self) -> None:
             return None
 
-    @contextlib.asynccontextmanager
-    async def dedicated(**_k: Any) -> AsyncIterator[Any]:
-        yield object()
-
     async def connect(*_a: Any, **_k: Any) -> None:
         return None
 
     monkeypatch.setattr(doctor, "connect_declared", connect)
     monkeypatch.setattr(ch_module, "get_client", Client)
-    monkeypatch.setattr(pg, "dedicated", dedicated)
-    monkeypatch.setattr(doctor, "_DOCTOR_PG_READ_S", doctor._DOCTOR_PG_STATEMENT_S + 0.25)
+    instant_pg_session(monkeypatch)
     pools = {1: _Pool(1.0), 2: _Pool(0.0)}
 
     def opening(n: int) -> Callable[[Any], Any]:
@@ -1790,16 +1856,17 @@ def test_a_pool_close_past_the_reads_bound_ends_and_the_next_line_closes_its_own
         return read
 
     assert [doctor._doctor_pg_read(opening(n), statement_s=0.25) for n in pools] == [1, 2]
-    assert [(pool.started, pool.ended) for pool in pools.values()] == [(1, 1), (1, 1)]
+    closes = [(pool.started, pool.ended, pool.terminations) for pool in pools.values()]
+    assert closes == [(1, 1, 0), (1, 1, 0)]
     assert not pg._pools and not pg._closing
 
 
-def test_no_doctor_line_bounds_its_close() -> None:
+def test_no_doctor_line_runs_asyncio_run_over_wait_for() -> None:
     """No doctor line runs `asyncio.run(asyncio.wait_for(...))`: that bound covers the close
     in the read's `finally` too, and a close it cuts leaves the loop's Postgres pool behind
     for every later line's close to refuse. A line bounds its connect and read
     (`_doctor_client_read`, or `asyncio.timeout` inside its coroutine) and closes after.
-    Fails naming each such call."""
+    Only that literal shape is refused. Fails naming each such call."""
     import ast
     from pathlib import Path
 

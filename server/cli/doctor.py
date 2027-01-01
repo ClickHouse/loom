@@ -568,8 +568,9 @@ def _doctor_pg_read[T](
 ) -> T:
     """`read(conn)` on a session of this deployment's Postgres, each statement bounded by
     `statement_s` seconds, and the connect and the read by that and the time left to open
-    the session (`_DOCTOR_PG_READ_S` in all for the default). The close runs after that
-    bound (`_doctor_client_read`)."""
+    the session (`_DOCTOR_PG_READ_S` in all for the default). The session's own close,
+    bounded by `pg._RELEASE_TIMEOUT_S`, stays inside that bound; the client's close, and
+    with it the pool's, runs after it (`_doctor_client_read`)."""
     import asyncio
 
     from server.core import pg
@@ -1083,7 +1084,7 @@ def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
 
     from server.insights.app.ops import session_search_checks
 
-    async def read(client: Any) -> list[Any]:
+    async def read(client: Any, *, served: _Served) -> list[Any]:
         return await session_search_checks(
             client,
             models_served=served.models_served,
@@ -1096,7 +1097,9 @@ def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
         served = _doctor_models_served()  # outside the read: it runs its own event loop
         checks = asyncio.run(
             _doctor_client_read(
-                "loom doctor reads session search", read, timeout_s=_SESSION_SEARCH_READ_S
+                "loom doctor reads session search",
+                functools.partial(read, served=served),
+                timeout_s=_SESSION_SEARCH_READ_S,
             )
         )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
@@ -1144,8 +1147,8 @@ async def _doctor_client_read[T](
     the read within `timeout_s` (TimeoutError past it), then disconnected outside that
     bound, whether the read answered, failed or ran past it: a cut close would leave this
     loop's Postgres pool registered once `asyncio.run` closes the loop, and every later
-    line's pool close would refuse. Raises what the read raises, kept when the close raises
-    too."""
+    line's pool close would refuse. Raises what the read raises, kept when the close fails
+    too; a cancel or an interrupt during the close (Ctrl-C) goes through."""
     import asyncio
 
     from server.core.ch import get_client
@@ -1159,7 +1162,7 @@ async def _doctor_client_read[T](
         first = sys.exception()
         try:
             await disconnect(client)
-        except BaseException:  # keep the diagnostic failure when close also fails
+        except Exception:  # keep the diagnostic failure when close also fails
             if first is None:
                 raise
 
@@ -2303,9 +2306,14 @@ def _content_compaction_checks() -> list[tuple[str, str, str]]:
         }
         return serving, left
 
-    read = _doctor_client_read("loom doctor reads the content compaction's cursor", waiting)
     try:
-        late, left = asyncio.run(asyncio.wait_for(read, timeout=_CONTENT_READ_S))
+        late, left = asyncio.run(
+            _doctor_client_read(
+                "loom doctor reads the content compaction's cursor",
+                waiting,
+                timeout_s=_CONTENT_READ_S,
+            )
+        )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [("content_compaction", WARN, f"not checked: {_read_failure(e, _CONTENT_READ_S)}")]
     if not late and not left:

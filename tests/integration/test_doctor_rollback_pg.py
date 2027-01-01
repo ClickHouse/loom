@@ -97,8 +97,9 @@ def test_a_doctor_postgres_read_whose_pool_close_outlasts_its_bound_closes_the_p
     """`doctor._doctor_pg_read` under a 0.5 s bound, on this Postgres with no ClickHouse:
     the read opens its loop's pool and leaves a pooled connection in a one-second statement,
     so the pool's close waits for it past the bound. The read answers, its close ends and
-    forgets the pool, and the next read, on a loop of its own, closes its own. Fails with
-    the first read's TimeoutError and the second's ProcessStopping."""
+    forgets the pool, and the next read, on a loop of its own, closes its own: a pool the
+    first left on its closed loop would make that close refuse with ProcessStopping. Fails
+    with the first read's TimeoutError."""
     dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
     from server.core import ch, pg
     from server.settings import settings
