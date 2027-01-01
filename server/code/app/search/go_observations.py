@@ -19,7 +19,7 @@ from server.code.app.search.go_evidence import (
 from server.code.app.search.go_method_path import _field, _members, receiver_body
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
-from server.code.domain.anchor import bare_name
+from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.units import CodeUnit
 
 _SELECTOR = re.compile(r"(?<![\w.])(\w+)\.([A-Z]\w*)\b(?!\s*=(?!=))")
@@ -169,6 +169,11 @@ def _delegate(units: dict[str, CodeUnit], action: CodeUnit, fields: set[str]) ->
     return helpers[0] if len(helpers) == 1 else None
 
 
+def _possible_writes(source: str) -> list[str]:
+    # A competing write need not be a simple assignment to a known receiver.
+    return re.findall(r"\.\s*(\w+)(?:\s*,\s*[\w.]+)*\s*=(?!=)", source)
+
+
 def _iterated(unit: CodeUnit, options: dict[str, bool]) -> str:
     if not (decl := _declaration(unit, visitor=True)) or not (method := receiver_body(decl)):
         return ""
@@ -181,12 +186,15 @@ def _iterated(unit: CodeUnit, options: dict[str, bool]) -> str:
     ):
         return ""
     prefix = body[: loop.start()]
-    if re.search(rf"\b{callback[1]}\b", prefix) or options.keys() & _writes(receiver, prefix):
+    writes = set(_possible_writes(prefix))
+    if re.search(rf"\b{callback[1]}\b", prefix) or options.keys() & writes:
         return ""
-    if loop[2]:
-        return loop[3]
+    field = loop[3] if loop[2] else _local_field(prefix, receiver, loop[3], options)
+    return "" if field in writes else field
+
+
+def _local_field(prefix: str, receiver: str, local: str, options: dict[str, bool]) -> str:
     # Follow the local only when it always takes its value from the receiver.
-    local = loop[3]
     declaration = rf"\bvar {local} \S+;? "
     assignment = rf"{local} = {receiver}\.(\w+)"
     if direct := re.search(declaration + assignment + " $", prefix):
@@ -211,6 +219,7 @@ def _iterated(unit: CodeUnit, options: dict[str, bool]) -> str:
 
 def _appenders(
     units: dict[str, CodeUnit],
+    pool: Sequence[CodeUnit],
     action: CodeUnit,
     first: CodeUnit,
     second: CodeUnit,
@@ -221,24 +230,37 @@ def _appenders(
         return None
     owner = action.symbol.rpartition("::")[0]
     writers: dict[str, CodeUnit] = {}
-    for symbol, unit in units.items():
+    fields = {left, right}
+    for unit in pool:
+        if unnumbered(unit.symbol).rpartition("::")[0] != owner or not go_source(unit.path):
+            continue
+        if unit.elided or len(unit.body) > MAX_BODY_CHARS:
+            return None
+        if not any(field in unit.body for field in fields):
+            continue
+        if not (source := _clean(_lines(unit))):
+            return None
+        # A method that returns the receiver or lost a slot during deduplication
+        # can still change the list. Require a single verified append per field.
+        writes = [f for f in _possible_writes(source) if f in fields]
+        if not writes:
+            continue
         if (
-            symbol.rpartition("::")[0] != owner
-            or len(unit.body) > MAX_BODY_CHARS
-            or not any(f".{field} = append(" in unit.body for field in (left, right))
+            len(writes) != 1
+            or writes[0] in writers
+            or units.get(unit.symbol) is not unit
             or not (method := _writer(unit))
         ):
-            continue
+            return None
         obj, body = method
-        added = set(re.findall(rf"(?<![\w.]){obj}\.(\w+) = append\({obj}\.\1,", body))
-        for field in added & {left, right}:
-            if (
-                field in writers
-                or re.search(r"\b(?:func|go|defer)\b", body)
-                or options.keys() & _writes(obj, body)
-            ):
-                return None
-            writers[field] = unit
+        field = writes[0]
+        if (
+            not re.search(rf"(?<![\w.]){obj}\.{field} = append\({obj}\.{field},", body)
+            or re.search(r"\b(?:func|go|defer)\b", body)
+            or options.keys() & _writes(obj, body)
+        ):
+            return None
+        writers[field] = unit
     if len(writers) != 2 or action not in writers.values() or writers[left] == writers[right]:
         return None
     return writers[right] if writers[left] == action else writers[left]
@@ -270,7 +292,7 @@ def select_go_observations(
     if (a := _read(units, left)) and (b := _read(units, right)):
         helper = _delegate(units, action, {a[0], b[0]})
     else:
-        helper = _appenders(units, action, left, right, request.options)
+        helper = _appenders(units, (*ranked, *duplicates), action, left, right, request.options)
     if not helper:
         return None
     selected = [action, helper, left, right]

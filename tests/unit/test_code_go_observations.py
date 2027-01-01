@@ -229,6 +229,80 @@ async def test_a_boolean_expression_is_not_a_known_option() -> None:
     assert await _order(state, rows, query) == rows
 
 
+@pytest.mark.parametrize("source", ["branch", "local", "direct"])
+async def test_a_visitor_rebuilding_its_input_keeps_the_snapshot(source: str) -> None:
+    rows, state = _visitors(), _state()
+    _pin(state, rows[1])
+    write = "j.entries = j.snapshot(); "
+    if source == "branch":
+        rows[0].body = rows[0].body.replace("var items", write + "var items")
+    else:
+        setup = "var items []*Entry; items = j.entries\n" if source == "local" else ""
+        sequence = "items" if setup else "j.entries"
+        rows[0] = _unit(
+            "EventLog::All",
+            f"func (j *EventLog) All(fn func(*Entry)) {{ {write}{setup}"
+            f"for _, item := range {sequence} {{ fn(item) }} }}",
+            1,
+        )
+    rows[3] = _unit(
+        "EventLog::snapshot",
+        "func (j *EventLog) snapshot() []*Entry { return slices.Clone(j.pending) }",
+        26,
+    )
+    assert await _order(state, rows, _VISIT) == rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "j.entries = append(j.entries, e)",
+        "j.entries=append(j.entries,e)",
+        "j.entries = []*Entry{e}",
+    ],
+)
+async def test_a_fluent_writer_competes_even_if_it_cannot_join_the_group(write: str) -> None:
+    rows, state = _visitors(), _state()
+    _pin(state, rows[1])
+    rows[-2].body = rows[-2].body.replace("j.pending =", "j.publish(find(name)); j.pending =")
+    rows[3] = _unit(
+        "EventLog::publish",
+        f"func (j *EventLog) publish(e *Entry) *EventLog {{ {write}; return j }}",
+        26,
+    )
+    assert await _order(state, rows, _VISIT) == rows
+    assert not state.body_group
+
+
+async def test_a_writer_hidden_by_deduplication_can_still_compete() -> None:
+    rows = _visitors()
+    candidate = _unit(
+        "EventLog::publish",
+        "func (j *EventLog) publish(e *Entry) { j.entries = append(j.entries, e) }",
+        52,
+    )
+    rows.insert(3, candidate)
+    duplicate = candidate.model_copy(update={"unit_id": "part"})
+    assert await place_related(_state(), rows, _VISIT, [duplicate]) is rows
+
+
+async def test_a_comment_or_an_inactive_cache_write_is_not_a_competing_writer() -> None:
+    rows = _visitors()
+    rows[0].body = rows[0].body.replace("var items", "j.sortedentries = nil; var items")
+    rows.insert(
+        3,
+        _unit(
+            "EventLog::publish",
+            "func (j *EventLog) publish() *EventLog { "
+            "/* j.entries = append(j.entries, e) */ return j }",
+            52,
+        ),
+    )
+    order = await place_related(_state(), rows, _VISIT, [])
+    assert [u.unit_id for u in order[3:5]] == ["EventLog::Record", "EventLog::Register"]
+
+
 @pytest.mark.parametrize("step", ["j.Reset()", "clear := j.Reset; clear()", "j.Replace()"])
 async def test_a_later_receiver_call_can_overwrite_the_update(step: str) -> None:
     rows, state = _load(), _state()
