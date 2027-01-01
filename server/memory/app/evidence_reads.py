@@ -265,36 +265,62 @@ async def _key_head(
     }
 
 
+async def _source_heads(
+    ch: Any, input: MemoryEvidenceInput, src_ids: list[str], scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """The newest live row of each source memory of `src_ids` under the namespace or its
+    derived shadow, inside the read scope and the label scope with no requested version,
+    whatever its expiry, the deleted and `high` rows left out before the pick: a cited
+    memory that is `high` is readable by key alone. An id held under both names, or at
+    two keys, answers with its newer row, the target's at one version. Each carries its
+    org, id, key, name and label columns, which identify it to the audit rows that name it
+    (`audit_label.note`). ClickHouse's read selects no content hash: no audit row of the
+    call names a source's, and under FINAL the read would fetch the hash of every row of
+    the namespace it merges.
+
+    Under the Postgres authority they are the authority's heads
+    (`pg_memory.source_heads_by_ids`): ClickHouse may still hold a source the authority
+    deleted, or one a revision there marked `high`, until it catches up. A failed read fails
+    the call, as a failed head read does."""
+    if pg.enabled():
+        return await pg_memory.source_heads_by_ids(input.org, input.namespace, src_ids, scope=scope)
+    src_params: dict[str, Any] = {"o": input.org, "ids": src_ids}
+    in_label = await label_scope.where(
+        src_params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
+    rows = await ch.query_all(
+        "SELECT memory_id, namespace, memory_key, value, created_at, source_class, "
+        "input_namespaces, label_set_id, reach_removed "
+        f"FROM loom.memory FINAL WHERE org = {{o:String}} AND {in_label} "
+        "AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL "
+        "AND sensitivity != 'high'"
+        + scope_and(scope, src_params)
+        + " ORDER BY version DESC, namespace LIMIT 1 BY memory_id",
+        src_params,
+    )
+    return [{**r, "memory_id": str(r["memory_id"]), "org": input.org} for r in rows]
+
+
 async def _source_memories(
     ch: Any, input: MemoryEvidenceInput, src_ids: list[str], scope: ReadFilters
 ) -> dict[str, dict[str, Any]]:
     """The evidence of a derived row's links by id: a derived row (consolidation) cites the
     memories it compressed, and their text is what a drift audit of the derived row
-    compares against, with each memory's class."""
+    compares against, with each memory's class. A source the read does not serve answers
+    as one with no row."""
     if not src_ids:
         return {}
-    src_params: dict[str, Any] = {"o": input.org, "ids": src_ids}
-    in_label = await label_scope.where(
-        src_params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
-    )
-    src_rows = await ch.query_all(
-        "SELECT toString(memory_id) AS eid, memory_key, value, created_at AS observed_at, "
-        "source_class FROM loom.memory FINAL "
-        f"WHERE org = {{o:String}} AND {in_label} "
-        "AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL "
-        # a cited memory that is high is readable by key only
-        "AND sensitivity != 'high'" + scope_and(scope, src_params),
-        src_params,
-    )
     out: dict[str, dict[str, Any]] = {}
-    for r in src_rows:
-        val = r.get("value")
+    for head in await _source_heads(ch, input, src_ids, scope):
+        # Noted for the call's audit rows, as a read by id notes the head it serves.
+        audit_label.note(head)
+        val = head.get("value")
         text = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
-        out[str(r.get("eid"))] = {
+        out[head["memory_id"]] = {
             "role": "memory",
-            "observed_at": r.get("observed_at"),
-            "content": f"[{r.get('memory_key', '')}] {text}",
-            "source_class": copied_class(fenced_class(str(r.get("source_class") or ""))),
+            "observed_at": head.get("created_at"),
+            "content": f"[{head.get('memory_key', '')}] {text}",
+            "source_class": copied_class(fenced_class(str(head.get("source_class") or ""))),
         }
     return out
 

@@ -4579,6 +4579,7 @@ async def _newest_in_scope(
     scope: Any,
     where: str = "",
     deleted: bool = False,
+    requested: bool = True,
 ) -> list[Any]:
     """`columns` of the newest live head of each id in each namespace of `namespaces`'
     targets inside `scope` and the request's label scope (and `where`), the caller's own
@@ -4586,14 +4587,17 @@ async def _newest_in_scope(
     target (`naming.target_of`), as a read by id scopes its row. The filters run before the
     pick, as ClickHouse's `LIMIT 1 BY` reads do: a newer copy of the id under another key
     that fails them hides no older one. `deleted` reads a deleted head too, picked only
-    when the id has no live head there."""
+    when the id has no live head there. `requested` False leaves out the versions open
+    publication requests let in (`label_scope.without_requested`)."""
     nss = {target_of(n) for n in namespaces if not pg.unstorable(n)}
     if not memory_ids or not nss or pg.unstorable(org):
         return []
     args: list[Any] = [[UUID(mid) for mid in memory_ids], org]
     filters = (
         "memory_id = ANY($1::uuid[]) AND org = $2 AND "
-        + await label_scope.where_pg(args, org=org, targets=nss, table="loom.memory")
+        + await label_scope.where_pg(
+            args, org=org, targets=nss, table="loom.memory", requested=requested
+        )
         + pg_scope_and(scope, args)
         + _live_sql(include_tombstoned=deleted, include_expired=True)
         + where
@@ -4657,6 +4661,34 @@ async def active_heads_by_ids(
         where=" AND coalesce(row->>'status', 'active') = 'active'",
     )
     return [decode_head(r) for r in rows]
+
+
+async def source_heads_by_ids(
+    org: str, namespace: str, memory_ids: Sequence[str], *, scope: Any
+) -> list[dict[str, Any]]:
+    """The newest live head of each id under `namespace` or its derived shadow inside
+    `scope` and the request's label scope, whatever its expiry, with no version an open
+    publication request lets in and no `high` head, both left out before the pick
+    (`_newest_in_scope`): the source memories a derived row's links cite, which
+    `memory.evidence` serves as ClickHouse's read of them selects them
+    (`evidence_reads._source_heads`). An id held under both names answers with its newer
+    head, the target's at one version, as there."""
+    rows = await _newest_in_scope(
+        HEAD_COLUMNS,
+        org,
+        [namespace],
+        memory_ids,
+        scope=scope,
+        where=" AND row->>'sensitivity' IS DISTINCT FROM 'high'",
+        requested=False,
+    )
+    # The newer head of an id first, and at one version the one under the lesser name, the
+    # target's, as ClickHouse's read orders them.
+    heads = sorted(map(decode_head, rows), key=lambda h: (-h["version"], h["namespace"]))
+    newest: dict[str, dict[str, Any]] = {}
+    for head in heads:
+        newest.setdefault(head["memory_id"], head)
+    return list(newest.values())
 
 
 async def superseded_heads(org: str, rows: Sequence[RowKey], *, scope: Any) -> list[dict[str, Any]]:

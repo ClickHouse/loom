@@ -71,6 +71,7 @@ from server.core import (
     governance_journal,
     ifc,
     instances,
+    label_scope,
     leases,
     pg,
     request_work,
@@ -1880,8 +1881,9 @@ async def _count_withheld(
     org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
 ) -> None:
     """Set `copies_withheld` of every listed source whose copies are withheld to the
-    live copies it holds: one statement for each 500 of them (`count_copies_by_source`),
-    and none when no source is withheld."""
+    live copies it holds that the caller's scope of the namespace serves: one statement
+    for each 500 of them (`count_copies_by_source`), and none when no source is
+    withheld."""
     withheld = {
         s.source_id: e.sync
         for s, e in zip(found, entries, strict=True)
@@ -1889,7 +1891,8 @@ async def _count_withheld(
     }
     if not withheld:
         return
-    counts = await store.count_copies_by_source(org, namespace, list(withheld))
+    labels = await label_scope.scope(org, [namespace])
+    counts = await store.count_copies_by_source(org, namespace, list(withheld), labels=labels)
     for source_id, sync in withheld.items():
         sync.copies_withheld = counts.get(source_id, 0)
 
@@ -3436,12 +3439,14 @@ async def handle_knowledge_source_inspect(
 async def _fill_inspected_sync(
     src: KnowledgeSource, output: KnowledgeSourceInspectOutput, detail: dict[str, Any]
 ) -> None:
-    """What inspect adds to its sync block: the live copies a withheld source holds (one
-    statement, `count_assigned_copies`, sent for a withheld source alone) and the container
-    past the health's bound longest, worked out from `detail` with no read."""
+    """What inspect adds to its sync block: the live copies a withheld source holds that
+    the caller's scope of the namespace serves (one statement, `count_assigned_copies`,
+    sent for a withheld source alone, after the scope's load) and the container past the
+    health's bound longest, worked out from `detail` with no read."""
     if output.sync.copies_withheld is not None:
+        labels = await label_scope.scope(src.org, [src.namespace])
         output.sync.copies_withheld = await store.count_assigned_copies(
-            src.org, src.namespace, src.source_id
+            src.org, src.namespace, src.source_id, labels=labels
         )
     if total := output.sync.containers_total:
         # Inspect serves no health: the bound is the one list judges by.
