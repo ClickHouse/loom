@@ -337,14 +337,16 @@ _HITS_KEY: Final = "results"
 # holds among them, the mapping's keys too, and the names `constants` holds its cells
 # by, as a mapping's keys are. A column named after a field the fence reads another way
 # (one of `UNTRUSTED_EXACT_FIELDS`, a count's memory type) changes nothing. Each
-# column's `name` that is a string and not blank is fenced under `QUERY_COLUMN_LABEL`,
-# and every other field of a column is read as that field of any record held under
-# `columns` is: its `type`, one of a closed set or the store's name for the type of the
-# statement's column, is served as written (`QUERY_COLUMN_FIELDS` in the same test
-# file). A number, a boolean, a null and a blank string are served as written. A result
-# that read no row holds its columns beside an empty `rows` and is read the same way,
-# and so is any record of that shape: a dataset read with no sample row
-# (`RESULT_SHAPED_WITH_NO_ROW` there).
+# column's `name` that is not blank is fenced under `QUERY_COLUMN_LABEL`, exactly as
+# written but for text shaped like a marker, its links kept, as a field of
+# `UNTRUSTED_EXACT_FIELDS` is: a caller names the column by it in its next plan or
+# statement, and a name with a link written as text would name no column. Every other
+# field of a column is read as that field of any record held under `columns` is: its
+# `type`, one of a closed set or the store's name for the type of the statement's
+# column, is served as written (`QUERY_COLUMN_FIELDS` in the same test file). A number,
+# a boolean, a null and a blank string are served as written. A result that read no row
+# holds its columns beside an empty `rows` and is read the same way, and so is any
+# record of that shape (`RESULT_SHAPED_WITH_NO_ROW` there).
 QUERY_CELL_LABEL: Final = "cell"
 QUERY_COLUMN_LABEL: Final = "column"
 # The parts of a query result the fence reads by that rule (`_fenced_result`): its
@@ -1350,18 +1352,16 @@ def _fenced_column(
     column: Mapping[Any, Any], nonce: str, untrusted: bool, above: str
 ) -> tuple[Mapping[Any, Any], int]:
     """`column`, of a query result held under `above` in a record that is `untrusted` or
-    not, and how many of its strings were fenced: its `name` under `QUERY_COLUMN_LABEL`
-    when it is a string that is not blank (`_fenced_text`), and each other field as that
-    field of any record held under `columns` there (`_fence`)."""
+    not, and how many of its strings were fenced: each string of its `name` that is not
+    blank under `QUERY_COLUMN_LABEL`, exactly as written (`_fenced_text`), and each other
+    field as that field of any record held under `columns` there (`_fence`)."""
     rest = {key: item for key, item in column.items() if key != "name"}
     changed, count = _fence(rest, nonce, untrusted, "columns", above=above)
     changed = dict(changed) if count else {}
-    name = column.get("name")
-    if isinstance(name, str):
-        fenced, named = _fenced_text(name, QUERY_COLUMN_LABEL, nonce)
-        if named:
-            changed["name"] = fenced
-            count += named
+    fenced, named = _fenced_text(column.get("name"), QUERY_COLUMN_LABEL, nonce, True)
+    if named:
+        changed["name"] = fenced
+        count += named
     return ({**column, **changed} if count else column), count
 
 
@@ -1526,7 +1526,8 @@ def _untrusted_class(source_class: Any, default: bool) -> bool:
 
 def _fenced_text(value: Any, label: str, nonce: str, keyed: bool | None = None) -> tuple[Any, int]:
     """An untrusted item's text field: a string that is not blank fenced under `label`, the
-    field's name (`fence_data`, or as written for `UNTRUSTED_EXACT_FIELDS`); each string of
+    field's name (`fence_data`, or as written for `UNTRUSTED_EXACT_FIELDS` and a query
+    result's column name, `QUERY_COLUMN_LABEL`); each string of
     a list or mapping under the field the same way, so the field keeps its shape; each key
     of a mapping whose keys its writer chose (`keyed`, by default a mapping under a field
     of `UNTRUSTED_KEYED_FIELDS`), and inside any field each key of a mapping held, at any
@@ -1539,7 +1540,7 @@ def _fenced_text(value: Any, label: str, nonce: str, keyed: bool | None = None) 
     if isinstance(value, str):
         if not value.strip():
             return value, 0
-        if label in UNTRUSTED_EXACT_FIELDS:
+        if label in UNTRUSTED_EXACT_FIELDS or label == QUERY_COLUMN_LABEL:
             return fence_block("data", label, value, nonce), 1
         return fence_data(label, value, nonce), 1
     if keyed is None:

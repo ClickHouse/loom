@@ -473,14 +473,15 @@ class Measure:
         """`entries` of `items`, sent as they are under `key`, fenced as far as `reach`:
         the items, in order, whose sizes as written stay within `reach.chars` in sum are
         fenced in one call, beside `reach.beside`, and each is measured in the longer of
-        its two forms; every later item is measured as written. So the fence reads no
-        more than `reach.chars` characters of the list as written, whatever it does to
-        their text."""
+        its two forms; every later item is measured as written, and so is every item of
+        a reach that holds nothing beside them, whose fence would read no column. So the
+        fence reads no more than `reach.chars` characters of the list as written,
+        whatever it does to their text."""
         sizes = [self._sent(item) for item in items]
         within = bisect_right(list(accumulate(sizes)), reach.chars)
-        if within:
+        if within and reach.beside is not None:
             prefix = items[:within]
-            held = prompt_fence.fence_untrusted({**(reach.beside or {}), key: prefix}, nonce)
+            held = prompt_fence.fence_untrusted({**reach.beside, key: prefix}, nonce)
             fenced = zip(prefix, held[0][key], strict=True)
             sizes[:within] = [self._longer(item, sent) for item, sent in fenced]
         return sizes
@@ -1264,9 +1265,10 @@ async def _fit_items(fit: _Fit) -> Fitted:
 
 
 def _reach(fit: _Fit, path: str) -> Reach | None:
-    """How far the fit measures the list at `path` fenced (`Measure.entries`): the budget
-    for a query result's rows (`prompt_fence.rows_head`), as their list alone holds them,
-    which the reply keeps none of past it, and None for any other list, measured whole."""
+    """The reach of the fit's first measure of the list at `path` (`Measure.entries`): the
+    budget with nothing beside them for a query result's rows (`prompt_fence.rows_head`),
+    each measured as written, which the reply keeps none of past it, and None for any
+    other list, measured whole as its own key fences it."""
     rows = fit.measure.fenced and prompt_fence.rows_head(fit.payload, path) is not None
     return Reach(fit.chars) if rows else None
 

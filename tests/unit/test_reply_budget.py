@@ -2356,23 +2356,28 @@ async def test_fits_that_run_together_measure_off_the_event_loop_in_one_thread()
 
 
 async def test_a_row_over_the_budget_as_written_ends_the_rows_a_fit_counts_fenced() -> None:
-    """A fence writes a Markdown link as text, a character shorter, so a cell that names
-    a copied class and holds many links is shorter fenced than as written.
-    `Measure.entries` still measures a row that is over its reach alone as written as
-    written, and every row after it. A fit keeps such a row only as its first, measured
-    alone, and no row after one, where the reply of one more row would fit as it is
-    sent. Fails when a row over the reach as written is counted fenced, or when a fit
-    keeps a row past one."""
+    """A fence writes a Markdown link as text, a character shorter, so a cell that
+    holds many links is shorter fenced than as written. `Measure.entries` still measures
+    a row that is over its reach alone as written as written, and every row after it,
+    and each row as written under a reach that holds nothing beside the rows. A fit
+    keeps such a row only as its first, measured alone, and no row after one, where the
+    reply of one more row would fit as it is sent. Fails when a row over the reach as
+    written is counted fenced, when a reach with no column beside the rows fences one,
+    or when a fit keeps a row past one."""
     links = " ".join(f"[r{i}](kb://r/{i})" for i in range(1_200))
     long = [{"source_class": "imported", "content": links}, 1]
     short = [{"source_class": "imported", "content": "note"}, 2]
     rows = [short, long, short]
-    written, fenced = MCP_MEASURE.entries("rows", rows), FENCED_MEASURE.entries("rows", rows)
+    columns = [{"name": "doc", "type": "String"}, {"name": "n", "type": "UInt64"}]
+    beside = {"columns": columns}
+    written = MCP_MEASURE.entries("rows", rows)
+    whole = reply_budgets.Reach(sum(written), beside)
+    fenced = FENCED_MEASURE.entries("rows", rows, reach=whole)
     assert fenced[0] > written[0] and fenced[1] < written[1]
     chars = written[1] - 1
-    counted = FENCED_MEASURE.entries("rows", rows, reach=reply_budgets.Reach(chars))
+    counted = FENCED_MEASURE.entries("rows", rows, reach=reply_budgets.Reach(chars, beside))
     assert counted == [fenced[0], written[1], written[2]]
-    columns = [{"name": "doc", "type": "String"}, {"name": "n", "type": "UInt64"}]
+    assert FENCED_MEASURE.entries("rows", rows, reach=reply_budgets.Reach(chars)) == written
     for held in ([short, long, long], [long, short, long]):
         answer = {"columns": columns, "rows": held, "row_count": 3}
         fitted = await _fit(answer, chars, ROWS, measure=FENCED_MEASURE, op="audit.list")
