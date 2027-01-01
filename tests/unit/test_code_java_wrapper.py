@@ -294,6 +294,29 @@ def test_one_type_accounts_for_every_return(body: str) -> None:
     assert select_java_wrapper(rows, query, []) == (7, 5)
 
 
+@pytest.mark.parametrize("declaration", ["var", "final Source<T>", "Source", "final var"])
+def test_the_assignment_type_must_agree_with_the_returned_owner(declaration: str) -> None:
+    query = (
+        f"{declaration} ready = source.buffered(); Does ready.buffered() return the same object? "
+        "What does ready.load(item) return?"
+    )
+    assert select_java_wrapper(_rows(), query, []) == (7, 5)
+
+
+@pytest.mark.parametrize(
+    "declaration", ["Library", "final Library<T>", "Library source; var", "Library ready;"]
+)
+async def test_another_declared_type_can_own_the_missing_factory(declaration: str) -> None:
+    rows = _rows()
+    rows[0].body = "class Library {\n  public Library buffered() {\n  public int load(int x) {\n}\n"
+    query = (
+        f"{declaration} ready = source.buffered(); Does ready.buffered() return the same object? "
+        "What does ready.load(item) return?"
+    )
+    assert not select_java_wrapper(rows, query, [])
+    assert await place_related(_state(0), rows, query, []) is rows
+
+
 def test_a_no_argument_override_can_also_be_selected() -> None:
     rows = _rows()
     rows[5].body = "@Override public int size() { return 3; }\n"

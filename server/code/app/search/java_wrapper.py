@@ -45,7 +45,22 @@ def wrapper_request(query: str) -> str:
     return request if asks_about_behavior(request) or _POLAR.search(request) else ""
 
 
-def _calls(query: str) -> tuple[str, str, bool, set[str]] | None:
+def _assignment_types(before: str, wrapper: str, source: str) -> set[str] | None:
+    # A typed declaration constrains the owner even when the factory on
+    # that class was absent from retrieval. Do not infer from casts.
+    clause = re.split(r"[.;?!] +", before)[-1].strip(" `")
+    names = set(
+        re.findall(rf"\b([A-Z]\w*)(?:<[\w, ]+>)? (?:{wrapper}|{source}) *(?=[;.,])", before)
+    )
+    if not clause or re.fullmatch(r"(?:I|we) (?:set|assign|have)|(?:final )?var", clause, re.I):
+        return names
+    declared = re.fullmatch(r"(?:final )?([A-Z]\w*)(?:<[\w, ]+>)?", clause)
+    if not declared:
+        return None
+    return names | {declared[1]}
+
+
+def _calls(query: str) -> tuple[str, str, bool, set[str], set[str]] | None:
     from server.code.app.answer_excerpts import asks_for_named_callers
 
     if "=" not in query or not (request := wrapper_request(query)):
@@ -55,7 +70,9 @@ def _calls(query: str) -> tuple[str, str, bool, set[str]] | None:
     if not binding or len(re.findall(r"(?<![=!<>])=(?!=)", text)) != 1:
         return None
     wrapper, source, factory = binding.groups()
-    if source == wrapper or "?" in text[: binding.start()]:
+    before = text[: binding.start()]
+    declared = _assignment_types(before, wrapper, source)
+    if source == wrapper or "?" in before or declared is None:
         return None
     # The assigned variable must receive both calls. A second qualifier
     # or a chained expression can change which object runs the method.
@@ -85,7 +102,7 @@ def _calls(query: str) -> tuple[str, str, bool, set[str]] | None:
     rest = re.sub(r"\b(?:after|before|following) \w+ *\( *\)", " ", rest, flags=re.I)
     if "(" in rest or ")" in rest:
         return None
-    return factory, method, bool(argument), subjects
+    return factory, method, bool(argument), subjects, declared
 
 
 def _source(unit: CodeUnit, name: str) -> str:
@@ -250,7 +267,7 @@ def select_java_wrapper(
     """Choose two bodies only when the receiver and returned type agree."""
     if not ranked or len(ranked) + len(duplicates) > 3 * _POOL or not (calls := _calls(query)):
         return ()
-    factory, method, argument, subjects = calls
+    factory, method, argument, subjects, declared = calls
     rows = list(chain(ranked, duplicates))
     candidates = [
         i
@@ -265,7 +282,8 @@ def select_java_wrapper(
     owner = path.rsplit("/", 1)[-1].removesuffix(".java")
     base = f"{module_scope(path)}::{owner}"
     if (
-        found.symbol != f"{base}.{factory}"
+        declared - {owner}
+        or found.symbol != f"{base}.{factory}"
         or found.via not in {"vector", "both", "lexical"}
         or _noise_path(path, prose=True)
         or is_generated_file(path)
