@@ -87,6 +87,19 @@ def test_a_different_arity_can_share_the_name_but_not_receive_the_calls() -> Non
     assert st.body_group == ("1", "7")
 
 
+@pytest.mark.parametrize("location", ["outline", "duplicate"])
+def test_a_reference_overload_can_receive_the_string_literal(location: str) -> None:
+    rows, st = _page(), _state()
+    rows[-1].body = rows[-1].body.replace("String key", "Object key")
+    signature = "public String read(java.io.Serializable key)"
+    other = _function(9, "read", signature + " { return key.toString(); }")
+    if location == "outline":
+        rows[2].body = "class CacheTree {\n    " + signature + " {\n}\n"
+    hidden = [other] if location == "duplicate" else []
+    assert place_java_context(st, rows, _QUESTION, hidden) is rows
+    assert not st.body_group
+
+
 @pytest.mark.parametrize(
     "query",
     [

@@ -31,6 +31,7 @@ from server.code.domain.units import CodeUnit, budget_units
 _LINK = re.compile(r"\{@link(?:plain)?\s+([A-Z]\w*)?#(\w+)(?=[(}\s])")
 _METHOD_LINK = re.compile(r"\{@link(?:plain)?\s+#(\w+)\((\w+)\)(?=[}\s])")
 _TYPE = re.compile(r"\b[A-Z]\w*\b")
+_PRIMITIVES = frozenset({"boolean", "byte", "char", "short", "int", "long", "float", "double"})
 
 
 def _physical(u: CodeUnit, prefix: str = "") -> str:
@@ -172,8 +173,13 @@ def _competing_overload(
                 continue
             if len(types) != len(kinds):
                 continue
-            if any("<" in kind for kind in types) or any(
-                all(_argument(kind, arg.strip()) for kind, arg in zip(types, args, strict=True))
+            # A literal can bind through an interface such as Serializable
+            # or through boxing. Only rule out incompatible primitives.
+            if any(
+                all(
+                    kind not in _PRIMITIVES or _argument(kind, arg.strip())
+                    for kind, arg in zip(types, args, strict=True)
+                )
                 for args in calls
             ):
                 return True
