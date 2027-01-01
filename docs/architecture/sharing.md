@@ -710,10 +710,10 @@ hidden value:
   is also read in the stored words it was cut from, and reads `masked` whole where it does
   not read as those words do once masked and compared, where they cannot be placed, and
   where they run past 16,384 characters. A heading line is a line that begins, after any
-  blanks and tabs, with one to six `#` and a blank or a tab: a text rendered from a file's
-  blocks writes each heading in such a line as it is cleaned, so in every text the line is
-  also read as a text that spells cleaned headings, a longer word of it that holds a
-  value's characters reads `masked`, and so does the part of a value it holds on a cut
+  blanks, tabs and `>`, with one to six `#` and a blank or a tab: a text rendered from a
+  file's blocks writes each heading in such a line as it is cleaned, so in every text the
+  line is also read as a text that spells cleaned headings, a longer word of it that holds
+  a value's characters reads `masked`, and so does the part of a value it holds on a cut
   side of a text it begins or ends. A text read by whole words that holds a spelling and,
   counted together, more than 137,468 distinct characters of those scripts and private-use
   characters reads `masked` whole, and when the item's values are more than one read

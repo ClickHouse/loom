@@ -44,10 +44,11 @@ FIELD_CLASSES_MIGRATION: Final = 393
 # The prefix of a person facet value, and the scheme of an address value.
 _PERSON: Final = "entity:person/"
 _ENTITY: Final = "entity:"
-# A heading line of a text: one to six `#` and a blank or a tab, after any blanks and
-# tabs (the file hook indents the section text it prints). A text rendered from a file's
-# blocks writes each heading in such a line as it is cleaned.
-_HEADING_LINE: Final = re.compile(r"^[ \t]*#{1,6}[ \t].*", re.MULTILINE)
+# A heading line of a text: one to six `#` and a blank or a tab, after any blanks, tabs
+# and `>` (the file hook indents the section text it prints, and an unfurled page is
+# quoted). A text rendered from a file's blocks writes each heading in such a line as it
+# is cleaned.
+_HEADING_LINE: Final = re.compile(r"^[ \t>]*#{1,6}[ \t].*", re.MULTILINE)
 
 
 def defined() -> frozenset[str]:
@@ -303,8 +304,8 @@ class Terms:
         spells headings as they are cleaned, where a letter can stand beside a value: no
         word edge is required of a spelling or of a fragment. In any other text each
         heading line (`_HEADING_LINE`: one to six `#` and a blank or a tab, after any
-        blanks and tabs) is read once more as a `cleaned` text, with the side of `cut` it
-        begins or ends the text on, as a text rendered from a file's blocks writes each
+        blanks, tabs and `>`) is read once more as a `cleaned` text, with the side of `cut`
+        it begins or ends the text on, as a text rendered from a file's blocks writes each
         heading in such a line as it is cleaned (`_in_heading_lines`). Each range replaced
         is widened on each side while that end is inside a word as written (`_in_words`,
         `_edges`): in a `cleaned` text over each word a spelling or a fragment stands in,

@@ -1204,9 +1204,9 @@ def test_a_spelling_widened_over_the_word_it_stands_in_keeps_its_class() -> None
 
     assert (m.text, m.classes) == (f"Plans > {MASKED} of {MASKED}", {"contact", "customer_id"})
 
-    m = terms.mask("# Overflow\n\nCall ACME Corp.")
+    m = terms.mask("Call ACME Corp.\n\n# Overflow")
 
-    assert (m.text, m.cuts) == (f"# {MASKED}\n\nCall {MASKED}.", ((2, 10), (17, 26)))
+    assert (m.text, m.cuts) == (f"Call {MASKED}.\n\n# {MASKED}", ((5, 14), (19, 27)))
     assert m.classes == {"contact", "customer_id"}
     assert terms.mask("## ACME Corp renewal").cuts == ((3, 12),)
 
@@ -1220,10 +1220,10 @@ _LINES = [
     pytest.param("   ## ACME CorpTM", "   ## masked", id="three blanks before"),
     pytest.param("    ### ACME CorpTM", "    ### masked", id="four blanks before"),
     pytest.param("\t## ACME CorpTM", "\t## masked", id="a tab before"),
+    pytest.param("> ## ACME CorpTM", "> ## masked", id="a quote mark before"),
     pytest.param("#ACME CorpTM", None, id="no blank after the run"),
     pytest.param("####### ACME CorpTM", None, id="seven #"),
     pytest.param("Plans ## ACME CorpTM", None, id="the run inside the line"),
-    pytest.param("> ## ACME CorpTM", None, id="a quote mark before"),
     pytest.param("ACME CorpTM\n=====", None, id="underlined"),
     pytest.param("<h2>ACME CorpTM</h2>", None, id="heading tag"),
 ]
@@ -1233,10 +1233,10 @@ _LINES = [
 def test_a_heading_line_begins_with_one_to_six_hashes_and_a_blank_or_a_tab(
     line: str, masked: str | None
 ) -> None:
-    """Fails when a line that begins, after any blanks and tabs, with one to six `#` and
-    a blank or a tab does not read `masked` in place of the word a spelling stands in;
-    or when a line with no blank or tab after the run, with a run of seven, with the run
-    after other characters, or with no run reads `masked` there."""
+    """Fails when a line that begins, after any blanks, tabs and `>`, with one to six
+    `#` and a blank or a tab does not read `masked` in place of the word a spelling
+    stands in; or when a line with no blank or tab after the run, with a run of seven,
+    with the run after other characters, or with no run reads `masked` there."""
     m = _terms("ACME Corp").mask(line)
 
     assert m.text == (masked or line)
