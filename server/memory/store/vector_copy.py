@@ -139,9 +139,8 @@ _FACT_KEY_SELECT = (
 )
 _FACT_KEY_TYPE = "Tuple(String, String, String, String, String, UInt64, String)"
 # The servable heads of the model whose value vector is of its row's width: the row
-# predicate (`vector_index.servable`), as the index's fill reads it. A width is the
-# array's size subcolumn: under FINAL, ClickHouse 26.11 and older read every vector for
-# `length()`.
+# predicate (`vector_index.servable`), as the index's fill reads it. The width test reads
+# the size subcolumn, not the vector.
 _FACT_HEADS = f"{fact_index.SERVABLE} AND embedding_dim > 0 AND embedding.size0 = embedding_dim"
 _KEY_OF_WIDTH = (
     "memory_key_embedding_dim = embedding_dim AND memory_key_embedding.size0 = embedding_dim"

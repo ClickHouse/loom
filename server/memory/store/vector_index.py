@@ -103,8 +103,7 @@ SERVABLE = (
     + ", ".join(f"'{t}'" for t in excluded_from_unfiltered_search())
     + ") AND embedding_model = {model:String}"
 )
-# A vector's width is its array's size subcolumn: under FINAL, ClickHouse 26.11 and older
-# read every vector for `length()`.
+# The width test reads the size subcolumn, not the vector.
 _INDEXABLE = f"{SERVABLE} AND embedding_dim = {{dim:UInt16}} AND embedding.size0 = {{dim:UInt16}}"
 # Each leg's vector column, and the heads that take a row of it: a key row only beside a
 # value row, for a key vector of the build's width.

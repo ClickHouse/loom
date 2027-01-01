@@ -1535,41 +1535,6 @@ def test_the_integrity_census_walks_every_org_on_the_engine(
         client.close()
 
 
-@_REAL_ENGINE
-def test_the_engine_counts_vectors_from_their_sizes(engine: Path) -> None:
-    """Loom Lite runs the code class's graph count, the memory graph count and the
-    integrity counts as a server does: each answers as its seed says and reads under a
-    tenth of the bytes of the vectors it counts, by system.query_log
-    (test_vector_counts_read_no_vectors_local_ch.py runs them all on clickhouse-local)."""
-    from tests.unit import test_vector_counts_read_no_vectors_local_ch as counts
-
-    client = chdb.sync_client()
-    client.command("CREATE DATABASE IF NOT EXISTS loom")
-    try:
-        for statement in counts.seed(wide_from_bytes=2**40):
-            client.command(statement, settings=counts.CODEC_ON)
-        stored = client.query(counts.vector_bytes_sql())
-        vectors = dict(zip(stored.column_names, stored.result_rows[0], strict=True))
-        for name in ("class graph rows", "memory graph rows", "integrity counts"):
-            sql, params, settings, columns, answer = counts.COUNTS[name]
-            tag = f"test.vector_count.{name}"
-            result = client.query(sql, parameters=params, settings={**settings, "log_comment": tag})
-            rows = [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
-            assert rows == answer, name
-            client.command("SYSTEM FLUSH LOGS")
-            logged = client.query(
-                "SELECT read_bytes FROM system.query_log "
-                "WHERE log_comment = {tag:String} AND type = 'QueryFinish'",
-                parameters={"tag": tag},
-            ).result_rows
-            held = sum(vectors[c] for c in columns)
-            assert len(logged) == 1 and logged[0][0] < held / 10, (name, logged, held)
-    finally:
-        for table in counts.TABLES:
-            client.command(f"DROP TABLE IF EXISTS loom.{table} SYNC")
-        client.close()
-
-
 class _LiteWrites(_LiteReads):
     """`_LiteReads` whose `execute` answers the rows written as the serving client's does
     (`ch._written_rows` of the statement's summary)."""

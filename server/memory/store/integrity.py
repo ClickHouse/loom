@@ -35,9 +35,8 @@ from typing import Any
 from server.core import naming
 from server.core.repo_base import _CHClient, _default_client
 
-# Rows search can never return: a vector is present, the dim says none. The vector's
-# length is its size subcolumn: under FINAL, ClickHouse 26.11 and older read every vector
-# for `length(embedding)`.
+# Rows search can never return: a vector is present, the dim says none. The length test
+# reads the size subcolumn, not the vector.
 DIM0_WITH_VECTOR_SQL = """
 SELECT org, namespace, agent, user_id, session_id, memory_key, embedding_model,
        embedding.size0 AS vector_len
