@@ -324,7 +324,8 @@ async def _turns(
     held = await projection_failures.held_link_turns(org, n)
     sets, entries = r.label_set_ids, r.entries
     named = await steps_labels.reached_turns(org, n, sets, entries, admitted, target=target)
-    kept = await _kept(org, n, r, admitted, named=named, held=held)
+    reach = {n: (sets, entries, admitted)} | ({target_of(n): target} if target else {})
+    kept = await _kept(org, n, reach, named=named, held=held)
     taken = {eid: turn.rows for eid, turn in named.items() if eid not in kept}
     reached = steps_labels.reached_where(n, sets, entries, admitted)
     return await derived_erasure.shadow_turns(org, n, taken, reached=reached, apply=apply)
@@ -333,25 +334,28 @@ async def _turns(
 async def _kept(
     org: str,
     n: str,
-    r: labels.Reached,
-    admitted: Sequence[int] | None,
+    reach: Mapping[str, steps_labels.TargetReach],
     *,
     named: Mapping[str, steps_labels.NamedTurn],
     held: Mapping[str, frozenset[str] | None],
 ) -> set[str]:
     """Those of the turns the step would take in the derived shadow `n` (`named`) that a
-    memory that stays still cites. A turn a link held for retry names (`held`): one of the
-    target's own rows (None), whose retry links whatever row each of its keys then holds,
-    and one of rows stored apart that names a memory of the shadow that stays, which its
-    retry links. A memory stays while the authority holds it, a tombstoned one too, and
-    the step does not take it; one the authority no longer holds is gone, and its retry
-    gives it up. Under the Postgres authority, whose heads are the memories, that is a
-    head left after the step's delete of the heads of every namespace, whatever its
-    ClickHouse copy says (`derived_erasure.live_ids`): so a turn a link of such a memory
-    names stays too, one whose copy reads as a version the step takes included. Without
-    it, a row of `loom.memory` the step does not take (`steps_labels.staying_ids`). A
-    memory is its namespace and id, since a person's kept version in the shadow and the
-    shared row beside it in the target can hold one id."""
+    memory that stays still cites: one whose link names it, which a key the step takes
+    holds, and one a link held for retry names (`held`): one of the target's own rows
+    (None), whose retry links whatever row each of its keys then holds, and one of rows
+    stored apart that names a memory of the shadow that stays, which its retry links. A
+    memory stays while the authority holds it, a tombstoned one too, and the step does not
+    take it; one the authority no longer holds is gone, and its retry gives it up. Under
+    the Postgres authority, whose heads are the memories, that is a head left after the
+    step's delete of the heads of every namespace, whatever its ClickHouse copy says
+    (`derived_erasure.live_ids`): so a turn a link of such a memory names stays too, one
+    whose copy reads as a version the step takes included. Without it, a row of
+    `loom.memory` under a key the step does not take (`steps_labels.staying_ids`), in
+    each namespace of `reach` (the shadow and, when the plan reaches it, its target, each
+    with its reach in the plan). Either way a memory that a key the step takes holds stays
+    while a key it leaves holds it too, as a restore of a namespace into itself under
+    another agent leaves it. A memory is its namespace and id, since a person's kept
+    version in the shadow and the shared row beside it in the target can hold one id."""
     from server.memory.app import derived_erasure  # it imports the saga's steps
 
     kept = {eid for eid in named if eid in held and held[eid] is None}
@@ -360,15 +364,16 @@ async def _kept(
         if names := held.get(eid):  # the ids of rows stored apart, in the shadow
             asked[eid] = frozenset((n, mid) for mid in names)
     wanted: set[tuple[str, str]] = set().union(*asked.values())
+    wanted.update(*(turn.ids for turn in named.values()))
     if pg.enabled():
-        wanted.update(*(turn.ids for turn in named.values()))
         staying = await derived_erasure.live_ids(org, wanted)
-        kept.update(eid for eid, turn in named.items() if turn.ids & staying)
     else:
-        ids = {mid for _, mid in wanted}
-        sets, entries = r.label_set_ids, r.entries
-        stay = await steps_labels.staying_ids(org, n, sets, entries, admitted, ids=ids)
-        staying = frozenset((n, mid) for mid in stay)
+        staying = frozenset()
+        for ns, (sets, entries, admitted) in reach.items():
+            ids = {mid for at, mid in wanted if at == ns}
+            stay = await steps_labels.staying_ids(org, ns, sets, entries, admitted, ids=ids)
+            staying |= {(ns, mid) for mid in stay}
+    kept.update(eid for eid, turn in named.items() if turn.ids & staying)
     return kept | {eid for eid, names in asked.items() if names & staying}
 
 

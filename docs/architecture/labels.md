@@ -9425,23 +9425,28 @@ turns.
 A named turn stays while a row the step leaves names it, so the step takes no turn that a
 memory that stays may cite. The step tells a memory by its namespace and id: a person's
 kept version in the shadow and the shared row in its target can hold one id, and each
-keeps only the turns its own links name. A row the step leaves is a link of the shadow or
-its target by a memory that is not a taken one: a fact of the same capture whose label
-settled otherwise, a key whose newest version the plan leaves, a memory of the target, or
-a memory whose copy has not reached ClickHouse, which under the Postgres authority is
-published after the commit. The taken ids count the keys of the target that the plan
-takes, since the step reads a shadow's turns before it deletes a row of the shadow or its
-target. It is a raw-turn chunk the step leaves, under the turn's own user and agent: one
-neither reached and admitted nor a dependent the step takes with its key, which it does
-only for a key that also holds a version the plan does not take, such as a chunk of a set
-the plan leaves. And it is a link held for retry (`projection_failures.held_link_turns`),
-every active failure of the evidence links of the shadow and of its target read before the
-links are: one of the target's own rows, whose retry links whatever row each of its keys
-then holds, and one of rows stored apart that names a memory that stays, whose retry links
-that memory. A memory stays while the authority holds it, a tombstoned one too, and the
-step does not take it: under the ClickHouse authority a row of `loom.memory` in the
-shadow, which holds the rows stored apart (`steps_labels.staying_ids`), under the Postgres
-authority a head. One the authority no longer holds is gone, and the retry gives it up.
+keeps only the turns its own links name. A restore of a namespace into itself under
+another agent (`rebind_agent`) keeps each memory's id under that agent's key beside the
+first, in the target and in its shadow, and a link names no agent, so a memory that a key
+the step takes holds stays while a key the step leaves holds it too: the step checks the
+memory ids of each turn it would take against the memories that stay, as it checks those a
+held link names. A row the step leaves is a link of the shadow or its target by a memory
+that is not a taken one: a fact of the same capture whose label settled otherwise, a key
+whose newest version the plan leaves, a memory of the target, or a memory whose copy has
+not reached ClickHouse, which under the Postgres authority is published after the commit.
+The taken ids count the keys of the target that the plan takes, since the step reads a
+shadow's turns before it deletes a row of the shadow or its target. It is a raw-turn chunk
+the step leaves, under the turn's own user and agent: one neither reached and admitted nor
+a dependent the step takes with its key, which it does only for a key that also holds a
+version the plan does not take, such as a chunk of a set the plan leaves. And it is a link
+held for retry (`projection_failures.held_link_turns`), every active failure of the
+evidence links of the shadow and of its target read before the links are: one of the
+target's own rows, whose retry links whatever row each of its keys then holds, and one of
+rows stored apart that names a memory that stays, whose retry links that memory. A memory
+stays while the authority holds it, a tombstoned one too, and the step does not take it:
+under the ClickHouse authority a row of `loom.memory` in its namespace under a key the
+step does not take (`steps_labels.staying_ids`), under the Postgres authority a head. One
+the authority no longer holds is gone, and the retry gives it up.
 
 Under the Postgres authority a memory stays while it has a head, whatever its ClickHouse
 copy says. The step deletes the heads of every namespace of the plan before it reads any
@@ -9657,22 +9662,14 @@ label columns of a derived row it rewrites: an entity summary, a community, a th
 link, a facet or a derivation record. Until every live build runs the migration, a
 derivation leaves out every row that carries removals, so no derived row needs them. Such
 a build has no `label_reached.erase` step, and a namespace saga it resumed would complete
-without it, as one a build before `label_scope.EPISODE_LABEL_MIGRATION` resumed would
-complete leaving a derived shadow's reached episodes, and one a build before
+without it, as one a build before migration 539 (`539_document_mark_labels.sql`) resumed
+would complete leaving a derived shadow's reached episodes, and one a build before
 `label_scope.LABEL_REACH_TURNS_MIGRATION` resumed would complete leaving the turns a
 capture stored apart there, which no census finds once their facts are gone: until every
 live build runs that last migration, a `namespace` or `namespace_list` erasure whose reach
 names another namespace answers 503 `OVERLOADED`, reason `rollout_incomplete`, and starts
-no saga; one that reaches none runs at once. The reach is read from the label state,
-which outlives the rows an earlier erasure deleted, so such a name waits for the rollout
-too.
-
-The build before this one stores a write whose label names an earlier incarnation of a
-namespace, and its census does not count the reached rows, so while it serves a namespace
-erasure can complete beside such a row, served to no one. `loom erasure-re-verify
---completed-since` from this build counts it, and with `--resume` erases it
-([rolling upgrades](rolling-upgrades.md), the rule on label entries an erasure
-replaced).
+no saga; one that reaches none runs at once. The reach is read from the label state, which
+outlives the rows an earlier erasure deleted, so such a name waits for the rollout too.
 
 The build before this one stores a write whose label names an earlier incarnation of a
 namespace, and its census does not count the reached rows, so while it serves a namespace

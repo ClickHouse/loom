@@ -321,11 +321,10 @@ def test_the_step_waits_for_the_build_that_takes_a_shadows_turns() -> None:
     migrations = Path(__file__).parents[2] / "schemas" / "migrations"
     (named,) = migrations.glob(f"{label_scope.LABEL_REACH_TURNS_MIGRATION}_*.sql")
     assert named.name.endswith("_label_reach_turns_gate.sql")
-    (episodes,) = migrations.glob(f"{label_scope.EPISODE_LABEL_MIGRATION}_*.sql")
-    assert episodes.name.endswith("_document_mark_labels.sql")
+    (episodes,) = migrations.glob("*_document_mark_labels.sql")
     assert (
         label_scope.LABEL_REACH_TURNS_MIGRATION
-        > label_scope.EPISODE_LABEL_MIGRATION
+        > int(episodes.name.split("_", 1)[0])
         > label_scope.DERIVED_LABEL_MIGRATION
     )
 

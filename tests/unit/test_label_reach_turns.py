@@ -17,18 +17,20 @@ still names, or a turn of the target, or of another capture that chunked the sam
 whose chunk of another capture at the same place keeps a turn, or that deletes that chunk
 with the turn; one that keeps a turn only a held link of a memory it takes, or of one no row
 holds, names; one that leaves a turn only a target memory the same erasure takes links,
-whether a key of the shadow it takes links it too or, under an org-wide plan, no row of the
-shadow names it, or that takes such a turn under a scoped plan, which reads no label of it;
-one that judges a memory by its id alone, so the shared row beside a person's kept version,
-which holds the kept version's id, keeps a turn only the kept version links, or loses one it
-links itself; under the Postgres authority, one that takes a turn a key whose head a
-revision moved off the reach links, or that reads the turns before the heads of every
-namespace went; a step that takes the facts before the turns, or the reached chunks before
-the turns, so a rerun no longer finds them, or the turns before the chunks that copy them,
-whose user a person erasure reads from the turn; one that binds every session of the turns
-to one parameter; a census that misses a turn beside a reached fact stored after the step; a
-step or census that, under a profile that joins with nulls, misses a turn only a reached
-chunk names.
+whether a key of the shadow it takes links it too, under any plan, or, under an org-wide
+plan, no row of the shadow names it, or that takes such a turn under a scoped plan, which
+reads no label of it; one that judges a memory by its id alone, so the shared row beside a
+person's kept version, which holds the kept version's id, keeps a turn only the kept version
+links, or loses one it links itself; one that judges a memory by the key the step takes, so
+a turn that a link, or one held for retry, of a memory another agent's key it leaves holds
+too, in the shadow or in its target, names goes; under the Postgres authority, one that
+takes a turn a key whose head a revision moved off the reach links, or that reads the turns
+before the heads of every namespace went; a step that takes the facts before the turns, or
+the reached chunks before the turns, so a rerun no longer finds them, or the turns before
+the chunks that copy them, whose user a person erasure reads from the turn; one that binds
+every session of the turns to one parameter; a census that misses a turn beside a reached
+fact stored after the step; a step or census that, under a profile that joins with nulls,
+misses a turn only a reached chunk names.
 """
 
 from __future__ import annotations
@@ -481,14 +483,16 @@ async def test_a_reached_chunk_names_only_the_turn_its_own_capture_stored(ch: Ke
     assert await _residue(row) == {}
 
 
+@pytest.mark.parametrize("plan", ["org", {SHADOW: [REACHED], TARGET: [0]}], ids=["org", "scoped"])
 @pytest.mark.parametrize("target_first", [True, False])
 async def test_a_target_memory_the_erasure_takes_keeps_no_turn_of_the_shadow(
-    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, *, target_first: bool
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, *, target_first: bool, plan: Any
 ) -> None:
     """t1 of the target carries a removal naming the erased name at its newest version, so
     the erasure takes it too, in the target's own pass: the shadow's pass, which runs first
     whatever order the reach lists them in, reads the keys the target's pass takes, so turn
-    4, which only k1 and t1 link, goes."""
+    4, which only k1 and t1 link, goes, under a plan that admits set 7 of the shadow and the
+    target's unlabelled rows alone as under an org-wide one."""
     entry = "r#5:everyone"
     await ch.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
@@ -497,11 +501,71 @@ async def test_a_target_memory_the_erasure_takes_keeps_no_turn_of_the_shadow(
     )
     reach = [(SHADOW, Reached((REACHED,), ())), (TARGET, Reached((), (entry,)))]
     _reach(monkeypatch, dict(reversed(reach) if target_first else reach))
-    row = _row("org")
+    row = _row(plan)
     await _step(row)
     turns, _chunks = await _left(ch)
     assert turns == [t for t in _KEPT if t != (SHADOW, 4)]
     assert not await ch.query_all(f"SELECT 1 FROM loom.memory WHERE namespace = '{TARGET}'")
+    assert await _residue(row) == {}
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["linked", "held_for_retry"])
+async def test_a_memory_a_key_the_erasure_leaves_holds_too_keeps_its_turns(
+    ch: KeptCH, *, held: bool
+) -> None:
+    """A restore of the namespace into itself under agent b wrote k1 again under b's key,
+    with memory 1, its id, and a later write of b moved that key to set 8, which the
+    erasure leaves. The erasure takes a's key k1, but memory 1 stays under b's: turn 1,
+    which only k1's link names (a link carries no agent), stays, and so does turn 10, which
+    only k4 links, while a link of memory 1 to it waits for its retry. The census counts
+    neither."""
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, version, label_set_id) VALUES ('o', '{SHADOW}', 'b', 'p1', 's1', 'k1',"
+        f" '{_id(1)}', 2, {OTHER})"
+    )
+    if held:
+        await ch.execute(
+            _failure(SHADOW, projection_failures.BELIEF_SOURCES_APART, "active", [10], 1)
+        )
+    row = _row("org")
+    assert (await _residue(row))["label_reached:loom.memory_evidence"] == (1 if held else 2)
+    await _step(row)
+    turns, _chunks = await _left(ch)
+    kept = [*_KEPT, (SHADOW, 1), *([(SHADOW, 10)] if held else [])]
+    assert turns == sorted(kept, key=lambda t: (t[1], t[0]))
+    assert await ch.query_all(
+        f"SELECT 1 FROM loom.memory WHERE namespace = '{SHADOW}' AND agent = 'b'"
+    )
+    assert await _residue(row) == {}
+
+
+async def test_a_target_memory_a_key_the_erasure_leaves_holds_too_keeps_its_turns(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same restore wrote t1 of the target under b's key too, with memory 5, and the
+    erasure takes a's t1, whose newest version carries a removal naming the erased name:
+    memory 5 stays under b's key, so turn 4, which k1 and t1 link, stays. The census
+    counts turns 1, 5 and 10."""
+    entry = "r#5:everyone"
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, version, reach_removed) VALUES ('o', '{TARGET}', 'a', 'p1', 's1', 't1',"
+        f" '{_id(5)}', 2, ['{entry}'])"
+    )
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, version) VALUES ('o', '{TARGET}', 'b', 'p1', 's1', 't1', '{_id(5)}', 1)"
+    )
+    _reach(monkeypatch, {SHADOW: Reached((REACHED,), ()), TARGET: Reached((), (entry,))})
+    row = _row("org")
+    assert (await _residue(row))["label_reached:loom.memory_evidence"] == 3
+    await _step(row)
+    turns, _chunks = await _left(ch)
+    assert turns == _KEPT
+    assert await ch.query_all(
+        f"SELECT 1 FROM loom.memory WHERE namespace = '{TARGET}' AND agent = 'b'"
+    )
     assert await _residue(row) == {}
 
 

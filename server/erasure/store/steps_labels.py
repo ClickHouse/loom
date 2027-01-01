@@ -398,7 +398,8 @@ def _taken_ids(hit: str, target_hit: str | None) -> str:
     """The (namespace, memory id) pairs the step takes: those every key of the shadow
     `{ns}` and, with `target_hit`, of its target that the plan takes whole holds
     (`_taken_keys`). A pair, since a person's kept version in the shadow and the shared
-    row beside it in the target can hold one memory id."""
+    row beside it in the target can hold one memory id. Another key the step leaves can
+    hold the id too, which `staying_ids` tells."""
     pairs = "SELECT namespace, arrayJoin(ids) AS memory_id FROM ({})"
     ids = pairs.format(_taken_keys("{ns:String}", hit))
     if target_hit is None:
@@ -407,13 +408,18 @@ def _taken_ids(hit: str, target_hit: str | None) -> str:
 
 
 def _staying_ids(hit: str) -> str:
-    """Those of the memory ids `{ids}` that a row of `loom.memory` in the shadow `{ns}`
-    holds, a tombstoned one too, and the step does not take there (`_taken_ids`). Read
-    with no `FINAL`: a version a merge would fold only keeps a turn the longer."""
+    """Those of the memory ids `{ids}` that a row of `loom.memory` in the namespace `{ns}`
+    holds, a tombstoned one too, under a key the step does not take there (`_taken_keys`).
+    By key, not by id: a restore of a namespace into itself under another agent
+    (`rebind_agent`) keeps each memory's id under that agent's key, so an id a key the
+    step takes holds stays while a key it leaves holds it too. Read with no `FINAL`: a
+    version a merge would fold only keeps a turn the longer."""
+    keys = _taken_keys("{ns:String}", hit)
     return (
         "SELECT DISTINCT toString(memory_id) AS id FROM loom.memory"
         f" WHERE org = {{org:String}} AND {NS_EQ} AND memory_id IN {{ids:Array(UUID)}}"
-        f" AND (namespace, memory_id) NOT IN ({_taken_ids(hit, None)})"
+        " AND (agent, user_id, session_id, memory_key) NOT IN"
+        f" (SELECT agent, user_id, session_id, memory_key FROM ({keys}))"
     )
 
 
@@ -490,7 +496,9 @@ def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
     agent. A chunk the step leaves is neither a hit nor a dependent the step takes with
     its key, which it takes only with a key that also holds a version that is no hit
     (`_whole_keys`). The links of the named turns and their chunk sources are read by an
-    `IN` subquery over them, whatever their number (`_left_turns`)."""
+    `IN` subquery over them, whatever their number (`_left_turns`). A memory id of a key
+    the step takes can be held by a key it leaves too, which the caller tells from the
+    ids each turn carries (`staying_ids`)."""
     at = f"org = {{org:String}} AND {NS_EQ}"
     taken_keys = _taken_keys("{ns:String}", hit)
     taken = (
@@ -532,7 +540,8 @@ def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
 
 class NamedTurn(NamedTuple):
     """A turn the step takes: the (session, user) of every row that names it, and the
-    (namespace, memory id) of each memory whose link names it, each one the step takes."""
+    (namespace, memory id) of each memory whose link names it, each one a key the step
+    takes holds."""
 
     rows: set[tuple[str, str]]
     ids: set[tuple[str, str]]
@@ -600,11 +609,13 @@ async def staying_ids(
     ids: Iterable[str],
     ch: _CHClient | None = None,
 ) -> frozenset[str]:
-    """Those of the memory `ids` (UUIDs, as `projection_failures.held_link_turns` gives
-    them) that stay in the derived shadow `namespace` under the ClickHouse authority: held
-    by a row of `loom.memory` there, a tombstoned one too, as a Postgres head holds one
-    (`derived_erasure.live_ids`), and not taken by the step (`_staying_ids`), read as
-    `reached_turns` reads them, a chunk of ids a statement. An id no row holds is gone."""
+    """Those of the memory `ids` (UUIDs, as `projection_failures.held_link_turns` and
+    `reached_turns` give them) that stay in `namespace`, a derived shadow or its target,
+    the reach `sets`, `entries` and `admitted` its own, under the ClickHouse authority:
+    held by a row of `loom.memory` there, a tombstoned one too, as a Postgres head holds
+    one (`derived_erasure.live_ids`), under a key the step does not take (`_staying_ids`),
+    read as `reached_turns` reads them, a chunk of ids a statement. An id no row holds is
+    gone."""
     asked = sorted(set(ids))
     if not asked:
         return frozenset()
