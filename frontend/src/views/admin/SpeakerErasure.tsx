@@ -41,6 +41,7 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
 import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { Alert, ChoiceGroup, Chip, SectionHeading, TipTarget, type AlertProps } from "../../components/ui";
+import { NamespaceChecks } from "./NamespaceChecks";
 import { AddedRows, addedToken } from "./SpeakerAddedRows";
 
 /** Rows a document group shows at first, and each "Show more" adds. */
@@ -948,18 +949,7 @@ export function SpeakerErasure({ onBack, start = {} }: { onBack: (started?: bool
             </p>
           )}
           {orgAdmin && where === "chosen" && (
-            <fieldset className="max-h-48 space-y-1 overflow-y-auto">
-              <legend className="text-sm font-medium">Namespaces</legend>
-              {offered.map((ns) => (
-                <Checkbox
-                  key={ns}
-                  label={ns}
-                  checked={chosen.includes(ns)}
-                  disabled={busy !== null}
-                  onCheckedChange={(on) => setChosen((c) => (on === true ? [...c, ns] : c.filter((n) => n !== ns)))}
-                />
-              ))}
-            </fieldset>
+            <NamespaceChecks names={offered} chosen={chosen} onChange={setChosen} disabled={busy !== null} />
           )}
           <Field
             label="Email addresses"

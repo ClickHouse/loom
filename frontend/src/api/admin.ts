@@ -1350,10 +1350,11 @@ export async function listErasures(
   return out;
 }
 
-/** What an erasure or an export covers: one namespace, or the rows filed under one user id
- *  across the org. */
+/** The scope the erase and export dialogs send: one namespace, or the rows filed under one
+ *  user id across the org, or several namespaces as one erasure (`namespace_list`, its value
+ *  the JSON array of their names), which the erase dialog alone sends. */
 export interface ErasureScope {
-  scope_type: "namespace" | "user_id";
+  scope_type: "namespace" | "user_id" | "namespace_list";
   scope_value: string;
 }
 
