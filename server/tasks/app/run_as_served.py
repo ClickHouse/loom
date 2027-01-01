@@ -621,15 +621,21 @@ def reliance_coverage(
     kept: bool,
     truncated: bool,
     content: Content | None,
+    unread: bool = False,
 ) -> Coverage:
     """The block of a `run.reliance` answer: receipts at `identified`, and every reason
     the list may be incomplete. `kept` is false when the namespace holds no receipt as
-    old as the run's start: its receipts may never have been kept. An answer with no
-    served item, or with reported items the record does not hold, lists `not_recorded`,
-    so it is never complete. With `content`, the kinds read and what they left out."""
+    old as the run's start: its receipts may never have been kept. `unread` when the
+    memory items and the report's keys were not judged against the caller's labels and
+    none is listed (`access_unchecked`; `degraded` names `stored_keys_unread`). An answer
+    with no served item, or with reported items the record does not hold, lists
+    `not_recorded`, so it is never complete. With `content`, the kinds read and what they
+    left out."""
     gaps: list[Gap] = []
     if not kept:
         gaps.append(Gap(kind="receipts", reason="before_retained_history"))
+    if unread:
+        gaps.append(Gap(kind="memory", reason="access_unchecked"))
     reported_alone = unrecorded(items)
     if reported_alone:
         gaps.append(Gap(kind="receipts", reason="not_recorded", count=reported_alone))
@@ -669,7 +675,11 @@ def reliance_coverage(
         gaps=gaps,
         todays=todays,
         retention_days=None if content is None else content.retention_days,
-        gap_phrases={"not_recorded": "a read left no receipt, or its revision is not retained"},
+        gap_phrases={
+            "not_recorded": "a read left no receipt, or its revision is not retained",
+            "access_unchecked": "memory items are left out, as they could not be checked "
+            "against access",
+        },
     )
 
 

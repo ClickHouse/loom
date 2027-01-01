@@ -36838,6 +36838,120 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_decision_strata_sql.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1386. **A search trace row names the row each key came from, and a read judges each hit by
+      that row** (`533_search_trace_returned_rows.sql` adds
+      `loom.search_trace_log.returned_rows`, default `[]`; no setting, no wire field). N
+      writes, for each key of `returned_keys` and in its order, the namespace the hit's row
+      is stored in (a labelled row's derived shadow) and the memory id the search's head
+      read found, or for a current-state hit the id of the live head of the row it quotes,
+      read after the answer; the id '' where the hit names no memory row, and the namespace
+      '' where the search read none. N-1 writes no value, so its rows hold `[]`.
+      `memory.search_trace_log`, `run.get`, `run.complete` and `memory.outcome_run` on N
+      judge a hit by the row its trace row names (`key_holders.trace_hits_read`), serve no
+      hit of a row stored in another namespace, and serve a hit with no row named, such as
+      each hit of a row N-1 or a build before 533 logged and each recalled key a run's row
+      stores, only to a reader whose labels hide no row of the namespace and its shadow
+      (`LabelScope.hides_none_of`, with the shadow's label sets read again past the
+      replica's copy, and no shadow row of a set no longer stored), and then, for a memory
+      key, a chunk or a summary, while its rows are still stored: a labelled reader is
+      served none, whichever rows are stored there. A row whose `returned_rows` does not
+      match its keys one for one is read as naming none. N-1 reads no `returned_rows` and
+      judges each key by its name, serving it while the reader reads any row at it, so
+      while both builds serve, a reader can be listed a key, or a key twice, on N-1 that N
+      leaves out, until N-1 stops serving. On N, `memory.outcome_run` credits only the
+      namespace's own rows the served hits came from, as their trace rows name them, and
+      counts in `keys_matched` only the keys of such hits, so a run whose hits N-1 logged
+      credits and counts none; N-1 credits every row of the namespace at each served key.
+      The column holds opaque ids and namespace names and is erased with its row. A
+      rollback leaves the column in place, N-1 ignores it, and no step is needed.
+      `tests/unit/test_search_trace_row_identity.py`,
+      `tests/unit/test_search_trace_log_read.py`, `tests/unit/test_hidden_keys_sql.py`,
+      `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1387. **A change request's ask carries the label of what its agent read**
+      (`558_change_request_labels.sql`: `input_namespaces`, `label_set_id`, `reach_removed`
+      and `label_recorded` on `loom.memory_change_requests`; who is shown a change, the
+      label an accept stores and the refusals of `memory.suggest_change` and
+      `memory.change_request_decide` differ by build). On N `memory.suggest_change` stores
+      with each ask the label the agent's own `memory.update_by_id` of the memory would
+      take, with `label_recorded` 1, refused as that write is (422 `label_too_wide`,
+      `per_item_label_over_limit`, `renamed_readers` or `person_entry_user`, 503
+      `derivation_pending`). A reader is shown a change in
+      `memory.change_requests`, `namespace.worklist`, a decision and a refusal's advice only
+      when every ask's label admits them, and an accept joins the last ask's label with the
+      person's and the row's. N-1 reads no ask's label: it would show an ask's text to every
+      reader of the memory and accept it under the person's label alone. So N files an ask
+      whose label names a namespace, a removal or an item only once every live process runs
+      migration 558 (503 `OVERLOADED`, reason `rollout_incomplete`, nothing filed); an ask
+      whose label names nothing is filed at once, and both builds show and accept it alike.
+      An ask N-1 files leaves the label columns at their defaults, `label_recorded` 0: N
+      lists it as N-1 does and refuses its accept, 422 `label_not_recorded`, since its text
+      may hold what the memory's readers may not read, and its agent asks again; N-1 still
+      accepts it under the person's label. A user erasure on either build takes the asks of
+      the user it names; N's takes the asks whose label names the user too, and N's label
+      erasure the asks its reach takes; N-1's, which takes and counts none, never meets one,
+      since none is filed while it serves. N's decision move records the label of each
+      labelled ask it copies under the other store of the collection; N-1 never moves one,
+      since none is filed while it serves. A rollback below migration 558 is refused by
+      `loom doctor --rollback-to` while any ask, of a change that waits or of one decided,
+      carries a label that names something (`rollback_change_request_labels`): a decision
+      keeps its asks, so only a roll-forward clears the check.
+      `tests/unit/test_change_request_labels.py` and `tests/unit/test_doctor_rollback.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1388. **A file read takes the code links of the derived shadows its caller reads** (no
+      migration, no setting, no stored form, no wire field;
+      `code_plane_reads.lesson_names`). N reads a file's links (`for_file._linked`)
+      under the namespaces it reads and each derived shadow of them where the caller
+      reads a label set, as a symbol's lessons read them. That read serves
+      `memory.for_file` over the namespaces the request addresses and over the caller's
+      other namespaces under the `all_mine` default scope, and the listing a code answer
+      reads beside its windows (`for_file.listing_rows`): its path lessons and the
+      decisions and constraints of the files read. On N a shadow row the caller is
+      served, a row moved there with its text among them, is answered with its code
+      state and brought in by its links when its files do not name the path. N-1 reads
+      links under the namespaces alone, so it answers such a row with no code state,
+      marks its `memory.for_file` line `unlinked` when its text names a file by its
+      path, and leaves it out of the file read and of a code answer's path lessons when
+      only its links name the file. A caller who reads no set of a shadow gets the same
+      answer from both. While both builds serve, a file read or a code answer answers by
+      the replica that served it. A rollback needs no step.
+      `tests/unit/test_for_file_shadow_links.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1389. **A rewrite that is no erasure writes a required field `absent` when the record's
+      stored JSON holds no value of it** (no migration, setting or wire field; the
+      refusal's condition in `records._restamped_fields`). A rewrite without `scrub`
+      (`records.restamp_records`) whose change leaves a required field empty is refused
+      400 `MISSING_REQUIRED_FIELD`, with nothing of the call written, on both builds while
+      the record's stored JSON holds a value of the field beside a field row stored
+      `value`. N asks the stored JSON whether the record holds a value; N-1 asks the field
+      row alone. They differ for a record whose stored JSON holds members and no value of
+      a required field (an empty text, null or no key) beside a `value` row: a rewrite
+      that empties the field leaves one when its record row is written and its field rows
+      are not, and a record write that sends a required field as a value with an empty
+      text stores one. N writes such a record again: the field's row `absent` with no
+      evidence id, the JSON as the change holds it, every other field as the rewrite
+      writes it. N-1 answers the 400 for every rewrite of that record that is no erasure,
+      whatever it changes, and writes nothing of the call: the settle of the key's
+      versions (`decision_current.retire_versions`), `unmark_source_gone`, `stamp_said`,
+      the `source_gone` mark of the cascade's restamp, the close of the version before a
+      history version, the handoff of a governing item, the decision maker backfill, which
+      logs it and leaves the key, the write of a version stated again that leaves a
+      required text empty, which fails its try, and a person's `confirm` in
+      `decision.review`, which answers it to its caller after its review record is stored.
+      A rewrite of a record whose stored text does not read as an object with a member (a
+      text that does not parse, an empty object, a value that is no object) stays refused
+      on both builds while its change leaves empty a required field that holds a `value`
+      row: the field rows are then the only copy of the record's values. A record N wrote
+      again holds an `absent` row for the field, which neither build refuses. The erasure
+      form writes an emptied required field `absent` on both builds. While both builds
+      serve, a key that holds such a record is rewritten by whichever build takes the
+      call, so a refusal on N-1 clears once a rewrite of the record lands on N. A rollback
+      needs no step. `tests/unit/test_record_rewrite_stored_values.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
 1386. **A delete, a write and `knowledge.inspect` read a moved document's tombstone as no
       document for a caller who does not read the moved row** (no migration, no setting,
       no wire field; no stored row changes shape; `documents.moved_away`,

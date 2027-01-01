@@ -129,10 +129,12 @@ _TOMBS_LEFT = """
 """
 
 # The turns the active failures of the evidence links in the namespaces and projections
-# `{held}` name, every one, each with the failure's projection and the memory ids it names:
-# a failure records its payload as JSON.
+# `{held}` name, every one, each with the failure's projection, the memory ids it names and
+# the links it records of them (raw JSON, empty when it records none): a failure records its
+# payload as JSON.
 _HELD_TURNS = """
-    SELECT eid, projection, JSONExtract(payload, 'memory_ids', 'Array(String)') AS ids
+    SELECT eid, projection, JSONExtract(payload, 'memory_ids', 'Array(String)') AS ids,
+        JSONExtractRaw(payload, 'links') AS links
     FROM loom.memory_projection_failures
     ARRAY JOIN JSONExtract(payload, 'evidence_ids', 'Array(String)') AS eid
     WHERE org = {org:String} AND (namespace, projection) IN {held:Array(Tuple(String, String))}
@@ -220,8 +222,9 @@ async def held_turns(
     org: str, held: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> list[Any]:
     """The evidence ids the active failures of each (namespace, projection) of `held` name,
-    a row a failure and turn with the failure's `projection` and the memory `ids` it names,
-    every failure read from `loom.memory_projection_failures`, sequentially consistent: a
+    a row a failure and turn with the failure's `projection`, the memory `ids` it names and
+    the `links` it records of them (raw JSON, empty when it records none), every failure
+    read from `loom.memory_projection_failures`, sequentially consistent: a
     failure resolved since may still read as active. Under the Postgres authority its
     jobs answer instead (`pg_projection_repairs.held_turns`)."""
     with sequential_reads():

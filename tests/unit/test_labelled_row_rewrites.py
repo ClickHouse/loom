@@ -4946,6 +4946,22 @@ async def _read_head(store: MemoryStore, memory_id: str) -> mr.MemoryRow:
     return head
 
 
+async def settling_heads(org: str, namespace: str, ids: Any, **_: Any) -> dict[str, Any]:
+    """`reads.settling_heads_by_ids` answered by the in-process store: each id's live head
+    under each name of the key, newest first, as a change request is filed and decided on."""
+    found: dict[str, Any] = {}
+    for memory_id in ids:
+        names = naming.key_names(namespace)
+        heads = [
+            head
+            for name in names
+            if (head := await mr.get_by_id(memory_id, org=org, namespace=name)) is not None
+        ]
+        if heads:
+            found[memory_id] = sorted(heads, key=lambda h: -int(h.version))
+    return found
+
+
 def _accepting(
     monkeypatch: pytest.MonkeyPatch, *entries: str, items: tuple[ItemRef, ...] = ()
 ) -> None:
@@ -4965,28 +4981,13 @@ def _accepting(
     async def begun(org: str, run_id: str, **_: Any) -> BeginRow:
         return BeginRow(family, datetime.now(UTC))
 
-    async def settling(org: str, namespace: str, ids: Any, **_: Any) -> dict[str, Any]:
-        # Each id's live head under each name of the key, newest first, as a change request
-        # is decided on (`reads.settling_heads_by_ids`).
-        found: dict[str, Any] = {}
-        for memory_id in ids:
-            names = naming.key_names(namespace)
-            heads = [
-                head
-                for name in names
-                if (head := await mr.get_by_id(memory_id, org=org, namespace=name)) is not None
-            ]
-            if heads:
-                found[memory_id] = sorted(heads, key=lambda h: -int(h.version))
-        return found
-
     _signed_in(monkeypatch, auth)
     _run_read(monkeypatch, *entries, items=items, reader=MOVER.subject)
     monkeypatch.setattr(invocation, "call_transport", lambda: "http")
     monkeypatch.setattr(namespace_labels, "label_person_writes", labels_people)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "r-m")
     monkeypatch.setattr(run_reads, "family_of_run", begun)
-    monkeypatch.setattr(memory_reads, "settling_heads_by_ids", settling)
+    monkeypatch.setattr(memory_reads, "settling_heads_by_ids", settling_heads)
 
 
 async def _accepted(store: MemoryStore, memory_id: str) -> None:
@@ -4997,7 +4998,8 @@ async def _accepted(store: MemoryStore, memory_id: str) -> None:
         org=ORG, namespace=NS, memory_id=memory_id, if_version=int(head.version)
     )
     change = SimpleNamespace(action="text", memory_id=memory_id)
-    await change_requests._accept(decided, change, head, json.dumps(REWRITTEN))  # type: ignore[arg-type]
+    asked = change_domain.Asked(json.dumps(REWRITTEN), "", change_domain.AskLabel())
+    await change_requests._accept(decided, change, head, asked)  # type: ignore[arg-type]
 
 
 async def _applied(memory_id: str, *, undo: bool = False) -> Any:
@@ -5150,7 +5152,11 @@ def _asked(monkeypatch: pytest.MonkeyPatch, memory_id: str) -> tuple[list[str], 
         return ([] if decided else [change]), {}
 
     async def texts(*_a: Any, **_kw: Any) -> dict[Any, Any]:
-        return {(memory_id, ASKED): (json.dumps(REWRITTEN), "")}
+        return {
+            (memory_id, ASKED): change_domain.Asked(
+                json.dumps(REWRITTEN), "", change_domain.AskLabel()
+            )
+        }
 
     async def put(rows: list[dict[str, Any]]) -> None:
         decided.extend(r["state"] for r in rows)

@@ -20,7 +20,7 @@ from server.core import ch, content_directory, content_placement, past_time
 from server.core.content_directory import Entry, Resolution
 from server.core.content_placement import Placed, Verdict
 from server.core.datetimes import as_aware_utc
-from server.core.errors import BackendUnavailableError, ErasureRunningError
+from server.core.errors import BackendUnavailableError, ErasureRunningError, NamespaceRestoring
 from server.knowledge.domain.access_groups import AccessScope
 from server.knowledge.domain.content_postings import full_keys
 from server.knowledge.store import vector_codes
@@ -190,11 +190,7 @@ class Read:
                 "an erasure of this namespace is running: retry once it finishes (erasure.status)"
             )
         if self.left_out:
-            raise BackendUnavailableError(
-                "this namespace is being restored: retry once the restore ends",
-                reason="namespace_restoring",
-                retry_after_s=30,
-            )
+            raise NamespaceRestoring()
 
 
 async def read_shards(

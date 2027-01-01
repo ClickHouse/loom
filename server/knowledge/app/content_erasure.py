@@ -45,7 +45,7 @@ from uuid import UUID
 from server.auth.grant_claims import account_change
 from server.core import ch, content_directory, content_placement, org_registry, pg
 from server.core.content_directory import Entry, ShardRefused
-from server.core.errors import BackendUnavailableError, HoldsUnreadableError
+from server.core.errors import BackendUnavailableError, HoldsUnreadableError, NamespaceRestoring
 from server.core.leases import RowLease
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -194,11 +194,9 @@ async def _check_still_placed(entry: Entry) -> None:
             )
 
 
-def _restoring(what: str) -> BackendUnavailableError:
-    return BackendUnavailableError(
-        f"{what} is being restored: the erasure runs again after",
-        reason="namespace_restoring",
-        retry_after_s=30,
+def _restoring(what: str) -> NamespaceRestoring:
+    return NamespaceRestoring(
+        f"{what} is being restored: the erasure runs again once the restore ends"
     )
 
 
@@ -452,10 +450,11 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
     serves the namespace, and only the unheld step can finish it."""
     org, namespace = entry.org, entry.namespace
     entry = await stop_move(entry)
-    if entry.state not in ("active", "dropping"):
+    if entry.state == "restoring":
+        raise _restoring(f"content namespace {quoted_name(namespace)}")
+    if entry.state not in ("active", "dropping"):  # a move started since the abort
         raise BackendUnavailableError(
-            f"content namespace {quoted_name(namespace)} is {entry.state}: "
-            "the erasure runs again after",
+            f"content namespace {quoted_name(namespace)} is {entry.state}: the erasure runs again",
             reason=f"namespace_{entry.state}",
             retry_after_s=30,
         )
