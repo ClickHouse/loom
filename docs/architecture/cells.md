@@ -2300,9 +2300,11 @@ then:
    tables, since no build of the org clears them at C1 again. Postgres goes in batches,
    `code_repos` and `namespaces` after the ClickHouse statements, each batch of `code_repos`
    marking the org in `code_repos_changes` so every C1 process drops its repository entries
-   at its next registry read, then the org's move records and its `loom.orgs` row. Before
-   each batch and ClickHouse delete it reads C2's row: anything but `held` under the move
-   and the removal's owner stops it (exit 5), since a restore of C2 seals that row;
+   at its next registry read, and the org's decision move stamps from the control state of
+   both stores (`delete_stamps`), which the move never copies, then the org's move records
+   and its `loom.orgs` row. Before each batch and ClickHouse delete it reads C2's row:
+   anything but `held` under the move and the removal's owner stops it (exit 5), since a
+   restore of C2 seals that row;
 5. proves C1 empty: no removed table or table whose rows refuse a move at `plan` holds a row
    of the org on any replica, nor does any table with an `org` column the inventory does not
    name;
@@ -2997,11 +2999,12 @@ another org.
   step: the org's rows leave its pooled shards and its dedicated shards' databases are
   dropped, with their backups and caches, before its content directory rows go. Then the
   steps no `org` column reaches (instance transfers, the link target check worker's cursors,
-  the decision moves' stamps in `loom.control_state`, whose keys name the org, the document
-  bucket, the external backends), the org's usage meter totals, kept in the record, and one
-  delete a ClickHouse table naming every org due, up to 1,000, never while the table's last
-  one runs. A replicated `loom.namespaces` partitioned by org loses each org's partition
-  instead, one statement an org
+  the decision moves' stamps in `loom.control_state`, whose keys name the org, under the
+  Postgres authority in the ClickHouse one too, which keeps those written before the
+  deployment moved, the document bucket, the external backends), the org's usage meter
+  totals, kept in the record, and one delete a ClickHouse table naming every org due, up to
+  1,000, never while the table's last one runs. A replicated `loom.namespaces` partitioned
+  by org loses each org's partition instead, one statement an org
   ([why](clickhouse.md#deletes-and-mutations)). The content writers' [batch
   logs](content-writers.md#the-batch-log) take theirs by the content ids the deletions
   recorded at the content key step. While a `loom authority migrate` pre-copy exists, each

@@ -2854,10 +2854,19 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         [], 0, {str(head.memory_id)}
     )
     await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, to_key="k", scope="")
-    carried = await m._carry_asks(
-        "acme", {"k": [str(head.memory_id)]}, **stores, renamed={}, since=1
-    )
-    assert carried == {"k"}
+    mid = str(head.memory_id)
+
+    @asynccontextmanager
+    async def busy(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        raise lease_writes.FenceUnavailableError("busy", kind="busy")
+        yield
+
+    # The carry's stamp finds the fence busy: it carries and raises no stamp.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lease_writes, "fenced_many", busy)
+        stamps = m._Stamps("team-items", {mid: 1}, {"k": mid})
+        carried = await m._carry_asks("acme", {"k": [mid]}, **stores, renamed={}, stamps=stamps)
+    assert (carried, stamps.since) == ({"k"}, {mid: 1})
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any

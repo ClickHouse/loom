@@ -25,7 +25,16 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.auth import local_orgs, org_claims, tenancy
-from server.core import authority_copy, control_state, instances, org_registry, pg, rmt_carry
+from server.core import (
+    authority_copy,
+    control_state,
+    instances,
+    org_registry,
+    pg,
+    pg_control_state,
+    rmt_carry,
+)
+from server.core import ch as core_ch
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -949,6 +958,54 @@ async def test_the_control_state_keys_that_name_the_org_go_with_it(
     record = store.records["beta"]
     assert (record.step, record.cursor) == ("stuck", {"left": {"loom.control_state": 1}})
     assert sorted(control.keys) == sorted([held, *kept])
+
+
+class _KeeperTable:
+    """`loom.control_state` on Keeper as a ClickHouse client answers the statements of
+    `control_state.KeeperControlState`: its rows by key."""
+
+    def __init__(self, keys: list[str]) -> None:
+        body = json.dumps({"from": "acl-000000000000000000000000", "since": 100})
+        self.rows = {k: {"key": k, "rev": 1, "by": "b", "gen": "g", "body": body} for k in keys}
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        assert "FROM loom.control_state WHERE startsWith(key" in sql
+        return [r for k, r in sorted(self.rows.items()) if k.startswith(params["prefix"])]
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        assert "FROM loom.control_state WHERE key =" in sql
+        return self.rows.get(params["key"])
+
+    async def execute(self, sql: str, params: dict[str, Any]) -> None:
+        assert sql.startswith("ALTER TABLE loom.control_state DELETE")
+        held = self.rows.get(params["key"])
+        if held is not None and (held["rev"], held["gen"]) == (params["rev"], params["gen"]):
+            del self.rows[params["key"]]
+
+
+async def test_under_postgres_the_orgs_keys_the_clickhouse_control_state_holds_go_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the control state is a Postgres table, and a stamp a
+    decision move stored before the deployment moved there stays in the ClickHouse one
+    (`loom.control_state` on Keeper). Fails when the org's deletion neither deletes nor
+    counts such a key, which holds one of the org's namespace names after the org closed,
+    or takes another org's key there."""
+    acme = [
+        "decision_move_stamp:acme/11111111-1111-4111-8111-111111111111",
+        "decision_move_stamp:acme/22222222-2222-4222-8222-222222222222",
+    ]
+    kept = "decision_move_stamp:acme-two/33333333-3333-4333-8333-333333333333"
+    keeper = _KeeperTable([acme[0], kept])
+    postgres = _Control()
+    postgres.keys[acme[1]] = control_state.Versioned(acme[1], 1, "g", "", {"since": 100})
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_control_state, "PgControlState", lambda: postgres)
+    monkeypatch.setattr(core_ch, "get_client", lambda: keeper)
+    assert await org_scope.control_state_residue("acme") == 2
+    await org_scope.delete_control_state("acme")
+    assert await org_scope.control_state_residue("acme") == 0
+    assert (sorted(keeper.rows), postgres.keys) == ([kept], {})
 
 
 async def test_the_stop_wait_ends_with_the_deletions_governance_record(
