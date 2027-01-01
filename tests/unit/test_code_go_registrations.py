@@ -459,8 +459,18 @@ async def test_only_the_registered_implementation_can_explain_the_dispatch(
 
 
 @pytest.mark.parametrize("member", ["out", "backup"])
+@pytest.mark.parametrize(
+    ("change", "key", "valid"),
+    [
+        ("", "item.name", True),
+        ('item.name = "standby"', "item.name", False),
+        ('item.name = "standby"; k := r.normalize(item.name)', "k", False),
+        ("k := r.normalize(item.name); item.name = k", "k", True),
+        ('k := r.normalize(item.name); k = "standby"', "k", False),
+    ],
+)
 async def test_a_forwarded_registration_can_pack_the_value_into_a_named_member(
-    monkeypatch: pytest.MonkeyPatch, member: str
+    monkeypatch: pytest.MonkeyPatch, member: str, change: str, key: str, valid: bool
 ) -> None:
     router = (
         (
@@ -474,15 +484,17 @@ async def test_a_forwarded_registration_can_pack_the_value_into_a_named_member(
     r.keep(item)
     return item
 }}
+func (r *Router) normalize(key string) string {{ return key }}
 func (r *Router) keep(item *slot) {{
     if r.entries == nil {{ r.entries = make(map[string]*slot) }}
-    r.entries[item.name] = item
+    {change}
+    r.entries[{key}] = item
 }}
 """.encode()
     )
     repo, st, rows = _case(monkeypatch, {**_SOURCES, "router.go": router})
     order = await _order(repo, st, rows, _QUERY, 5)
-    if member == "out":
+    if member == "out" and valid:
         assert [u.unit_id for u in order[2:5]] == ["folder::Send", "literal::Send", "transform"]
     else:
         assert [u.unit_id for u in order] == [u.unit_id for u in rows]

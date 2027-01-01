@@ -177,24 +177,40 @@ def _destination(pf: ParsedFile, target: Any) -> str:
     return go_receiver_chain(target, pf.source) if target else ""
 
 
-def _base(expr: Any) -> str:
-    while expr and expr.type == "selector_expression":
-        expr = _field(expr, "operand")
-    return _text(expr) if expr and expr.type == "identifier" else ""
+def _parameter_read(
+    pf: ParsedFile, expr: Any, params: set[str], writes: list[tuple[Any, str]]
+) -> bool:
+    if not expr:
+        return False
+    key = go_receiver_chain(expr, pf.source)
+    if "[]" in key or key.partition(".")[0] not in params:
+        return False
+    # A write to item or item.key changes item.key.name. A write after
+    # normalization cannot change the local that captured the original key.
+    return not any(
+        path and stmt.start_byte < expr.start_byte and (path == key or key.startswith(path + "."))
+        for stmt, path in writes
+    )
 
 
-def _parameter_key(node: Any, index: Any) -> bool:
+def _parameter_key(pf: ParsedFile, node: Any, index: Any) -> bool:
     # The typer erases indices. Require a caller-supplied key, possibly
     # normalized by one direct receiver method, not a fixed map entry.
     params = {
         _text(c) for p in _parts(node, "parameters") for c in p.children_by_field_name("name")
     }
-    name = _base(index)
-    writes = [(stmt, t) for stmt, t in _writes(node) if stmt.start_byte < index.start_byte]
-    changed = {_text(t) for _, t in writes}
-    if name in params:
-        return name not in changed
-    assigned = [stmt for stmt, t in writes if _text(t) == name]
+    if not index:
+        return False
+    writes = [
+        (stmt, _destination(pf, t))
+        for stmt, t in _writes(node)
+        if stmt.start_byte < index.start_byte
+    ]
+    if _parameter_read(pf, index, params, writes):
+        return True
+    if index.type != "identifier" or _text(index) in params:
+        return False
+    assigned = [stmt for stmt, path in writes if path == _text(index)]
     if (
         len(assigned) != 1
         or assigned[0].type != "short_var_declaration"
@@ -209,13 +225,13 @@ def _parameter_key(node: Any, index: Any) -> bool:
         or _text(_field(call, "function"), "operand") != receiver
     ):
         return False
-    return _base(_one(call, "arguments")) in params - changed
+    return _parameter_read(pf, _one(call, "arguments"), params, writes)
 
 
-def _dynamic_indices(node: Any, operand: Any) -> bool:
+def _dynamic_indices(pf: ParsedFile, node: Any, operand: Any) -> bool:
     while operand and operand.type in {"selector_expression", "index_expression"}:
         if operand.type == "index_expression" and not _parameter_key(
-            node, _field(operand, "index")
+            pf, node, _field(operand, "index")
         ):
             return False
         operand = _field(operand, "operand")
@@ -239,7 +255,7 @@ def _stored_field(pf: ParsedFile, node: Any, steps: list[Any], index: int, opera
             and _text(step, "left").partition(",")[0] == local
             and (value := _one(step, "right"))
             and value.type in {"index_expression", "selector_expression"}
-            and _dynamic_indices(node, value)
+            and _dynamic_indices(pf, node, value)
         ):
             # A second assignment can switch the selected entry before the call.
             if any(re.search(rf"\b{re.escape(local)}\b", _text(s)) for s in steps[i + 1 : index]):
@@ -279,7 +295,7 @@ def _stores(pf: ParsedFile, node: Any, field: str, argument: str, suffix: str) -
             found
             or _one(step, "left") is None
             or step.type != "assignment_statement"
-            or not _dynamic_indices(node, target)
+            or not _dynamic_indices(pf, node, target)
         ):
             return False
         value = _one(step, "right")
@@ -367,7 +383,7 @@ def _dispatch(
         return ""
     index, call = calls[0]
     source = _field(_field(call, "function"), "operand")
-    if not source or not _dynamic_indices(node, source):
+    if not source or not _dynamic_indices(pf, node, source):
         return ""
     operand = go_receiver_chain(source, pf.source)
     if not operand or not (field := _stored_field(pf, node, steps, index, operand)):
