@@ -18,21 +18,24 @@
 -- loom: rebuild-if-empty memory_code_links
 -- loom: rebuild-if-empty memory_event_refs
 
--- Under the old key one row of a link's place and memory id stood for every identity
--- that wrote there: the newest. Parts not yet merged can still hold an older identity's
--- row, which the new key would read as that identity's live link. This writes, for each
+-- Under the old key one row of a link's place and memory id stood for every identity that
+-- wrote there: the newest. Parts not yet merged can still hold an older identity's row,
+-- which the new key would read as that identity's live link. This writes, for each
 -- identity whose newest row at a place is live and older than the place's newest row, a
--- tombstone of that row one version below the place's newest. Under the old key it is
--- never a place's newest row, so no read there changes; under the new key it replaces
--- that identity's row, so each place reads as it did. A rerun finds each such row's
--- newest a tombstone and writes nothing. It reads only the memories that hold rows of
--- more than one identity under one name, told apart by a hash of the identity, whose
--- minimum and maximum hold half the memory a tuple of its strings holds for each memory
--- of the table. It ranks their rows by place, identity, version and tombstone alone, and
--- reads in full only the rows it tombstones, joined back on those columns: ranking whole
--- rows held every column of every such memory in memory. As a statement before the
--- target it is a step on the old key, run where the rows are copied
--- (docs/development/migrations.md).
+-- tombstone of that row one version below the place's newest. Where a live row and a
+-- tombstone tie at an identity's newest version, a merge may keep either, so the live one
+-- is ranked first and tombstoned. Under the old key the tombstone is never a place's
+-- newest row, so no read there changes; under the new key it replaces that identity's
+-- row, so each place reads as it did. A rerun finds each such row's newest a tombstone
+-- and writes nothing. It ranks, by place, identity, version and tombstone alone, the rows
+-- of the memories that hold rows of more than one identity under one name, told apart by
+-- a hash of the identity, whose minimum and maximum hold half the memory a tuple of its
+-- strings holds for each memory of the table. It then reads every row of the table again,
+-- every column, and joins it to the rows ranked for a tombstone on place, identity and
+-- version. That second read adds a pass over the table; what it saves is memory, since
+-- the ranking holds only its own columns where ranking whole rows held every column of
+-- every such memory. As a statement before the target it is a step on the old key, run
+-- where the rows are copied (docs/development/migrations.md).
 INSERT INTO loom.memory_code_links
 SELECT l.* REPLACE (
     t.retracted AS version, now() AS tombstoned_at, now() AS checked_at, '' AS suggestion,
@@ -50,7 +53,7 @@ INNER JOIN (
                row_number() OVER (
                    PARTITION BY org, code_namespace, path, qualified_name, namespace, memory_id,
                                 agent, user_id, session_id, memory_key
-                   ORDER BY version DESC, tombstoned_at IS NULL
+                   ORDER BY version DESC, tombstoned_at IS NULL DESC
                ) AS nth
         FROM loom.memory_code_links
         WHERE (org, namespace, memory_id) IN (
@@ -143,7 +146,7 @@ INNER JOIN (
                row_number() OVER (
                    PARTITION BY org, namespace, memory_id, code_namespace, ref,
                                 agent, user_id, session_id, memory_key
-                   ORDER BY version DESC, tombstoned_at IS NULL
+                   ORDER BY version DESC, tombstoned_at IS NULL DESC
                ) AS nth
         FROM loom.memory_event_refs
         WHERE (org, namespace, memory_id) IN (

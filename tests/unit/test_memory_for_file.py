@@ -267,6 +267,27 @@ def test_the_linked_read_keeps_the_rows_stored_where_each_link_was_made_from() -
     assert read(("n", "b", "-", "-", "shared", mid)) == {("n", "b", "shared")}
 
 
+@pytest.mark.asyncio
+async def test_a_copy_restored_under_another_agent_is_a_hit_beside_its_original(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without source links the answer keeps one row a writer and id: a copy
+    `namespace.restore` wrote under another agent with the original's id holds links of its
+    own, so the two are each a hit where they name the file. The same writer's row of the
+    id read twice, as under both names of a namespace, is one hit."""
+    value = json.dumps("Keep 32 workers.")
+    rows = [
+        _row("rules/workers", value, memory_id="id-x"),
+        _row("rules/workers", value, memory_id="id-x", agent="restorer"),
+        _row("rules/workers", value, memory_id="id-x"),
+    ]
+    monkeypatch.setattr(mff, "get_client", lambda: _CH(rows))
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+    )
+    assert sorted(h.agent for h in out.hits) == ["claude-code", "restorer"]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_file_read_judges_the_label_scope_on_each_keys_newest_version() -> None:
     """The keys are read by the namespace names alone, so a removal the request does not

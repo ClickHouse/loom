@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from scripts.ops import table_rebuild as tool
 from server.core.schema import table_rebuild as tr
 from server.memory.app import event_refs
 from server.memory.app.code_link_pass import PassResult
@@ -129,7 +130,9 @@ _NO_MERGES = (
 # (memory id, place, agent, version, tombstoned): the original `a` and its copy `b` at one
 # id, with parts not merged. p1: the copy wrote last; p2: the original dropped its own
 # link before that; p3: the original wrote last; p4: the copy dropped its link last; p5:
-# the original alone. The other memory has one identity.
+# the original alone; p6: the copy wrote last, below it the original's newest version
+# holds a tombstone and, inserted after it, a live row; p7: the copy wrote last, below it
+# the original's row stands twice. The other memory has one identity.
 _PARTS = (
     (_MID, "p1", "a", 10, False),
     (_MID, "p1", "b", 20, False),
@@ -142,6 +145,12 @@ _PARTS = (
     (_MID, "p4", "b", 20, True),
     (_MID, "p5", "a", 5, False),
     (_MID, "p5", "a", 6, False),
+    (_MID, "p6", "a", 10, True),
+    (_MID, "p6", "a", 10, False),
+    (_MID, "p6", "b", 20, False),
+    (_MID, "p7", "a", 10, False),
+    (_MID, "p7", "a", 10, False),
+    (_MID, "p7", "b", 20, False),
     (_OTHER, "p1", "a", 7, False),
 )
 
@@ -172,23 +181,38 @@ def _live(table: str, place: str) -> str:
     )
 
 
+def _layouts(table: str) -> tuple[str, str, str]:
+    """`table`'s step, its target, and its old layout, whose parts each process that opens
+    the store leaves unmerged."""
+    file, target = tr.find_target(table)
+    (step,) = tr.find_steps(table, file)
+    new_key = tr.layout_of(target).sorting_key
+    old = target.replace(f"ORDER BY ({new_key})", f"ORDER BY {_OLD[table][0]}").replace(
+        "SETTINGS ", f"SETTINGS {_NO_MERGES}, "
+    )
+    assert old != target
+    return step, target, old
+
+
+# each live row the old key reads, by memory id, place and agent
+_OLD_READ = [("1", "p1", "b"), ("1", "p2", "b"), ("1", "p3", "a"), ("1", "p5", "a")] + [
+    ("1", "p6", "b"),
+    ("1", "p7", "b"),
+    ("2", "p1", "a"),
+]
+
+
 @pytest.mark.parametrize("table", list(_OLD))
 def test_the_step_keeps_each_place_reading_as_the_old_key_read_it(
     table: str, tmp_path: Path
 ) -> None:
     """Rows of two identities at one place, in parts not merged, copied to the new key: with
     the step first, each place reads as the old key read it; without it, the older
-    identity's row would read live again. The step changes no read under the old key, and
-    a rerun writes nothing."""
-    old_key, place = _OLD[table]
-    file, target = tr.find_target(table)
-    (step,) = tr.find_steps(table, file)
-    new_key = tr.layout_of(target).sorting_key
-    # the old layout, whose parts each process that opens the store leaves unmerged
-    old = target.replace(f"ORDER BY ({new_key})", f"ORDER BY {old_key}").replace(
-        "SETTINGS ", f"SETTINGS {_NO_MERGES}, "
-    )
-    assert old != target
+    identity's row would read live again. At p6 the copy keeps either of the original's
+    two rows at its newest version, so the step tombstones the live one. The step changes
+    no read under the old key, and a rerun writes nothing."""
+    place = _OLD[table][1]
+    step, target, old = _layouts(table)
     twin = tr.twin_statement(target, table, f"{table}{tr.TWIN_SUFFIX}")
     parts = [_part(table, *p) for p in _PARTS]
     run([old, *parts, twin], "SELECT 1", path=tmp_path)
@@ -201,16 +225,39 @@ def test_the_step_keeps_each_place_reading_as_the_old_key_read_it(
     written = run([], count, path=tmp_path)
     assert run([step], count, path=tmp_path) == written
     stepped = run([copy], _live(f"{table}{tr.TWIN_SUFFIX}", place), path=tmp_path)
-    rows = [(r["mid"][-1], r["place"], r["agent"]) for r in before]
-    assert rows == [("1", "p1", "b"), ("1", "p2", "b"), ("1", "p3", "a"), ("1", "p5", "a")] + [
-        ("2", "p1", "a")
-    ]
+    assert [(r["mid"][-1], r["place"], r["agent"]) for r in before] == _OLD_READ
     assert stepped == before
-    assert [(r["place"], r["agent"]) for r in unstepped if r not in before] == [
-        ("p1", "a"),
-        ("p3", "b"),
-        ("p4", "a"),
-    ]
+    # p6 reads live or not by the row the copy kept
+    assert [
+        (r["place"], r["agent"]) for r in unstepped if r not in before and r["place"] != "p6"
+    ] == [("p1", "a"), ("p3", "b"), ("p4", "a"), ("p7", "a")]
+
+
+@pytest.mark.parametrize("table", list(_OLD))
+def test_the_step_after_the_swap_reads_the_old_table_into_the_new_one(
+    table: str, tmp_path: Path
+) -> None:
+    """After its swap the tool runs the step once more (`reading_from`): it reads the old
+    table under its new name wherever the statement reads the live one, and inserts into
+    the new table by position. Over a copy taken before any step, each place of the new
+    table then reads as the old key read it, and a repeat writes rows the new key
+    collapses."""
+    place = _OLD[table][1]
+    step, target, old = _layouts(table)
+    pre = f"{table}{tr.PRE_SUFFIX}"
+    after_swap = tool.reading_from(step, table, pre)
+    assert after_swap.startswith(f"INSERT INTO loom.{table}\n")
+    assert after_swap.count(f"loom.{pre}") == step.count(f"loom.{table}") - 1 > 1
+    parts = [_part(table, *p) for p in _PARTS]
+    swap = [f"RENAME TABLE loom.{table} TO loom.{pre}", target]
+    copy = f"INSERT INTO loom.{table} SELECT * FROM loom.{pre}"
+    run([old, *parts, *swap, copy, after_swap], "SELECT 1", path=tmp_path)
+    live = run([], _live(table, place), path=tmp_path)
+    assert [(r["mid"][-1], r["place"], r["agent"]) for r in live] == _OLD_READ
+    assert run([], _live(pre, place), path=tmp_path) == live
+    final = f"SELECT count() AS n FROM loom.{table} FINAL"
+    counted = run([], final, path=tmp_path)
+    assert run([after_swap], final, path=tmp_path) == counted
 
 
 # ---- pages in key order ------------------------------------------------------------------

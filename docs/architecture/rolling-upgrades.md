@@ -37376,21 +37376,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       newest, and parts not yet merged can still hold an older writer's row there, which
       the new key would read as that writer's live link. So each table's statement before
       its target tombstones, one version below the newest row of its place, each writer's
-      live row older than that newest row, reading only the memories with rows of more
-      than one writer under one name. It is a step on the old key: the tool runs it on the
-      live table before its copy and again before its swap, then reads the old table into
-      the new one with it after the swap; Loom Lite runs it before its copy, and the
-      runner skips it after the tool's swap. Its tombstone is never a place's newest row
-      under the old key, so it changes no read there, and a rerun finds each such row's
-      newest a tombstone and writes nothing. N joins links and refs to a memory head by
-      the stored row: its name, writer and id (`store.code_links.stored_at`). So the
-      original and a copy restored into the namespace under another agent each read the
-      links and refs made from their own text, a merge keeps both, and N's pass links the
-      copy as it links any row with none. N copies a moved row's links into the derived
-      shadow (rule 1395) only from the row of the same writer and id in the target, when
-      that row is the version the move left: another writer's row of the id there neither
-      gives copies nor keeps them back. `memory.for_file` answers one row a writer and id,
-      so the original and the copy are each a hit where they name the file. On one page of
+      live row older than that newest row, or the live one where a live row and a
+      tombstone tie at the writer's newest version. It ranks only the rows of the memories
+      with rows of more than one writer under one name, then joins every row of the table
+      to those it ranked. It is a step on the old key: the tool runs it on the live table
+      before its copy and again before its swap, then reads the old table into the new one
+      with it after the swap; Loom Lite runs it before its copy, and the runner skips it
+      after the tool's swap. Its tombstone is never a place's newest row under the old
+      key, so it changes no read there, and a rerun finds each such row's newest a
+      tombstone and writes nothing. N joins links and refs to a memory head by the stored
+      row: its name, writer and id (`store.code_links.stored_at`). So the original and a
+      copy restored into the namespace under another agent each read the links and refs
+      made from their own text, a merge keeps both, and N's pass links the copy as it
+      links any row with none. N copies a moved row's links into the derived shadow
+      (rule 1395) only from the row of the same writer and id in the target, when that row
+      is the version the move left: another writer's row of the id there neither gives
+      copies nor keeps them back. `memory.for_file` answers one row a writer and id, so
+      the original and the copy are each a hit where they name the file. On one page of
       `memory.list` or `memory.bulk_get` each row takes its own code state
       (`code_state.state_of`). The guidance reads keep joining by name, id and inputs
       hash: rows of one id under one name made from the same inputs say the same of the
@@ -37425,7 +37427,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_link_identity_keys.py` checks the merge, the refs pass, the
       steps and the pages, `tests/unit/test_migrations_additive.py` the targets,
       `tests/unit/test_code_links_own_row.py` and `tests/unit/test_code_state_page.py` N's
-      reads and pass; the mixed-version gate does not check this rule.
+      reads and pass, `tests/unit/test_memory_for_file.py` N's file answer; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
