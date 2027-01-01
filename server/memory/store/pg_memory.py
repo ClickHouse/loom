@@ -67,7 +67,12 @@ from server.core.numbers import FLOAT32_MAX, float32
 from server.core.per_item_scope import OwnKept
 from server.core.pg_lease import lease_deadline
 from server.core.seal import SEALED
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, pg_scope_and
+from server.identity.domain.read_scope import (
+    WHOLE_NAMESPACE,
+    ReadFilters,
+    pg_scope_and,
+    row_in_read_scope,
+)
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit, other_names
 from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
@@ -1001,30 +1006,32 @@ async def unpublished(
     marked: bool,
     scope: LabelScope,
     parked: Parked | None = None,
+    read: ReadFilters = WHOLE_NAMESPACE,
 ) -> Pending | None:
     """The revisions of `namespaces` whose journal row `scope` admits, as
-    `label_scope.admits` judges the row a delivery publishes, that a read at their barrier
-    waits for: each whose delivery owes ClickHouse one of the `owed` targets, but a document
-    whose vectors follow (`barrier`, `search_backlog`), and with `marked` (a replicated
-    ClickHouse) each delivery marker of them (`unconfirmed.DELIVERED`; a direct write's
-    names no revision). A revision whose journal row is not found is read too. With
-    `parked`, also whether such a revision holds a parked delivery owing one of `owed`, of
-    the kind `Parked` names; a "heads" revision is judged by its journal row, so one whose
-    row is not found is not, and a delivery parked with PAYLOAD_CLEARED, which never sends,
-    does not count. One statement, for a wait over the revisions its caller reads
-    (`pg_validation.admit_readable`), sent once `unpublished_any` found something. It reads
-    the deliveries and markers name by name: each name is one range of
-    memory_deliveries_owed, of memory_deliveries_parked and of the markers' primary key,
-    each read no further than `UNPUBLISHED_MAX` rows whoever reads them (the parked ones in
-    no order, as their index holds them, so none is sorted, and past those parked with
-    PAYLOAD_CLEARED, which that index does not tell apart), and each row read one probe of
-    the journal's. So no plan scans the deployment's unsettled deliveries through
-    memory_deliveries_due, and a backlog the caller does not read costs at most that many
-    probes a name. None when a name holds more than that many owed deliveries or markers,
-    whoever reads them, or the names hold more than `UNPUBLISHED_MAX` the caller reads in
-    all; a name holding more parked deliveries than that holds a parked one of either kind,
-    whoever reads them. Its condition passes over rows the caller does not read, so that
-    caller runs it as private work."""
+    `label_scope.admits` judges the row a delivery publishes, and lies inside the read scope
+    `read` (`_in_read`), that a read at their barrier waits for: each whose delivery owes
+    ClickHouse one of the `owed` targets, but a document whose vectors follow (`barrier`,
+    `search_backlog`), and with `marked` (a replicated ClickHouse) each delivery marker of
+    them (`unconfirmed.DELIVERED`; a direct write's names no revision). A revision whose
+    journal row is not found is read too. With `parked`, also whether such a revision holds
+    a parked delivery owing one of `owed`, of the kind `Parked` names; a "heads" revision is
+    judged by its journal row, so one whose row is not found is not, and a delivery parked
+    with PAYLOAD_CLEARED, which never sends, does not count. One statement, for a wait over
+    the revisions its caller reads (`pg_validation.admit_readable`), sent once
+    `unpublished_any` found something. It reads the deliveries and markers name by name:
+    each name is one range of memory_deliveries_owed, of memory_deliveries_parked and of the
+    markers' primary key, each read no further than `UNPUBLISHED_MAX` rows whoever reads
+    them (the parked ones in no order, as their index holds them, so none is sorted, and
+    past those parked with PAYLOAD_CLEARED, which that index does not tell apart), and each
+    row read one probe of the journal's. So no plan scans the deployment's unsettled
+    deliveries through memory_deliveries_due, and a backlog the caller does not read costs
+    at most that many probes a name. None when a name holds more than that many owed
+    deliveries or markers, whoever reads them, or the names hold more than `UNPUBLISHED_MAX`
+    the caller reads in all; a name holding more parked deliveries than that holds a parked
+    one of either kind, whoever reads them. Its condition passes over rows the caller does
+    not read, so that caller runs it as private work. The read scope's condition reads the
+    journal row's own columns, on the probe of the journal each row already makes."""
     # Each name once: the statement reads the deliveries once for each name listed.
     held = sorted({n for n in namespaces if not pg.unstorable(n)})
     if pg.unstorable(org) or not held:
@@ -1035,8 +1042,30 @@ async def unpublished(
     admitted = label_scope.pg_namespaces(
         scope, bind, alias="j", row="payload->'row'", table="loom.memory"
     )
+    if read.narrowed:
+        admitted = f"({admitted}) AND {_in_read(read, bind)}"
     sql = _unpublished_sql(bind, names, marked=marked, parked=parked, admitted=admitted)
     return _pending(await pg.fetch(sql, *args))
+
+
+def _in_read(read: ReadFilters, bind: Callable[[Any], str]) -> str:
+    """The condition on journal row `j` that keeps a revision inside the narrowed read
+    scope `read`: its row's user, and under `own_session` its session, by the journal's own
+    columns, bound by `bind`."""
+    sql = f"j.user_id = {bind(read.user_id)}"
+    if read.scope == "own_session":
+        sql += f" AND j.session_id = {bind(read.session_id)}"
+    return sql
+
+
+def _journal_probe(where: str) -> str:
+    """The journal row `where` names, as `j`, or none: a lateral subquery with `LIMIT 1`,
+    which the planner cannot flatten into a join, so each row it follows is one probe of
+    the journal's primary key in the partition its commit time names. As a join, a
+    condition on the row's user could make the planner hash every partition instead."""
+    return (
+        f"LEFT JOIN LATERAL (SELECT * FROM loom.memory_journal j WHERE {where} LIMIT 1) j ON true"
+    )
 
 
 def _unpublished_sql(
@@ -1064,7 +1093,7 @@ def _unpublished_sql(
     most = bind(UNPUBLISHED_MAX)
     scanned = bind(UNPUBLISHED_MAX + 1)
     read = f"(j.seq IS NULL OR {admitted})" if admitted else ""
-    journal = f"LEFT JOIN loom.memory_journal j ON {_POINTED}"
+    journal = _journal_probe(_POINTED)
 
     def first(table: str, alias: str, where: str, columns: str, order: str) -> str:
         # The name's first rows, in `order`, or with '' in the index's own order.
@@ -1106,8 +1135,8 @@ def _unpublished_sql(
             "u.org, u.namespace, u.seq, u.id, u.committed_at",
             "id",
         )
-        joined = (
-            " LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) = "
+        joined = " " + _journal_probe(
+            "(j.org, j.namespace, j.seq, j.committed_at) = "
             "(u.org, u.namespace, u.seq, u.committed_at)"
         )
         sql += " UNION ALL " + kept(
@@ -2862,6 +2891,73 @@ CROSS JOIN LATERAL (
     WHERE u.org = $1 AND u.namespace = n.namespace ORDER BY u.id DESC LIMIT $5
 ) m
 """
+
+
+def _read_gap_leg(which: str, in_read: str, *, ordered: bool) -> str:
+    """`_gap_leg` for a read scope (`gap`'s `read`): the first `UNPUBLISHED_MAX` + 1
+    deliveries of the kind through its partial index, whoever's, by seq when `ordered`, else
+    in the index's own order, as `unpublished` reads the parked ones, each one probe of the
+    journal row it points at. Those `in_read` (SQL on `j`) holds of, or whose journal row is
+    not found, are kept, by seq, at most $4, beside the row past `UNPUBLISHED_MAX`
+    (`past`), which says the namespace holds more of the kind than the read takes. A cap
+    ($4) above `UNPUBLISHED_MAX` reads no further, so past that many deliveries of a kind,
+    the caller's own included, the namespace is waited for (`pg_validation.admit_readable`)
+    and never overlaid."""
+    order = "ORDER BY d.seq" if ordered else ""
+    return (
+        "SELECT d.seq, d.committed_at, d.targets, d.parked, d.past FROM ("
+        "SELECT d.org, d.namespace, d.seq, d.committed_at, d.targets, "
+        "d.lease_until = 'infinity' AS parked, "
+        f"row_number() OVER ({order}) > {UNPUBLISHED_MAX} AS past "
+        "FROM loom.memory_deliveries d "
+        f"WHERE d.org = $1 AND d.namespace = g.scope AND d.seq <= g.generation AND {which} "
+        f"AND d.targets & $3 <> 0 {order} LIMIT {UNPUBLISHED_MAX + 1}) d "
+        f"{_journal_probe(_POINTED)} "
+        f"WHERE d.past OR j.seq IS NULL OR ({in_read}) ORDER BY d.seq LIMIT $4"
+    )
+
+
+def _read_gap_sql(in_read: str, *, markers: bool) -> str:
+    """`_SEARCH_GAP` for a read scope (`gap`'s `read`), each delivery and marker of a
+    revision judged by the journal row it points at (`in_read`, SQL on `j`): the caller's
+    owed and parked deliveries (`_read_gap_leg`), but one parked with PAYLOAD_CLEARED, which
+    names no row and never sends; with `markers`, each namespace's newest markers of the
+    caller's revisions, and a direct write's, which names no revision, read as the owed
+    deliveries are, the newest `UNPUBLISHED_MAX` + 1 by id, the row past that bound kept
+    too. Every row says whether it is that row (`past`)."""
+    parked = f"{_PARKED_DELIVERY} AND d.last_error <> '{PAYLOAD_CLEARED}'"
+    legs = (
+        f"({_read_gap_leg(_OWED_SEARCHABLE, in_read, ordered=True)}) UNION ALL "
+        f"({_read_gap_leg(parked, in_read, ordered=False)})"
+    )
+    marker_leg = (
+        "UNION ALL SELECT n.namespace, NULL, m.seq, m.committed_at, "
+        f"CASE m.tbl WHEN 'memory' THEN {MEMORY_ROW} WHEN 'memory_embeddings' THEN {SEARCH_DOC} "
+        "ELSE 0 END, false, NULL, m.id, m.past "
+        "FROM (SELECT DISTINCT unnest($2::text[])) AS n(namespace) CROSS JOIN LATERAL ("
+        "SELECT u.id, u.seq, u.committed_at, u.tbl, u.past FROM ("
+        "SELECT u.org, u.namespace, u.id, u.seq, u.committed_at, u.tbl, "
+        f"row_number() OVER (ORDER BY u.id DESC) > {UNPUBLISHED_MAX} AS past "
+        f"FROM {unconfirmed.TABLE} u WHERE u.org = $1 AND u.namespace = n.namespace "
+        f"ORDER BY u.id DESC LIMIT {UNPUBLISHED_MAX + 1}) u "
+        + _journal_probe(
+            "(j.org, j.namespace, j.seq, j.committed_at) = "
+            "(u.org, u.namespace, u.seq, u.committed_at)"
+        )
+        + f" WHERE u.past OR j.seq IS NULL OR ({in_read}) ORDER BY u.id DESC LIMIT $5) m "
+    )
+    return (
+        "SELECT n.namespace, g.generation, due.seq, due.committed_at, due.targets, "
+        "due.parked, due.owing, NULL::bigint AS marker, due.past "
+        "FROM unnest($2::text[]) AS n(namespace) "
+        "LEFT JOIN loom.scope_generations g ON g.org = $1 AND g.scope = n.namespace "
+        "LEFT JOIN LATERAL (SELECT u.seq, u.committed_at, u.targets, u.parked, u.past, "
+        f"bool_or(NOT u.parked) OVER () AS owing FROM ({legs}) u "
+        "ORDER BY u.seq LIMIT $4) due ON true "
+        f"{marker_leg if markers else ''}ORDER BY namespace, seq"
+    )
+
+
 # The gap's revisions ($2..$4: namespace, seq, committed_at), each with where its delivery
 # points now, the journal row a lane would send for it and its staged vectors, read as a
 # claim reads them (`_SENT`, `_STAGED`), its key's head (one probe of the primary key),
@@ -2903,7 +2999,11 @@ _DOC_MARKER = (
 
 
 async def gap(
-    org: str, namespaces: Sequence[str], cap: int, listing: unconfirmed.Listing | None = None
+    org: str,
+    namespaces: Sequence[str],
+    cap: int,
+    listing: unconfirmed.Listing | None = None,
+    read: ReadFilters = WHOLE_NAMESPACE,
 ) -> Gap:
     """The gap of each of `namespaces`: every revision committed so far that still owes
     ClickHouse its memory row or search document, parked ones included, with what a lane
@@ -2917,7 +3017,19 @@ async def gap(
     the cap with the deliveries. storage-authority.md, "Search".
 
     One statement reads the deliveries and the markers, in one snapshot; a second reads the
-    journal, only for a namespace with a gap within the cap (`_gap_journal`)."""
+    journal, only for a namespace with a gap within the cap (`_gap_journal`).
+
+    Under a narrowed read scope (`read`), every one of those is the caller's alone: the
+    revisions whose journal row lies inside it, as `unpublished` judges one, or is not
+    found, and a direct write's marker, which names no revision. The first statement is
+    then a probe, and for the namespaces where it found a delivery or a marker a second
+    reads them again, each judged by the journal row it points at (`_read_gap`), before
+    the journal statement, whose rows outside the scope are dropped too. So below
+    `UNPUBLISHED_MAX` deliveries of a kind and markers in a namespace, whoever's, neither
+    the cap, `over`, `parked`, the markers nor the rows follow a revision outside it; past
+    that bound the namespace is in `over` or `parked`, where a search waits for the
+    revisions its caller reads (`pg_validation.admit_readable`), or its markers are
+    confirmed up to the newest the first statement read, whoever's."""
     held = [n for n in namespaces if not pg.unstorable(n)]
     if pg.unstorable(org) or not held:
         return Gap({}, {}, [])  # Postgres holds no such scope, so none of it is owed
@@ -2930,7 +3042,9 @@ async def gap(
     if listing is not None:
         marker_leg = _GAP_MARKERS
         args.append(markers_read)
-    records = await pg.fetch(_SEARCH_GAP.format(markers=marker_leg), *args)
+    records = probed = await pg.fetch(_SEARCH_GAP.format(markers=marker_leg), *args)
+    if read.narrowed:
+        records = await _read_gap(records, args, read, markers=listing is not None)
     deliveries_of: dict[str, list[Mapping[str, Any]]] = {}
     markers_of: dict[str, list[Mapping[str, Any]]] = {}
     for r in records:
@@ -2947,11 +3061,12 @@ async def gap(
         markers = markers_of.get(namespace, [])
         unsettled = {int(d["seq"]): {**d, "marked": 0} for d in deliveries}
         # Its marked revisions join its deliveries when every marker was read, each names a
-        # revision, and together they fit the cap; else its markers are confirmed.
+        # revision, and together they fit the cap; else its markers are confirmed. Under a
+        # read scope, a row past the bound (`_read_gap`) says more were not read.
         overlaid = (
             self_managed
             and len(markers) < markers_read
-            and all(m["seq"] is not None for m in markers)
+            and all(m["seq"] is not None and not m.get("past") for m in markers)
             and len(unsettled.keys() | {int(m["seq"]) for m in markers}) <= cap
         )
         if overlaid:
@@ -2961,19 +3076,63 @@ async def gap(
                 g["marked"] |= int(m["targets"])
         elif markers:
             unread.add(namespace)
-        if len(unsettled) <= cap:
+        if len(unsettled) <= cap and not any(d.get("past") for d in deliveries):
             within += sorted(unsettled.values(), key=lambda d: int(d["seq"]))
         elif deliveries[0]["owing"]:
             over[namespace] = int(deliveries[0]["generation"])
         else:
             parked.append(namespace)
     newest = {n: max(int(m["marker"]) for m in found) for n, found in markers_of.items()}
+    # Markers read past the bound (`_read_gap`) are confirmed up to the newest the probe
+    # read, whoever's: up to the newest kept, the confirm could leave as many as the wait
+    # over the caller's revisions reads (`unpublished`), and one marker more would hold it.
+    past = {n for n, found in markers_of.items() if any(m.get("past") for m in found)}
+    for r in probed:
+        if r["namespace"] in past and r["marker"] is not None:
+            newest[r["namespace"]] = max(newest[r["namespace"]], int(r["marker"]))
     if not within:
         return Gap({}, over, parked, newest, frozenset(unread))
     rows, doc_markers, missing = await _gap_journal(org, within, probe=listing is not None)
     for namespace, marker in doc_markers.items():
         newest[namespace] = max(newest.get(namespace, 0), marker)
+    if read.narrowed:
+        # A revision `_read_gap` kept because it found no journal row, which the journal
+        # statement then found, is judged by that row.
+        rows = {
+            namespace: kept
+            for namespace, found in rows.items()
+            if (
+                kept := [
+                    g
+                    for g in found
+                    if row_in_read_scope(read, g.row.get("user_id"), g.row.get("session_id"))
+                ]
+            )
+        }
     return Gap(rows, over, parked, newest, frozenset(unread | missing))
+
+
+async def _read_gap(
+    records: Sequence[Mapping[str, Any]],
+    args: Sequence[Any],
+    read: ReadFilters,
+    *,
+    markers: bool,
+) -> list[Mapping[str, Any]]:
+    """The rows of `gap`'s first statement (`records`, sent with `args`) under the narrowed
+    read scope `read`: for the namespaces where that statement found a delivery or a
+    marker, one statement reads them again as the caller's alone (`_read_gap_sql`), each
+    judged by the journal row it points at, whose every partition it plans; the rest have
+    none. Each kind of row is read no further than `UNPUBLISHED_MAX` + 1 rows a namespace,
+    whoever's, each one probe of the journal's primary key."""
+    found = sorted(
+        {r["namespace"] for r in records if r["seq"] is not None or r["marker"] is not None}
+    )
+    if not found:
+        return list(records)
+    again: list[Any] = [args[0], found, *args[2:]]
+    in_read = _in_read(read, label_scope.binder(again))
+    return list(await pg.fetch(_read_gap_sql(in_read, markers=markers), *again))
 
 
 async def _gap_journal(
