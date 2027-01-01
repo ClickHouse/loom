@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import authz, reach
+from server.auth import context as auth_context
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import (
@@ -256,6 +257,44 @@ def test_a_source_reads_its_holds_and_documents(
         "deferred_deletions": {},
         "hold_counts_withheld": None,
     }
+
+
+# Each reader's label scope of the namespace, in an org that may hold a labelled row, and
+# whether a source's held count judges a deleted head by the derived shadow's rows.
+_SHADOW_READERS = {
+    "reads every set": (LabelScope(targets=(NS,), shadows={naming.shadow_of(NS): (3, 7)}), False),
+    "reads one set": (LabelScope(targets=(NS,), shadows={naming.shadow_of(NS): (3,)}), True),
+    "no caller": (LabelScope(targets=(NS,)), False),
+}
+
+
+@pytest.mark.parametrize("reader", sorted(_SHADOW_READERS))
+def test_a_sources_held_count_judges_a_deleted_head_by_the_shadow_where_a_row_may_be_hidden(
+    held: HoldsWorld, monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    """Fails when `documents_on_hold` counts, for a caller who may not read every row of
+    the namespace and its derived shadow, a held tombstone a labelled write left under the
+    namespace without the shadow's judgement of a deleted head (`deleted_heads`), or asks
+    for that judgement where the caller reads every row, or for a request with no caller,
+    which has no reader to hide a row from."""
+    scope, judged = _SHADOW_READERS[reader]
+    loaded = dataclasses.replace(scope, loaded={naming.shadow_of(NS): frozenset({3, 7})})
+    asked: list[bool] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope if reader == "no caller" else loaded
+
+    async def counts(org: str, namespace: str, **kw: Any) -> dict[str, int]:
+        asked.append(kw["deleted_heads"])
+        return {"source:a": 31}
+
+    caller = None if reader == "no caller" else SimpleNamespace(org=ORG)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(store, "on_hold_by_source", counts)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: caller)
+    entries = [SimpleNamespace(name="a")]
+    asyncio.run(legal_holds.fill_sources(ORG, NS, entries))
+    assert (asked, entries[0].documents_on_hold) == ([judged], 31)
 
 
 def test_an_unread_deferred_count_is_left_out(

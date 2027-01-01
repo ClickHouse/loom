@@ -462,6 +462,10 @@ is shown and causes no post; the oldest one causes a post once it has waited the
 days a review is due in. Open marks are counted the same way: the number holds moved
 code and labelled body changes too, so the objective words it as "3 document sections to
 recheck (oldest 15 days)", and only the age of the oldest mark that alarms causes a post.
+The pass has no caller, so it counts the open marks as it reads the items: every mark
+stored under the namespace's own name, one of a document that carries a removal included,
+and none of a document stored in the derived shadow. `namespace.worklist` counts for its
+caller only the marks of the documents that caller's labels let them read.
 
 Three more keys come from the newest row of
 [the finding counts](curator.md#the-finding-counts) the curator's scheduled pass stored

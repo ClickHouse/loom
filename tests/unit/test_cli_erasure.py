@@ -1532,13 +1532,24 @@ def test_a_user_erasures_status_says_what_the_person_wrote_is_not_erased(
         ({"waiting_on_holds": [], "status": "failed"}, None),
         # The hold read failed, or the server predates the hold fields.
         ({"waiting_on_holds": None}, None),
+        # The counts are withheld: what the holds keep is not counted, never nothing.
+        (
+            {"waiting_on_holds": None, "hold_counts_withheld": True},
+            "Left behind: nothing outside legal holds · any held documents not counted:"
+            " labels may hide some from you",
+        ),
+        (
+            {"waiting_on_holds": None, "hold_counts_withheld": True, "status": "failed"},
+            None,
+        ),
     ],
 )
 def test_status_says_nothing_is_left_only_once_it_knows(
     wired: Any, capsys: pytest.CaptureFixture[str], change: dict[str, Any], last: str | None
 ) -> None:
     """Fails when "Left behind: nothing" reads for an erasure still running or failed, an
-    answer without the hold fields, or holds the reader can read only some of."""
+    answer without the hold fields, holds the reader can read only some of, or held
+    documents whose count is withheld."""
     status = {**STATUS, "deleted_documents_purged": 0, **change}
     if status["waiting_on_holds"] is None:
         del status["waiting_on_holds"]

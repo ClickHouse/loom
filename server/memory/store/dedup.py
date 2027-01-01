@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_params, final_reads, label_scope, pg
+from server.core import ch_params, final_reads, label_scope, pg, request_work
 from server.core.hashing import hash_text
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -388,13 +388,15 @@ async def find_duplicate_clusters(
     The label condition names `loom.memory`, so the caller's own duplicates of a set read
     on its own rows are listed, as the worklist's duplicate kind lists them; as a listing
     that reports on the namespace's rows, it reads no version an open publication request
-    lets in.
+    lets in. The status is no part of the sort key, so the read scans the namespace by its
+    names and holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`).
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    in_label = await label_scope.where(
-        params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT
@@ -791,14 +793,16 @@ async def find_duplicate_pairs(
     its own, so a kept version there and the row of the target whose memory_id it shares
     are two, as are two keys of one name that hold one id. Ordered by key, name and
     identity, which `FINAL` makes unique, so a bounded pass is deterministic; `key_prefix`
-    narrows it."""
+    narrows it. The status is no part of the sort key, so the read scans the namespace by
+    its names and holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
     where = [
         "org = {org:String}",
-        await label_scope.where(
-            params, org=org, targets=[namespace], table="loom.memory", requested=False
-        ),
+        label_scope.namespaces_sql(label, params, table="loom.memory"),
         "tombstoned_at IS NULL",
         "status = 'duplicate'",
         "duplicate_of != ''",
