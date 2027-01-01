@@ -14,7 +14,12 @@ from server.code.app.search.python_bindings import (
     namespace_access,
     writes_attribute,
 )
-from server.code.app.search.receiver_methods import _outline_source, _replaced
+from server.code.app.search.receiver_methods import (
+    _conflicting_outline,
+    _outline_source,
+    _replaced,
+    _unchanged,
+)
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.extract.lang_python import module_scope
@@ -44,7 +49,9 @@ def _factory_call(query: str, start: int) -> tuple[str, str] | None:
             value = ast.parse(query[match.start(1) : end], mode="eval").body
         except (SyntaxError, ValueError, RecursionError):
             continue
-        if not isinstance(value, ast.Call) or re.match(r"\s*(?:\.\w|[\[({+*/%&|^-])", query[end:]):
+        if not isinstance(value, ast.Call) or re.match(
+            r"\s*(?:\.\w|[\[({+*/%&|^-]|(?:if|else|or)\b)", query[end:]
+        ):
             return None
         return match[1], match[2]
     return None
@@ -261,15 +268,34 @@ def _one(ranked: list[CodeUnit], folder: str, qualified: str) -> int | None:
 
 
 def _available(
-    method: CodeUnit, ranked: list[CodeUnit], hidden: list[CodeUnit], *, check_module: bool
+    method: CodeUnit, fn: ast.FunctionDef, evidence: list[CodeUnit], *, check_module: bool
 ) -> bool:
     """A constructor or dispatch hook can hide the declared method."""
     scope, _, member = method.symbol.rpartition("::")
     if member.startswith("_") and "__" in member and not member.endswith("__"):
         return False
-    hooks = {"__new__", "__getattribute__", "__setattr__"}
+    rows = [u for u in evidence if u.path == method.path]
+    methods: dict[str, list[int]] = {}
     constructors: list[CodeUnit] = []
-    rows = [u for u in (*ranked, *hidden) if u.path == method.path]
+    for i, row in enumerate(rows):
+        symbol = unnumbered(row.symbol)
+        parent, _, name = symbol.rpartition("::")
+        if parent != scope:
+            continue
+        if name == "__init__":
+            if symbol != row.symbol:
+                return False
+            constructors.append(row)
+        else:
+            methods.setdefault(name, []).append(i)
+    members = [method]
+    if constructors:
+        init = _joined(constructors[0], constructors[1:])
+        if not init:
+            return False
+        methods["__init__"] = [len(rows)]
+        rows.append(init)
+        members.append(init)
     # For an export from another package the verifier checks the complete
     # module, including class bindings split across multiple snippets.
     if check_module:
@@ -281,36 +307,14 @@ def _available(
         declarations = {scope.rpartition("::")[2]: headers}
         if any(_replaced(u, declarations, {member}) for u in rows):
             return False
-    for row in rows:
-        symbol = unnumbered(row.symbol)
-        parent, _, name = symbol.rpartition("::")
-        if symbol == scope:
-            # A keyword in a nested initializer can share the method name.
-            # A class binding appears at the method's own indentation.
-            ident = re.escape(member)
-            if (
-                row.kind != "class_skeleton"
-                or row.elided
-                or len(row.body) > MAX_BODY_CHARS
-                or not row.start_line < method.start_line <= method.end_line <= row.end_line
-                or hooks.intersection(re.findall(r"\w+", row.body))
-                or len(indents := re.findall(rf"(?m)^([ \t]+)def\s+{ident}\b", row.body)) != 1
-                or re.search(rf"(?m)^{indents[0]}{ident}\s*[:=]", row.body)
-            ):
-                return False
-        if parent != scope:
-            continue
-        if name in hooks:
+        if any(
+            u.kind != "class_skeleton" or _conflicting_outline(u, members, {member})
+            for u in rows
+            if unnumbered(u.symbol) == scope
+        ):
             return False
-        if name == "__init__":
-            if symbol != row.symbol:
-                return False
-            constructors.append(row)
-    if constructors:
-        init = _function(constructors[0], constructors[1:])
-        if not init or writes_attribute(ast.walk(init), {member}):
-            return False
-    return True
+    # The constructor can delegate a replacement to an ordinary instance method.
+    return _unchanged(rows, methods, [fn], ())
 
 
 def _target_name(node: ast.AST) -> str:
@@ -387,9 +391,9 @@ def _composition(
     if (
         call is None
         or ranked[call].path != path
-        or not _function(ranked[call], hidden)
+        or not (fn := _function(ranked[call], hidden))
         or _rebound(ranked[compose], [*ranked, *hidden])
-        or not _available(ranked[call], ranked, hidden, check_module=True)
+        or not _available(ranked[call], fn, [*ranked, *hidden], check_module=True)
     ):
         return ()
     return compose, call
@@ -446,8 +450,8 @@ async def select_decorator(
         index is None
         or ranked[index].path != source.path
         or not (method := _joined(ranked[index], hidden))
-        or not _available(method, ranked, hidden, check_module=package == owner)
         or not (fn := _parse(method))
+        or not _available(method, fn, evidence, check_module=package == owner)
     ):
         return ()
     calls = _storage(fn)

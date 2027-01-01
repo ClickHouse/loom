@@ -408,6 +408,47 @@ async def test_nested_arguments_can_belong_to_a_direct_factory_call() -> None:
     assert (await _place(rows, hidden, query))[1:4] == rows[5:]
 
 
+@pytest.mark.parametrize("conditional", [True, False])
+@pytest.mark.parametrize("replacement", [True, False])
+async def test_a_class_binding_or_initializer_helper_can_hide_the_decorator(
+    conditional: bool, replacement: bool
+) -> None:
+    path = "src/forms/model.py"
+    name = "check" if replacement else "_check"
+    assign = f"    if not TYPE_CHECKING:\n        {name} = _runtime_check\n"
+    source = (
+        "def option(check=None):\n    return Setting(check)\n\n"
+        "class Setting:\n"
+        "    def __init__(self, check):\n        self._check = check\n        self._setup()\n\n"
+        "    def _setup(self):\n"
+        + ("        pass\n" if conditional else f"        self.{name} = self._runtime_check\n")
+        + "    def _runtime_check(self, fn):\n        return fn\n\n"
+        "    def check(self, callback):\n        self._check = callback\n        return callback\n"
+        + (assign if conditional else "")
+    )
+    units = [
+        CodeUnit(
+            path=path,
+            unit_id=f"chunk-{i}",
+            symbol=c.scope,
+            kind=c.kind,
+            start_line=c.start_line,
+            end_line=c.end_line,
+            body=c.content,
+            via="both",
+        )
+        for i, c in enumerate(python_chunks(parse_python(path, source.encode()), max_chars=4096))
+    ]
+    factory = next(u for u in units if u.symbol.endswith("::option"))
+    assert any(u.kind == "class_skeleton" for u in units)
+    assert any(u.symbol.endswith("::_setup") for u in units)
+    rows = [factory, *_rows()[0][1:5], *(u for u in units if u is not factory)]
+    placed = await _place(rows, [])
+    assert (placed is rows) == replacement
+    if not replacement:
+        assert placed[1].symbol.endswith("::Setting::check")
+
+
 @pytest.mark.parametrize("module", ["__init__", "api"])
 @pytest.mark.parametrize(
     "target",
@@ -509,6 +550,8 @@ async def test_the_leading_factory_can_forward_from_a_generation_module(declarat
         _QUERY.replace("small)", "small"),
         _QUERY.replace("@width.check", "@width.check()"),
         _QUERY.replace("@width.check", "@width.other.check"),
+        _QUERY.replace("check=small)", ") if enabled else forms.disabled()"),
+        _QUERY.replace("check=small)", ") or forms.disabled()"),
         _QUERY.replace("@width.check", "@width.check and @size.check"),
         "I set width = forms.option(). Where is @width.check defined?",
         "I set width = forms.option(). Who calls @width.check?",
