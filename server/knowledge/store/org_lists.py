@@ -143,10 +143,6 @@ _DROP_LEVELS = (
     "WHERE org_id = {org_id:UInt64} AND model = {model:String} "
     "AND generation = {generation:UInt8} AND level IN {levels:Array(UInt8)}"
 )
-_DROP_MODEL = (
-    "/* content:org_lists_drop */ DELETE FROM loom.content_org_lists "
-    "WHERE org_id = {org_id:UInt64} AND model = {model:String}"
-)
 _DROP_ORGS = "/* content:org_lists_drop */ DELETE FROM loom.content_org_lists WHERE {orgs_in}"
 _DROP_ORGS_LEVELS = (
     "/* content:org_lists_drop */ DELETE FROM loom.content_org_lists "
@@ -537,12 +533,6 @@ async def drop_levels(
             _DROP_LEVELS,
             {"org_id": org_id, "model": model, "generation": generation, "levels": list(levels)},
         )
-
-
-async def drop_model(org: str, org_id: int, model: str) -> None:
-    """Delete the org's set under `model`, every generation."""
-    with governance_journal.not_journalled("knowledge.org_lists"):
-        await ch.mutate_org([org], _DROP_MODEL, {"org_id": org_id, "model": model})
 
 
 async def drop_orgs(orgs: Mapping[int, str], levels: Sequence[int] = ()) -> None:
@@ -1222,7 +1212,6 @@ __all__ = [
     "drop_every",
     "drop_generation",
     "drop_levels",
-    "drop_model",
     "drop_moved",
     "drop_namespace_model",
     "drop_orgs",
