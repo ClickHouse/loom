@@ -69,6 +69,47 @@ def _receiver(receiver: str, owner: str) -> bool:
     return len(receiver) >= 3 and owner.endswith(receiver[0].upper() + receiver[1:])
 
 
+def _accepts(method: _Method, text: str, receiver: str) -> bool:
+    """Check simple invocations even if a different overload never made the pool."""
+    target = rf"\b{receiver}\.{method.name}" if receiver else rf"(?<![\w$.]){method.name}"
+    calls = list(re.finditer(target + r"\b\s*\(", text))
+    if not calls:
+        # A request can name a method in prose without giving its arguments.
+        return bool(re.search(rf"\b(?:call|invoke) +{target}\b", text))
+    declaration = re.search(rf"\b{method.name} *\(([^()]*)\)", method.declaration)
+    if not declaration:
+        return False
+    parameter = declaration[1].strip()
+    for call in calls:
+        arg, close, _ = text[call.end() :].partition(")")
+        arg = arg.strip()
+        if not close or "(" in arg or bool(arg) != bool(parameter):
+            return False
+        if arg:
+            match = re.fullmatch(r"(?:final )?([\w.]+) \w+", parameter)
+            if not match or not re.fullmatch(r'""|\w+(?:\.\w+)*', arg):
+                return False
+            kind = match[1].removeprefix("java.lang.")
+            if arg == '""' and kind not in {"String", "CharSequence", "Object"}:
+                return False
+            if kind in {"String", "CharSequence"} and (
+                arg[0].isdigit() or arg in {"true", "false"}
+            ):
+                return False
+            if arg == "null" and kind in {
+                "boolean",
+                "byte",
+                "char",
+                "short",
+                "int",
+                "long",
+                "float",
+                "double",
+            }:
+                return False
+    return True
+
+
 def _configuration(
     methods: list[_Method], constants: set[str], properties: set[str]
 ) -> tuple[int, ...]:
@@ -111,9 +152,24 @@ def _calls(
     calls = re.findall(r"(?<![\w$.])([a-z]\w*) *\(", text)
     if members and (calls or not re.search(r"\b[a-z]\w*\.[a-z]\w* *\(", text)):
         return ()
+    bindings: dict[str, str] = {}
     for receiver, name in sorted(members):
         hits = [m for m in methods if m.name == name and _receiver(receiver, m.owner)]
         if len(hits) != 1 or ranked[hits[0].index].path not in paths:
+            return ()
+        hit = hits[0]
+        # A format can qualify a noun in prose, as in "an XML tree has ...".
+        # A declaration has a boundary after the variable or a binding operator.
+        declared = set(
+            re.findall(
+                rf"\b([A-Z]\w*)(?:<[^<>]*>)? +{receiver}\b(?= *(?:[;,:)=(]|\.(?!\w)|$))", text
+            )
+        )
+        if (
+            bindings.setdefault(receiver, hit.owner) != hit.owner
+            or declared - {hit.owner}
+            or not _accepts(hit, text, receiver)
+        ):
             return ()
         direct.extend(hits)
     if not members:
@@ -124,7 +180,11 @@ def _calls(
         if len(calls) != 1:
             return ()
         direct = [m for m in methods if m.owner == owner and m.name == calls[0]]
-        if len(direct) != 1 or ranked[direct[0].index].path != ranked[0].path:
+        if (
+            len(direct) != 1
+            or ranked[direct[0].index].path != ranked[0].path
+            or not _accepts(direct[0], text, "")
+        ):
             return ()
     if not direct or any(ranked[m.index].via != "both" for m in direct):
         return ()
@@ -202,7 +262,7 @@ def select_java_context(
         or not asks_for_implementation(query)
     ):
         return ()
-    text = _LITERAL.sub(" ", query)
+    text = _LITERAL.sub(lambda m: m[0][0] * 2, query)
     if (
         not _request(text)
         or not (asks_about_behavior(text) or _POLAR.search(text))

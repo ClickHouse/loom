@@ -164,6 +164,37 @@ def test_only_a_distinct_primitive_overload_can_be_excluded(
     assert (ordered is not rows) is select
 
 
+@pytest.mark.parametrize("prefix", ["", "I have a CacheTree tree. "])
+async def test_two_methods_on_one_variable_cannot_come_from_different_types(prefix: str) -> None:
+    rows = _rows()
+    rows[2] = _unit(3, "FileTree")
+    rows[-1] = _function(7, "keys", "int keys() { return 4; }", "FileTree")
+    st = _state()
+    await _order(st, rows, prefix + _PAIR)
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("kind", ["FileTree", "FileTree<Key>", "Forest"])
+def test_a_declared_receiver_rules_out_a_different_owner(kind: str) -> None:
+    rows = _rows()
+    assert place_java_context(_state(), rows, f"I have a {kind} tree. " + _PAIR, []) is rows
+
+
+def test_a_format_in_a_sentence_need_not_declare_a_variable() -> None:
+    rows = _rows()
+    question = "My XML tree has leaves. " + _PAIR
+    assert place_java_context(_state(), rows, question, []) is not rows
+
+
+@pytest.mark.parametrize("parameter", ["", "final int n", "int[] ids", "String a, String b"])
+async def test_an_incompatible_overload_cannot_win_by_default(parameter: str) -> None:
+    rows = _rows()
+    rows[5] = _function(6, "read", f"int read({parameter}) {{ return 9; }}")
+    st = _state()
+    await _order(st, rows, _PAIR)
+    assert not st.body_group
+
+
 @pytest.mark.parametrize(
     "query",
     [
