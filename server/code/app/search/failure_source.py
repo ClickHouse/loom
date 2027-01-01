@@ -260,6 +260,9 @@ def _calls(fn: ast.FunctionDef, error: str, caught: set[str]) -> set[str]:
             if node in deferred or isinstance(node, ast.TypeAlias):
                 deferred.update(ast.iter_child_nodes(node))
                 continue
+            if isinstance(node, ast.AnnAssign):
+                # A local annotation is never evaluated. Its initializer can run.
+                deferred.add(node.annotation)
             if isinstance(node, ast.GeneratorExp):
                 deferred.add(node.elt)
                 deferred.update(node.generators[0].ifs)

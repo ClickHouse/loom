@@ -387,6 +387,8 @@ def test_calling_a_generator_does_not_execute_its_body(target: int) -> None:
         ("return (k for a in addresses for k in validate(a))", False),
         ("return (a for a in validate(addresses))", True),
         ("type Checks = validate(addresses)\n    return Checks", False),
+        ("code: Annotated[str, validate(addresses)] = addresses[0].code\n    return code", False),
+        ("code: str = validate(addresses)\n    return code", True),
         ("return [validate(a) for a in addresses]", True),
         ("checks = (str(a) for a in addresses)\n    return validate(addresses[0])", True),
     ],
