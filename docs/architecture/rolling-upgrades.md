@@ -36811,7 +36811,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_restore_local_ch.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1385. **A draft is served by the label it records, and an erasure of a label namespace
+1385. **A read that keeps deleted documents judges a moved tombstone by the row in the
+      derived shadow** (no migration, no setting, no wire field; no stored row changes
+      shape; `source_claims.served_document`, `served_heads`,
+      `documents.list_with_chunk_counts`, `directory_entries`, `admitted_at`). On N,
+      `knowledge.get` with `include_superseded` (at a past time too), the read of a
+      run's served passages and `knowledge.list` with `include_superseded`, by time and
+      by folder, judge an address by its newest rows under the namespace and the derived
+      shadow, so for every caller N no longer answers or lists a deleted row that a live
+      or newer row under the other name outranks. A decision sample's item check judges
+      an item's document as `documents.known_uris` does. For a caller who does not read
+      the set of a row a labelled write moved into the shadow, N answers the address as
+      one that holds nothing, at every time, lists no deleted document there, counts none
+      under a folder prefix and counts the item in `hidden_items`, where N-1 serves the
+      tombstone and its older passages, lists it and lists the item. For a reader of the
+      set, N lists the live row alone where N-1 lists the tombstone beside it, and a get
+      whose scope hides a live row under one name serves nothing where N-1 serves a
+      deleted row under the other name that the live row outranks. An address whose
+      shadow holds no row is answered the same on both builds, except that under the
+      Postgres memory authority N's item check also judges the namespace's committed
+      heads. In an org that may hold a labelled row, N's reads of deleted heads also read
+      the shadow, uncounted, and N's list statement with `include_superseded` carries the
+      judged term and holds the request's store figures back. Nothing is written
+      differently, so a rollback needs no step.
+      `tests/unit/test_label_one_document.py`, `tests/unit/test_deleted_list_labels.py`
+      and `tests/unit/test_decision_strata_sql.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1386. **A draft is served by the label it records, and an erasure of a label namespace
       takes each draft that carries its removal** (no migration; `drafts.label_served`,
       `document_drafts._served`, `drafts._hidden_from`, `code_drafts.code_draft_states`,
       `code_drafts.write_code_draft`, `code_drafts.refuse_held`,

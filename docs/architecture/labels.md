@@ -2031,23 +2031,23 @@ drafts. Under a native withhold that check reads the tags at the address, and a 
 source's tag leaves the address out. Each of these readers passes the request's label
 scope of the target to the check; a write's label builds that scope only where a native
 withhold reads the tags. Where that scope's condition reads a label column, the tags are
-those of the one name whose head a read under the scope serves, as `served_document` picks
-it: of the target and the derived shadows the scope reads, the name whose head (`FINAL`) the
-condition admits, a live head before a deleted one, then the newest, then the target's. To
-them the check adds those of the target whenever the condition admits the target's head, a
-deleted one included (`documents.served_tags`). A name whose head the caller's labels hide
-gives none of its versions a say, and so does a shadow whose document the caller is not
-served: a tagged document there withholds nothing of the target's document served. The
-target's tags are those of every version, one the caller's labels hide included, so a
-document that carried a withheld source's tag stays withheld after an untagged revision,
-under its own name or moved to the shadow by a labelled revision that deleted the target's.
-A shadow's are those of the versions the condition admits: a version there the condition
-hides, of a label set the caller does not read or carrying a removal they do not hold, is
-served to them at no revision, so its tag withholds nothing of the shadow's document they
-read. The drafts of an address are the target document's, and the same check withholds them
-where `knowledge.get` withholds the address. The heads judged are the ones ClickHouse holds,
-as for the statements that leave held addresses out, and under the Postgres authority the
-authority's heads as well, read as `served_document` reads them
+those of one name by the check's own rule, which judges no tombstone across the names as
+`served_document` does: of the target and the derived shadows the scope reads, the name
+whose head (`FINAL`) the condition admits, a live head before a deleted one, then the
+newest, then the target's. To them the check adds those of the target whenever the
+condition admits the target's head, a deleted one included (`documents.served_tags`). A
+name whose head the caller's labels hide gives none of its versions a say, and so does a
+shadow whose document the caller is not served: a tagged document there withholds nothing of
+the target's document served. The target's tags are those of every version, one the caller's
+labels hide included, so a document that carried a withheld source's tag stays withheld
+after an untagged revision, under its own name or moved to the shadow by a labelled revision
+that deleted the target's. A shadow's are those of the versions the condition admits: a
+version there the condition hides, of a label set the caller does not read or carrying a
+removal they do not hold, is served to them at no revision, so its tag withholds nothing of
+the shadow's document they read. The drafts of an address are the target document's, and the
+same check withholds them where `knowledge.get` withholds the address. The heads judged are
+the ones ClickHouse holds, as for the statements that leave held addresses out, and under
+the Postgres authority the authority's heads as well, read as `served_document` reads them
 (`documents._said_by_authority`): a name either gives a say has one, and each head the
 authority's judgement picks adds its own tags. So a revision Postgres committed and
 ClickHouse does not hold yet withholds what its own tags and the versions ClickHouse holds
@@ -2056,8 +2056,8 @@ revision over a hidden head with a tagged version below it keeps the address wit
 the label-blind check withholds it, and so does a tagged first revision. The tags of a
 revision committed between the published one and the authority's head are in neither until
 it is published. The tags read reads every row of the scope's names in its range, hidden
-ones included, and the authority's head reads take the target's head whatever label columns it
-carries, so each of these readers holds the request's store figures back by the scope and
+ones included, and the authority's head reads take the target's head whatever label columns
+it carries, so each of these readers holds the request's store figures back by the scope and
 the org before the check (`documents.judged_scope`): `knowledge.get`, `knowledge.outline`
 and the chunks read before their first statement, and `knowledge.get` before it starts its
 reads of the address side by side. The request's time and the ledger row's
@@ -5269,15 +5269,16 @@ names a key when its head under some name passes (`past_time.scope_reduction`).
 
 A read at stored addresses builds its scope for the targets of the names it binds
 (`label_scope.where_stored`): a search page's documents (`documents.page_documents`), a
-document set's members, a listing's rows and their chunk counts (`list_rows_at`), the
-addresses a decision sample admits its items at (`documents.admitted_at`, which
-`decision_strata` takes), a grep's hit texts (`document_grep.grep_texts`), the chunks of a
-page read again at their keys and the keys a search proves (`source_candidates.chunks`,
-`chunk_keys`), and the memory heads read at their identities, such as those a code
-answer's path hint, a code read's lessons and an instructions plan read
-(`code_links.path_hint_heads`, `heads_by_identity`, `served_heads`). A scope built for a
-shadow's own name holds none of its label sets, since the loader reads none for a reserved
-name, and its plain filter admits every row of the shadow. The stored names bind the
+document set's members, a listing's rows and their chunk counts (`list_rows_at`), a grep's
+hit texts (`document_grep.grep_texts`), the chunks of a page read again at their keys and
+the keys a search proves (`source_candidates.chunks`, `chunk_keys`), and the memory heads
+read at their identities, such as those a code answer's path hint, a code read's lessons
+and an instructions plan read (`code_links.path_hint_heads`, `heads_by_identity`,
+`served_heads`). The addresses a decision sample admits its items at
+(`documents.admitted_at`) are judged as `documents.known_uris` judges them, a shadow's head
+under its target's scope. A scope built for a shadow's own name holds none of its label
+sets, since the loader reads none for a reserved name, and its plain filter admits every
+row of the shadow. The stored names bind the
 addresses and the chunk retirements alone, so a row rewritten under a set the reader does
 not hold after the legs admitted it, or one whose set the reader lost since its page was
 parked, answers as missing, and a request whose label sets could not be read is served no
@@ -5505,14 +5506,31 @@ reads sends the label read under the namespace and under its shadow whatever the
 addresses hold, the shadow's uncounted in the request. In an org that holds no labelled
 row no shadow row can outrank a tombstone: such a read sends neither while the scope
 leaves no row of the namespace out, and the namespace's alone while it leaves rows out.
-A read of live heads alone needs none of this: the tombstone serves it nothing. Other
-reads that answer from a deleted head still answer the tombstone as a deleted document
-to a reader who does not read the set: `knowledge.get` and `knowledge.list` with
-`include_superseded` (`source_claims.served_document`,
-`documents.list_with_chunk_counts`), `knowledge.inspect`'s document
-(`inspect.one_document`), a write's judgement of the head it lands over
-(`writes.seen_head`), a legal hold's document target, and a decision sample's item check
-(`documents.admitted_at`).
+A read of live heads alone needs none of this: the tombstone serves it nothing.
+
+Three more reads judge a deleted head across both names the same way, each by its own
+path. `knowledge.get` with `include_superseded`, at a past time too
+(`source_claims.served_document`), and the heads `source_claims.served_heads` serves with
+deleted ones, such as a run's served passages (`past_time.passages_as_served`), read the
+address under the namespace and under its shadow whatever the scope reads there, and serve
+the row the address is judged by when the scope admits it (`source_claims.judged_head`,
+which a restore judges by too): a tombstone that a live or newer row under the other name
+outranks answers as an address that holds nothing, at every time. In an org that holds no
+labelled row, and for a reserved name, they read the shadow only where the scope reads a
+set of it, as a read of live documents does. `knowledge.list` with `include_superseded`,
+by time and by folder (`documents.list_with_chunk_counts`, `directory_entries`), lists a
+deleted row only where its address is judged by it, in the statement that reads the page
+(`documents._judged_sql`, which the deleted list judges by too): each namespace's
+addresses are judged apart, and a hidden tombstone takes no place on the page, moves no
+cursor and counts under no folder prefix. The request holds its store figures back by the
+scope and the org first. In an org that holds no labelled row the statement carries no
+such term. A decision sample's item check (`documents.admitted_at`) judges each address as
+`documents.known_uris` does, so an item whose document was moved out of the caller's reach
+is counted in `hidden_items`. Other reads that answer from a deleted head still answer the
+tombstone as a deleted document to a reader who does not read the set: `knowledge.inspect`'s
+document (`inspect.one_document`), a write's judgement of the head it lands over
+(`writes.seen_head`), a legal hold's document target, and the stale list's page, whose
+addresses come from open marks.
 
 A legal hold op loads the caller's label scope of its namespace before it reads a
 document or writes, its store figures held back first where the org may hold a labelled
