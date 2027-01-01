@@ -127,6 +127,11 @@ async def test_unrelated_or_ambiguous_queries_skip_graph_reads(query: str) -> No
         "def inner():\n            return self.encode(value)",
         "value = self.encode(value)\n        self.key = 3",
         "self.key = self.encode(value)\n        self.key = 3",
+        "self.key = self.encode(value)\n        self.key = self.backup = 3",
+        "self.key = self.encode(value)\n        self.key, self.done = 3, True",
+        "self.key = self.encode(value)\n        self.key: int = 3",
+        "self.key = self.encode(value)\n        del self.key",
+        "self.key = self.encode(value)\n        self.key *= 0",
         "key = self.encode(value)\n        key = 3\n        self.key = key",
         "self.key = value[0]\n        value[0] = self.encode(value[0])",
         "obj = {'id': value}\n        obj['debug'] = self.encode(value)\n"

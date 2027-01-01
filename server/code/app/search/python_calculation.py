@@ -153,14 +153,19 @@ def _result(fn: ast.FunctionDef) -> ast.Attribute | None:
             and node is not fn
         ):
             return None
+        if (
+            isinstance(node, ast.Attribute)
+            and _receiver(node)
+            and isinstance(node.ctx, ast.Store | ast.Del)
+        ):
+            if node.attr in fields:
+                return None
+            fields.add(node.attr)
         if isinstance(node, ast.Return) and node.value:
             produced.add(node.value)
         elif isinstance(node, ast.Assign) and len(node.targets) == 1:
             target = node.targets[0]
-            if isinstance(target, ast.Attribute) and _receiver(target):
-                if target.attr in fields:
-                    return None
-                fields.add(target.attr)
+            if _receiver(target):
                 produced.add(node.value)
             else:
                 assignments.append((target, node.value))
