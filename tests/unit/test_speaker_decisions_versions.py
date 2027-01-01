@@ -8,8 +8,8 @@ decision named only as owner left linked, a kept decision's quoting proposal kep
 tagged to another version counted for this one, a scrub that redacts a memory version a
 version kept as written still holds, a kept record that loses its names or keeps the
 person's keys, one whose ref the rewrite removes no key from and writes in another text,
-a record rewrite that fails on a ref holding no key, and a ref that names `keys` twice
-left as stored.
+a record rewrite that fails on a ref holding no key or nested deeper than the parser
+reads, and a ref that names `keys` twice left as stored.
 """
 
 from __future__ import annotations
@@ -297,6 +297,14 @@ def test_a_kept_record_writes_a_ref_that_names_keys_twice_with_one_keys_member()
     assert dv.kept_record({"owner_ref": nested}, scrub=False, person_keys=KEYS) == {
         "owner_ref": nested
     }
+
+
+def test_a_kept_record_leaves_a_ref_nested_deeper_than_the_parser_reads_as_stored() -> None:
+    """A ref whose text nests ten thousand arrays is one the parser gives up on: it is no
+    object the rewrite reads, and stays as stored. Fails when the rewrite raises on it,
+    which fails the erasure's rewrite of the record at every run."""
+    deep = '{"keys":' + "[" * 10_000 + "]" * 10_000 + "}"
+    assert dv.kept_record({"owner_ref": deep}, scrub=False, person_keys=KEYS) == {"owner_ref": deep}
 
 
 def test_only_the_extractors_decisions_are_purged_whole() -> None:

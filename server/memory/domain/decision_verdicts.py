@@ -317,8 +317,8 @@ def kept_record(
 
 def _ref_object(raw: object) -> tuple[dict[str, object] | None, bool]:
     """`raw` as a JSON object, and whether its text names `keys` more than once; None
-    for a value that is no JSON text of an object. The object holds the last of a
-    repeated member."""
+    for a value that is no JSON text of an object, or one nested deeper than the parser
+    reads. The object holds the last of a repeated member."""
     if not isinstance(raw, str):
         return None, False
     named: list[int] = []
@@ -329,7 +329,7 @@ def _ref_object(raw: object) -> tuple[dict[str, object] | None, bool]:
 
     try:
         value = json.loads(raw, object_pairs_hook=members)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None, False
     # The hook's last call is the outermost object's.
     return (value, named[-1] > 1) if isinstance(value, dict) else (None, False)

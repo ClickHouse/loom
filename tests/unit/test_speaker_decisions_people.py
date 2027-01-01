@@ -6,8 +6,9 @@ key across pages, a step that judges every found decision at once or refuses the
 for their number of decisions, an org-wide confirmation that reads only the namespaces
 its requester could, or not the mirror its request includes, a writer's decision read,
 judged, scrubbed or redacted by another writer's versions at its key, a census that
-passes while a conflict row still holds the person's keys, and a read that passes over a
-record whose text ClickHouse's JSON functions do not read.
+passes while a conflict row still holds the person's keys, a read that passes over a
+record whose text ClickHouse's JSON functions do not read, and a rewrite that leaves a
+ref the census counts by the first of two `keys` members.
 """
 
 from __future__ import annotations
@@ -305,11 +306,12 @@ async def test_a_rewrite_leaves_no_key_in_a_ref_that_names_keys_twice(
 ) -> None:
     """A kept decision's record whose owner ref names `keys` twice: the first member holds
     the person's key, which the stored match and the census read, and the last holds none,
-    which the rewrite reads. The census counts the record before the rewrite. The rewrite
-    writes the ref with one `keys` member and deletes the lower rows: no stored text of
-    the key holds the key and the census counts nothing. Fails when the rewrite leaves
-    the ref as stored, which the census counts at every run, and when the stored match
-    reads another member than the first."""
+    which the rewrite reads. The census counts the record, its version and its ref's field
+    row before the rewrite. The rewrite writes the ref with one `keys` member, in the
+    record and in the field row, and deletes the lower rows: no stored text of the key
+    holds the key and the census counts nothing. Fails when the rewrite leaves the ref as
+    stored, which the census counts at every run, and when one of the three stored
+    matches reads another member than the first."""
     rid = "00000000-0000-0000-0000-0000000000a1"
     tables = (*_RECORD_TABLES, *_DEPENDENT_TABLES)
     ch = KeptCH(tmp_path, *(ddl(t) for t in tables), view("memory_record_versions_mv"))
@@ -329,13 +331,21 @@ async def test_a_rewrite_leaves_no_key_in_a_ref_that_names_keys_twice(
             stored | {"field_name": "owner_ref", "field_type": "string", "value_string": ref},
         ],
     )
-    assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) != {}
+    assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {
+        "loom.memory_records": 1,
+        "loom.memory_record_versions": 1,
+        "loom.memory_record_fields": 1,
+    }
     await _rewrite_kept(ch, monkeypatch)
     rows = await ch.query_all("SELECT record_json FROM loom.memory_records FINAL")
     cleared = json.dumps({"keys": [], "name": "Ana Ruiz"}, separators=(",", ":"))
     assert [json.loads(r["record_json"]) for r in rows] == [
         {"outcome": "ship", "owner_ref": cleared}
     ]
+    refs = await ch.query_all(
+        "SELECT value_string FROM loom.memory_record_fields FINAL WHERE field_name = 'owner_ref'"
+    )
+    assert [r["value_string"] for r in refs] == [cleared]
     assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {}
 
 
