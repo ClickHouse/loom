@@ -12,7 +12,8 @@ from server.code.app import search_cursor, search_memo
 from server.code.app.search.related_methods import place_related
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
-from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.lang_python import module_scope, parse_python
 from server.code.domain.units import CodeUnit
 
 _QUERY = """I use tools.decode to read this input.
@@ -102,8 +103,9 @@ async def test_the_input_assertion_and_its_rule_keep_their_retrieval_ranks(synta
         exclude_unit_ids=None,
         allow_forwarded=True,
     )
-    assert st.body_group == ("decode", "Reader::expand", "test_choice_order")
-    assert tuple(u.unit_id for u in result[:3]) == st.body_group
+    assert st.body_group == ("decode", "test_choice_order")
+    assert st.supporting_ids == ("Reader::expand",)
+    assert tuple(u.unit_id for u in result[:3]) == st.body_group + st.supporting_ids
     assert st.result.pool == result
     assert all(
         u == original[u.lexical_rank - 1].model_copy(update={"score": u.score}) for u in result
@@ -266,6 +268,7 @@ async def test_a_matching_assertion_cannot_imply_an_unverified_method(change: st
     )
     result = await place_related(st, rows, _QUERY, hidden)
     assert st.body_group == ("decode", "test_choice_order")
+    assert not st.supporting_ids
     assert [u.unit_id for u in result[:3]] == ["decode", "test_choice_order", rows[1].unit_id]
 
 
@@ -307,11 +310,13 @@ def _inherited_rows(method: str = "expand") -> tuple[list[CodeUnit], _SearchStat
 
 
 @pytest.mark.parametrize("method", ["expand", "other"])
-async def test_a_base_class_reference_needs_a_call_on_that_receiver(method: str) -> None:
+async def test_without_a_receiver_outline_only_a_tested_method_can_support_the_assertion(
+    method: str,
+) -> None:
     rows, st = _inherited_rows(method)
     await place_related(st, rows, _QUERY, [])
-    assert ("Engine::expand" in st.body_group) == (method == "expand")
-    assert st.body_group[-1] == "test_choice_order"
+    assert st.body_group == ("decode", "test_choice_order")
+    assert st.supporting_ids == (("Engine::expand",) if method == "expand" else ())
 
 
 async def _two_results(
@@ -375,6 +380,7 @@ async def test_two_results_keep_the_input_assertion_when_the_component_changes(
     result = await _two_results(rows, st)
     assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
     assert st.body_group == ("decode", "test_choice_order")
+    assert not st.supporting_ids
 
 
 @pytest.mark.parametrize(
@@ -391,7 +397,8 @@ async def test_a_matching_or_unrelated_import_keeps_the_method(source: str) -> N
     if source.endswith("import Reader"):
         rows.append(_alternate_reader())
     await place_related(st, rows, _QUERY, [])
-    assert st.body_group == ("decode", "Reader::expand", "test_choice_order")
+    assert st.body_group == ("decode", "test_choice_order")
+    assert st.supporting_ids == ("Reader::expand",)
 
 
 @pytest.mark.parametrize("fence", ["```", "~~~"])
@@ -423,7 +430,7 @@ async def test_memo_and_cursor_whitespace_variants_keep_the_same_pool(fence: str
         await _two_results(rows, st, variant)
         pools.append([u.unit_id for u in st.result.pool])
     assert len(memo) == len(cursor) == 1
-    assert pools[0][:3] == ["decode", "Reader::expand", "test_choice_order"]
+    assert pools[0][:3] == ["decode", "test_choice_order", "Reader::expand"]
     assert all(pool == pools[0] for pool in pools)
 
 
@@ -442,19 +449,23 @@ async def test_a_type_annotation_does_not_link_the_component(source: str) -> Non
     rows[0].end_line = rows[0].start_line + source.count("\n") - 1
     result = await _two_results(rows, st)
     assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+    assert st.body_group == ("decode", "test_choice_order")
+    assert not st.supporting_ids
 
 
 @pytest.mark.parametrize(
-    ("declaration", "expected"),
+    ("declaration", "inherited"),
     [
-        ("class Reader:\n    def expand(self, item): ...\n", "test_choice_order"),
-        ("class Reader(Engine):\n    def expand(self, item): ...\n", "test_choice_order"),
-        ("class Reader(Engine):\n    expand = replacement\n", "test_choice_order"),
-        ("class Reader(Engine): pass\n", "Engine::expand"),
+        ("class Reader:\n    def expand(self, item): ...\n", False),
+        ("class Reader(Engine):\n    def expand(self, item): ...\n", False),
+        ("class Reader(Engine):\n    expand = replacement\n", False),
+        ("class Reader: pass\n", False),
+        ("class Reader(Unrelated): pass\n", False),
+        ("class Reader(Engine): pass\n", True),
     ],
 )
-async def test_a_visible_receiver_can_replace_a_base_method(
-    declaration: str, expected: str
+async def test_a_visible_receiver_must_inherit_the_method(
+    declaration: str, inherited: bool
 ) -> None:
     rows, st = _inherited_rows()
     rows.append(_module(rows[0], "from .reader import Reader, Engine"))
@@ -468,4 +479,100 @@ async def test_a_visible_receiver_can_replace_a_base_method(
         ).model_copy(update={"unit_id": "concrete"})
     )
     result = await _two_results(rows, st)
-    assert [u.unit_id for u in result[:2]] == ["decode", expected]
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+    assert st.body_group == ("decode", "test_choice_order")
+    assert st.supporting_ids == (("Engine::expand",) if inherited else ())
+
+
+def _public_module(rows: list[CodeUnit], source: str) -> None:
+    root = rows[0]
+    for i, chunk in enumerate(chunk_file(parse_python(root.path, source.encode()))):
+        public = chunk.scope == root.symbol
+        row = root.model_copy(
+            update={
+                "unit_id": root.unit_id if public else f"header{i}",
+                "symbol": chunk.scope,
+                "kind": chunk.kind,
+                "start_line": chunk.start_line,
+                "end_line": chunk.end_line,
+                "body": chunk.content,
+            }
+        )
+        if public:
+            rows[0] = row
+        else:
+            rows.append(row)
+    assert rows[0] is not root
+
+
+@pytest.mark.parametrize(
+    ("header", "inherited"),
+    [
+        ("from .reader import Engine, OtherReader as Reader, read", False),
+        ("from .reader import Engine, read\nfrom .other import Reader", False),
+        (
+            "from .reader import Engine, read\nReader = OtherReader\nreaders = [Reader, OtherReader]",
+            False,
+        ),
+        ("from .reader import OtherEngine as Engine, Reader, read", False),
+        ("from .reader import Engine, Reader, read", True),
+        ("from .reader import Reader, read", True),
+    ],
+)
+async def test_an_inherited_method_requires_consistent_receiver_imports(
+    header: str, inherited: bool
+) -> None:
+    rows, st = _inherited_rows()
+    _public_module(rows, f"{header}\n\ndef decode(data):\n    return read(data, Reader)\n")
+    result = await _two_results(rows, st)
+    assert st.supporting_ids == (("Engine::expand",) if inherited else ())
+    assert st.body_group == ("decode", "test_choice_order")
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+
+
+@pytest.mark.parametrize(
+    ("expression", "forwarded"),
+    [
+        ("cast(Reader, read(data, Writer))", False),
+        ("typing.cast(Reader, read(data, Writer))", False),
+        ("cast(Reader, data)", False),
+        ("read('elsewhere', Reader)", False),
+        ("read(data, Reader, Writer)", False),
+        ("read(data, reader=Reader)", True),
+    ],
+)
+async def test_only_a_component_forwarded_with_the_input_can_supply_a_method(
+    expression: str, forwarded: bool
+) -> None:
+    rows, st = _rows()
+    _public_module(rows, f'def decode(data):\n    """Read the input."""\n    return {expression}\n')
+    result = await _two_results(rows, st)
+    assert st.supporting_ids == (("Reader::expand",) if forwarded else ())
+    assert st.body_group == ("decode", "test_choice_order")
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+
+
+async def test_the_direct_assertion_gets_the_last_free_slot() -> None:
+    rows, st = _rows()
+    query = _QUERY.replace("this input", "this input using other0 other1 other2")
+    result = await place_related(st, rows, query, [])
+    assert [u.unit_id for u in result[:5]] == [
+        "decode",
+        "test_choice_order",
+        "other0",
+        "other1",
+        "other2",
+    ]
+    assert st.body_group == ("decode", "test_choice_order")
+    assert not st.supporting_ids
+
+
+async def test_an_import_cannot_hide_a_receiver_assignment_in_the_same_chunk() -> None:
+    rows, st = _inherited_rows()
+    header = _module(rows[0], "from .reader import Engine, read\nReader = OtherReader")
+    header.end_line = 2
+    rows.append(header)
+    result = await _two_results(rows, st)
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+    assert st.body_group == ("decode", "test_choice_order")
+    assert not st.supporting_ids

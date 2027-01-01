@@ -123,8 +123,8 @@ def _test_scope(parts: list[CodeUnit], package: str, name: str) -> bool:
 
 
 def _inherited(cls: ast.ClassDef, package: str) -> set[tuple[str, str]]:
-    # A test subclass can name the defining module even when the public
-    # component inherits the method and its own declaration is missing.
+    # Without a receiver outline, a test subclass can suggest a defining
+    # module. Its method can only support the direct assertion.
     match cls.bases:
         case [
             ast.Attribute(value=ast.Attribute(value=ast.Name(id=root), attr=module), attr=base)
@@ -144,23 +144,31 @@ def _inherited(cls: ast.ClassDef, package: str) -> set[tuple[str, str]]:
     return set()
 
 
-def _tested_methods(
-    parts: list[CodeUnit], package: str, public: ast.FunctionDef
-) -> set[tuple[str, str]]:
+def _forwarded_component(public: ast.FunctionDef) -> str:
+    """Require the wrapper to pass its input and one component to the same call."""
+    params = public.args.posonlyargs or public.args.args
+    body = public.body[1:] if ast.get_docstring(public) is not None else public.body
+    if (
+        not params
+        or len(body) != 1
+        or not isinstance(body[0], ast.Return)
+        or not isinstance(call := body[0].value, ast.Call)
+        or not isinstance(call.func, ast.Name)
+        or not call.args
+        or any(k.arg is None for k in call.keywords)
+    ):
+        return ""
+    match [*call.args, *(k.value for k in call.keywords)]:
+        case [ast.Name(id=source), ast.Name(id=component)] if source == params[0].arg:
+            bound = binding_counts(ast.walk(public))
+            if not bound[component] and not bound[call.func.id]:
+                return component
+    return ""
+
+
+def _tested_methods(parts: list[CodeUnit], package: str, component: str) -> set[tuple[str, str]]:
     """A sibling test can exercise a component the public function uses directly."""
-    bound = binding_counts(ast.walk(public))
-    body = _binding_nodes(ast.Module(body=public.body, type_ignores=[]))
-    # A type hint can mention a class the call never uses.
-    hints: set[ast.AST] = set()
-    for stmt in body:
-        if isinstance(stmt, ast.AnnAssign):
-            hints.update(ast.walk(stmt.annotation))
-        elif isinstance(stmt, ast.TypeAlias):
-            hints.update(ast.walk(stmt))
-    components = {
-        n.id for n in body if isinstance(n, ast.Name) and n not in hints and not bound[n.id]
-    }
-    direct: set[tuple[str, str]] = set()
+    direct: set[str] = set()
     inherited: set[tuple[str, str]] = set()
     for unit in parts:
         if package not in unit.body or not (fn := plain_function(unit, [])):
@@ -168,28 +176,29 @@ def _tested_methods(
         counts = binding_counts(ast.walk(fn))
         if counts[package]:
             continue
-        receivers: dict[str, str] = {}
-        calls: set[tuple[str, str]] = set()
+        receivers: set[str] = set()
+        calls: set[str] = set()
         for stmt in fn.body:
             match stmt:
                 case ast.ClassDef():
                     inherited.update(_inherited(stmt, package))
                 case ast.Assign(
                     targets=[ast.Name(id=receiver)],
-                    value=ast.Call(func=ast.Attribute(value=ast.Name(id=owner), attr=component)),
-                ) if owner == package and component in components and counts[receiver] == 1:
-                    receivers[receiver] = component
+                    value=ast.Call(func=ast.Attribute(value=ast.Name(id=owner), attr=cls)),
+                ) if owner == package and cls == component and counts[receiver] == 1:
+                    receivers.add(receiver)
                 case _ if receivers:
                     for node in _binding_nodes(ast.Module(body=[stmt], type_ignores=[])):
                         match node:
                             case ast.Call(
                                 func=ast.Attribute(value=ast.Name(id=target), attr=name)
                             ) if target in receivers:
-                                calls.add((receivers[target], name))
-        if calls and not writes_attribute(ast.walk(fn), {part for pair in calls for part in pair}):
+                                calls.add(name)
+        if calls and not writes_attribute(ast.walk(fn), {component, *calls}):
             direct.update(calls)
-    tested = {name for _, name in direct}
-    return direct | {(owner, name) for owner, name in inherited if name in tested}
+    return {(component, name) for name in direct} | {
+        (owner, name) for owner, name in inherited if name in direct
+    }
 
 
 def _checks_topic(fn: ast.FunctionDef, topic: str) -> bool:
@@ -205,25 +214,34 @@ def _checks_topic(fn: ast.FunctionDef, topic: str) -> bool:
 
 
 def _owner_available(
-    rows: list[CodeUnit], test: CodeUnit, outline: CodeUnit, name: str, components: set[str]
+    rows: list[CodeUnit], test: CodeUnit, outline: CodeUnit, name: str, component: str
 ) -> bool:
     """A short component name can refer to a different class in the same package."""
     root = rows[0]
     cls = bare_name(outline.symbol)
-    targets = {cls, name, *components}
+    targets = {cls, name, component}
     declarations: dict[str, dict[int, str]] = {key: {} for key in targets}
     header = _outline_source(outline).partition("\n")[0]
     owner = {**declarations, cls: {outline.start_line: header}}
+    if component != cls:
+        base = rf"class\s+{re.escape(component)}\s*\(\s*{re.escape(cls)}\s*\)\s*:"
+        for u in rows:
+            if (
+                unnumbered(u.symbol).partition("::")[2] != component
+                or u.path.rpartition("/")[0] != outline.path.rpartition("/")[0]
+            ):
+                continue
+            if (
+                owner[component]
+                or u.path != outline.path
+                or u.kind != "class_skeleton"
+                or not re.match(base, _outline_source(u))
+                or _conflicting_outline(u, [], {name})
+            ):
+                return False
+            owner[component] = {u.start_line: _outline_source(u).partition("\n")[0]}
     competing = imported = False
-    receivers = components - {cls}
     for u in rows:
-        if (
-            u.kind == "class_skeleton"
-            and bare_name(unnumbered(u.symbol)) in receivers
-            and u.path.rpartition("/")[0] == outline.path.rpartition("/")[0]
-            and _conflicting_outline(u, [], {name})
-        ):
-            return False
         if u.path == outline.path:
             if _replaced(u, owner, targets):
                 return False
@@ -231,18 +249,30 @@ def _owner_available(
             if _replaced(u, declarations, targets):
                 return False
         elif u.path == root.path:
-            if unnumbered(u.symbol).partition("::")[2] in {cls, *components}:
+            if unnumbered(u.symbol).partition("::")[2] in {cls, component}:
                 return False
             if not _replaced(u, declarations, targets):
                 continue
             source = "".join(source_lines(u))
-            if (
-                not source
-                or imported_function(root.path, cls, {root.path: source}, {outline.path}, name)
+            if not source or not (module := _module(source, root.path)):
+                return False
+            # An import of the base class cannot vouch for a receiver alias
+            # or assignment in the same initializer.
+            visible = {cls, component} & binding_counts(module[2]).keys()
+            if not visible or any(
+                imported_function(
+                    root.path,
+                    binding,
+                    {root.path: source},
+                    {outline.path},
+                    name,
+                    related=frozenset(targets),
+                )
                 != outline.path
+                for binding in visible
             ):
                 return False
-            imported = True
+            imported |= cls in visible
         elif (
             u.kind == "class_skeleton"
             and bare_name(unnumbered(u.symbol)) == cls
@@ -265,7 +295,9 @@ def _companion(
     topic = stem.removeprefix("test_")
     if topic == stem or not topic or not bare_name(test.symbol).startswith(stem + "_"):
         return ()
-    methods = _tested_methods(parts, package, public)
+    if not (component := _forwarded_component(public)):
+        return ()
+    methods = _tested_methods(parts, package, component)
     outlines = {u.symbol: u for u in ranked[:_FIRST_PAGE] if u.kind == "class_skeleton"}
     matches: list[int] = []
     for i, unit in enumerate(ranked[:_POOL_KEEP]):
@@ -282,8 +314,7 @@ def _companion(
             or not _checks_topic(fn, topic)
         ):
             continue
-        components = {c for c, method in methods if method == name and "." not in c}
-        if not _owner_available(rows, test, outline, name, components):
+        if not _owner_available(rows, test, outline, name, component):
             return ()
         if _conflicting_outline(outline, [unit], set()) or any(
             (u is not unit and unnumbered(u.symbol).endswith("::" + name))
@@ -382,6 +413,6 @@ def select_input_example(
         parts, package, name
     ):
         return ()
-    selected = (0, *_companion(ranked, rows, test, package, public, parts), matches[0])
+    selected = (0, matches[0], *_companion(ranked, rows, test, package, public, parts))
     ids = tuple(ranked[i].unit_id for i in selected)
     return selected if group_subject(query, ranked[:_FIRST_PAGE], ids) else ()

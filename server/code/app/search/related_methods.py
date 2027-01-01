@@ -413,7 +413,13 @@ def _place_local(
 
         example = select_input_example(ranked, query, duplicates)
         if example and (budget is None or budget.left_ms()):
-            return _place(st, ranked, query, duplicates, example)
+            # The assertion is direct evidence even if pinned results or the
+            # body budget leave no room for the supporting method.
+            pair = example[:2]
+            order = _place(st, ranked, query, duplicates, example, priority=pair)
+            if order is not ranked or example == pair:
+                return order
+            return _place(st, ranked, query, duplicates, pair)
     if not (local := select_local_helpers(ranked, query, duplicates)):
         return ranked
     subject, members = local
