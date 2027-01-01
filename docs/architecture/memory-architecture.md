@@ -3690,10 +3690,11 @@ undoes the earlier `as_agent` ones of the same actor and content.
   Revise after a mark, and another path's Contract after a withdraw. These are the belief
   revision rules for status: the newest deliberate act on the decision holds, and the
   extractor's re-mine is no deliberate act over a person's mark.
-- **Reads.** `decision_trust.trust_fields` reads the records of a page in one statement
-  (at most 500 per decision and 20,000 per statement; a decision past the first reads
-  unconfirmed and names `review_records_over_cap` in `degraded`) and folds
-  `confirmation` beside `origin`. A read of one decision (`memory.get`,
+- **Reads.** `decision_trust.trust_fields` reads the records of a call in one statement
+  (a page reads one call per stored row of an id, `decision_trust.trust_by_row`; at most
+  500 per decision and 20,000 per statement; a decision past the first reads unconfirmed
+  and names `review_records_over_cap` in `degraded`) and folds `confirmation` beside
+  `origin`. A read of one decision (`memory.get`,
   `memory.get_by_id`) also serves the review actions the caller may take, from the same
   `allowed_actions`, with the sentence of each refusal; a read that could not decide them
   offers none.
