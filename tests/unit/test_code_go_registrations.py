@@ -334,6 +334,8 @@ async def test_an_unrelated_field_can_implement_the_same_interface(
         "target := r.active; r.active = r.standby; r.active.Send(data)",
         'if key == "x" { r.active = r.standby }; r.active.Send(data)',
         "r = otherRouter; r.active.Send(data)",
+        "*r = Router{active: r.standby}; r.active.Send(data)",
+        'if key != "" { *r = Router{active:r.standby} }; r.active.Send(data)',
     ],
 )
 async def test_the_action_cannot_replace_the_registered_receiver(
@@ -356,6 +358,9 @@ async def test_the_action_cannot_replace_the_registered_receiver(
     [
         ('"standby"', '"primary"'),
         ('"standby"', "key"),
+        ("standby", "primary"),
+        ("standby", "key"),
+        ("key", "primary"),
         ("key", '"primary"'),
     ],
 )
@@ -371,6 +376,7 @@ async def test_fixed_keys_cannot_be_equated_by_the_receiver_type(
     router = (
         _SOURCES["router.go"]
         .replace(b"r.entries[key] = slot{s}", b"r.entries[" + write.encode() + b"] = slot{s}")
+        .replace(b"package wire", b'package wire\nconst standby = "b"\nconst primary = "a"')
         .replace(b"target := r.entries[key]\n    target.out.Send(data)", dispatch.encode())
     )
     repo, st, rows = _case(monkeypatch, {**_SOURCES, "router.go": router})
@@ -431,6 +437,9 @@ async def test_a_direct_dispatch_can_read_the_field_written_at_registration(
         "r.standby, r.active = s, &other{}",
         "s = &other{}; r.active = s",
         "r.ignore(s)",
+        "r.active = s; *r = Router{active:r.standby}",
+        'if key != "" { var s Sink = &other{}; r.active = s }',
+        'if key != "" { var s, t Sink = &other{}, nil; _ = t; r.active = s }',
     ],
 )
 async def test_only_the_registered_implementation_can_explain_the_dispatch(

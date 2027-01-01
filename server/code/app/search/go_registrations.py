@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import Counter
+from collections.abc import Iterator
 from typing import Any, NamedTuple
 
 from server.code.app.search import called_helpers, script_bindings
@@ -157,36 +158,78 @@ def _receiver_field(receiver: str, operand: str) -> str:
     return operand[len(receiver) + 1 :]
 
 
-def _dynamic_indices(node: Any) -> bool:
-    # The receiver typer erases index values. Do not equate an entry at
-    # a fixed key with a different key or one selected by the caller.
-    while node and node.type in {"selector_expression", "index_expression"}:
-        if node.type == "index_expression":
-            key = _field(node, "index")
-            while key and key.type == "selector_expression":
-                key = _field(key, "operand")
-            if not key or key.type != "identifier":
-                return False
-        node = _field(node, "operand")
+def _writes(node: Any) -> Iterator[tuple[Any, Any]]:
+    for stmt in named_descendants(node, stop_at="func_literal"):
+        if stmt.type in {"var_spec", "const_spec"}:
+            targets = stmt.children_by_field_name("name")
+        elif stmt.type in {"short_var_declaration", "assignment_statement", "range_clause"}:
+            targets = _parts(stmt, "left")
+        else:
+            continue
+        for target in targets:
+            yield stmt, target
+
+
+def _destination(pf: ParsedFile, target: Any) -> str:
+    # Assigning through *r also replaces the receiver.
+    while target and target.type in {"parenthesized_expression", "unary_expression"}:
+        target = _one(target)
+    return go_receiver_chain(target, pf.source) if target else ""
+
+
+def _base(expr: Any) -> str:
+    while expr and expr.type == "selector_expression":
+        expr = _field(expr, "operand")
+    return _text(expr) if expr and expr.type == "identifier" else ""
+
+
+def _parameter_key(node: Any, index: Any) -> bool:
+    # The typer erases indices. Require a caller-supplied key, possibly
+    # normalized by one direct receiver method, not a fixed map entry.
+    params = {
+        _text(c) for p in _parts(node, "parameters") for c in p.children_by_field_name("name")
+    }
+    name = _base(index)
+    writes = [(stmt, t) for stmt, t in _writes(node) if stmt.start_byte < index.start_byte]
+    changed = {_text(t) for _, t in writes}
+    if name in params:
+        return name not in changed
+    assigned = [stmt for stmt, t in writes if _text(t) == name]
+    if (
+        len(assigned) != 1
+        or assigned[0].type != "short_var_declaration"
+        or assigned[0] not in _body(node)
+    ):
+        return False
+    call = _one(assigned[0], "right")
+    receiver = _text(_one(node, "receiver"), "name")
+    if (
+        not call
+        or call.type != "call_expression"
+        or _text(_field(call, "function"), "operand") != receiver
+    ):
+        return False
+    return _base(_one(call, "arguments")) in params - changed
+
+
+def _dynamic_indices(node: Any, operand: Any) -> bool:
+    while operand and operand.type in {"selector_expression", "index_expression"}:
+        if operand.type == "index_expression" and not _parameter_key(
+            node, _field(operand, "index")
+        ):
+            return False
+        operand = _field(operand, "operand")
     return True
-
-
-def _changes_receiver(pf: ParsedFile, receiver: str, steps: list[Any]) -> bool:
-    for step in steps:
-        for stmt in (step, *named_descendants(step, stop_at="func_literal")):
-            if stmt.type not in {"assignment_statement", "short_var_declaration"}:
-                continue
-            for target in _parts(stmt, "left"):
-                path = go_receiver_chain(target, pf.source)
-                if path == receiver or _receiver_field(receiver, path):
-                    return True
-    return False
 
 
 def _stored_field(pf: ParsedFile, node: Any, steps: list[Any], index: int, operand: str) -> str:
     receiver = _text(_one(node, "receiver"), "name")
-    if _changes_receiver(pf, receiver, steps[:index]):
-        return ""
+    for stmt, target in _writes(node):
+        if stmt.start_byte >= steps[index].start_byte:
+            break
+        path = _destination(pf, target)
+        if path == receiver or _receiver_field(receiver, path):
+            return ""
     if field := _receiver_field(receiver, operand):
         return field
     local = re.split(r"[.\[]", operand, maxsplit=1)[0]
@@ -196,7 +239,7 @@ def _stored_field(pf: ParsedFile, node: Any, steps: list[Any], index: int, opera
             and _text(step, "left").partition(",")[0] == local
             and (value := _one(step, "right"))
             and value.type in {"index_expression", "selector_expression"}
-            and _dynamic_indices(value)
+            and _dynamic_indices(node, value)
         ):
             # A second assignment can switch the selected entry before the call.
             if any(re.search(rf"\b{re.escape(local)}\b", _text(s)) for s in steps[i + 1 : index]):
@@ -225,35 +268,32 @@ def _member(value: Any, argument: str, suffix: str) -> str | None:
 def _stores(pf: ParsedFile, node: Any, field: str, argument: str, suffix: str) -> bool:
     receiver = _text(_one(node, "receiver"), "name")
     found = False
-    for step in named_descendants(node, stop_at="func_literal"):
-        if step.type not in {"assignment_statement", "short_var_declaration"}:
+    for step, target in _writes(node):
+        path = _destination(pf, target)
+        if path in (argument, receiver, argument + suffix):
+            return False
+        dest = _receiver_field(receiver, path)
+        if not dest or not (field == dest or field.startswith((dest + ".", dest + "[]"))):
             continue
-        for target in _parts(step, "left"):
-            path = go_receiver_chain(target, pf.source)
-            if path in (argument, receiver, argument + suffix):
-                return False
-            dest = _receiver_field(receiver, path)
-            if not dest or not (field == dest or field.startswith((dest + ".", dest + "[]"))):
-                continue
-            if (
-                found
-                or _one(step, "left") is None
-                or step.type != "assignment_statement"
-                or not _dynamic_indices(target)
-            ):
-                return False
-            value = _one(step, "right")
-            # Allocating the map before inserting the registered entry is
-            # not a competing write to that entry.
-            if field.startswith(dest + "[]") and _text(value, "function") == "make":
-                continue
-            member = _member(value, argument, suffix)
-            if member == ".*":
-                found = bool(re.fullmatch(r"\.\w+", field[len(dest) :]))
-            else:
-                found = member is not None and dest + member == field
-            if not found:
-                return False
+        if (
+            found
+            or _one(step, "left") is None
+            or step.type != "assignment_statement"
+            or not _dynamic_indices(node, target)
+        ):
+            return False
+        value = _one(step, "right")
+        # Allocating the map before inserting the registered entry is
+        # not a competing write to that entry.
+        if field.startswith(dest + "[]") and _text(value, "function") == "make":
+            continue
+        member = _member(value, argument, suffix)
+        if member == ".*":
+            found = bool(re.fullmatch(r"\.\w+", field[len(dest) :]))
+        else:
+            found = member is not None and dest + member == field
+        if not found:
+            return False
     return found
 
 
@@ -327,7 +367,7 @@ def _dispatch(
         return ""
     index, call = calls[0]
     source = _field(_field(call, "function"), "operand")
-    if not source or not _dynamic_indices(source):
+    if not source or not _dynamic_indices(node, source):
         return ""
     operand = go_receiver_chain(source, pf.source)
     if not operand or not (field := _stored_field(pf, node, steps, index, operand)):
