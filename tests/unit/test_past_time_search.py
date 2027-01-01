@@ -327,8 +327,8 @@ async def test_a_private_row_under_the_shared_identity_is_no_shared_copy(
     shared = reads.SharedSet({"other": reads.SharedCopy("other", 300, "current", None)}, 100)
     asked: list[list[reads.SharedCopy]] = []
 
-    async def _private_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
-        return [private], [private]
+    async def _private_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate], None]:
+        return [private], [private], None
 
     async def _shared_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
         return [copy], []
@@ -1792,8 +1792,8 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     below = [replace(c, measure=c.measure - 1.9) for c in rows]
     found: dict[str, list[Candidate]] = {}
 
-    async def _private_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
-        return found.get("vector", []), found["private"]
+    async def _private_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate], None]:
+        return found.get("vector", []), found["private"], None
 
     async def _shared_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
         return found.get("shared_vector", []), found["shared"]
