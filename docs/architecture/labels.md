@@ -3367,6 +3367,15 @@ does not count toward. On self-managed replicas the read confirms only the marke
 revisions it keeps; on SharedMergeTree one of them makes the read sequential. Both
 statements pass over every revision of those names, so the wait runs as private work.
 
+A search's overlay also passes its caller's read scope to that wait (`admit_readable`'s
+`read`; [search](storage-authority.md#search)). Under `own_user` the statement keeps only
+the revisions whose journal row carries the caller's user, and under `own_session` also
+its session, judged by the journal row's own columns beside its label, so another user's or
+session's revision holds no wait and names no `writes_parked` for that search, below the
+same bound. The statement reads each journal row through a lateral subquery with `LIMIT 1`,
+one probe of the journal's primary key, so a condition on the user does not make the
+planner hash every partition of the journal.
+
 Below that bound, a revision the caller does not read that ClickHouse lacks, has not shown
 on every replica, or whose delivery parked, holds no wait, answers no 503, names no
 `writes_parked` in `degraded`, refuses no review queue and withholds no dedup cluster's

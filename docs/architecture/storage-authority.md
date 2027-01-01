@@ -2090,8 +2090,44 @@ ClickHouse retrieves and ranks; Postgres says what is current
   costs what the wait for the revisions the caller reads costs: a slow publication
   lane can answer 503 `PROJECTION_BEHIND` past `LOOM_PG_PROJECTION_WAIT_MS` right
   after the caller's labelled write. It records no `loom.pg.search_wait_ms` sample.
-  Under ClickHouse alone the search sends no Postgres statement
-  (`tests/unit/test_search_overlay.py`).
+  A caller whose read scope is narrowed to its user or its session
+  (`own_user`, `own_session`;
+  [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace))
+  has its overlay narrowed the same way: the gap, its cap, the markers overlaid and the
+  parked heads named are those of the revisions whose journal rows carry the caller's user,
+  and under `own_session` its session, beside those whose journal row is not found and a
+  direct write's markers, which name no revision (`pg_memory.gap`'s `read`). The gap
+  statement is then a probe. For each namespace where it found a delivery or a marker, a
+  second statement reads the first `UNPUBLISHED_MAX` deliveries of each kind and the newest
+  `UNPUBLISHED_MAX` markers again, each with one probe of the journal row it points at (a
+  lateral subquery with `LIMIT 1`, which the planner cannot turn into a hash of every
+  partition), and keeps the caller's; the journal statement follows, and its rows outside
+  the read scope are dropped. A namespace past the cap, or holding more than
+  `UNPUBLISHED_MAX` deliveries of a kind, is waited for as a namespace the label scope may
+  leave out is (`admit_readable`'s `read`), and a parked live head is named only through
+  that wait. On self-managed replicas the search first confirms the markers of the
+  namespaces it does not overlay, on the same deadline, and those of a namespace holding
+  more than the second statement reads up to the newest the gap statement read, whoever's,
+  so a namespace holding more markers than that wait reads does not hold it. Those
+  statements pass over every delivery of the namespace, so they run as private work, and
+  the request withholds its store figures, as every request under a narrowed read scope
+  does. So below `UNPUBLISHED_MAX` (1,000) pending deliveries of each kind and markers in a
+  namespace, another user's or session's writes neither push it past the cap, nor make the
+  search wait, nor name `writes_parked`. Past that bound the wait reads the namespace again
+  until its owed deliveries, whoever's, drop below the bound, and answers 503
+  `PROJECTION_BEHIND` past its deadline; on SharedMergeTree, where a search confirms no
+  marker, more than 1,000 markers, whoever's, hold that wait the same way until the lanes'
+  sweep confirms them, where a wait at the barrier counts no marker there. More than 1,000
+  parked deliveries, whoever's, name `writes_parked`
+  ([waiting for publication](labels.md#waiting-for-publication)). Another user's revision
+  whose journal row is not found, such as one whose marker outlived the journal's horizon,
+  counts as the caller's, and so does a direct write's marker, which names no revision:
+  either makes the search read sequentially and, on self-managed replicas, confirm the
+  namespace's markers, as more than 1,000 markers do. A confirm up to the newest marker the
+  overlay does not stand for also waits for the older markers of that namespace, whoever's.
+  The second statement plans every partition of the journal, a cost only a namespace with a
+  pending write pays (`tests/unit/test_search_overlay_read_scope.py`). Under ClickHouse
+  alone the search sends no Postgres statement (`tests/unit/test_search_overlay.py`).
 - **Barrier.** The other reads of a namespace's rows, `memory.search_trace` among them,
   capture, for each namespace they read, the namespace's current generation, and retrieve
   once every revision through it is published. Usually none is pending, since the lanes send
