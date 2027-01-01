@@ -47,6 +47,10 @@ DECISION_KEPT = "decision_kept"
 # of the decisions quoting the person outside the erasure's reach, which stay and the
 # receipt counts (`decision_outside`), and the decision items above.
 OUTSIDE = "decision_outside"
+# A completed saga's decisions in the derived shadow judged again once
+# (`speaker_saga.judge_shadow`): each decision key that judgement recorded for the purge or
+# the keep, and, with namespace and key '', the mark that it is done.
+SHADOW_JUDGED = "shadow_judged"
 KINDS = (
     "document",
     "deleted",
@@ -59,6 +63,7 @@ KINDS = (
     DECISION_FOUND,
     DECISION_QUOTE,
     DECISION_KEPT,
+    SHADOW_JUDGED,
 )
 # The preview record: one marker row per namespace the preview answered, one row per
 # document it listed, one with the keyed hashes of the person's words in each listed
@@ -861,6 +866,7 @@ __all__ = [
     "PREVIEW_ROWS",
     "PREVIEW_RUNS",
     "RUNS_PAGE",
+    "SHADOW_JUDGED",
     "TABLE",
     "WRITE_PAGE",
     "After",

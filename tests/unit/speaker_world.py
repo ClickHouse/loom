@@ -416,6 +416,9 @@ class World:
     # decision a labelled write stored in the derived shadow, whose texts and versions only
     # a read with `apart` reaches; any other is stored under its own namespace with none
     decision_stored: dict[MemoryKey, tuple[str, int]] = field(default_factory=dict)
+    # key -> the version of a decision's served row (the writer's clock, nanoseconds); 1
+    # for one not named
+    decision_written: dict[MemoryKey, int] = field(default_factory=dict)
     # key -> its judgement over its versions; otherwise judged over `decision_versions`,
     # else as its pages found it, else as a decision with no record version (a read that
     # does not reach a decision stored in the shadow judges it as its pages found it)
@@ -1097,6 +1100,7 @@ class World:
                 k: SimpleNamespace(
                     namespace=w.decision_stored.get(k, (k[0], 0))[0],
                     label_set_id=w.decision_stored.get(k, (k[0], 0))[1],
+                    version=w.decision_written.get(k, 1),
                 )
                 for k in keys
                 if k in w.decision_texts or w.decision_versions.get(k)

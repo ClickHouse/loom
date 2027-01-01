@@ -9,9 +9,11 @@ by; the session sagas that will still run, which a session delete reuses and cap
 the erasures not completed, which the boot copy of the conversation messages' saved
 state leaves out; the namespaces an org holds rows in, as an org deletion finds them,
 which the evidence pack narrows to the caller's org-wide scope; whether the user
-erasures a fence read name one of a set of people (`names_a_person`); and the decisions a
+erasures a fence read name one of a set of people (`names_a_person`); the decisions a
 completed speaker erasure recorded for its purge, whose rows in a namespace's derived
-shadow the lineage worker's residue pass takes (`decisions_erased`).
+shadow the lineage worker's residue pass takes (`decisions_erased`); and the speaker
+erasures that completed in every ledger, whose decisions stored in a derived shadow the
+recovery worker judges again (`completed_speaker_erasures`).
 
 Under the Postgres authority the fences (`unfinished_since`, `unfinished_reaching`,
 `open_namespace_erasures`) read Postgres's ledger, which records every saga before its
@@ -126,11 +128,14 @@ async def names_a_person(
     return False
 
 
-async def _completed_speaker_erasures(org: str) -> dict[str, int]:
+async def completed_speaker_erasures(org: str, *, every_ledger: bool = False) -> dict[str, int]:
     """erasure id -> when it completed (Unix seconds), for each of the org's speaker
     erasures that completed in every ledger that holds it and that no restore reversed
     (`loom.erasure_reversals`); of the completions of both ledgers, the earlier. An
-    erasure either ledger holds unfinished, running again or abandoned, is none."""
+    erasure either ledger holds unfinished, running again or abandoned, is none. With
+    `every_ledger`, under the Postgres authority, so is one Postgres's ledger no longer
+    holds: its copy of the saga's items went with its row, and no item can be written
+    under it."""
     completions: dict[str, list[int | None]] = defaultdict(list)
     reversed_ids: set[str] = set()
     for r in await ledger.speaker_erasures(org):
@@ -138,14 +143,19 @@ async def _completed_speaker_erasures(org: str) -> dict[str, int]:
         completions[eid].append(int(r["completed_s"]) if r["done"] else None)
         if r["reversed"]:
             reversed_ids.add(eid)
+    held: set[str] | None = None
     if pg.enabled():
+        held = set()
         for r in await pg_ledger.speaker_erasures(org):
             at = r["completed_s"]
             completions[str(r["eid"])].append(None if at is None else int(at))
+            held.add(str(r["eid"]))
     return {
         eid: min(done)
         for eid, ats in completions.items()
-        if eid not in reversed_ids and len(done := [at for at in ats if at is not None]) == len(ats)
+        if eid not in reversed_ids
+        and (not every_ledger or held is None or eid in held)
+        and len(done := [at for at in ats if at is not None]) == len(ats)
     }
 
 
@@ -155,12 +165,12 @@ async def decisions_erased(org: str, keys: Collection[MemoryKey]) -> dict[Memory
     several, the latest): the record of a saga that purged every version and copy of the
     decision, frozen ones included, which an earlier build ran under the namespace's name
     alone. An erasure still running, one either ledger holds unfinished and one a restore
-    reversed record nothing here (`_completed_speaker_erasures`). Under the Postgres
+    reversed record nothing here (`completed_speaker_erasures`). Under the Postgres
     authority both ledgers and both copies of the items are read. A record lives as long
     as its ledger row: about 90 days after the request."""
     if not keys:
         return {}
-    completed = await _completed_speaker_erasures(org)
+    completed = await completed_speaker_erasures(org)
     if not completed:
         return {}
     by_namespace: dict[str, dict[str, MemoryKey]] = defaultdict(dict)

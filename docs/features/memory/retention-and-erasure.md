@@ -211,6 +211,14 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   audit retention removes rows), so a copy left by an older purge with neither record
   stays
   ([residue in the derived shadow](../../architecture/decision-lineage.md#residue-in-the-derived-shadow)).
+- A person erasure that completed on an earlier build did not find a decision a labelled
+  write stored in the namespace's derived shadow, which kept quoting the person. The
+  `erasure_recovery` worker judges each completed person erasure's decisions there once
+  more, by the words of the person its preview recorded, and purges or scrubs them as
+  the erasure would have; a decision written or restored since the erasure completed,
+  and one that quotes someone else, stays. An erasure whose records have expired (about
+  90 days after its request) or that a restore reversed is not judged again
+  ([decisions version by version](../../architecture/speaker-erasure.md#decisions-version-by-version)).
 - When a provider's terms end a source's text, the rows of any writer at a key declared
   `derived_from` such a decision, written since it was mined, are first taken out of
   every read, then purged the same way before the decision itself, the promoted row at

@@ -1727,6 +1727,15 @@ finds no record of a purge past those. Each key taken is audited as any residue 
 `reason: source_removed:erasure`. A speaker erasure of this build counts the rows of the
 keys it purged under both names in its census, and its purge takes both.
 
+A key whose edges still serve is the cascade's, which judges it only once its documents
+leave every read. A speaker erasure that completed on a build whose judge read the
+namespace's row alone left such keys in the shadow: their edges serve, their texts may
+quote the person, and the rewrite kept the documents. The recovery worker judges each such
+erasure's decisions in the shadow again once, while its records last, purging under the
+erasure's cause what the erasure would have purged and leaving a row written or restored
+since it completed ([speaker erasure](speaker-erasure.md#decisions-version-by-version);
+[rolling upgrades](rolling-upgrades.md), rule 1443).
+
 ### Restore
 
 `knowledge.restore` of a document a privacy removal deleted answers `restored: false`,

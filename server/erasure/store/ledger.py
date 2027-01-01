@@ -525,6 +525,33 @@ async def speaker_erasures(org: str, *, ch: _CHClient | None = None) -> list[dic
         )
 
 
+async def unjudged_speaker_erasures(
+    mark_kind: str, days: int, limit: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The live ledger's completed speaker erasures of every org, requested within the
+    last `days`, that no restore reversed (`loom.erasure_reversals`) and whose write-ahead
+    items hold no `mark_kind` item with namespace and key '', oldest request first, at
+    most `limit`: each with its org, id (`eid`), stored scope, request time, actor,
+    reference and detail, what the recovery worker judges their decisions in the derived
+    shadow again by (`speaker_saga.judge_shadow`). What it answers decides what that
+    judgement purges, so it is a decision read. The id's alias is not `erasure_id`, the
+    column its subqueries read."""
+    ch = ch or _default_client()
+    with decision_reads():
+        return await ch.query_all(
+            "SELECT org, toString(id) AS eid, scope_value, requested_at, actor, reference, "
+            "detail FROM loom.erasure_requests FINAL "
+            "WHERE scope_type = 'speaker' AND status = 'completed' "
+            "AND requested_at > now() - INTERVAL {days:UInt32} DAY AND "
+            + LIVE_LEDGER
+            + " AND id NOT IN (SELECT erasure_id FROM loom.erasure_reversals) "
+            "AND id NOT IN (SELECT erasure_id FROM loom.speaker_erasure_items "
+            "WHERE kind = {kind:String} AND namespace = '' AND key = '') "
+            "ORDER BY requested_at, id LIMIT {limit:UInt32}",
+            params={"days": days, "kind": mark_kind, "limit": limit},
+        )
+
+
 async def open_session_sagas(
     org: str, namespace: str, session_id: str, *, requester: str, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

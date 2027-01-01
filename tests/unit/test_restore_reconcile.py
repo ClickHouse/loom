@@ -6784,7 +6784,13 @@ def _resumed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         recovery, "record_pass", lambda name: contextlib.nullcontext(SimpleNamespace())
     )
     monkeypatch.setattr(recovery, "_recover_one", recover_one)
-    for part in ("_abandon", "_keep_pg_ledger", "_publish_saga_states", "_settle_owner_notices"):
+    for part in (
+        "_abandon",
+        "_keep_pg_ledger",
+        "_publish_saga_states",
+        "_settle_owner_notices",
+        "_judge_shadows",
+    ):
         monkeypatch.setattr(recovery, part, nothing)
     asyncio.run(recovery.run_pass())
     return sorted(resumed)

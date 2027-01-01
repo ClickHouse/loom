@@ -969,6 +969,40 @@ where the scrub of a kept decision names, redacts and counts them
 its reach is recorded with its key naming the shadow and its row's label set ([copies left
 outside](#copies-left-outside)). The preview reads the namespace's rows alone and lists no
 such decision, as a read of the namespace serves none.
+
+A build whose judge read the namespace's row alone left such a decision after its erasure
+completed, its edges serving and its texts quoting the person. Nothing else finds it
+later: the rewrite took the person's words out of its documents, the lineage worker's
+residue pass takes only keys whose edges read `deleted` or are gone ([residue in the
+derived shadow](decision-lineage.md#residue-in-the-derived-shadow)), and the cascade
+judges a decision only once its documents leave every read. So the recovery worker judges
+each completed speaker erasure's decisions in the derived shadow again, once
+(`speaker_saga.judge_shadow`, `recovery._judge_shadows`). It lists the erasures the live
+ledger holds completed, no restore reversed and whose items hold no `shadow_judged` mark
+with namespace and key `''` (`ledger.unjudged_speaker_erasures`), oldest request first, 20
+a pass while the pass has time; under the Postgres authority only those requested within
+`erasure_ledger_days` that Postgres's ledger also holds completed
+(`ledger_reads.completed_speaker_erasures`), since the items go with its row. Under the
+saga's claim, for each document the preview record listed in each scope namespace and each
+copy of the person's it matched in a mirror the request includes, it reads the edges that
+serve, and keeps each decision whose served row is stored in the shadow at a version
+written at or before the erasure completed: a decision written or restored since is the
+writer's again, and stays. Each is judged as a decision of the preview record
+(`speaker_outside.judge_cited`): a version quotes the person when one of its texts holds a
+run of their words the preview recorded in the erased sources, or a whole quote of its
+edges said there under a label the request removes, so a decision that quotes another
+person stays, and only the extractor's decision is purged whole. One in the reach
+is recorded (`shadow_judged`, then as found), judged as the step judges a found decision,
+and purged with every version and copy under both names or kept with the person's words
+and keys removed; one outside it that quotes or names them is recorded for a later
+confirmation ([copies left outside](#copies-left-outside)). Once every purge is confirmed
+the mark is written; a purge left unconfirmed leaves the erasure unmarked, and the next
+pass purges the recorded key again, as its heads are gone. A failure leaves the erasure
+to the next pass, and the receipt stays as the saga wrote it. Some decisions stay out of
+reach: those of an erasure whose records expired with its ledger row (about 90 days after
+the request, or `erasure_ledger_days` under the Postgres authority), of one a restore
+reversed, of a document the saga found past the preview, whose runs no record holds, and
+of a mirror copy the preview did not match.
 The person's keys are the entity person keys of the scope's emails, which the saga draws
 from the stored email hashes once the entity key is loaded, and those of the records the
 person's upstream ids name in the identity stream of each searched source of their kind,

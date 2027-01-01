@@ -34,6 +34,9 @@ log = logging.getLogger(__name__)
 # The pass deadline: one speaker saga's run (`speaker_saga.SPEAKER_RUN_S`, 600 s) and its
 # terminal rows fit, resumed rows run one after another, so no two copies of one run.
 MAX_PASS_SECONDS = 900  # not a setting: sized to fit speaker_saga.SPEAKER_RUN_S, as above
+# not a setting: completed speaker erasures a pass judges their decisions in the derived
+# shadow of, oldest request first (`_judge_shadows`)
+SHADOW_ERASURES = 20
 
 
 @dataclass(frozen=True)
@@ -67,6 +70,9 @@ class RecoveryResult:
     # Completed erasures whose owner notices the pass rewrote: settled by their
     # deliveries' ends, or sent.
     notices_settled: int = 0
+    # Completed speaker erasures whose decisions stored in a derived shadow the pass judged
+    # again and marked (`_judge_shadows`).
+    shadow_judged: int = 0
 
 
 async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
@@ -122,6 +128,7 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
         await _keep_pg_ledger(result, cfg)
         await _publish_saga_states()
         await _settle_owner_notices(result)
+        await _judge_shadows(result)
         rec.outcome = {
             "scanned": result.scanned,
             "resumed": result.resumed,
@@ -130,6 +137,7 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
             "ledger_copied": result.ledger_copied,
             "ledger_swept": result.ledger_swept,
             "notices_settled": result.notices_settled,
+            "shadow_judged": result.shadow_judged,
         }
 
     if result.scanned:
@@ -191,6 +199,54 @@ async def _settle_owner_notices(result: RecoveryResult) -> None:
     except Exception as e:  # noqa: BLE001 — the sagas' recovery above must not fail on it
         log.warning("erasure_recovery: owner notices unsettled: %s", error_summary(e))
         pass_context.note_failure(e, "erasure.owner_notices")
+
+
+async def _judge_shadows(result: RecoveryResult) -> None:
+    """Each completed speaker erasure whose items are held and whose decisions stored in a
+    derived shadow no pass judged yet, judged again once (`speaker_saga.judge_shadow`),
+    oldest request first, at most SHADOW_ERASURES a pass and while the pass has time: a
+    build whose finder read the namespace's name alone left them. Under the Postgres
+    authority only an erasure both ledgers hold completed, within its days, since its
+    items go with its Postgres row. One erasure's failure leaves it to the next pass."""
+    from server.core import pg
+    from server.erasure.app import ledger_reads, speaker_saga
+    from server.erasure.app.saga_steps import PASS_MARGIN_S
+    from server.erasure.domain.ledger_sql import LIVE_LEDGER_DAYS
+    from server.erasure.store import ledger as erasure_ledger
+    from server.erasure.store import speaker_items
+    from server.settings import settings
+
+    if pass_context.time_left() <= PASS_MARGIN_S:
+        return
+    days = settings.erasure_ledger_days if pg.enabled() else LIVE_LEDGER_DAYS
+    try:
+        rows = await erasure_ledger.unjudged_speaker_erasures(
+            speaker_items.SHADOW_JUDGED, days, SHADOW_ERASURES
+        )
+    except Exception as e:  # noqa: BLE001 — the sagas' recovery above must not fail on it
+        log.warning("erasure_recovery: completed speaker erasures unread: %s", error_summary(e))
+        pass_context.note_failure(e, "erasure.shadow_judge")
+        return
+    completed: dict[str, dict[str, int]] = {}
+    for row in rows:
+        if pass_context.time_left() <= PASS_MARGIN_S:
+            return
+        org, erasure_id = str(row["org"]), str(row["eid"])
+        try:
+            if org not in completed:
+                completed[org] = await ledger_reads.completed_speaker_erasures(
+                    org, every_ledger=True
+                )
+            at = completed[org].get(erasure_id)
+            if at is not None and await speaker_saga.judge_shadow(org, erasure_id, row, at):
+                result.shadow_judged += 1
+        except Exception as e:  # noqa: BLE001 — one erasure's judgement never stops the rest
+            log.warning(
+                "erasure_recovery: erasure %s: decisions in the derived shadow not judged: %s",
+                erasure_id,
+                error_summary(e),
+            )
+            pass_context.note_failure(e, "erasure.shadow_judge")
 
 
 async def _recover_one(

@@ -311,6 +311,26 @@ async def judge_decisions(
     return set(left)
 
 
+async def judge_cited(
+    run: saga.SpeakerRun,
+    cited: Mapping[MemoryKey, tuple[Collection[saga.Source], Collection[str]]],
+    runs: Callable[[], saga.Runs],
+) -> list[speaker_items.Item]:
+    """Each decision of `cited` (key -> its erased sources and the keyed hashes of the
+    person's words there it is judged by) judged version by version, as `judge_decisions`
+    judges a decision of the preview record (`_judged`): answers the items of those in the
+    reach, for the caller to record, and records each outside it that quotes or names the
+    person for a later confirmation, as `judge_decisions` records one it leaves. Decision
+    statements: the caller purges, keeps and records what they answer."""
+    items, outside = await _judged(run, {k: hashes for k, (_of, hashes) in cited.items()})
+    left = {
+        k: _LeftDecision(quoting=quoting, sources=set(cited[k][0]), hashes=set(cited[k][1]))
+        for k, quoting in outside.items()
+    }
+    await record(run, await _left_decisions(run, left, runs))
+    return items
+
+
 async def _left_decisions(
     run: saga.SpeakerRun, left: Mapping[MemoryKey, _LeftDecision], runs: Callable[[], saga.Runs]
 ) -> list[Left]:

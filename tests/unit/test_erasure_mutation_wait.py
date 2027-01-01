@@ -468,6 +468,7 @@ async def test_a_recovery_pass_cuts_a_saga_a_replica_holds_and_keeps_its_tail(
     monkeypatch.setattr(recovery, "_keep_pg_ledger", tail_part("ledger"))
     monkeypatch.setattr(recovery, "_publish_saga_states", tail_part("states"))
     monkeypatch.setattr(recovery, "_settle_owner_notices", tail_part("notices"))
+    monkeypatch.setattr(recovery, "_judge_shadows", tail_part("shadows"))
     monkeypatch.setattr(saga_steps, "time", _mutation_clock)
     monkeypatch.setattr(pass_context, "time", _mutation_clock)
     began = _mutation_clock.monotonic()
@@ -482,7 +483,7 @@ async def test_a_recovery_pass_cuts_a_saga_a_replica_holds_and_keeps_its_tail(
     assert judged and all(isinstance(e.cause, erasure_mutations.WaitCut) for e in judged)
     (failed,) = [c for c in checkpoints if c["status"] == "failed"]
     assert failed["row"]["id"] == "e1" and failed["row"]["attempts"] == 0
-    assert tail == ["ledger", "states", "notices"]
+    assert tail == ["ledger", "states", "notices", "shadows"]
 
 
 async def test_the_purge_s_wait_for_other_writers_ends_at_its_pass_s_cut(
