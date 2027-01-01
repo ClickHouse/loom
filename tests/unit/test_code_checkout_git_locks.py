@@ -2,8 +2,9 @@
 for good: every pass holds the checkout's lock file, which the git jobs it starts
 inherit, and under it removes a git lock older than its git steps' timeout. A younger
 lock, one a live git holds, and anything outside the checkout's `.git` stay. A stopped
-fetch's `.keep` beside its pack goes the same way. `loom code scip-full` holds the checkout
-before it resolves it, and a checkout gc that finds the checkout held skips it quietly."""
+fetch's `.keep` beside its pack goes the same way. A thread a cut pass left running keeps no
+lock. `loom code scip-full` holds the checkout before it resolves it, and a checkout gc that
+finds the checkout held skips it quietly."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -33,6 +35,7 @@ from server.code.app.index.compiler_tier import SHARED_PACK_KEEP
 from server.code.app.index.git_locks import CHECKOUT_LOCK
 from server.code.app.index.mirror_locks import try_lock
 from server.code.domain.index import tier_health
+from server.code.domain.index.repos import checkout_for
 from server.code.store import index as code_index
 from server.core import leases
 from server.settings import settings
@@ -179,7 +182,7 @@ async def _ts_steps(repo: Any, cfg: Any, result: _Result) -> None:
     result.deltas_applied += 1
 
 
-async def _pass(cfg: Any, store: _Store, run_repo: Any = _ts_steps, **tier: Any) -> _Result:
+async def _pass(cfg: Any, store: _Store, run_repo: Any = _ts_steps, **options: Any) -> _Result:
     pass_context.begin(WORKER)
     try:
         with (
@@ -188,7 +191,7 @@ async def _pass(cfg: Any, store: _Store, run_repo: Any = _ts_steps, **tier: Any)
             patch.object(compiler_tier, "worker_owns", AsyncMock(return_value=True)),
         ):
             return await compiler_tier.run_tier(
-                WORKER, PRODUCER, "scip_commit_ts", _Result(), run_repo, **tier
+                WORKER, PRODUCER, "scip_commit_ts", _Result(), run_repo, **options
             )
     finally:
         pass_context.clear()
@@ -396,6 +399,50 @@ async def test_a_second_pass_of_this_process_skips_the_checkout_the_first_holds(
     release.set()
     done = await first
     assert not done.errors and not index_lock.exists() and _head(world) == world.target
+
+
+@pytest.mark.asyncio
+async def test_a_pass_cut_while_its_thread_resolves_the_checkout_leaves_the_checkout_free(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass cut at its deadline while its thread still resolves the checkout: the thread
+    takes the lock after the pass ended, lets it go and stops there, so it shares no packs
+    without the lock and the next pass of this process gets the checkout."""
+    inside, go, done = threading.Event(), threading.Event(), threading.Event()
+    stopped: list[git_locks.CheckoutHeld] = []
+    shared: list[Path] = []
+    check = compiler_tier._checkout_metadata_error
+
+    def held_up(checkout: Path) -> str | None:
+        inside.set()
+        go.wait(30)
+        return check(checkout)
+
+    def resolve(cfg: Any) -> None:
+        try:
+            compiler_tier.resolve_checkout(cfg, PRODUCER)
+        except git_locks.CheckoutHeld as e:
+            stopped.append(e)
+        finally:
+            done.set()
+
+    async def resolving(repo: Any, cfg: Any, result: _Result) -> None:
+        await asyncio.to_thread(resolve, cfg)
+
+    monkeypatch.setattr(compiler_tier, "_checkout_metadata_error", held_up)
+    monkeypatch.setattr(settings, "code_compiler_share_mirror_packs", True)
+    monkeypatch.setattr(compiler_tier, "_share_mirror_packs", lambda tree, _b: shared.append(tree))
+    task = asyncio.create_task(_pass(world.cfg, _Store(), resolving))
+    assert await asyncio.to_thread(inside.wait, 30)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    go.set()
+    assert await asyncio.to_thread(done.wait, 30)
+    assert _free(world.git_dir / CHECKOUT_LOCK)
+    assert len(stopped) == 1 and shared == []
+    async with git_locks.holding(world.checkout, WORKER, at_once=True):
+        pass
 
 
 @pytest.mark.asyncio
@@ -869,9 +916,35 @@ async def test_scip_full_touches_no_checkout_another_process_holds(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("held", [False, True])
+async def test_scip_full_skips_an_entry_the_sandbox_rule_refuses_before_its_checkout(
+    world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], held: bool
+) -> None:
+    """A refused entry is a skip before its checkout is held or resolved, as in the pass: a
+    missing checkout is not made, and one another process holds is still the entry's skip
+    (exit 0), not 'checkout held'."""
+    full_index = _scip_full(monkeypatch, world)
+    refused = compiler_tier.UNSANDBOXED_SKIP
+    monkeypatch.setattr(compiler_tier, "unsandboxed_skip", lambda *_a, **_k: refused)
+    checkout = Path(checkout_for(world.cfg, scip_full.PRODUCER))
+    fd = _held_by_another(_clang_checkout(world)) if held else None
+    try:
+        assert await _run_scip_full(world) == 0
+    finally:
+        if fd is not None:
+            os.close(fd)
+    err = capsys.readouterr().err
+    assert refused in err and "checkout held" not in err
+    assert await asyncio.to_thread(checkout.exists) == held
+    full_index.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_scip_full_shares_the_mirrors_packs_while_it_holds_the_checkout(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The mirror's packs are shared into the checkout under the command's own checkout
+    lock, which is free again once the command ends."""
     full_index = _scip_full(monkeypatch, world)
     checkout = _clang_checkout(world)
     share = compiler_tier._share_mirror_packs

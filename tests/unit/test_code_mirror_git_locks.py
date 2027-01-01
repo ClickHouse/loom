@@ -16,6 +16,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -357,7 +358,7 @@ async def test_a_cancelled_host_round_leaves_its_host_lock_free(
     lock."""
     task: asyncio.Task[Any] | None = None
     taken: list[str] = []
-    take = mirrors.try_lock
+    take = mirror_locks.try_lock
 
     def cancelled_once_taken(path: str) -> int | None:
         fd = take(path)
@@ -374,12 +375,12 @@ async def test_a_cancelled_host_round_leaves_its_host_lock_free(
         monkeypatch.setattr(settings, "code_self_service_enabled", True)
         monkeypatch.setattr(settings, "code_repos_root", str(world.root))
         monkeypatch.setattr(mirrors, "_named_paths", unknown)
-        host_round = mirrors.sweep
+        round_: Callable[[], Coroutine[Any, Any, object]] = mirrors.sweep
     else:
         _host(monkeypatch, world)
-        host_round = mirrors.host_round
+        round_ = mirrors.host_round
     monkeypatch.setattr(mirrors, "try_lock", cancelled_once_taken)
-    task = asyncio.create_task(host_round())
+    task = asyncio.create_task(round_())
     with pytest.raises(asyncio.CancelledError):
         await task
     (path,) = taken
