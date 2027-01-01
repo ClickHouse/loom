@@ -6,20 +6,17 @@ run while the deployment serves.
 
 Once every org's namespaces verified, step 8 waits for a base backup of each shard that
 holds a copied namespace and verifies it: on ClickHouse Cloud the service's next scheduled
-backup, by its record in the Cloud API, done and started after the copy last ended;
-elsewhere a backup this run starts under the shard's backup lease
-(`content_backups.back_up`), by its listing at the destination. Each verified backup is
-recorded against the copy's last end. A shard lost before its backup verified is rebuilt
-from main's tables (`rebuild`). Step 9 then refuses before the copy ended for every org or
-while a run copies again, while a namespace that a document head or a sync member of main
-names has no verified copy, or while a shard lacks a backup verified since the copy's last
-end; else it writes main's carried waits done, deletes the migrated namespaces' originals
-from main's store and their documents-class rows from every census table that keeps other
-classes beside them, empties the guard's tables, deletes the documents' content keys and
-drops the Postgres tables content shards replace (`DROPPED_PG`). Once the copy first ended,
-a run copies again only the namespaces main holds rows of with no verified copy
-(`_copy_again`): a namespace the deployment made since lives on its shard alone, and one
-the deployment wrote to on its shard since is refused, not copied over.
+backup, by its record in the Cloud API, done and started after the copy ended; elsewhere a
+backup this run starts under the shard's backup lease (`content_backups.back_up`), by its
+listing at the destination. Each verified backup is recorded. A shard lost before its backup
+verified is rebuilt from main's tables (`rebuild`). Step 9 then refuses before the copy
+ended for every org, while a namespace that a document head or a sync member of main names
+has no verified copy, or while a shard lacks a verified backup; else it writes main's
+carried waits done, deletes the migrated namespaces' originals from main's store and their
+documents-class rows from every census table that keeps other classes beside them, empties
+the guard's tables, deletes the documents' content keys and drops the Postgres tables
+content shards replace (`DROPPED_PG`). The copy's end is final: a run after it copies
+nothing, and a namespace main names with no verified copy then is a `CutoverMismatch`.
 """
 
 from __future__ import annotations
@@ -51,7 +48,7 @@ from server.erasure.app import ledger_reads
 from server.knowledge.app import content_backups, content_cutover, content_restore
 from server.knowledge.app.content_cutover import CutoverMismatch
 from server.knowledge.domain import content_seal
-from server.knowledge.store import batch_logs, blobs, content_restores, pg_blobs
+from server.knowledge.store import blobs, content_restores, pg_blobs
 from server.knowledge.store import content_cutover as store
 from server.settings import settings
 
@@ -65,6 +62,9 @@ _LEASE: Final = "content-cutover"
 _LEASE_TTL_S: Final = 60.0  # not a setting: renewed every sixth of it while held
 # not a setting: the pace of step 8's reads while it waits, which changes no outcome
 POLL_S: Final = 30.0
+# not a setting: what a rebuild leaves itself to copy a shard from main's tables and replay
+# its batch logs before they may drop the oldest row it replays
+_REBUILD_TIME: Final = timedelta(days=1)
 # What a shard whose database or `placement` table is gone answers.
 _GONE: Final = frozenset({UNKNOWN_DATABASE_CODE, UNKNOWN_TABLE_CODE})
 
@@ -116,11 +116,15 @@ async def run() -> Report:
 
 
 async def _copy_all(report: Report) -> datetime:
-    """Run steps 1-7 for every org, the namespaces copied added to `report`; when they last
-    ended for every org. Once they first ended the deployment may serve, and a namespace it
-    makes lives on its shard alone, so later runs copy only what `_copy_again` names."""
-    if await store.record(store.FIRST_COPIED):
-        return await _copy_again(report)
+    """Run steps 1-7 for every org, the namespaces copied added to `report`, unless a run
+    ended them already; when they ended for every org. Their end is final: the deployment
+    may serve from then on, and a namespace that a document head or a sync member of main
+    names with no verified copy raises CutoverMismatch and is not copied."""
+    recorded = await store.record(store.COPIED)
+    if recorded:
+        if owed := await store.unverified():
+            raise CutoverMismatch(_owed_text(owed))
+        return datetime.fromisoformat(recorded)
     refused = 0
     for org in await store.orgs():
         try:
@@ -132,73 +136,20 @@ async def _copy_all(report: Report) -> datetime:
     if refused:
         raise CutoverMismatch(f"{refused} orgs did not verify, each refusal logged")
     copied_at = datetime.now(UTC)
-    # The first end before the last: a run stopped between them takes `_copy_again`.
-    await store.set_record(store.FIRST_COPIED, copied_at.isoformat())
     await store.set_record(store.COPIED, copied_at.isoformat())
     return copied_at
 
 
-async def _copy_again(report: Report) -> datetime:
-    """Steps 1-7 again, once they first ended, for each namespace that a document head or a
-    sync member of main names and that has no verified copy, such as one main took its first
-    writes into since; when they last ended. One whose shard may hold writes served since
-    the first end is refused (`_check_unserved`). The last end is cleared before the first
-    such copy and recorded anew after the last, so until a run records it step 9 refuses and
-    every shard's backup waits to verify against it."""
-    owed = await store.unverified()
-    last = await store.record(store.COPIED)
-    if last and not owed:
-        return datetime.fromisoformat(last)
-    if last:
-        await store.set_record(store.COPIED, "")
-    first = datetime.fromisoformat(await store.record(store.FIRST_COPIED))
-    refused = []
-    for org, namespace in owed:
-        try:
-            await _check_unserved(org, namespace, first)
-            if await content_cutover.cutover_namespace(org, namespace):
-                report.copied.append(quoted_scope(org, namespace))
-        except CutoverMismatch as e:
-            log.warning("content cutover: %s", e)
-            refused.append(quoted_scope(org, namespace))
-    if refused:
-        raise content_cutover.refusal(refused)
-    copied_at = datetime.now(UTC)
-    await store.set_record(store.COPIED, copied_at.isoformat())
-    return copied_at
-
-
-async def _check_unserved(org: str, namespace: str, first: datetime) -> None:
-    """CutoverMismatch when the namespace has a directory row and its shard may hold writes
-    the deployment served since the copy first ended at `first`: its batch log holds a row
-    of it since, or no longer reaches back that far. A copy starts again from nothing, so it
-    would delete those writes for main's rows."""
-    entries = await content_directory.org_entries(org, [namespace])
-    if not entries:
-        return
-    [entry] = entries
-    if not _logs_reach(first):
-        why = "the batch logs no longer reach back to it"
-    elif await batch_logs.written_since(
-        ch.get_client(), entry.org_id, entry.ns_id, first - content_restore.LOG_MARGIN
-    ):
-        why = "its batch log holds writes since"
-    else:
-        return
-    raise CutoverMismatch(
-        f"{entry.quoted()} is not copied again: its shard may hold writes served since the "
-        f"copy first ended at {first.isoformat()}, which a copy from main's tables would "
-        f"delete ({why}); once its shard holds what it should, record it verified "
-        "(`knowledge.store.content_cutover.set_done`)"
+def _owed_text(owed: Sequence[tuple[str, str]]) -> str:
+    """Why the namespaces `owed` names hold the cutover once the copy ended: main holds
+    documents of them with no verified copy, which only a bug leaves, and no run copies
+    them."""
+    listed, unlisted = leading_names(quoted_scope(org, ns) for org, ns in owed)
+    return (
+        f"namespaces with documents on main and no verified copy after the copy ended, "
+        f"{len(owed)} in all: {listed}{', ...' if unlisted else ''}; no run copies them, so "
+        "step 9 refuses while main holds them"
     )
-
-
-def _logs_reach(first: datetime) -> bool:
-    """Whether the batch logs still hold every row written since the copy first ended at
-    `first`, read from `content_restore.LOG_MARGIN` before it as a replay reads them: they
-    are kept `BATCH_LOG_DAYS`."""
-    since = first - content_restore.LOG_MARGIN
-    return datetime.now(UTC) - since < timedelta(days=backups.BATCH_LOG_DAYS)
 
 
 async def _migrated() -> dict[int, list[Entry]]:
@@ -221,16 +172,15 @@ async def _migrated() -> dict[int, list[Entry]]:
 
 async def back_up_all(copied_at: datetime) -> list[int]:
     """Wait for, or take, a backup of each shard that holds a copied namespace, started after
-    the copy last ended at `copied_at` or after the last restore of the shard, and record it
-    verified for that end. ShardLost for a shard that holds no longer a copied namespace's
-    `placement` row, before the backup started or after it completed. The shards whose
-    backup it verified."""
-    copy = copied_at.isoformat()
+    the copy ended at `copied_at` or after the last restore of the shard, and record it
+    verified. ShardLost for a shard that holds no longer a copied namespace's `placement`
+    row, before the backup started or after it completed. The shards whose backup it
+    verified."""
     registry = await content_directory.registry()
     ended = (await content_restores.restores()).ended
     verified = []
     for shard_id, entries in (await _migrated()).items():
-        if await store.record(store.BACKED_UP, str(shard_id)) == copy:
+        if await store.record(store.BACKED_UP, str(shard_id)) == pg_cursors.DONE:
             continue
         shard = registry.shards[shard_id]
         since = max(copied_at, ended.get(shard_id, copied_at))
@@ -242,7 +192,7 @@ async def back_up_all(copied_at: datetime) -> list[int]:
             await _own_backup(shard, since)
         # Held both before the backup started and after it completed, the copies are in it.
         await _check_held(shard_id, entries)
-        await store.set_record(store.BACKED_UP, copy, str(shard_id))
+        await store.set_record(store.BACKED_UP, pg_cursors.DONE, str(shard_id))
         verified.append(shard_id)
     return verified
 
@@ -329,31 +279,32 @@ async def rebuild(
     whole shard's restore whose base is main's tables (`content_restore.Base`): its
     namespaces go `restoring`, steps 2-7 copy them again into `database` of `warehouse` (by
     default `<database>_r<shard>` of the lost shard's), then the batch logs and the erasure
-    ledger since the copy first ended replay and they serve again. Under the
-    `content-cutover` lease, so no run verifies or drops meanwhile. CutoverRefused before
-    step 7 first ended for every org, once the shard's backup verified against the copy's
-    last end, once the batch logs no longer reach back to the copy's first end, or once
-    step 9 dropped main's tables."""
+    ledger since step 7 ended replay and they serve again. Under the `content-cutover`
+    lease, so no run verifies or drops meanwhile. CutoverRefused before step 7 ended for
+    every org, once the shard's backup verified, once step 9 dropped main's tables, or once
+    the batch logs may drop a row the replay needs before it reads them."""
     async with leases.cluster_lease(_LEASE, ttl_s=_LEASE_TTL_S):
-        first = await store.record(store.FIRST_COPIED)
-        if not first:
+        copied = await store.record(store.COPIED)
+        if not copied:
             raise CutoverRefused("the cutover's copy has not ended: run it again")
-        last = await store.record(store.COPIED)
-        if last and await store.record(store.BACKED_UP, str(shard_id)) == last:
+        if await store.record(store.BACKED_UP, str(shard_id)) == pg_cursors.DONE:
             raise CutoverRefused(
                 f"content shard {shard_id}'s backup verified: restore it from that"
             )
         if await store.heads_dropped():
             raise CutoverRefused("step 9 dropped main's document tables: restore from a backup")
-        # The deployment may have written to the shard since the copy first ended.
-        first_end = datetime.fromisoformat(first)
-        if not _logs_reach(first_end):
+        copied_at = datetime.fromisoformat(copied)
+        # The replay reads the logs from an hour before the copy ended, after the copy onto
+        # the new shard: both must end before the logs drop those rows.
+        since = copied_at - content_restore.LOG_MARGIN
+        if datetime.now(UTC) + _REBUILD_TIME > since + timedelta(days=backups.BATCH_LOG_DAYS):
             raise CutoverRefused(
-                f"the batch logs no longer reach back to the copy's first end at {first}, "
-                f"so a replay onto main's tables would miss writes: restore content shard "
-                f"{shard_id} from its newest backup (`content_restore.restore_shard`)"
+                f"content shard {shard_id}: the batch logs may drop writes made since the copy "
+                f"ended at {copied} before a rebuild replays them; restore the shard from a "
+                "backup that started after that end (`content_restore.restore_shard`). With "
+                "none, no restore brings back every write the shard took since the copy"
             )
-        base = content_restore.Base("cutover", first_end, _copy_onto)
+        base = content_restore.Base("cutover", copied_at, _copy_onto)
         return await content_restore.restore_shard(
             shard_id, warehouse, database=database, base=base
         )
@@ -376,15 +327,15 @@ async def _copy_onto(target: int, entries: Sequence[Entry]) -> None:
 
 
 async def finish() -> None:
-    """Step 9: CutoverRefused before the copy ended for every org or while a run copies
-    again, while a namespace that a document head or a sync member of main names has no
-    verified copy, or while a shard that holds copies lacks a backup verified since the
-    copy's last end (`_check_finishable`). Else, for each migrated namespace, main's waits
-    its shard holds written done and its originals deleted from main's store; its
-    documents-class rows deleted from each census table that keeps other classes beside
-    them; every table of the guard emptied; then each org's document content keys deleted
-    and the Postgres tables content shards replace dropped. A run stopped after the drop
-    does the rest again, and the refusals it checked before it are not checked again."""
+    """Step 9: CutoverRefused before the copy ended for every org, while a namespace that a
+    document head or a sync member of main names has no verified copy, or while a shard
+    that holds copies lacks a verified backup (`_check_finishable`). Else, for each migrated
+    namespace, main's waits its shard holds written done and its originals deleted from
+    main's store; its documents-class rows deleted from each census table that keeps other
+    classes beside them; every table of the guard emptied; then each org's document content
+    keys deleted and the Postgres tables content shards replace dropped. A run stopped after
+    the drop does the rest again, and the refusals it checked before it are not checked
+    again."""
     dropped = await store.heads_dropped()
     if not dropped:
         await _check_finishable()
@@ -412,23 +363,18 @@ async def finish() -> None:
 
 async def _check_finishable() -> None:
     """CutoverRefused before steps 1-7 ended for every org, which a run records only once
-    each org's namespaces verified (`store.COPIED`), and while a run copies them again;
-    while a namespace that a document head or a sync member of main names has no verified
-    copy; and for shards that hold copies with no backup verified since the copy's last end.
-    A namespace made since the copy, on its shard from the start, holds no rows of main's
-    and is not waited for."""
-    copied = await store.record(store.COPIED)
-    if not copied:
+    each org's namespaces verified (`store.COPIED`); while a namespace that a document head
+    or a sync member of main names has no verified copy; and for shards that hold copies
+    with no verified backup. A namespace made since the copy, on its shard from the start,
+    holds no rows of main's and is not waited for."""
+    if not await store.record(store.COPIED):
         raise CutoverRefused("the cutover's copy has not ended for every org: run it again")
-    owed = await store.unverified()
-    if owed:
-        listed, unlisted = leading_names(quoted_scope(org, ns) for org, ns in owed)
-        raise CutoverRefused(
-            f"namespaces with documents on main and no verified copy, {len(owed)} in all: "
-            f"{listed}{', ...' if unlisted else ''}; run the cutover again"
-        )
+    if owed := await store.unverified():
+        raise CutoverRefused(_owed_text(owed))
     lacking = [
-        str(s) for s in await _migrated() if await store.record(store.BACKED_UP, str(s)) != copied
+        str(s)
+        for s in await _migrated()
+        if await store.record(store.BACKED_UP, str(s)) != pg_cursors.DONE
     ]
     if lacking:
         raise CutoverRefused(f"content shards with no verified backup: {', '.join(lacking)}")

@@ -9,9 +9,8 @@ deduplication token of its key, so a retry adds no second row. Concurrent writer
 share the buffer's part. A writer that ends an epoch writes its closing row, and a writer
 that takes a lease reads the bucket's newest row below its own epoch (`newest_below`) to
 write the closing row a holder before it left unwritten. A restore reads one (namespace,
-writer bucket) since a time, a page at a time (`page`), and the content tier's cutover asks
-whether a namespace has a row since a time (`written_since`). ClickHouse-only and Loom Lite
-never call this module.
+writer bucket) since a time, a page at a time (`page`). ClickHouse-only and Loom Lite never
+call this module.
 """
 
 from __future__ import annotations
@@ -38,12 +37,6 @@ _KEY = "org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND writer_bucket = 
 _NEWEST_BELOW = (
     f"/* content:batch_log_newest */ SELECT {_COLUMNS} FROM {TABLE} WHERE {_KEY} "
     "AND head_version < {below:UInt64} ORDER BY head_version DESC, kind DESC LIMIT 1"
-)
-
-# Whether a namespace has a row since a time, in any writer bucket.
-_SINCE = (
-    f"/* content:batch_log_since */ SELECT 1 FROM {TABLE} WHERE org_id = {{org_id:UInt64}} "
-    "AND ns_id = {ns_id:UInt64} AND written_at >= {since:DateTime64(3)} LIMIT 1"
 )
 
 
@@ -181,14 +174,6 @@ async def newest_below(
         settings=extra or None,
     )
     return _log(rows[0]) if rows else None
-
-
-async def written_since(client: ch.CHClient, org_id: int, ns_id: int, at: datetime) -> bool:
-    """Whether the namespace has a row written at or after `at`, read so it sees every row
-    a writer was acknowledged (`ch_writes.read_acknowledged`)."""
-    extra = await read_acknowledged(client, TABLE)
-    params = {"org_id": org_id, "ns_id": ns_id, "since": at}
-    return bool(await client.query_all(_SINCE, params, settings=extra or None))
 
 
 async def page(

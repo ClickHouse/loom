@@ -11,12 +11,11 @@ run's model alone, or the run ended when another writer changed the row. The per
 tables' rows as the copy carries them and the erasure waits it carries or refuses before
 the namespace is placed. Then the run (server/knowledge/app/content_cutover_run.py): nothing
 under ClickHouse alone, a rebuild under the run's lease, a shard lost only when it answers
-without its tables or copies, whether it connects or queries first, a copy run again while
-main holds documents of a namespace with no verified copy, that namespace alone and with the
-last end cleared before it, refused for one whose shard may hold writes served since the
-first end, the first end recorded before the last, a rebuild's replay from the first end
-and its refusal once the batch logs no longer reach back to it, step 8's check of the copies
-after each backup and its backups again after a new copy, and step 9's refusals."""
+without its tables or copies, whether it connects or queries first, the copy's end recorded
+once and final, a run after it refusing a namespace main holds documents of with no verified
+copy, a rebuild's replay from the copy's end and its refusal a day before the batch logs may
+drop the rows it replays, step 8's check of the copies after each backup, and step 9's
+refusals."""
 
 from __future__ import annotations
 
@@ -37,7 +36,6 @@ from typing import Any
 import pytest
 
 from server.core import (
-    ch,
     content_directory,
     content_placement,
     leases,
@@ -57,8 +55,8 @@ from server.knowledge.domain import content_postings, segments
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
 from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
-from server.knowledge.store import batch_logs, content_restores, shard_writes
 from server.knowledge.store import content_cutover as cutover_store
+from server.knowledge.store import content_restores, shard_writes
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -895,14 +893,14 @@ def _cell(
     monkeypatch: pytest.MonkeyPatch,
     *,
     copied: bool,
-    backed_up: Mapping[int, str],
+    backed_up: Sequence[int],
     with_heads: Sequence[str] = ("docs",),
     marked: Sequence[str] = ("docs",),
 ) -> list[str]:
     """A cell whose copy ended for every org at `COPIED_AT` when `copied`, with copies on
-    shards 1 and 2, each backup `backed_up` names verified against the copy's end it
-    names; main holds document heads of org acme's namespaces `with_heads`, and those
-    `marked` verified. What step 9 went on to do."""
+    shards 1 and 2, the backups of those `backed_up` names verified; main holds document
+    heads of org acme's namespaces `with_heads`, and those `marked` verified. What step 9
+    went on to do."""
     did: list[str] = []
 
     async def migrated() -> dict[int, list[Entry]]:
@@ -912,7 +910,7 @@ def _cell(
         if name == cutover_store.COPIED:
             return COPIED_AT if copied else ""
         assert name == cutover_store.BACKED_UP
-        return backed_up.get(int(key), "")
+        return pg_cursors.DONE if int(key) in backed_up else ""
 
     async def unverified() -> list[tuple[str, str]]:
         return [("acme", ns) for ns in with_heads if ns not in marked]
@@ -937,11 +935,17 @@ async def test_step_9_refuses_before_the_copy_ended_for_every_org(
 ) -> None:
     """Fails when step 9 drops main's tables before a run recorded that every org's
     namespaces verified: an org's only copy may still be on main."""
-    did = _cell(monkeypatch, copied=False, backed_up={1: COPIED_AT, 2: COPIED_AT})
+    did = _cell(monkeypatch, copied=False, backed_up=(1, 2))
     with pytest.raises(content_cutover_run.CutoverRefused) as refused:
         await content_cutover_run.finish()
     assert str(refused.value) == "the cutover's copy has not ended for every org: run it again"
     assert did == []
+
+
+OWED_TEXT = (
+    "namespaces with documents on main and no verified copy after the copy ended, 1 in all: "
+    "'acme/later'; no run copies them, so step 9 refuses while main holds them"
+)
 
 
 async def test_step_9_refuses_while_a_namespace_main_holds_documents_of_did_not_verify(
@@ -950,33 +954,19 @@ async def test_step_9_refuses_while_a_namespace_main_holds_documents_of_did_not_
     """Fails when step 9 trusts the record that the copy ended once main took documents
     into a namespace with no verified copy, or once an org's marks were cleared: the drop
     would lose the namespace's only copy."""
-    did = _cell(
-        monkeypatch,
-        copied=True,
-        backed_up={1: COPIED_AT, 2: COPIED_AT},
-        with_heads=("docs", "later"),
-    )
+    did = _cell(monkeypatch, copied=True, backed_up=(1, 2), with_heads=("docs", "later"))
     with pytest.raises(content_cutover_run.CutoverRefused) as refused:
         await content_cutover_run.finish()
-    assert str(refused.value) == (
-        "namespaces with documents on main and no verified copy, 1 in all: 'acme/later'; "
-        "run the cutover again"
-    )
+    assert str(refused.value) == OWED_TEXT
     assert did == []
 
 
-@pytest.mark.parametrize(
-    "backed_up",
-    [{1: COPIED_AT}, {1: COPIED_AT, 2: "2026-12-31T00:00:00+00:00"}],
-    ids=("none", "before the copy's last end"),
-)
-async def test_step_9_refuses_while_a_shard_lacks_a_backup_since_the_copy_ended(
-    monkeypatch: pytest.MonkeyPatch, backed_up: Mapping[int, str]
+async def test_step_9_refuses_while_a_shard_lacks_a_verified_backup(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when step 9 drops main's tables while a shard holds the only copy of what it
-    copied, the copied rows having gone through no batch, or counts a backup verified
-    before a run copied again."""
-    did = _cell(monkeypatch, copied=True, backed_up=backed_up)
+    copied, the copied rows having gone through no batch."""
+    did = _cell(monkeypatch, copied=True, backed_up=(1,))
     with pytest.raises(content_cutover_run.CutoverRefused) as refused:
         await content_cutover_run.finish()
     assert str(refused.value) == "content shards with no verified backup: 2"
@@ -987,8 +977,8 @@ async def test_step_9_passes_its_checks_once_every_namespace_verified_and_backed
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when step 9 refuses once the copy ended, no namespace is owed a copy and every
-    shard's backup verified against the copy's last end: it would never drop."""
-    did = _cell(monkeypatch, copied=True, backed_up={1: COPIED_AT, 2: COPIED_AT})
+    shard's backup verified: it would never drop."""
+    did = _cell(monkeypatch, copied=True, backed_up=(1, 2))
 
     async def stop(_names: Sequence[str]) -> list[str]:
         did.append("class_tables")
@@ -1001,12 +991,11 @@ async def test_step_9_passes_its_checks_once_every_namespace_verified_and_backed
 
 
 def _backups_of(
-    monkeypatch: pytest.MonkeyPatch, recorded: Mapping[int, str], held: list[bool]
+    monkeypatch: pytest.MonkeyPatch, recorded: Sequence[int], held: list[bool]
 ) -> list[str]:
-    """Shards 1 and 2 holding copies, whose backups `recorded` verified against the copy's
-    end it names, each a service's backup found done at once; each check of shard 1's
-    copies answers the next of `held` (gone for False), shard 2's always held. What step 8
-    did, in order."""
+    """Shards 1 and 2 holding copies, the backups of those `recorded` names verified, each
+    a service's backup found done at once; each check of shard 1's copies answers the next
+    of `held` (gone for False), shard 2's always held. What step 8 did, in order."""
     did: list[str] = []
     copies = [_row((RUN_MODEL,))]
 
@@ -1023,10 +1012,10 @@ def _backups_of(
 
     async def record(name: str, key: str = "") -> str:
         assert name == cutover_store.BACKED_UP
-        return recorded.get(int(key), "")
+        return pg_cursors.DONE if int(key) in recorded else ""
 
     async def set_record(name: str, position: str, key: str = "") -> None:
-        did.append(f"recorded {key} at {position}")
+        did.append(f"recorded {key} {position}")
 
     async def check_held(shard_id: int, _entries: Sequence[Entry]) -> None:
         did.append(f"checked {shard_id}")
@@ -1052,53 +1041,30 @@ async def test_a_shard_that_loses_its_copies_during_its_backup_is_not_recorded_b
     """Fails when step 8 checks the shard's copies only before it waits: a service backup
     taken after the shard lost them completes and starts after the copy, and step 9 would
     drop main's tables while the copies are nowhere."""
-    did = _backups_of(monkeypatch, {}, held=[True, False])
+    did = _backups_of(monkeypatch, (), held=[True, False])
     with pytest.raises(content_cutover_run.ShardLost):
         await content_cutover_run.back_up_all(datetime.fromisoformat(COPIED_AT))
     assert did == ["checked 1", "backup 1", "checked 1"]
 
 
-async def test_step_8_backs_up_again_each_shard_backed_up_before_the_copy_last_ended(
+async def test_step_8_backs_up_each_shard_whose_backup_did_not_verify_yet(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a backup verified before a run copied again counts: the shard's new
-    copies would be in no backup when step 9 drops main's tables."""
-    did = _backups_of(
-        monkeypatch, {1: COPIED_AT, 2: "2026-12-31T00:00:00+00:00"}, held=[True, True]
-    )
+    """Fails when a run stopped in step 8 waits again for a backup it verified, or skips
+    one it did not."""
+    did = _backups_of(monkeypatch, (1,), held=[])
     assert await content_cutover_run.back_up_all(datetime.fromisoformat(COPIED_AT)) == [2]
-    assert did == ["checked 2", "backup 2", "checked 2", f"recorded 2 at {COPIED_AT}"]
+    assert did == ["checked 2", "backup 2", "checked 2", f"recorded 2 {pg_cursors.DONE}"]
 
 
-def _copies(
-    monkeypatch: pytest.MonkeyPatch,
-    first: str,
-    last: str,
-    owed: list[tuple[str, str]],
-    refused: Sequence[str] = (),
-    placed: Mapping[str, bool] | None = None,
-) -> list[str]:
-    """A cell whose copy first ended at `first` and last ended at `last` ('' for never),
-    with org acme; main holds documents of the namespaces `owed` names with no verified
-    copy, and the copy of those `refused` names does not verify. Those `placed` names have
-    a directory row, whose batch log holds rows since an hour before the first end where it
-    maps to True; the others have none. What the run did."""
+def _copies(monkeypatch: pytest.MonkeyPatch, copied: str, owed: list[tuple[str, str]]) -> list[str]:
+    """A cell with org acme whose copy ended at `copied` ('' for never), where main holds
+    documents of the namespaces `owed` names with no verified copy. What the run did."""
     did: list[str] = []
-    named = list(placed or {})
 
     async def record(name: str, key: str = "") -> str:
-        return {cutover_store.FIRST_COPIED: first, cutover_store.COPIED: last}[name]
-
-    async def org_entries(org: str, namespaces: Sequence[str]) -> list[Entry]:
-        [ns] = namespaces
-        if ns not in named:
-            return []
-        return [replace(_row(("m",)), org=org, namespace=ns, ns_id=named.index(ns))]
-
-    async def written_since(_client: Any, _org_id: int, ns_id: int, at: datetime) -> bool:
-        assert placed and at == datetime.fromisoformat(first) - content_restore.LOG_MARGIN
-        did.append(f"read the batch log of {named[ns_id]}")
-        return placed[named[ns_id]]
+        assert name == cutover_store.COPIED
+        return copied
 
     async def unverified() -> list[tuple[str, str]]:
         return owed
@@ -1112,162 +1078,66 @@ def _copies(
 
     async def cutover_namespace(org: str, namespace: str) -> bool:
         did.append(f"copied {org}/{namespace}")
-        if namespace in refused:
-            raise content_cutover.CutoverMismatch(f"'{org}/{namespace}': refused")
         return True
 
     async def set_record(name: str, position: str, key: str = "") -> None:
-        kind = {cutover_store.FIRST_COPIED: "first", cutover_store.COPIED: "last"}[name]
-        did.append(f"recorded the {kind} end" if position else f"cleared the {kind} end")
+        assert name == cutover_store.COPIED
+        did.append("recorded the end")
+
+    async def set_done(org: str, namespace: str) -> None:
+        did.append(f"marked {org}/{namespace}")
 
     monkeypatch.setattr(cutover_store, "record", record)
     monkeypatch.setattr(cutover_store, "unverified", unverified)
     monkeypatch.setattr(cutover_store, "orgs", orgs)
     monkeypatch.setattr(cutover_store, "set_record", set_record)
+    monkeypatch.setattr(cutover_store, "set_done", set_done)
     monkeypatch.setattr(content_cutover, "cutover_org", cutover_org)
     monkeypatch.setattr(content_cutover, "cutover_namespace", cutover_namespace)
-    monkeypatch.setattr(content_directory, "org_entries", org_entries)
-    monkeypatch.setattr(batch_logs, "written_since", written_since)
-    monkeypatch.setattr(ch, "get_client", lambda: None)
     return did
 
 
-async def test_the_first_copy_takes_every_org_and_records_its_first_end_before_its_last(
+async def test_the_copy_takes_every_org_and_records_its_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the first copy records its last end alone, or before its first: a run
-    stopped between them would copy every org's namespaces again, those the deployment made
-    on their shards since included."""
-    did = _copies(monkeypatch, "", "", [("acme", "docs")])
+    did = _copies(monkeypatch, "", [("acme", "docs")])
     report = content_cutover_run.Report()
-    await content_cutover_run._copy_all(report)
-    assert did == ["copied acme", "recorded the first end", "recorded the last end"]
+    copied_at = await content_cutover_run._copy_all(report)
+    assert did == ["copied acme", "recorded the end"]
     assert report.copied == [quoted_scope("acme", "docs")]
+    assert copied_at > datetime.fromisoformat(COPIED_AT)
 
 
-async def test_a_run_after_the_copy_ended_copies_nothing_while_every_namespace_verified(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    did = _copies(monkeypatch, COPIED_AT, COPIED_AT, [])
+async def test_a_run_after_the_copy_ended_copies_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    did = _copies(monkeypatch, COPIED_AT, [])
     report = content_cutover_run.Report()
     assert await content_cutover_run._copy_all(report) == datetime.fromisoformat(COPIED_AT)
     assert did == [] and report.copied == []
 
 
-async def test_a_run_after_the_copy_ended_copies_only_the_namespaces_main_holds_documents_of(
+async def test_a_run_after_the_copy_ended_refuses_a_namespace_main_holds_documents_of(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a run skips the copy once its end is recorded, though main took documents
-    into a namespace since, or copies each org whole: a namespace the deployment made since
-    on its shard alone would be copied again from the start, its rows deleted. The last end
-    is cleared before the copy, so a run stopped before it records the new one leaves step 9
-    refused."""
-    did = _copies(monkeypatch, COPIED_AT, COPIED_AT, [("acme", "later")])
+    """Fails when a run after the copy ended copies a namespace main holds documents of
+    with no verified copy, or goes on past it: a copy from main's tables deletes the rows
+    the deployment served on its shard since, and only a broken rule leaves such a
+    namespace. The run names it and changes no mark and no record."""
+    did = _copies(monkeypatch, COPIED_AT, [("acme", "later")])
     report = content_cutover_run.Report()
-    copied_at = await content_cutover_run._copy_all(report)
-    assert copied_at > datetime.fromisoformat(COPIED_AT)
-    assert did == ["cleared the last end", "copied acme/later", "recorded the last end"]
-    assert report.copied == [quoted_scope("acme", "later")]
-
-
-async def test_a_run_after_a_copy_again_stopped_before_its_end_records_a_new_end(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a run that finds the last end cleared and nothing owed returns an earlier
-    end: step 8 would skip every shard whose backup verified against it, and step 9 would
-    drop main's tables with the namespaces copied again in no backup."""
-    did = _copies(monkeypatch, COPIED_AT, "", [])
-    copied_at = await content_cutover_run._copy_all(content_cutover_run.Report())
-    assert copied_at > datetime.fromisoformat(COPIED_AT)
-    assert did == ["recorded the last end"]
-
-
-async def test_a_copy_again_refused_records_no_end(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a namespace refused stops the others or lets the run record an end: step 9
-    would drop main's tables with that namespace's only copy on main."""
-    owed = [("acme", "bad"), ("acme", "later")]
-    did = _copies(monkeypatch, COPIED_AT, COPIED_AT, owed, refused=("bad",))
     with pytest.raises(content_cutover.CutoverMismatch) as refused:
-        await content_cutover_run._copy_all(content_cutover_run.Report())
-    assert str(refused.value) == (
-        "namespaces that did not verify, 1 in all, each refusal logged: 'acme/bad'"
-    )
-    assert did == ["cleared the last end", "copied acme/bad", "copied acme/later"]
+        await content_cutover_run._copy_all(report)
+    assert str(refused.value) == OWED_TEXT
+    assert did == [] and report.copied == []
 
 
-def _hours_ago(hours: float) -> str:
-    return (datetime.now(UTC) - timedelta(hours=hours)).isoformat()
-
-
-async def test_a_copy_again_refuses_a_namespace_its_shard_took_writes_into(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Fails when a run copies again a namespace with a directory row whose batch log holds
-    writes since the copy first ended, or lets it stop the others: the copy deletes the
-    namespace's shard rows first, so the writes the deployment served there would be lost.
-    One placed with no such write, such as one whose copy again stopped, is copied."""
-    caplog.set_level(logging.WARNING)
-    first = _hours_ago(24)
-    owed = [("acme", "served"), ("acme", "stopped"), ("acme", "later")]
-    placed = {"served": True, "stopped": False}
-    did = _copies(monkeypatch, first, COPIED_AT, owed, placed=placed)
-    with pytest.raises(content_cutover.CutoverMismatch) as refused:
-        await content_cutover_run._copy_all(content_cutover_run.Report())
-    assert str(refused.value) == (
-        "namespaces that did not verify, 1 in all, each refusal logged: 'acme/served'"
-    )
-    assert did == [
-        "cleared the last end",
-        "read the batch log of served",
-        "read the batch log of stopped",
-        "copied acme/stopped",
-        "copied acme/later",
-    ]
-    [logged] = [r.getMessage() for r in caplog.records if r.name == content_cutover_run.__name__]
-    assert logged.startswith("content cutover: 'acme/served' is not copied again: ")
-    assert logged.endswith(
-        "(its batch log holds writes since); once its shard holds what it should, record it "
-        "verified (`knowledge.store.content_cutover.set_done`)"
-    )
-
-
-@pytest.mark.parametrize(
-    ("hours", "read"),
-    [(BATCH_LOG_DAYS * 24 - 2, True), (BATCH_LOG_DAYS * 24 - 1, False)],
-    ids=("within the logs", "past the logs"),
-)
-async def test_a_copy_again_refuses_a_placed_namespace_once_the_batch_logs_lost_rows(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, hours: int, read: bool
-) -> None:
-    """Fails when a run copies again a namespace with a directory row once the batch logs,
-    read from an hour before the first end, no longer hold every row since: a write older
-    than they keep would not show, and the copy would delete it."""
-    caplog.set_level(logging.WARNING)
-    owed = [("acme", "stopped")]
-    did = _copies(monkeypatch, _hours_ago(hours), "", owed, placed={"stopped": False})
-    if read:
-        await content_cutover_run._copy_all(content_cutover_run.Report())
-        assert did == [
-            "read the batch log of stopped",
-            "copied acme/stopped",
-            "recorded the last end",
-        ]
-        return
-    with pytest.raises(content_cutover.CutoverMismatch, match="'acme/stopped'"):
-        await content_cutover_run._copy_all(content_cutover_run.Report())
-    assert did == []
-    [logged] = [r.getMessage() for r in caplog.records if r.name == content_cutover_run.__name__]
-    assert "(the batch logs no longer reach back to it)" in logged
-
-
-def _rebuilt(monkeypatch: pytest.MonkeyPatch, first: str, last: str) -> list[datetime]:
-    """A cell whose copy first ended at `first` and last ended at `last`, no shard's backup
-    verified and main's tables kept, where a rebuild takes the lease at once: the bases the
-    rebuild's restores start from."""
+def _rebuilt(monkeypatch: pytest.MonkeyPatch, copied: str) -> list[datetime]:
+    """A cell whose copy ended at `copied`, no shard's backup verified and main's tables
+    kept, where a rebuild takes the lease at once: the bases the rebuild's restores start
+    from."""
     bases: list[datetime] = []
 
     async def record(name: str, key: str = "") -> str:
-        return {cutover_store.FIRST_COPIED: first, cutover_store.COPIED: last}.get(name, "")
+        return copied if name == cutover_store.COPIED else ""
 
     async def dropped() -> bool:
         return False
@@ -1286,26 +1156,34 @@ def _rebuilt(monkeypatch: pytest.MonkeyPatch, first: str, last: str) -> list[dat
     return bases
 
 
-@pytest.mark.parametrize("last", [COPIED_AT, ""], ids=("copied", "copying again"))
-async def test_a_rebuild_replays_from_the_copys_first_end(
-    monkeypatch: pytest.MonkeyPatch, last: str
-) -> None:
-    """Fails when a rebuild replays the batch logs from the copy's last end, or is refused
-    while a run copies again: the writes the deployment made on the shard between the two
-    ends would be lost, or a copy again stopped on the lost shard could never end."""
-    first = _hours_ago(24)
-    bases = _rebuilt(monkeypatch, first, last)
+def _hours_ago(hours: float) -> str:
+    return (datetime.now(UTC) - timedelta(hours=hours)).isoformat()
+
+
+# The replay reads the logs from an hour before the copy's end, kept BATCH_LOG_DAYS, and a
+# rebuild leaves itself a day: the last hour after the copy's end a rebuild may start in.
+_LAST_HOUR = (BATCH_LOG_DAYS - 1) * 24 - 1
+
+
+async def test_a_rebuild_replays_from_the_copys_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    copied = _hours_ago(_LAST_HOUR - 0.1)
+    bases = _rebuilt(monkeypatch, copied)
     await content_cutover_run.rebuild(1)
-    assert bases == [datetime.fromisoformat(first)]
+    assert bases == [datetime.fromisoformat(copied)]
 
 
-async def test_a_rebuild_refuses_once_the_batch_logs_no_longer_reach_the_first_end(
+async def test_a_rebuild_refuses_within_a_day_of_the_batch_logs_dropping_its_first_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a rebuild replays batch logs that no longer hold every row since an hour
-    before the copy first ended: the writes older than they keep, which a backup of the
-    shard may hold, would be left out without a word."""
-    bases = _rebuilt(monkeypatch, _hours_ago(BATCH_LOG_DAYS * 24 - 1), COPIED_AT)
-    with pytest.raises(content_cutover_run.CutoverRefused, match="content_restore.restore_shard"):
+    """Fails when a rebuild starts while the batch logs may drop rows written since an hour
+    before the copy ended before it replays them, after its copy from main's tables: those
+    writes would be left out without a word. Its refusal names a backup that started after
+    the copy's end, and says that with none no restore brings back every write."""
+    bases = _rebuilt(monkeypatch, _hours_ago(_LAST_HOUR + 0.1))
+    with pytest.raises(content_cutover_run.CutoverRefused) as refused:
         await content_cutover_run.rebuild(1)
+    assert "from a backup that started after that end" in str(refused.value)
+    assert str(refused.value).endswith(
+        "With none, no restore brings back every write the shard took since the copy"
+    )
     assert bases == []

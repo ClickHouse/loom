@@ -33,10 +33,8 @@ from server.knowledge.store.pg_documents import decode_row
 # The cutover's progress: a namespace's position under this consumer reads `DONE` once its
 # copy verified (`pg_cursors.copy_position`).
 CONSUMER: Final = "content_cutover"
-# The run's own records: when steps 1-7 first ended for every org and when they last did
-# (ISO times, the last one empty while a run copies again), each shard's verified backup
-# (the last end it covers, under the shard's number) and step 9's end (`DONE`).
-FIRST_COPIED: Final = "content_cutover.first_copied"
+# The run's own records: when steps 1-7 ended for every org (an ISO time), each shard's
+# verified backup (`DONE` under the shard's number) and step 9's end (`DONE`).
 COPIED: Final = "content_cutover.copied"
 BACKED_UP: Final = "content_cutover.backed_up"
 FINISHED: Final = "content_cutover.finished"
@@ -882,7 +880,6 @@ __all__ = [
     "COPIED",
     "DROPPED_PG",
     "FINISHED",
-    "FIRST_COPIED",
     "HEAD_SUMS",
     "CellTable",
     "PageHead",

@@ -76,12 +76,14 @@ would bring the moved buckets back from the backup in place of the copy a set-ba
    one that fails before it serves stays `restoring` while the others go on.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
-of them that started before it ended is restored (`content_restores.restores`). A whole
-shard's run ends by setting the lost shard `replaced`, which no pass, backup or check
-reaches again (`content_directory.serving_shards`), and by dropping its database where
-its service still answers, or only this cell's rows there while another cell's namespaces
-serve from it (`leftover`); `loom doctor` names what is left (`content_backups.findings`),
-and a run on the replaced shard does that last step again.
+of them that started before it ended is restored (`content_restores.restores`), nor one
+that started before the content tier's cutover copy ended, whose rows went through no
+batch (`_check_after_cutover`). A whole shard's run ends by setting the lost shard
+`replaced`, which no pass, backup or check reaches again
+(`content_directory.serving_shards`), and by dropping its database where its service still
+answers, or only this cell's rows there while another cell's namespaces serve from it
+(`leftover`); `loom doctor` names what is left (`content_backups.findings`), and a run on
+the replaced shard does that last step again.
 """
 
 from __future__ import annotations
@@ -132,6 +134,7 @@ from server.knowledge.store import (
     vector_codes,
 )
 from server.knowledge.store import content_backups as backup_store
+from server.knowledge.store import content_cutover as cutover_store
 from server.knowledge.store import content_metering as metering_store
 from server.knowledge.store import content_restores as store
 from server.knowledge.store import content_vectors as vector_store
@@ -206,9 +209,10 @@ async def _backup_of(shard: Shard, backup: str) -> tuple[str, datetime]:
     the service backup `backup` names, which must be complete; otherwise `backup`, or the
     newest complete backup under the shard's directory. A backup that started before the
     shard's last restore ended is refused: it lacks what that restore wrote back, and a
-    backup taken while a restore ran can lack rows older than the logs it replays. One older
-    than the flip of a move whose drop was claimed is refused as the run's row is written
-    (`content_moves.check_backup`)."""
+    backup taken while a restore ran can lack rows older than the logs it replays. So is one
+    that started before the content tier's cutover copy ended (`_check_after_cutover`). One
+    older than the flip of a move whose drop was claimed is refused as the run's row is
+    written (`content_moves.check_backup`)."""
     ended = (await store.restores()).ended.get(shard.shard)
     warehouse = await content_directory.get_warehouse(shard.warehouse)
     if warehouse.cloud_service:
@@ -219,6 +223,7 @@ async def _backup_of(shard: Shard, backup: str) -> tuple[str, datetime]:
             raise ShardRefused(f"backup {backup} is {found.status}, not done")
         if ended is not None and found.started_at < ended:
             raise ShardRefused(f"backup {backup} {_before(shard, ended)}")
+        await _check_after_cutover(found.id, found.started_at)
         return found.id, found.started_at
     dest = content_backups.destination(settings.content_backup_destination)
     path = content_backups.shard_path(settings.cell_number, shard.shard)
@@ -231,7 +236,22 @@ async def _backup_of(shard: Shard, backup: str) -> tuple[str, datetime]:
         raise ShardRefused(f"no complete backup {backup or ''} of shard {shard.shard}".strip())
     if ended is not None and chosen[0].started_at < ended:
         raise ShardRefused(f"backup {chosen[0].name} {_before(shard, ended)}")
+    await _check_after_cutover(chosen[0].name, chosen[0].started_at)
     return chosen[0].name, chosen[0].started_at
+
+
+async def _check_after_cutover(name: str, started: datetime) -> None:
+    """ShardRefused for backup `name`, started at `started`, when that is before the content
+    tier's cutover copy ended: the rows the copy wrote went through no batch, so neither the
+    backup nor the batch logs hold them, and the restore would serve their namespaces
+    without them (`content_cutover_run`)."""
+    copied = await cutover_store.record(cutover_store.COPIED)
+    if copied and started < datetime.fromisoformat(copied):
+        raise ShardRefused(
+            f"backup {name} started before the content cutover's copy ended ({copied}), so it "
+            "lacks the rows the copy wrote: restore from a backup taken since, or before step 9 "
+            "rebuild the shard from main's tables (`content_cutover_run.rebuild`)"
+        )
 
 
 def _before(shard: Shard, ended: datetime) -> str:

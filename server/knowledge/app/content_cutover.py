@@ -139,18 +139,8 @@ _NAMED = 5
 
 class CutoverMismatch(RuntimeError):
     """A namespace's copy did not verify: its shard holds other rows than main holds, or
-    main holds a head whose text the copy would not hold."""
-
-
-def refusal(refused: Sequence[str]) -> CutoverMismatch:
-    """The one error for the namespaces `refused` names, quoted, each refusal already
-    logged: their count and the leading ones (`leading_names`)."""
-    listed, unlisted = leading_names(refused)
-    more = ", ..." if unlisted else ""
-    return CutoverMismatch(
-        f"namespaces that did not verify, {len(refused)} in all, each refusal logged: "
-        f"{listed}{more}"
-    )
+    main holds a head whose text the copy would not hold. The run raises it too for a
+    namespace main holds documents of with no verified copy once the copy ended."""
 
 
 @dataclass
@@ -186,7 +176,7 @@ async def cutover_org(org: str) -> list[str]:
     """Copy and verify each namespace of `org` not verified yet; the namespaces copied. A
     namespace that does not verify does not stop the others: its refusal is logged as it is
     found, and once every namespace is tried, one CutoverMismatch counts the namespaces that
-    did not and names the leading ones (`refusal`). Any other failure ends the run at
+    did not and names the leading ones (`leading_names`). Any other failure ends the run at
     once."""
     ch.set_query_tag("content_cutover")
     synced = await pg_cursors.namespaces(SYNC_STATE_CONSUMER, org)
@@ -201,7 +191,12 @@ async def cutover_org(org: str) -> list[str]:
             log.warning("content cutover: %s", e)
             refused.append(quoted_scope(org, namespace))
     if refused:
-        raise refusal(refused)
+        listed, unlisted = leading_names(refused)
+        more = ", ..." if unlisted else ""
+        raise CutoverMismatch(
+            f"namespaces that did not verify, {len(refused)} in all, each refusal logged: "
+            f"{listed}{more}"
+        )
     return copied
 
 
@@ -989,7 +984,6 @@ __all__ = [
     "copy_namespace",
     "cutover_namespace",
     "cutover_org",
-    "refusal",
     "user_waits",
     "verify",
 ]
