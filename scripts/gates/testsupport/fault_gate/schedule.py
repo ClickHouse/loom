@@ -526,7 +526,7 @@ def _f4(*, registry: bool) -> Phase:
 
 def _leakage(profile: str) -> Phase:
     """tests/integration/test_cross_principal_leakage.py, against servers restarted as the
-    tenant-isolation job runs its own, and with acting-for on, which that job leaves off."""
+    tenant-isolation job runs its own, with the settings its cases need (LEAKAGE_ENV)."""
     return Phase(
         "leakage",
         LEAKAGE_MIN[profile],
