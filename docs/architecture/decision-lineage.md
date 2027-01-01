@@ -595,12 +595,23 @@ that is a move's tombstone too. The frozen rule reads that row, and its author i
 actor of the first version holding its content, under the namespace's name first, since
 the versions there came before the move. A decision's row stored there takes no new
 version (`labels.refuse_kind_row_in_shadow`), so once a removal reached one of its own
-edges or documents it is judged whole, never version by version
+edges or documents it is judged whole, and no version plan moves its row
 (`decision_cascade_acts.judged_whole`):
 
 - while a person or a process stands behind it (a pin, an attestation, an edit, a
   recorded outcome) and the cause is not a provider's terms, it stays (R8), its own edges
-  at the removed documents written `kept`, with their quotes emptied under a privacy cause;
+  at the removed documents written `kept`, with their quotes emptied under a privacy
+  cause. Under a privacy cause its versions then take the steps of a version plan that
+  leave the row (`decision_cascade_acts._settle_apart`, once every live server keeps one
+  record per mined decision): its records and its memory versions from before the move
+  stay under the namespace's name, where `memory.history` serves them (its rows, its
+  `decision_versions`, and `memory.chain`'s version ends). The plan keeps the active
+  version by the row's reason, so the kept versions are restamped without the people
+  fields the removed author's source gave them and settled with no row move, and the
+  versions a removed source supported are purged, past the protection rule and under the
+  decision's review lease, the purge waiting while the mutation tables are behind. No
+  version is stripped for its remaining sources to state again, which would write the
+  row: such a version is purged. The row keeps its people tags;
 - otherwise, under a privacy cause, the cascade's tombstone under the shadow's name takes
   it out of every read and the purge takes it whole;
 - otherwise, with no privacy cause, its own edges at the gone documents are dropped and
@@ -609,16 +620,28 @@ edges or documents it is judged whole, never version by version
 
 Where the namespace's name holds any other row, standing or tombstoned, and the shadow a
 served one (a supersede that failed), the namespace's row is the head and the shadow's is
-beside it (`Batch.beside`): a person or a process behind either keeps the key, in its
-version plan too, unless a provider's terms took a source, and a delete tombstones both.
-So the purge
-of a delete, which takes the key's rows under both names
-([the decision purge](#the-decision-purge)), takes no row a person stood behind. The
-candidates statement reads the head under the namespace's name, which for a decision
-kept by its row in the shadow is a tombstone, the move's or another hand's: a key whose
+beside it (`Batch.beside`). The head is judged by its own reason. A person or a process
+behind the row beside keeps that row alone, unless a provider's terms took a source
+(`decision_cascade_acts._keeps_beside`): a delete then tombstones the head alone and its
+purge takes the namespace's name alone, as the expiry's does
+([re-derivation](#re-derivation)), the key's records there with it, so `memory.history`
+lists no decision version for the row kept in the shadow. With no one behind the row
+beside, a delete tombstones both rows and its purge takes both names
+([the decision purge](#the-decision-purge)), and a version plan that takes the version
+that row states (purged, or stripped for its remaining sources to state again; the row's
+content hash is that of the version's statement) tombstones the row before the plan's
+settle and purges it under the shadow's name alone before the plan's own purge
+(`decision_cascade_acts._take_beside`, `decision_purge.purge_other_name`). Until that
+purge confirms, the cascade's tombstone there stays beside the head and the plan's purge
+and edges wait, so the key is selected again. A row beside stating a version the plan
+keeps stays served.
+
+The candidates statement reads the head under the namespace's name, which for a decision
+kept by its row in the shadow is a tombstone, the move's or another hand's. A key whose
 edges a keep wrote under a privacy cause is selected again at each sweep of its
-namespace, under its review lease and with its lineage link set sent again, and one whose
-document is live again is not selected to release its edges.
+namespace: its review lease is taken, its lineage link set sent again and its versions
+read again for the plan. One whose document is live again is not selected to release its
+edges.
 
 ### Causes
 
@@ -1291,7 +1314,10 @@ key's edges are written `deleted` only once neither name holds a row of it, so a
 confirmed leaves no copy of the decision's text in the shadow. A decision move's purge and
 the purge of the proven-query records a user erasure finds take the namespace's name
 alone: a move copies the rows under that name only, and the erasure's census finds each
-record under the name that holds it. A speaker erasure's census of the decisions it purged
+record under the name that holds it. The purge of a row a removal's version plan took
+beside the head (`decision_purge.purge_other_name`) takes the other name alone, with no
+lineage: the key's rows, records, edges and links under the namespace's name stay the
+decision's. A speaker erasure's census of the decisions it purged
 counts their rows and heads under both names.
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
@@ -3292,7 +3318,9 @@ the plan makes another version active while an own edge names no version (one wr
 with no version named and never pinned, which supports whichever version is active),
 that edge is first pinned to the active version, as a placement pins it, and the key is
 planned again at the next pass: a replay after the settle would read it as a source of
-the new one.
+the new one. A row served beside the head under the key's other name that states a
+version the plan takes, with no one behind it, goes first: tombstoned, then purged under
+that name alone ([deciding](#deciding)).
 Then:
 
 1. The records of the versions that stay and change are restamped

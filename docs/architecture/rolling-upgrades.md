@@ -36003,7 +36003,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no wire field; `decision_purge.purge_decisions`, `decision_purge._purge_other_name`,
       `decision_purge.heads_under_other_name`, `decision_rederive._kept_under_other_name`,
       `decision_cascade._where_stored`, `decision_cascade_acts.verdict_of`,
-      `decision_cascade_acts.judged_whole`, `decision_sources.cascade_counts`,
+      `decision_cascade_acts.judged_whole`, `decision_cascade_acts.act_versions`,
+      `decision_purge.purge_other_name`, `decision_sources.cascade_counts`,
       `decision_sources.cascade_by_sources`, `speaker_decisions.residue`). A decision a
       labelled write stored in the derived shadow keeps its identity, key and id there, and
       the write left a plain tombstone under the namespace's name, where the decision's
@@ -36018,39 +36019,52 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       with no privacy cause its own edges at the gone documents are dropped, or written
       `kept` for a row a person stands behind, and the row stays served. A key with any
       other row under the namespace's name, standing or tombstoned, keeps that row as its
-      head, and a person behind the shadow's served row keeps the key, in its version plan
-      too; a delete tombstones both rows. N's re-derivation expiry, whose whole purge takes
-      both names, leaves a served row under the shadow's name that a person stands behind,
-      unless the cause is a provider's terms, so the rows N-1 queued from a plan that read
-      the namespace's row alone take no such row. N-1 reads the namespace's name alone: it
-      drops the edges of a key whose head there is a tombstone and whose document left with
-      no privacy cause, and under a privacy cause deletes the rows under the namespace's
-      name alone and confirms the key, whatever stands behind the row in the shadow, and it
-      judges a key both names serve by the namespace's row alone. So a decision N-1 purges
-      keeps its head, history, vectors and the other copies under the shadow's name, and no
-      later pass on N finds the key again, since its edges read `deleted`; the same holds
-      for every decision purged before the upgrade. N-1 deletes no row in the shadow, so a
-      row N kept there stays whichever build judges its key next, and either build leaves
-      served a row in the shadow whose documents left with no privacy cause. N's count, for
-      a caller whose scope leaves no row of the namespace out in an org that may hold a
-      labelled row, takes an edge whose decision has no row under either name only while the
-      label its purge recorded, as rule 1358 says, names no other namespace; N-1 counts
-      every such edge, so while both serve, a decision whose rows N's purge took from the
-      shadow counts on N-1 until its edges are written `deleted`. N's speaker erasure census
-      counts a purged decision's rows and heads under both names; N-1's under the
-      namespace's name alone. A rollback needs no step: N-1 leaves the shadow's rows of the
-      decisions it purges from then on. `tests/unit/test_decision_purge.py`
+      head, judged by its own reason. A person behind the shadow's served row keeps that row
+      alone: a delete then tombstones the head alone and purges the namespace's name alone,
+      and otherwise tombstones both rows and purges both names. A version plan that takes
+      the version the shadow's row states, no one standing behind it, tombstones that row
+      and purges it under the shadow's name alone before the plan's own purge, and a cascade
+      tombstone there under a privacy cause stays beside the head until that purge confirms.
+      A decision whose row in the shadow a person keeps under a privacy cause takes the
+      plan's steps that leave the row: its records under the namespace's name restamped and
+      settled, and the versions a removed source supported purged. N's re-derivation expiry,
+      whose whole purge takes both names, leaves a served row under the shadow's name that a
+      person stands behind, unless the cause is a provider's terms, so the rows N-1 queued
+      from a plan that read the namespace's row alone take no such row. N-1 reads the
+      namespace's name alone: it drops the edges of a key whose head there is a tombstone
+      and whose document left with no privacy cause, and under a privacy cause deletes the
+      rows under the namespace's name alone and confirms the key, whatever stands behind the
+      row in the shadow, and it judges a key both names serve by the namespace's row alone.
+      So a decision N-1 purges keeps its head, history, vectors and the other copies under
+      the shadow's name, and no later pass on N finds the key again, since its edges read
+      `deleted`; the same holds for every decision purged before the upgrade. A key whose
+      row in the shadow N tombstoned for a plan, its purge there still waiting, may be
+      settled by N-1's plan, which leaves that tombstone's rows in the shadow. N-1 deletes
+      no row in the shadow, so a row N kept there stays whichever build judges its key next,
+      and either build leaves served a row in the shadow whose documents left with no
+      privacy cause. N's count, for a caller whose scope leaves no row of the namespace out
+      in an org that may hold a labelled row, takes an edge whose decision has no row under
+      either name only while the label its purge recorded, as rule 1358 says, names no other
+      namespace; N-1 counts every such edge, so while both serve, a decision whose rows N's
+      purge took from the shadow counts on N-1 until its edges are written `deleted`. N's
+      speaker erasure census counts a purged decision's rows and heads under both names;
+      N-1's under the namespace's name alone. A rollback needs no step: N-1 leaves the
+      shadow's rows of the decisions it purges from then on.
+      `tests/unit/test_decision_purge.py`
       (`test_a_decision_stored_in_the_shadow_loses_its_rows_there_before_its_edges_go`,
       `test_a_key_whose_rows_under_the_other_name_are_left_keeps_its_edges`,
       `test_a_purge_of_one_name_leaves_the_rows_under_the_other`),
       `tests/unit/test_decision_cascade_legs.py`
       (`test_a_head_is_read_where_its_decision_is_stored`,
       `test_a_decision_stored_in_the_shadow_is_judged_by_its_row_there`,
-      `test_a_tombstone_under_the_namespace_name_is_kept_while_the_row_beside_it_is_frozen`,
-      `test_a_version_plan_hears_the_row_beside_the_head`,
+      `test_a_tombstone_under_the_namespace_name_is_deleted_while_the_row_beside_it_stays`,
+      `test_a_version_plan_judges_the_head_by_its_own_reason`,
       `test_a_decision_stored_in_the_shadow_that_lost_a_document_is_settled`,
       `test_a_decision_stored_in_the_shadow_whose_documents_went_stays_served`,
       `test_a_decision_stored_in_the_shadow_that_a_removal_reached_in_part_is_judged_whole`),
+      `tests/unit/test_decision_cascade_versions.py`
+      (`test_a_decision_kept_by_its_row_stored_apart_loses_what_a_removal_gave_its_versions`,
+      `test_a_plan_that_takes_the_version_the_row_beside_states_takes_that_row`),
       `tests/unit/test_decision_candidates_sql.py`
       (`test_a_decision_stored_apart_settles_once_its_gone_document_is_judged`),
       `tests/unit/test_decision_rederive.py`

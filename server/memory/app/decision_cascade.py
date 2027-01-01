@@ -78,7 +78,7 @@ from server.memory.app.decision_cascade_acts import (
 )
 from server.memory.domain import protection
 from server.memory.domain.decision_lineage_links import source_address
-from server.memory.domain.delete_marks import is_cascade
+from server.memory.domain.delete_marks import is_cascade, is_cascade_privacy
 from server.memory.domain.labels import left_by_a_move
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
@@ -694,7 +694,7 @@ async def _read_batch(
     served = [h for h in heads.values() if decision_lineage.served(h)]
     authors = await decision_lineage.content_authors_of(org, namespace, served)
     batch.beside_authors = await decision_lineage.content_authors_of(
-        org, namespace, list(beside.values())
+        org, namespace, [b for b in beside.values() if decision_lineage.served(b)]
     )
     others = {
         key
@@ -707,25 +707,29 @@ async def _read_batch(
 async def _where_stored(
     idents: Sequence[IdentityKey], found: Mapping[IdentityKey, MemoryRow]
 ) -> tuple[dict[IdentityKey, MemoryRow], dict[IdentityKey, MemoryRow]]:
-    """Each key's head where its decision is stored, and the served row beside it under
-    the key's other name, by the key's identity. Every key is read under its other name
+    """Each key's head where its decision is stored, and the row beside it under the
+    key's other name, by the key's identity. Every key is read under its other name
     (`decision_purge.heads_under_other_name`, a move's tombstone there left out), in one
     statement, fewer than the reads that tell whether the org may hold a labelled row
     (`namespace_labels.may_hold_labelled_rows_now`) would take. The head is the key's
     newest row under the namespace's name (`found`), or for a key with none there, or
     whose newest row there is the tombstone a move left (`labels.left_by_a_move`), its
     row under the other name. Where the head stays under the namespace's name and the
-    other name holds a served row too (a supersede that failed), that row is beside it.
-    So a verdict judges the rows its readers are served, and what a person stands behind
-    in either keeps the key (R7-R9) from the purge, which takes a key's rows under both
-    names (`decision_purge.purge_decisions`)."""
+    other name holds a served row too (a supersede that failed), or the cascade's
+    tombstone under a privacy cause, whose purge is owed, that row is beside it. So a
+    verdict judges the row its readers are served, a person or a process behind the row
+    beside keeps that row from the purge, which otherwise takes a key's rows under both
+    names (`decision_purge.purge_decisions`), and a version plan that takes the version
+    that row states takes it too (`decision_cascade_acts._take_beside`)."""
     elsewhere = await decision_purge.heads_under_other_name(idents)
     heads, beside = dict(found), {}
     for ident, there in elsewhere.items():
         here = found.get(ident)
         if here is None or left_by_a_move(here):
             heads[ident] = there
-        elif decision_lineage.served(there):
+        elif decision_lineage.served(there) or (
+            there.tombstoned_at is not None and is_cascade_privacy(there.source_trace or "")
+        ):
             beside[ident] = there
     return heads, beside
 
@@ -820,7 +824,7 @@ async def _decide_batch(
     delete's phase 1 takes the row out of every read, and its purge waits too while the
     mutation tables are behind. The whole decision's verdict runs only when no version
     stays. A decision stored apart, under the key's other name, is judged whole
-    (`judged_whole`), never version by version. The keys whose act changed what their
+    (`judged_whole`), and no plan moves its row. The keys whose act changed what their
     lineage keeps send their lineage link sets together once every act is done
     (`_relink`)."""
     now = utc_now()

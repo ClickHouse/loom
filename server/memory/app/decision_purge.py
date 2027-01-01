@@ -37,7 +37,8 @@ further group.
 
 `purge_keys` runs `purge_decisions`' steps over the keys of another identity, with no
 lineage and under the namespace's name alone: the shared proven-query records a user erasure
-removes by their writer.
+removes by their writer. `purge_other_name` runs them under the keys' other name alone, with
+no lineage: the row a removal's version plan took beside a decision that stays.
 
 `settle_versions` and `purge_versions` apply a removal's plan for one decision that keeps
 some of its versions (`decision_removal.decide_versions`): the first settles the versions
@@ -244,6 +245,39 @@ async def purge_decisions(
         both_names=other_name,
     )
     return len(confirmed)
+
+
+async def purge_other_name(
+    org: str,
+    keys: Sequence[MemoryKey],
+    *,
+    vectors: Literal["now", "window"],
+    due_by: datetime | None = None,
+) -> list[MemoryKey]:
+    """The rows of these extractor decisions under each key's other name alone
+    (`_purge_other_name`: the derived shadow, where a labelled write stored a decision),
+    in groups of at most `GROUP_KEYS` keys: the row the cascade found beside a key's row
+    under the namespace's name, which a removal's version plan took. The rows, records,
+    edges and lineage links under the namespace's name stay the decision's, and no label
+    is recorded: no edge is written. Answers the keys with nothing left there; the caller
+    calls again with the rest."""
+    confirmed: list[MemoryKey] = []
+    for namespace, names in _groups(keys, store.EXTRACTOR).items():
+        for start in range(0, len(names), store.GROUP_KEYS):
+            group = names[start : start + store.GROUP_KEYS]
+            with governance_journal.not_journalled("decision.purge"):
+                done = await _purge_other_name(
+                    org,
+                    namespace,
+                    store.EXTRACTOR,
+                    group,
+                    vectors=vectors,
+                    due_by=due_by,
+                    saga="",
+                    tag="",
+                )
+            confirmed += [(namespace, *store.EXTRACTOR, k) for k in done]
+    return confirmed
 
 
 async def mutations_running() -> bool:
