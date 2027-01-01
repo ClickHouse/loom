@@ -871,9 +871,9 @@ listed `held` is left out where a wait row of the erasure names it:
 | `decisions:<table>`                                                                                                                                                  | Rows the recorded decision keys still hold in `loom.memory`, `loom.memory_versions`, `loom.decision_reviews`, and their edges still served in `loom.decision_sources`.                                                                                                                                                                                                                                                                                                      | `speaker.decisions`      |
 | `decisions:pg:<table>`                                                                                                                                               | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_journal`.                                                                                                                                                                                                                                                                                                                                                                            | `speaker.decisions`      |
 | `decision_scrub:<table>`                                                                                                                                             | What a kept decision's scrubbed versions and deleted proposals still hold: a record or field row not scrubbed or below its record's highest version, other than the copy of a record's highest row kept at its first version, a conflict row naming one, an edge quote supporting only them, a memory version holding their text not redacted, and a proposal still stored.                                                                                                 | `speaker.decisions`      |
-| `decision_people:<table>`                                                                                                                                            | The rows of a kept decision, or of a purged decision's key, whose people fields were cleared that still hold one of the person's keys: a live memory row's people tag, a record row of any version, status or writer, an owner or decision maker field row, and an owner or decision maker conflict row either side of which holds one.                                                                                                                                     | `speaker.decisions`      |
+| `decision_people:<table>`                                                                                                                                            | The rows of a kept decision, or of a purged decision's key, whose people fields were cleared that still hold one of the person's keys: a live memory row's people tag, under the namespace's name or its derived shadow's, a record row of any version, status or writer, an owner or decision maker field row, and an owner or decision maker conflict row either side of which holds one.                                                                                 | `speaker.decisions`      |
 | `decision_scrub:pg:<table>`                                                                                                                                          | Under the Postgres authority, the revisions in `memory_journal` of a kept decision's scrubbed memory versions that still hold their text.                                                                                                                                                                                                                                                                                                                                   | `speaker.decisions`      |
-| `decision_people:pg:memory_current`                                                                                                                                  | Under the Postgres authority, the live heads of a kept decision, or of a purged decision's key, whose people fields were cleared that still hold one of the person's people tags.                                                                                                                                                                                                                                                                                           | `speaker.decisions`      |
+| `decision_people:pg:memory_current`                                                                                                                                  | Under the Postgres authority, the live heads of a kept decision, or of a purged decision's key, under the namespace's name or its derived shadow's, whose people fields were cleared that still hold one of the person's people tags.                                                                                                                                                                                                                                       | `speaker.decisions`      |
 | `notes:loom.knowledge_source_rules`                                                                                                                                  | `document` exclusion rule notes the retitle would still change.                                                                                                                                                                                                                                                                                                                                                                                                             | `speaker.rewrite`        |
 | `loom.read_receipts`, `loom.read_receipts_private`                                                                                                                   | Receipts that still name the person as the person read for or the audience by an identifier that is no Loom user id, in the scope's namespaces and their mirrors.                                                                                                                                                                                                                                                                                                           | `speaker.receipts`       |
 | `loom.citation_credits`                                                                                                                                              | The same of the citation credits, which name the person as the end user or the subject a trusted caller acted for.                                                                                                                                                                                                                                                                                                                                                          | `speaker.receipts`       |
@@ -953,6 +953,22 @@ counts it in `decisions_person_removed`, or on the mirror's line.
 A record whose text is not valid JSON is found by a key in its text, where its refs hold
 one: ClickHouse's JSON functions read no field of such a text, and the rewrite reads it as
 Python parses it.
+A decision a labelled write stored in the namespace's derived shadow keeps its edges and
+records under the namespace's name and leaves a move's tombstone there
+(`labels.left_by_a_move`), which no read serves. The step's judge of a document
+(`speaker_saga._judged_decisions`, which the hold release and the judge of a mining after
+the erasure share) reads such a decision's row under the shadow's name where the
+namespace's row is a move's tombstone or gone (`speaker_decisions.find_decisions` with
+`apart`, through `decision_purge.heads_under_other_name`, the read the cascade judges by),
+so it finds, records and purges it, the purge taking its rows under both names. Its row
+where it is stored (`speaker_decisions.stored_rows`) serves it and gives its name and
+label set there, and its texts are read from its records and edges under the namespace's
+name. Its memory versions are read under both names, where the judgement reads them and
+where the scrub of a kept decision names, redacts and counts them
+(`decision_purge.version_ids`, `decision_purge.scrub_left`). One the step leaves outside
+its reach is recorded with its key naming the shadow and its row's label set ([copies left
+outside](#copies-left-outside)). The preview reads the namespace's rows alone and lists no
+such decision, as a read of the namespace serves none.
 The person's keys are the entity person keys of the scope's emails, which the saga draws
 from the stored email hashes once the entity key is loaded, and those of the records the
 person's upstream ids name in the identity stream of each searched source of their kind,
@@ -1014,8 +1030,8 @@ they rewrite any writer's records at the memory key and untag any writer's live 
 and the decision cascade rewrites the key's records under the extractor's lease, so no
 two rewrites of one record in the erasure form overlap, which would delete each other's
 copy at the record's first version. The writers are those that hold a row at the memory
-key or its history, read whoever asked for the erasure. A lease held past its wait fails
-the step, which runs again.
+key or its history, under the namespace's name or its derived shadow's, read whoever asked
+for the erasure. A lease held past its wait fails the step, which runs again.
 
 1. Its records are rewritten once in place, built from storage (`records.restamp_records`
    in its erasure form, which also deletes the lower versions and field rows, which may
@@ -1059,7 +1075,11 @@ the step, which runs again.
    erasure cause: a mined change stored as a proposal leaves its source's edge naming it.
    An edge rewritten since that stamp's read leaves the step to run again.
 4. The person's people tags leave the decision's live rows: one memory version over each
-   head, with the head's content (a head written since its read is read again).
+   head, with the head's content (a head written since its read is read again). The rows
+   are read under the namespace's name and its derived shadow's, where a labelled write
+   stores a row at the key, a person's kept version among them, with its tags, while the
+   key's records stay under the namespace's name; the census counts the tags left under
+   both names.
 
 No decision version is added and no said time changes, so the current version stays
 current. The cached answers of each namespace holding a kept decision changed go after
@@ -1407,18 +1427,25 @@ confirmation, and for a decision its whole quotes of the person's turns
 the runs of the person's words it was found by (`FoundDecision.runs`), since a document
 the preview did not list, or one in an included mirror, has no runs recorded. A row keeps
 the few hashes its texts hold, never every run of a long source; a row rewritten after it
-was left is judged on the words it held then. The table holds keys, bases, label set ids
-and hashes, never text, and keeps no TTL: an unjudged row stays findable by the person's
-hashes it keeps until a later confirmation judges it. A stored scope names the person by
-at least one identifier, so every row keeps a hash that a later preview by the same
-identifiers looks it up by, an upstream id where one of its blocks matches it. The erasure
-id is part of the key, so two erasures of different people that leave the same row each
-keep their own hashes. The table has no agent, user or session column, the one departure
-from the identity tuple here: no principal acts on a row, as on a suppression entry, and
-its namespace is the row's own. A decision's or memory's key holds its agent, user and
-session, so a user erasure deletes the rows whose key names the user, as it deletes the
-user's memories (`speaker_outside_rows.delete`); a session erasure keeps the memories
-written in the session, and these rows with them. Each row is recorded in the saga's items
+was left is judged on the words it held then. A decision a labelled write stored in the
+namespace's derived shadow is recorded under the namespace with its key naming the shadow
+and its row's label set, as a shadow row is: a preview lists it only where its caller
+reads every namespace of that label set, and counts it in `outside_rows_more` otherwise,
+as it counts a shadow row. A decision recorded under the namespace's key before a labelled
+write moved it, and under the shadow's after, is listed and counted once, listed only
+under the shadow's label sets, and a later confirmation judges it once by the namespace's
+key. The table holds keys, bases, label set ids and hashes, never text, and keeps no TTL:
+an unjudged row stays findable by the person's hashes it keeps until a later confirmation
+judges it. A stored scope names the person by at least one identifier, so every row keeps
+a hash that a later preview by the same identifiers looks it up by, an upstream id where
+one of its blocks matches it. The erasure id is part of the key, so two erasures of
+different people that leave the same row each keep their own hashes. The table has no
+agent, user or session column, the one departure from the identity tuple here: no
+principal acts on a row, as on a suppression entry, and its namespace is the row's own. A
+decision's or memory's key holds its agent, user and session, so a user erasure deletes
+the rows whose key names the user, as it deletes the user's memories
+(`speaker_outside_rows.delete`); a session erasure keeps the memories written in the
+session, and these rows with them. Each row is recorded in the saga's items
 (`outside_left`), which both stores keep, before the table. A resume that records a row
 again and the replay after a restore of ClickHouse write it at the version its item holds,
 the one first written, below any later confirmation's mark.

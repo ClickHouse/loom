@@ -244,6 +244,22 @@ def frozen_by(
     )
 
 
+async def content_authors_of(org: str, namespace: str, rows: Sequence[MemoryRow]) -> dict[str, str]:
+    """memory_key → the actor of the first version holding the content of `rows` (one per
+    key) of the namespace `namespace`: under its name, whose versions came before any move,
+    then, for a row stored under the key's other name whose content no version here holds,
+    under that name. A key missing from the answer has an unknown author."""
+    authors = await store.content_authors(
+        org, namespace, [(r.memory_key, row_content_sha256(r)) for r in rows]
+    )
+    apart = [r for r in rows if r.namespace != namespace and r.memory_key not in authors]
+    if apart:
+        authors |= await store.content_authors(
+            org, apart[0].namespace, [(r.memory_key, row_content_sha256(r)) for r in apart]
+        )
+    return authors
+
+
 def decision_frozen_reason(
     row: MemoryRow,
     record: dict[str, Any],
