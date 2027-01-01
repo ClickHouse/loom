@@ -256,9 +256,9 @@ _READ = "/*label*/"
 # read it and it is no delete (1), it is a delete (2), the request may read it and a read
 # by key serves it before another name's version (4, `reads.SERVED_ROWS`), and the request
 # may read it (8). The label condition is tested on the version's own row
-# (`label_scope.fill`), and written once. A turn holds only versions the request may read;
-# the search ranks each name's head at the bound by these bits too
-# (`past_time_search._by_name`), and that head may be one it may not read.
+# (`label_scope.fill`), and written once. A turn holds only versions the request may read,
+# and so does the head at the bound the search ranks each name by with these bits
+# (`past_time_search._by_name`).
 _TURN_FLAGS = (
     "toUInt8((((/*label*/) AS turn_readable) AND tombstoned_at IS NULL)"
     " + 2 * (tombstoned_at IS NOT NULL) + 4 * (turn_readable AND "
@@ -1112,7 +1112,9 @@ def _head_of(column: str, order: str, among: str) -> str:
     return f"argMaxIf({column}, (version, {order}), {_COUNTED}{among})"
 
 
-# The clause that keeps the versions the label condition admits.
+# The clause that keeps the versions the label condition admits: `_reduced`, the list
+# form of `heads_behind` and a search's set (`past_time_search.as_of_set`) take a key's
+# head from them.
 _READABLE = " AND /*label*/"
 
 
