@@ -30985,11 +30985,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       caller marks its ledger row as one that touched a labelled row. Under the Postgres
       authority N's call waits for a name the caller reads whole at its barrier and, of
       the other names, for the revisions whose journal row its scope admits or is not
-      found, read after a probe in one statement of at most 1,000 owed deliveries and
-      1,000 delivery markers a name, read again while a name holds more (503
-      `PROJECTION_BEHIND` past the wait), and on self-managed replicas confirms only the
-      delivery markers of those revisions, in a confirm of its own; both waits share one
-      `LOOM_PG_PROJECTION_WAIT_MS`, which the time of the probe and of the statement does
+      found, read in one statement of at most 1,000 rows, owed deliveries and delivery
+      markers together (503 `PROJECTION_BEHIND` past it), and on self-managed replicas
+      confirms only the delivery markers of those revisions, in a confirm of its own; both
+      waits share one `LOOM_PG_PROJECTION_WAIT_MS`, which the statement's own time does
       not count toward. A direct write's marker in a name whose rows the caller may not
       read whole holds no rollback; in a name the caller reads whole it is confirmed at
       the barrier, as on N-1, so a captured chunk there can still hold the call or make it
@@ -31488,11 +31487,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1197. **A document read or search at a past time holds the request's store figures back
       from its start** (no migration, no setting, no wire field, no stored form;
-      `request_work.scope_and_withhold` in `past_time.get_past` and `search_past`). N's
-      `knowledge.get` with `known_as_of` or `revision`, `knowledge.search` with
-      `known_as_of` and the knowledge section of a `search.query` with `known_as_of`,
-      which calls `knowledge.search` (`fanout._knowledge_at`), decide the hold before
-      their first statement, under the request's label scope of the namespace and the org
+      `past_time._hold_store_figures`). N's `knowledge.get` with `known_as_of` or
+      `revision`, `knowledge.search` with `known_as_of` and the knowledge section of a
+      `search.query` with `known_as_of`, which calls `knowledge.search`
+      (`fanout._knowledge_at`), decide the hold before their first statement, under the
+      request's label scope of the namespace and the org
       (`request_work.withhold_store_parts_under`), whatever they find. N-1 decides it only
       at the head reads (`source_claims.served_document`, `served_heads`), which a search
       whose legs find no hit and a read of an address whose copy is withheld never reach.
@@ -35098,12 +35097,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not read holds no N read, answers no 503, names no `writes_parked`, refuses no
       review queue, withholds no `bulk_revision` and leaves no `projection` line in a
       report's `skipped`. N-1 waits for every revision of the names it reads, so any of
-      those can follow a write to a row the caller does not read. While both builds serve,
-      the same read can wait, answer 503 or note a parked write by the replica that served
-      it. The statements read the tables N-1 reads and write nothing. No operator step is
-      needed and a rollback needs none.
-      `tests/unit/test_reads_wait_for_readable_revisions.py` checks N's side, and the
-      `integration-postgres` job runs N's statements
+      those can follow a write to a row the caller does not read. `namespace.rollback`
+      waits for the names its caller may not read whole as the rule on its removal totals
+      states, through this probe and statement on N: at most 1,000 owed deliveries and
+      1,000 delivery markers a name, read again while a name holds more. N-1 reads them in
+      one statement of at most 1,000 rows, owed deliveries and delivery markers together,
+      and answers 503 `PROJECTION_BEHIND` past it. Neither build counts the time of those
+      reads toward `LOOM_PG_PROJECTION_WAIT_MS`. A document read or search at a past time
+      holds the request's store figures back as the rule on that hold states, on N under
+      the scope its wait then follows (`request_work.scope_and_withhold` in
+      `past_time.get_past` and `search_past`): N waits for the revisions that scope
+      admits, N-1 for every revision of the namespace. While both builds serve, the same
+      read can wait, answer 503 or note a parked write by the replica that served it. The
+      statements read the tables N-1 reads and write nothing. No operator step is needed
+      and a rollback needs none. `tests/unit/test_reads_wait_for_readable_revisions.py`
+      checks N's side, and the `integration-postgres` job runs N's statements
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
