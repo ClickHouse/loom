@@ -9,7 +9,7 @@ import sys
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from server.auth import namespace_rows
 from server.cli._apply import add_apply_flags
@@ -18,6 +18,9 @@ from server.core import pg, pg_mirrors, pg_registry
 from server.core.error_summary import error_summary
 from server.core.usage_counters import RECALL_COUNT, usage_join
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
+
+if TYPE_CHECKING:
+    from server.erasure.store.steps_memory import Reach
 
 
 def _bucket_client_installed() -> bool:
@@ -747,11 +750,11 @@ async def _label_heads_left(
     `LABEL_HEADS_STEP` left them: for a saga that completed without that step, the
     scope's head rows whose document holds no row at that version; and for a namespace
     saga whose steps name `label_reach.STEP`, whichever build ran that step, the same
-    rows among those it reached in other namespaces, which such a build took whole
-    through the document steps without their heads (`_reached`). A document written
-    since the census, or one a legal hold keeps, holds its row, so its head stays.
-    Counted, and with `resume` deleted, beside the documents a legal hold covers, under
-    the heads' step's own name. How many are left."""
+    rows among those it reached in other namespaces of a label set its plan admits there,
+    which such a build took whole through the document steps without their heads
+    (`_reached`). A document written since the census, or one a legal hold keeps, holds
+    its row, so its head stays. Counted, and with `resume` deleted, beside the documents
+    a legal hold covers, under the heads' step's own name. How many are left."""
     from server.erasure.app import label_reach
     from server.erasure.app.saga_steps import LABEL_HEADS_STEP
 
@@ -768,30 +771,22 @@ async def _label_heads_left(
     return left
 
 
-async def _reached(
-    row: Mapping[str, Any], scope: str | Sequence[str]
-) -> dict[str, tuple[Sequence[int], Sequence[str]]]:
-    """{namespace: (label sets, removal entries)} the saga's `label_reached.erase` step
-    reached outside its scope, as the step finds them again on a rerun: from the label
-    state at the incarnation of the erasure's recorded time (`labels.label_reached_rows`),
-    which outlives the rows the erasure deleted, less a namespace the stored plan admits
-    nothing of. Empty for a saga with no plan (`label_reach.PLAN_KEY`)."""
+async def _reached(row: Mapping[str, Any], scope: str | Sequence[str]) -> dict[str, Reach]:
+    """{namespace: (label sets, removal entries, admitted label sets)} the saga's
+    `label_reached.erase` step reached outside its scope and its stored plan admits rows
+    of, as the step finds them again on a rerun (`label_reach.admitted_reach`): from the
+    label state at the incarnation of the erasure's recorded time, which outlives the rows
+    the erasure deleted, with the label sets the plan admits there (None: every reached
+    one, under an org-wide plan), so the check is never wider than the step. Empty for a
+    saga with no plan."""
     from server.core.ch import decision_reads
     from server.erasure.app import label_reach
-    from server.erasure.store.mutations import recorded
-    from server.memory.app import labels
+    from server.erasure.store.rows import RequestRow
 
-    plan = json.loads(str(row.get("detail") or "{}")).get(label_reach.PLAN_KEY)
-    names = label_reach.label_names(scope)
-    if plan is None or not names:
-        return {}
+    request = cast(RequestRow, dict(row))
     with decision_reads():
-        reached = await labels.label_reached_rows(
-            str(row["org"]), names, before=label_reach.incarnation_at(recorded().timestamp())
-        )
-    return {
-        n: (r.label_set_ids, r.entries) for n, r in reached.items() if plan == "org" or plan.get(n)
-    }
+        reached = await label_reach.admitted_reach(str(row["org"]), scope, request)
+    return {n: (r.label_set_ids, r.entries, admitted) for n, r, admitted in reached}
 
 
 async def _heads_left(
@@ -799,15 +794,16 @@ async def _heads_left(
     row: Mapping[str, Any],
     scope_type: str,
     scope: str | Sequence[str],
-    reach: tuple[Sequence[int], Sequence[str]] | None,
+    reach: Reach | None,
     what: str,
     *,
     resume: bool,
 ) -> int:
     """The scope's label heads whose document holds no row at that version, with `reach`
-    those of the rows a label reach reached alone (`steps_memory.label_heads_left`):
-    counted, and with `resume` deleted beside the documents a legal hold covers, under
-    the saga's id and the heads' step's name. How many are left."""
+    those of the rows a label reach reached and its plan admits alone
+    (`steps_memory.label_heads_left`): counted, and with `resume` deleted beside the
+    documents a legal hold covers, under the saga's id and the heads' step's name. How
+    many are left."""
     from server.erasure.app.saga_steps import LABEL_HEADS_STEP, beside_holds
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_memory
@@ -1979,9 +1975,9 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "that erasure may have left computed from erased vectors; and for a saga whose "
         "steps name no document_label_heads.delete, the scope's document_label_heads rows "
         "whose document holds no row at that version, for a saga whose steps name "
-        "label_reached.erase the same rows among those it reached in other namespaces, and "
-        "the same rows at the addresses of every held document whose release finished since "
-        "then, read from the hold waits. "
+        "label_reached.erase the same rows among those it reached in other namespaces and "
+        "its plan admits, and the same rows at the addresses of every held document whose "
+        "release finished since then, read from the hold waits. "
         "A build without those steps left them; --resume deletes them, rewrites to "
         "<erased> a user named on a memory or in a document, and re-centres each "
         "clustered copy from the rows left, one namespace at a time under its clusters "

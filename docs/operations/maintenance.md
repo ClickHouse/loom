@@ -322,8 +322,8 @@ without that step completed, it also counts the scope's rows of
 `loom.documents`: the label heads the documents step left. For a namespace saga whose
 `steps_completed` names `label_reached.erase`, whichever build ran it, it counts the same
 rows among those the step reached in other namespaces (of a label set or removal entry
-naming an erased name, in each namespace whose rows the erasure's plan admitted), as a
-rerun of the step finds them from the label state: a build without the heads' step took
+naming an erased name, and of a label set the erasure's plan admits there), as a rerun
+of the step finds them from the label state: a build without the heads' step took
 those documents whole and left their heads. It counts the same rows, too, at the address
 of each document whose release from a legal hold finished since the `--completed-since`
 time, a label reach's release among them, a user's alone for a user's erasure: a build

@@ -2724,12 +2724,16 @@ _REACHED: Final = (
     "(label_set_id IN {reach_sets:Array(UInt64)}"
     " OR hasAny(reach_removed, {reach_entries:Array(String)}))"
 )
-# The label sets and removal entries a label reach reached in one namespace.
-Reach = tuple[Sequence[int], Sequence[str]]
+# Of those, the rows of a label set the erasure's plan admits (`steps_labels._hit`).
+_REACH_ADMITTED: Final = "label_set_id IN {reach_admitted:Array(UInt64)}"
+# The label sets and removal entries a label reach reached in one namespace, and the label
+# sets its plan admits there (None: every reached one, under an org-wide plan).
+Reach = tuple[Sequence[int], Sequence[str], Sequence[int] | None]
 
 
 # The scope of a saga as the label heads and documents both hold it: a namespace saga's
-# namespaces, or a user saga's own rows; with `reach`, those rows the label reach reached.
+# namespaces, or a user saga's own rows; with `reach`, those rows the label reach reached
+# and its plan admits, as the step takes them.
 def _heads_scope(
     scope_type: str, scope: str | Sequence[str], reach: Reach | None = None
 ) -> tuple[str, dict[str, Any]]:
@@ -2741,12 +2745,12 @@ def _heads_scope(
         where, params = "user_id = {uid:String}", {"uid": str(scope)}
     if reach is None:
         return where, params
-    sets, entries = reach
-    return f"{where} AND {_REACHED}", {
-        **params,
-        "reach_sets": list(sets),
-        "reach_entries": list(entries),
-    }
+    sets, entries, admitted = reach
+    params = {**params, "reach_sets": list(sets), "reach_entries": list(entries)}
+    if admitted is None:
+        return f"{where} AND {_REACHED}", params
+    params["reach_admitted"] = list(admitted)
+    return f"{where} AND {_REACHED} AND {_REACH_ADMITTED}", params
 
 
 # The scope's label head rows whose document holds a row at that version in
@@ -2778,9 +2782,10 @@ async def label_heads_left(
     version in `loom.documents`: what an erasure run by a build with no
     `document_label_heads.delete` step left, or a release of held documents by such a
     build. With `reach`, the label sets and removal entries a label reach reached in the
-    scope's namespace, only the heads of those rows: what such a build's label reach left
-    in a namespace it reached. Read as a decision, sequentially consistent: a replica
-    behind a document written since would count its head, and the delete would take it."""
+    scope's namespace and the label sets its plan admits there, only the heads of those
+    rows: what such a build's label reach left in a namespace it reached, and no more.
+    Read as a decision, sequentially consistent: a replica behind a document written
+    since would count its head, and the delete would take it."""
     client = ch or _default_client()
     where, params = _heads_scope(scope_type, scope, reach)
     with sequential_reads(), decision_reads():

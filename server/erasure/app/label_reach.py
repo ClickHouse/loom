@@ -168,15 +168,9 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
     counted: an episode, which a version that stays may still carry, and a row the plan
     leaves, which the step records for `outside`. Nothing without a plan. Decision
     statements."""
-    plan = json.loads(str(row.get("detail") or "{}")).get(PLAN_KEY)
-    names = label_names(namespace)
-    if plan is None or not names:
-        return {}
     out: dict[str, int] = {}
     with decision_reads():
-        for n, r, admitted in await _by_plan(org, names, plan):
-            if admitted == []:
-                continue
+        for n, r, admitted in await admitted_reach(org, namespace, row):
             sets, entries = r.label_set_ids, r.entries
             counts = await steps_labels.count_reached(org, n, sets, entries, admitted)
             docs = await steps_labels.reached_documents(org, n, sets, entries, admitted)
@@ -191,6 +185,22 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
                 key = f"{REACHED_RESIDUE}{table}"
                 out[key] = out.get(key, 0) + count
     return out
+
+
+async def admitted_reach(
+    org: str, namespace: str | Sequence[str], row: RequestRow
+) -> list[tuple[str, labels.Reached, list[int] | None]]:
+    """Each namespace the erased label names of the scope reach whose rows the request's
+    plan admits, with what it holds of them and the label set ids the plan admits there
+    (None: every one, under an org-wide plan), read as the step reads them (`_by_plan`).
+    Empty without a plan."""
+    plan = json.loads(str(row.get("detail") or "{}")).get(PLAN_KEY)
+    names = label_names(namespace)
+    if plan is None or not names:
+        return []
+    return [
+        (n, r, admitted) for n, r, admitted in await _by_plan(org, names, plan) if admitted != []
+    ]
 
 
 async def _by_plan(

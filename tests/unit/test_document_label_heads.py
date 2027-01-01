@@ -627,6 +627,46 @@ def test_re_verify_deletes_the_heads_a_label_reach_left_in_the_namespaces_it_rea
     assert "label heads a label reach in team left: deleted 1; left 0" in out
 
 
+@_LOCAL
+def test_re_verify_takes_no_head_of_a_label_set_the_reachs_plan_does_not_admit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `loom erasure-re-verify --completed-since` takes a head the label reach's
+    step would not: the reach reaches label sets 7 and 9 in `team` and the plan admits set
+    7 alone, so the step took `doc://a` (set 7) whole and left `doc://g` (set 9), whose row
+    another delete took. The check counts and deletes `doc://a`'s head and keeps
+    `doc://g`'s, as it keeps `doc://b`'s, whose row stays, and `shared`'s `doc://x`'s,
+    which the reach does not reach."""
+    monkeypatch.setattr(saga_steps, "beside_holds", _beside)
+
+    async def reached(org: str, names: Any, *, before: int) -> dict[str, labels.Reached]:
+        return {"team": labels.Reached((7, 9), ())}
+
+    monkeypatch.setattr(labels, "label_reached_rows", reached)
+    row = {
+        "id": ERASURE,
+        "org": "acme",
+        "steps_completed": ["documents.tombstone", saga_steps.LABEL_HEADS_STEP, label_reach.STEP],
+        "detail": json.dumps({label_reach.PLAN_KEY: {"team": [7]}}),
+    }
+
+    async def scenario() -> tuple[int, int, list[dict[str, Any]]]:
+        ch = _client(tmp_path)
+        await _reached_world(ch)
+        await ch.execute(
+            "DELETE FROM loom.documents WHERE source_uri IN ('doc://a', 'doc://g', 'doc://x')"
+        )
+        with erasure_mutations.recorded_scope(datetime(2026, 12, 3, 9, 30, 5)):
+            counted = await hygiene._label_heads_left(ch, row, "namespace", ["legal"], resume=False)
+            after = await hygiene._label_heads_left(ch, row, "namespace", ["legal"], resume=True)
+        return counted, after, await ch.query_all(_REACHED_HEADS)
+
+    counted, after, heads = asyncio.run(scenario())
+    assert (counted, after) == (1, 0)
+    kept = [("shared", "doc://x"), ("team", "doc://b"), ("team", "doc://g")]
+    assert heads == [{"namespace": ns, "source_uri": u} for ns, u in kept]
+
+
 _SINCE = datetime(2026, 1, 2, 3, 4, 5)
 _AFTER, _BEFORE = "'2026-01-02 04:00:00'", "'2026-01-02 02:00:00'"
 _RELEASE_USER = "00000000-0000-0000-0000-0000000004e2"

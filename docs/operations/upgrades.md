@@ -4614,9 +4614,9 @@ A namespace or user erasure the previous build completes once the label heads ex
 (migration 552), during the rollout or after a rollback, leaves the rows of its scope in
 `loom.document_label_heads`: addresses, versions, label columns and writers, no text, and
 reports no residue. So does the erasure of a label namespace, at the documents of other
-namespaces it takes whole because their newest row carries the label, and a release of the
-documents a legal hold kept from an erasure, when the previous build runs either. Once the
-newer build serves alone, run
+namespaces it takes whole because their newest row carries the label and its plan admits
+that row, and a release of the documents a legal hold kept from an erasure, when the
+previous build runs either. Once the newer build serves alone, run
 `loom erasure-re-verify --completed-since <the rollout's start> --resume`: it finds each
 erasure whose steps name no `document_label_heads.delete` and deletes the head rows its
 scope left, and for each whose steps name `label_reached.erase` the head rows of those
