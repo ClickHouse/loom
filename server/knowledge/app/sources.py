@@ -1724,10 +1724,11 @@ def assigned_full_interval(src: KnowledgeSource) -> int:
 
 # What a reader is not shown of an assigned source's sync, with its held puts
 # (`_withhold_turn_counts`): the counts of its turns and of its copies, which a turn
-# records once for every copy. Of a mirrored assignment they describe documents only the
-# readers each copy's list admits may know of, as a native mirrored source's counts are
-# shown to none, and of a namespace assignment copies that may carry a removal entry the
-# reader does not hold (`source_passes.counts_decided`).
+# records once for every copy, and `profile_changed`, which a retirement the share guard
+# holds over every copy keeps set. Of a mirrored assignment they describe documents only
+# the readers each copy's list admits may know of, as a native mirrored source's counts
+# are shown to none, and of a namespace assignment copies that may carry a removal entry
+# the reader does not hold (`source_passes.counts_decided`).
 _TURN_COUNTS = (
     "documents_seen",
     "changed",
@@ -1746,6 +1747,7 @@ _TURN_COUNTS = (
     "links_refused",
     "facets_dropped",
     "pending_transcription",
+    "profile_changed",
     *schedule.OBJECT_COUNTS,
 )
 # The held puts' fields (`domain.checks_held_shown`): each names its copy's address.
@@ -1825,13 +1827,13 @@ def _withhold_unserved(
     entries: Sequence[KnowledgeSourceEntry | KnowledgeSourceInspectOutput],
     counted: bool,
 ) -> None:
-    """Withhold the turn counts and held puts of the sync block of each source of `found`
-    whose copies carry their uploads' labels from a caller not `counted`, whose label scope
-    may hide a document of the namespace or could not be read (`_counts_decided`), and
-    mark its entry `counts_withheld`: the block's zeros are no count, nor are the access
-    counts, the progress figures and the unread counts left out for such a caller. The
-    counts were recorded once, for every copy, so no count can be made again for the
-    caller: it is shown none, as for a mirrored assignment."""
+    """Withhold the turn counts, held puts and `profile_changed` of the sync block of each
+    source of `found` whose copies carry their uploads' labels from a caller not
+    `counted`, whose labels may hide a document of the namespace or could not be read
+    (`_counts_decided`), and mark its entry `counts_withheld`, which says that the block's
+    zeros are no count and that its access counts, progress figures and unread counts are
+    withheld too. The counts were recorded once, for every copy, so no count can be made
+    again for the caller: it is shown none, as for a mirrored assignment."""
     if counted:
         return
     for src, entry in zip(found, entries, strict=True):
@@ -1912,20 +1914,12 @@ def _shown_sync(
 
 
 async def _count_withheld(
-    org: str,
-    namespace: str,
-    found: list[KnowledgeSource],
-    entries: list[KnowledgeSourceEntry],
-    *,
-    counted: bool,
+    org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
 ) -> None:
-    """The copy counts of each listed source's sync block as the caller is served them.
-    Of a source whose copies carry their uploads' labels, none to a caller not `counted`
-    (`_withhold_unserved`). Of every source whose copies are withheld, `copies_withheld`
-    counts the live copies it holds that the caller's scope of the namespace serves: one
-    statement for each 500 of them (`count_copies_by_source`), and none when no source is
+    """Set `copies_withheld` of every listed source whose copies are withheld to the
+    live copies it holds that the caller's scope of the namespace serves: one statement
+    for each 500 of them (`count_copies_by_source`), and none when no source is
     withheld."""
-    _withhold_unserved(found, entries, counted)
     withheld = {
         s.source_id: e.sync
         for s, e in zip(found, entries, strict=True)
@@ -2448,14 +2442,14 @@ async def _require_rate_owner(src: KnowledgeSource) -> None:
 
 async def _sources_and_states(
     org: str, namespace: str
-) -> tuple[list[KnowledgeSource], dict[str, dict[str, str]]]:
+) -> tuple[list[KnowledgeSource], dict[str, dict[str, str]], dict[str, exclusion_store.StoredList]]:
     """The namespace's sources and their sync states, both read sequentially: a list that
     follows the caller's own change of a source, as the dashboard's does, holds the items
-    and channels that change stored."""
+    and channels that change stored. Then each source's stored exclusion list, by name."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
         states = await store.read_states(org, namespace, {s.name: s.source_id for s in found})
-    return found, states
+    return found, states, await exclusion_store.read(org, namespace, [s.name for s in found])
 
 
 async def handle_knowledge_source_list(
@@ -2466,8 +2460,7 @@ async def handle_knowledge_source_list(
     ch.set_query_tag("knowledge.source.list")
     if input.presentable:
         return await presenters.list_presentable(input)
-    found, states = await _sources_and_states(input.org, input.namespace)
-    lists = await exclusion_store.read(input.org, input.namespace, [s.name for s in found])
+    found, states, lists = await _sources_and_states(input.org, input.namespace)
     entries = []
     caller = _Caller()
     viewer = _WorkerViewer(caller)
@@ -2568,7 +2561,8 @@ async def handle_knowledge_source_list(
             )
         )
     _fill_rates(found, entries, await _list_rates(input.org, rated, viewer), sync_details, now)
-    await _count_withheld(input.org, input.namespace, found, entries, counted=counted)
+    await _count_withheld(input.org, input.namespace, found, entries)
+    _withhold_unserved(found, entries, counted)
     await _fill_revocations(
         input.org,
         input.namespace,

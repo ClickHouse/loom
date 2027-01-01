@@ -3723,9 +3723,9 @@ export function heldPartitionLines(sync: Pick<KnowledgeSourceSync, "absent_held"
 
 /** The badge of a source that synced but whose sync counts the server withheld. */
 export const SYNC_COUNTS_WITHHELD_BADGE = "Counts withheld";
-/** Why: the caller's labels may hide some of the source's documents. */
+/** Why: the caller's labels may hide a document of the namespace, or could not be read. */
 export const SYNC_COUNTS_WITHHELD =
-  "The last sync ended. Your labels may hide some of this source's documents, so its counts are not shown, nor whether it holds a retirement.";
+  "The last sync ended. Your labels may hide a document of this namespace, or could not be read, so this source's counts are not shown, nor whether it holds a retirement.";
 
 /** Whether the server withheld an assigned source's sync counts from the caller: a source
  *  assigned with namespace access whose entry says `counts_withheld`. Its turn counts and
@@ -7230,7 +7230,7 @@ export function acceptAbsentDescription(
   countsWithheld = false,
 ): string {
   if (countsWithheld)
-    return `Your labels may hide some documents of ${name}, so how many copies its last full listing no longer names is not shown. Accepting requests a full sync that retires every copy the source no longer lists, if a retirement is held. Retired copies leave search. If the source lists a document again, a later sync imports it again.`;
+    return `Your labels may hide a document of this namespace, or could not be read, so how many copies the last full listing of ${name} no longer names is not shown. Accepting lets the next full sync retire every copy its listing no longer names, past the share guard, whether or not a retirement is held now. Retired copies leave search. If the source lists a document again, a later sync imports it again.`;
   const held = sync.absent_held ?? 0;
   const copies = sync.copies ?? 0;
   const lost = copies > 0 ? `${held} of its ${copies} documents` : documentsWord(held);
@@ -7261,7 +7261,7 @@ const COPIES_WORDS = new Map([
   ["retiring", "Its stored copies will be removed."],
   // A removed rolling source's: its terms keep no copy once it is removed.
   ["purging", "Its copies are being deleted for good."],
-  ["none", "Nothing is stored for this source."],
+  ["none", "No copy you can read is stored for this source."],
 ]);
 
 /** What a call did to a worker source's stored copies, from the server's word alone:

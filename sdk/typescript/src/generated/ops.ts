@@ -16120,7 +16120,7 @@ export interface KnowledgeSourceUnread {
   at: string;
   /** Items not read, by reason, only of the reasons counted: exact, except where a listing spans many turns (a Slack source's, a `notion` workspace's, a `github`… */
   counts?: Record<string, number>;
-  /** The reasons whose count could not be read. */
+  /** The reasons whose count could not be read, or is withheld from you. */
   uncounted?: string[];
   /** Whether the sample leaves out an address the listing noted, or on inspect its rows expired; counts with no address never set it. */
   truncated?: boolean;
@@ -16369,11 +16369,11 @@ export interface KnowledgeSourceInspectOutput {
   unread?: KnowledgeSourceUnread | null;
   /** Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins… */
   archive_imports?: KnowledgeSourceArchiveImport[];
-  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source whose copies… */
+  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source assigned with… */
   access_missing?: number | null;
   /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, left… */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source whose… */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source… */
   withheld_n1?: number | null;
   /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a… */
   profile?: SourceProfile | null;
@@ -16543,11 +16543,11 @@ export interface KnowledgeSourceEntry {
   last_good_pass?: KnowledgeSourcePass[];
   /** What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or… */
   unread?: KnowledgeSourceUnread | null;
-  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source whose copies… */
+  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source assigned with… */
   access_missing?: number | null;
   /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, left… */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source whose… */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source… */
   withheld_n1?: number | null;
   /** Every reference extractor the source's profile runs, with its origin, version and counters since that version first ran; the counters read zero where the… */
   extractors?: SourceExtractor[];
@@ -17654,6 +17654,8 @@ export interface KnowledgeSourceUpdateOutput {
   copies_withheld_at?: string;
   /** With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. */
   copies_delete_at?: string;
+  /** With `copies` `expiring`: true where your labels may hide a document of the namespace, or could not be read, so whether the paused source holds a copy you can… */
+  counts_withheld?: boolean;
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
   read_floor_days?: number | null;

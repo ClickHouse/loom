@@ -2308,13 +2308,13 @@ def test_a_card_carries_its_progress_only_when_fields_names_it(
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
-def test_an_assigned_source_s_card_counts_its_listing_only_where_every_copy_is_served(
+def test_an_assigned_source_s_card_counts_its_listing_only_where_labels_hide_no_document(
     world: _World, monkeypatch: pytest.MonkeyPatch, hidden: bool
 ) -> None:
-    """Fails when a caller whose labels may hide a copy of a source assigned with
-    namespace access, whose copies carry their uploads' labels, is answered on its card
-    the listing's documents, which count every copy, as knowledge.source.list withholds
-    them; or a caller they hide none of is not."""
+    """Fails when a caller whose labels may hide a document of the namespace is answered
+    on the card of a source assigned with namespace access, whose copies carry their
+    uploads' labels, the listing's documents, which count every copy, as
+    knowledge.source.list withholds them; or a caller they hide none of is not."""
     from server.core import instances, label_scope
     from server.core.label_scope import LabelScope
     from server.knowledge.domain import source_passes as passes

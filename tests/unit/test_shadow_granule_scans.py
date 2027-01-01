@@ -164,7 +164,7 @@ async def _listed_withheld(ch: Any) -> Any:
     entry = KnowledgeSourceEntry(
         name="notes", kind="mcp", sync=KnowledgeSourceSync(copies_withheld=0)
     )
-    await source_ops._count_withheld(ORG, NS, [ASSIGNED], [entry], counted=True)
+    await source_ops._count_withheld(ORG, NS, [ASSIGNED], [entry])
 
 
 # Each read of NS by its names, with no key to locate, that the request's label scope then

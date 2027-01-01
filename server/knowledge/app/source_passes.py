@@ -183,9 +183,9 @@ async def coverage(
     documents the caller may read of each source whose counts it is not shown, by name:
     the catalogue's cards count them; a source it does not name shows none, and neither
     does one whose copies carry their uploads' labels to that caller, as a card counts
-    every copy. The records
-    are read only once every live replica writes them (`record`); records that cannot be
-    read leave the rate and the last good passes out, which is noted (`passes_unread`)."""
+    every copy. The records are read only once every live replica writes them (`record`);
+    records that cannot be read leave the rate and the last good passes out, which is noted
+    (`passes_unread`)."""
     if not srcs:
         return {}
     now = utc_now()

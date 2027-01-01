@@ -789,7 +789,8 @@ describe("a held retirement", () => {
     const zeros = { absent_held: 0, copies: 0 };
     expect(acceptAbsentTitle(zeros, true)).toBe("Accept the loss of the documents the source no longer lists?");
     const said = acceptAbsentDescription("notes", zeros, true);
-    expect(said).toContain("Your labels may hide some documents of notes");
+    expect(said).toContain("Your labels may hide a document of this namespace, or could not be read");
+    expect(said).toContain("past the share guard, whether or not a retirement is held now");
     expect(said).not.toMatch(/\b0\b/);
   });
 });
@@ -2896,7 +2897,7 @@ describe("copiesWords", () => {
     );
     expect(copiesWords({ copies: "retiring" })).toBe("Its stored copies will be removed.");
     expect(copiesWords({ copies: "purging" })).toBe("Its copies are being deleted for good.");
-    expect(copiesWords({ copies: "none" }, "pause")).toBe("Nothing is stored for this source.");
+    expect(copiesWords({ copies: "none" }, "pause")).toBe("No copy you can read is stored for this source.");
     expect(copiesWords({ copies: "" }, "pause")).toBe("");
     expect(copiesWords({})).toBe("");
     expect(copiesWords({ copies: "archived" })).toBe("archived");
