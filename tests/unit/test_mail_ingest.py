@@ -694,11 +694,10 @@ def own(monkeypatch: pytest.MonkeyPatch) -> _Own:
         return o.held.get(uri)
 
     async def upsert(body: Any, **kw: Any) -> KnowledgeUpsertOutput:
-        """As the write decides: over the head the request's scope admits
-        (`writes.seen_head`), a revision other than the one expected a conflict, the same
-        text unchanged."""
+        """As the write decides: over the head the request's scope admits (`_seen`), a
+        revision other than the one expected a conflict, the same text unchanged."""
         o.writes.append((body, kw))
-        seen = await writes.seen_head(o.held.get(body.source_uri), kw.get("scope"))
+        seen = await writes._seen(o.held.get(body.source_uri), kw.get("scope"))
         if body.expected_revision != (0 if seen is None else seen.revision):
             return KnowledgeUpsertOutput.model_construct(outcome="conflict")
         if seen is not None and seen.content == body.content:

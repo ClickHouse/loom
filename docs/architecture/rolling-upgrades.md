@@ -37080,11 +37080,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       takes each draft that carries its removal** (no migration; `drafts.label_served`,
       `document_drafts._served`, `drafts._hidden_from`, `code_drafts.code_draft_states`,
       `code_drafts.write_code_draft`, `code_drafts.refuse_held`,
-      `code_drafts.refuse_protected`, `code_drafts.refuse_unjudged`, `writes.write_scope`,
-      `writes.judge_addresses`, `namespace_labels.judged_at`,
-      `namespace_labels.LabelStateUnavailable`, `write_labels.unjudged`,
-      `code_drafts.judge_address`, `draft_doc._tree`, `label_reach._erase_drafts`,
-      `label_reach.residue`, `label_reach.release_reached`,
+      `code_drafts.refuse_protected`, `writes.decided_head`,
+      `code_drafts.refuse_unjudged`, `writes.write_scope`, `writes.judge_addresses`,
+      `namespace_labels.judged_at`, `namespace_labels.LabelStateUnavailable`,
+      `write_labels.unjudged`, `code_drafts.judge_address`, `draft_doc._tree`,
+      `label_reach._erase_drafts`, `label_reach.residue`, `label_reach.release_reached`,
       `label_reach.DRAFT_WAIT_SCOPE`; no setting, no wire field, two `degraded` values of
       `code.draft_doc`). N serves a draft that records its author's label (`computed`)
       only to a reader that label admits, in `knowledge.get`, `knowledge.list` (its drafts
@@ -37115,18 +37115,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       model or without one: where N-1 refuses an agent 423 `document_protected`, naming
       the protector of a document the reader is not served, N holds the draft as at an
       address that holds nothing and removes that document, outside a protected prefix;
-      under one, N's 423 names the prefix's setter. Under a label scope that cannot tell
-      the documents its caller reads from those it does not (the org's removals unread or
-      past `label_removals_max`, a gate check of a lapsed entry unverified, the derived
-      shadow's label sets unread, or a set that carries items left out unchecked), N
-      refuses every `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`,
-      `knowledge.delete`, `knowledge.bulk_delete` and `code.draft_doc` 503
-      `label_state_unavailable` before it reads a document, `retryable`, and past
-      `label_removals_max` `LabelSetsPastBound`, refused again until the org holds fewer
-      removals or an operator raises the setting past them. Under one that reads the
-      shadow short (more label sets than one read loads, 50,000, or more sets that carry
-      items than one check takes, 1,000, or item rows, 20,000), N reads the shadow's live
-      heads at the op's addresses and judges their sets by their ids
+      under one, N's 423 names the prefix's setter. At an address whose document a
+      person's labelled write moved into the derived shadow under a set the reader does
+      not read, the tombstone left there carries that document's protection: N-1 refuses
+      an agent 423 `document_protected` over it, with a model or without one, naming that
+      protector, where N reads it as no document and holds the draft as at an address that
+      holds nothing, and N's check before the model sends the label read of the address
+      wherever the reader is served no live document there. Under a label scope that
+      cannot tell the documents its caller reads from those it does not (the org's
+      removals unread or past `label_removals_max`, a gate check of a lapsed entry
+      unverified, the derived shadow's label sets unread, or a set that carries items left
+      out unchecked), N refuses every `knowledge.upsert`, `knowledge.add`,
+      `knowledge.bulk_add`, `knowledge.delete`, `knowledge.bulk_delete` and
+      `code.draft_doc` 503 `label_state_unavailable` before it reads a document,
+      `retryable`, and past `label_removals_max` `LabelSetsPastBound`, refused again until
+      the org holds fewer removals or an operator raises the setting past them. Under one
+      that reads the shadow short (more label sets than one read loads, 50,000, or more
+      sets that carry items than one check takes, 1,000, or item rows, 20,000), N reads
+      the shadow's live heads at the op's addresses and judges their sets by their ids
       (`writes.judge_addresses`), deciding a document there its caller reads as served,
       and refuses 503 `label_state_unavailable` only where those sets could not be read,
       `retryable`, where a document was stored at a judged address since under a set it

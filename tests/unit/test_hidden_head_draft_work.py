@@ -29,6 +29,7 @@ stays; and a draft refused by an unfinished erasure only where a hidden document
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
@@ -819,6 +820,92 @@ async def test_the_code_drafters_write_judges_a_protected_head_as_its_caller_is_
     assert (out.outcome, out.base_revision) == ("draft", 0)
     assert names[NS][URI].superseded_at is not None
     assert judged and all(prior is None for prior in judged)
+
+
+_JUDGE = document_rules.judge  # the review itself, which `_world` replaces
+
+
+def _code_route_judged(monkeypatch: pytest.MonkeyPatch) -> list[DocumentRow | None]:
+    """The review as it judges an agent's code draft (`document_rules.judge` on the code
+    drafter's route, which refuses an agent over any row that carries a protection, live
+    or deleted), in a namespace with no protected prefix. Returns the row each judgement
+    is given."""
+    judged: list[DocumentRow | None] = []
+
+    async def judge(route: str, **k: Any) -> document_review.Verdict:
+        judged.append(k["prior"])
+        return await _JUDGE(route, **(k | {"rules": document_review.NO_RULES}))
+
+    monkeypatch.setattr(document_rules, "judge", judge)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "agent:claude")
+    return judged
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the moved document's removal runs its delete effects
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("plan", ["model", "no-model"])
+async def test_the_code_drafter_judges_a_moved_protected_documents_tombstone_as_none(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, plan: str
+) -> None:
+    """A person's labelled write moved a document they protected into the derived shadow,
+    under a set the agent does not read; the tombstone it left under the target carries the
+    protection and no label. An agent's code draft there, with a model (the checks before
+    the text, then the write) or with none (the write alone). Fails when the check before
+    the model judges that tombstone as the address's document: the code drafter's route
+    refuses an agent over any row that carries a protection, so the check refuses 423
+    `document_protected`, naming the person who protected a document the agent is not
+    served, where the write reads the tombstone as none and holds the draft as at an
+    address that never held a document (`writes.decided_head`). Both plans hold the draft,
+    judged over no row, and answer, count their statements and log as at such an address;
+    no answer, log line or row they store names the protector."""
+    from tests.unit.test_hidden_removals_private import _org_labelled
+    from tests.unit.test_moved_address_writes import _label_rows, _moved_rows
+
+    docs, seam, names, _ = await _world(monkeypatch, _code_draft)
+    _org_labelled(monkeypatch, True)
+    _label_rows(seam, names)
+    judged = _code_route_judged(monkeypatch)
+    tombstone, moved = _moved_rows(names)
+    protection = {"protected_by": "human:bob", "protected_at": AT}
+    tombstone = names[NS][URI] = tombstone.model_copy(update=protection)
+    names[HIDDEN[0]][URI] = moved.model_copy(update=protection)
+
+    async def drafted() -> code_drafts.CodeDraftResult:
+        if plan == "model":
+            await code_drafts.refuse_protected(ORG, NS, URI)
+            await code_drafts.refuse_held(ORG, NS, URI)
+        return await _code_draft()
+
+    caplog.set_level(logging.DEBUG)
+    out, over_moved = await _sent(seam, drafted)
+    assert out.outcome == "draft"
+    assert judged and all(prior is None for prior in judged)
+    assert names[NS][URI] == tombstone
+    logged, stored = (
+        caplog.text,
+        [row for table, rows in seam.tables.items() if table != "documents" for row in rows],
+    )
+    assert "bob" not in f"{out} {logged} {stored}"
+    _emptied(docs, seam, names)
+    judged.clear()
+    caplog.clear()
+    first, at_empty = await _sent(seam, drafted)
+    assert judged and all(prior is None for prior in judged)
+    assert _unnamed(out) == _unnamed(first)
+    assert _counted(over_moved) == _counted(at_empty)
+    # The code drafter's route refuses an agent over the tombstone itself.
+    with pytest.raises(DocumentLockedError) as refused:
+        await _JUDGE(
+            code_drafts.ROUTE,
+            org=ORG,
+            namespace=NS,
+            uri=URI,
+            actor="agent:claude",
+            prior=tombstone,
+            rules=document_review.NO_RULES,
+        )
+    assert refused.value.extra["protected_by"] == "human:bob"
 
 
 @pytest.mark.asyncio

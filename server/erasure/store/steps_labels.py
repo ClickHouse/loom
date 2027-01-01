@@ -60,7 +60,7 @@ from server.core.ch import sequential_reads
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.naming import is_shadow, target_of
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import DOC_FILTER_KINDS, delete_scoped
 from server.erasure.store.predicates import LABEL_SET_USER, MIRROR_NS_EQ, NS_EQ
@@ -1198,7 +1198,8 @@ async def count_outside(
     ch: _CHClient | None = None,
 ) -> int:
     """The namespace's reached rows of the head and derived tables the step leaves under a
-    scoped plan, and the change requests' asks judged as its rows
+    scoped plan, its document drafts outside a derived shadow, which stores none and is
+    not read for them, and the change requests' asks judged as its rows
     (`requests_reached_where`), each version the table's merges keep counted
     (`_AS_MERGED`), so a rerun counts the same rows whatever merged since: each one whose
     `label_set_id` is not in `admitted`, less the versions a held document's wait row names
@@ -1212,7 +1213,7 @@ async def count_outside(
     outside = f"org = {{org:String}} AND {NS_EQ} AND {_REACHED} AND NOT {_ADMITTED}"
     n = 0
     for table in _OUTSIDE_TABLES:
-        if table == DRAFTS and is_shadow(namespace):
+        if table == DRAFTS and naming.is_shadow(namespace):
             continue
         n += await _count(client, f"SELECT count() AS n FROM {table} WHERE {outside}", query)
     asked, asked_params = requests_reached_where(namespace, sets, entries, None)

@@ -688,11 +688,13 @@ async def test_refuse_protected_judges_an_agent_by_the_document_it_is_served(
     """Before any text is made: an agent under a protected prefix, or on a protected
     document it is served, is refused with the write's 423; elsewhere it passes; a person
     passes with no read. Fails when a protected document the agent is not served refuses
-    it, naming that document's protector: the write judges that document as none
-    (`writes.seen_head`) and holds the draft as at an address that holds nothing, so the
-    check judges it so too, after the same read. A protected prefix still refuses there,
-    naming the prefix's setter and not that document's protector, as at an empty address
-    under the prefix."""
+    it, naming that document's protector, or the protected tombstone a labelled write left
+    when it moved a document into the derived shadow under a set the agent does not read:
+    the write judges either as none (`writes.decided_head`) and holds the draft as at an
+    address that holds nothing, so the check judges it so too, after the same reads, the
+    label read of the address wherever the agent is served no live document there. A
+    protected prefix still refuses there, naming the prefix's setter and not that
+    document's protector, as at an empty address under the prefix."""
 
     def doc(uri: str, **over: Any) -> DocumentRow:
         fields: dict[str, Any] = {
@@ -714,27 +716,39 @@ async def test_refuse_protected_judges_an_agent_by_the_document_it_is_served(
         "code-doc:svc/hidden": doc(
             "code-doc:svc/hidden", reach_removed=[ENTRY], protected_by="human:carol"
         ),
+        # Tombstones a labelled write left: no label, the moved document's protection.
+        "code-doc:moved": doc("code-doc:moved", superseded_at=AT, protected_by="human:erin"),
+        "code-doc:svc/moved": doc(
+            "code-doc:svc/moved", superseded_at=AT, protected_by="human:erin"
+        ),
     }
     read: list[str] = []
+    label_read: list[str] = []
 
     async def get_one(_org: str, _ns: str, uri: str, **_k: Any) -> Any:
         read.append(uri)
         return docs.get(uri)
+
+    async def moved_away(_org: str, _ns: str, uris: Any, _scope: Any, **_k: Any) -> set[str]:
+        label_read.extend(uris)
+        return {uri for uri in uris if uri.endswith("moved")}
 
     async def rules_for_many(_org: str, namespaces: Any, **_k: Any) -> dict[str, ReviewRules]:
         prefix = ProtectedPrefix("code-doc:svc/", "human:bob", AT)
         return dict.fromkeys(namespaces, ReviewRules(protected_prefixes=(prefix,)))
 
     monkeypatch.setattr(code_drafts.documents_repo, "get_one", get_one)
+    monkeypatch.setattr(code_drafts.documents_repo, "moved_away", moved_away)
     monkeypatch.setattr(document_rules, "rules_for_many", rules_for_many)
     _leaving_out(True)
     monkeypatch.setattr(document_rules, "review_actor", lambda: "human:dana")
     await code_drafts.refuse_protected("o", "ns", "code-doc:svc/a")
-    assert read == []
+    assert read == label_read == []
     monkeypatch.setattr(document_rules, "review_actor", lambda: "agent:claude")
     refusals = (
         ("code-doc:svc/a", "code-doc:svc/"),
         ("code-doc:svc/hidden", "code-doc:svc/"),
+        ("code-doc:svc/moved", "code-doc:svc/"),
         ("code-doc:lib", None),
     )
     for uri, prefix in refusals:
@@ -742,9 +756,12 @@ async def test_refuse_protected_judges_an_agent_by_the_document_it_is_served(
             await code_drafts.refuse_protected("o", "ns", uri)
         assert refused.value.extra["protected_by"] == "human:bob"
         assert refused.value.extra["prefix"] == prefix
-    await code_drafts.refuse_protected("o", "ns", "code-doc:hidden")
-    await code_drafts.refuse_protected("o", "ns", "code-doc:other")
-    assert read == [*(uri for uri, _ in refusals), "code-doc:hidden", "code-doc:other"]
+        assert "carol" not in str(refused.value) and "erin" not in str(refused.value)
+    passes = ("code-doc:hidden", "code-doc:moved", "code-doc:other")
+    for uri in passes:
+        await code_drafts.refuse_protected("o", "ns", uri)
+    assert read == [*(uri for uri, _ in refusals), *passes]
+    assert label_read == [uri for uri in read if uri != "code-doc:lib"]
 
 
 @pytest.mark.parametrize(
@@ -825,8 +842,8 @@ async def test_refuse_unjudged_refuses_on_the_scope_alone(
 async def test_a_target_row_is_judged_by_its_removals_under_every_per_item_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`writes.seen_head`, by which the code drafter's write and its checks judge the
-    target's row at an address, serves every row of the target to a scope that leaves out
+    """`writes._seen`, by which the code drafter's write and its checks judge the target's
+    row at an address (`writes.decided_head`), serves every row of the target to a scope that leaves out
     no row of it, as the state, which reads nothing then (`documents.label_hidden`),
     serves it. Fails when the per-item mode `none`, or a label set its derived shadow
     reads as per-item or kept content, hides a target's row: the write would then remove a
@@ -850,10 +867,10 @@ async def test_a_target_row_is_judged_by_its_removals_under_every_per_item_mode(
         label_set_id=5,
     )
     assert not scope.leaves_out("ns")
-    assert await code_drafts.writes.seen_head(row, scope) is row
+    assert await code_drafts.writes._seen(row, scope) is row
     left_out = replace(scope, unheld={"ns": (ENTRY,)})
     hidden = row.model_copy(update={"reach_removed": [ENTRY]})
-    assert await code_drafts.writes.seen_head(hidden, left_out) is None
+    assert await code_drafts.writes._seen(hidden, left_out) is None
 
 
 async def test_refuse_held_refuses_before_any_text_a_draft_that_would_remove_a_held_document(

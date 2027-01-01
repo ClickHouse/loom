@@ -5196,36 +5196,39 @@ under the reader's label scope (`code_drafts.write_code_draft`), decides over it
 builds on no revision, and the live document goes under the write's claim, unannounced,
 when the draft is stored, before any review; a reject does not bring it back. Its
 protection is judged so too, before any model is asked and by the write alike
-(`code_drafts.refuse_protected`): a document the reader is not served refuses no agent 423
-and names no protector, outside a protected prefix, under which the 423 names the prefix's
-setter as at an address that holds nothing. Where a legal hold covers that document the
-call is refused 422 `row_key_held` before any model is asked (`code_drafts.refuse_held`),
-as the write would refuse it. A scope that cannot tell the documents the reader reads from
-those it does not refuses every call before anything is read or a model asked, 503
-`label_state_unavailable` (`code_drafts.refuse_unjudged`), as it refuses the write. Under
-one that reads the shadow short, the sets of the documents at the address are judged by
-their ids before any model is asked (`code_drafts.judge_address`) and by the write
-(`writes.write_scope`), so a document under the shadow's name there that the reader reads
-is not recorded for the draft's publish to remove (`beside_version`); the checks before
-the write read the target's own rows, which such a read hides none of. Where those sets
-pass the item bounds, a one-path call is refused and a tree passes the module over
+(`code_drafts.refuse_protected`): a document the reader is not served, and the tombstone a
+labelled write left at the address when it moved the document into the derived shadow
+under a set the reader does not read, which carries that document's protection
+(`writes.decided_head`), refuse no agent 423 and name no protector, outside a protected
+prefix, under which the 423 names the prefix's setter as at an address that holds nothing.
+Where a legal hold covers that document the call is refused 422 `row_key_held` before any
+model is asked (`code_drafts.refuse_held`), as the write would refuse it. A scope that
+cannot tell the documents the reader reads from those it does not refuses every call
+before anything is read or a model asked, 503 `label_state_unavailable`
+(`code_drafts.refuse_unjudged`), as it refuses the write. Under one that reads the shadow
+short, the sets of the documents at the address are judged by their ids before any model
+is asked (`code_drafts.judge_address`) and by the write (`writes.write_scope`), so a
+document under the shadow's name there that the reader reads is not recorded for the
+draft's publish to remove (`beside_version`); the checks before the write read the
+target's own rows, which such a read hides none of. Where those sets pass the item bounds,
+a one-path call is refused and a tree passes the module over
 (`labels_past_bound_skipped`). The requester's own drafts decide too, served or not, as
 its write builds on its own open draft and answers its own last decision: a rerun at their
 inputs answers `unchanged` or `skipped` and writes nothing, and an `unchanged` row names
 no draft the requester is not served. An index page states no purpose from a draft the
-reader is not served (`purpose_lines`). Each statement that
-lists or counts drafts leaves such a draft out itself (`document_drafts._served`,
-`_RECORDED`), so it takes no place under a limit. `knowledge.get`'s read of one
-address's drafts (`document_drafts.of_document`, at most 1,000) leaves them out the
-same way, an outdated draft that records no label too, by the live heads ClickHouse
-holds, and the request judges what it reads against the address's row it read
-(`GetReads.served_rows`). A request that may leave a draft out holds its store figures
-back before it reads (`request_work.withhold_store_parts_under`); a decision then reads
-the same rows for a hidden draft as for an id no draft holds. A deleted row at the
-address is not judged by a decision: its publish decides over it as the person's own
-write would (`writes._publish_under_claim`). The counts a write charges its draft
-limits with, and the drafts a write builds on or outdates, read every draft, as the
-write reads every row it replaces.
+reader is not served (`purpose_lines`). Each statement that lists or counts drafts leaves
+such a draft out itself (`document_drafts._served`, `_RECORDED`), so it takes no place
+under a limit. `knowledge.get`'s read of one address's drafts
+(`document_drafts.of_document`, at most 1,000) leaves them out the same way, an outdated
+draft that records no label too, by the live heads ClickHouse holds, and the request
+judges what it reads against the address's row it read (`GetReads.served_rows`). A request
+that may leave a draft out holds its store figures back before it reads
+(`request_work.withhold_store_parts_under`); a decision then reads the same rows for a
+hidden draft as for an id no draft holds. A deleted row at the address is not judged by a
+decision: its publish decides over it as the person's own write would
+(`writes._publish_under_claim`). The counts a write charges its draft limits with, and the
+drafts a write builds on or outdates, read every draft, as the write reads every row it
+replaces.
 
 ### Reading a shadow
 

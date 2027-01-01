@@ -202,18 +202,20 @@ async def refuse_protected(org: str, namespace: str, source_uri: str) -> None:
     """Raise the 423 `write_code_draft` would answer the caller at `source_uri`, an agent on
     a protected document or under a protected prefix, before any text is made for it: the
     protection does not depend on the text. The address's newest row is judged as the
-    write judges it, under the caller's label scope of the target (`writes.seen_head`):
-    one the caller is not served is judged as no document, so its protection refuses
-    nothing and names nothing, as the write holds the draft there as at an address that
-    holds nothing. The request holds its store figures back by that scope before the read
-    (`documents.judged_scope`). A person passes with no read."""
+    write judges it, under the caller's label scope of the target (`writes.decided_head`):
+    one the caller is not served, and a tombstone a labelled write left when it moved the
+    document into the derived shadow under a set the caller does not read, are judged as
+    no document, so a protection either carries refuses nothing and names nothing, as the
+    write holds the draft there as at an address that holds nothing. The request holds its
+    store figures back by that scope before the read (`documents.judged_scope`). A person
+    passes with no read."""
     actor = document_rules.review_actor()
     if document_review.is_person(actor):
         return
     scope = await documents_repo.judged_scope(org, namespace)
     # not served: the prior row a protection refusal judges; no text leaves it
     read = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
-    prior = await writes.seen_head(read, scope)
+    prior = (await writes.decided_head(org, namespace, source_uri, read, scope)).seen
     await document_rules.judge(
         ROUTE, org=org, namespace=namespace, uri=source_uri, actor=actor, prior=prior
     )

@@ -205,10 +205,10 @@ def _head(label: LabelSet) -> Any:
 
 async def test_a_document_the_scope_does_not_admit_is_decided_over_as_none() -> None:
     own, other = _head(LABELLED), _head(OTHER)
-    assert await knowledge_writes.seen_head(own, SCOPE) is own
-    assert await knowledge_writes.seen_head(other, SCOPE) is None
+    assert await knowledge_writes._seen(own, SCOPE) is own
+    assert await knowledge_writes._seen(other, SCOPE) is None
     # A write that carries no scope (an in-process writer) decides over the head as read.
-    assert await knowledge_writes.seen_head(other, None) is other
+    assert await knowledge_writes._seen(other, None) is other
 
 
 # --- what a write is judged beside --------------------------------------------------------

@@ -919,3 +919,24 @@ async def test_on_the_real_tables_a_scoped_plan_counts_the_reached_drafts_it_lea
     assert await steps_labels.count_outside(ORG, NS, (), (ENTRY,), [0], ch=ch) == 1
     assert await steps_labels.count_outside(ORG, NS, (), (ENTRY,), [0, 5], ch=ch) == 0
     assert await steps_labels.count_outside(ORG, shadow, (), (ENTRY,), [0], ch=ch) == 0
+
+
+@needs_clickhouse
+async def test_on_the_real_tables_a_target_outside_the_plan_counts_each_reached_draft(
+    tmp_path: Path,
+) -> None:
+    """`count_outside` for a target the plan leaves whole (`admitted` empty), whose drafts
+    carry set 0 as the drafts write stores them: each draft that carries a removal of the
+    erased name is counted once, whatever versions it stores, one whose removals do not
+    name it is not. Fails when the count reads no draft there, or counts a draft by each
+    version it stores, or whatever it carries, so the receipt's `derived_outside_scope`
+    answers otherwise than the drafts the erasure left."""
+    other = "00000000-0000-4000-8000-000000000003"
+    ch = _erasure_world(
+        tmp_path,
+        _draft_version(HIDDEN, "a.md", 1, (ENTRY,)),
+        _draft_version(HIDDEN, "a.md", 2, (ENTRY,)),
+        _draft_version(SHOWN, "b.md", 1, ("s#0:default_label", ENTRY)),
+        _draft_version(other, "c.md", 1, ("s#0:default_label",)),
+    )
+    assert await steps_labels.count_outside(ORG, NS, (), (ENTRY,), [], ch=ch) == 2
