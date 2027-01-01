@@ -11,6 +11,8 @@ COMPILER_INSTALL = "\\\n".join(
     (
         "RUN apt-get update && apt-get install -y --no-install-recommends ",
         "    build-essential ",
+        "    libjpeg62-turbo-dev ",
+        "    zlib1g-dev ",
         "    && rm -rf /var/lib/apt/lists/*",
     )
 )
@@ -25,6 +27,7 @@ def native_recipe(production: str) -> str:
     return production.replace(base[0], "FROM " + PYTHON_IMAGE + " AS py-builder", 1).replace(
         COMPILER_INSTALL,
         "RUN gcc --version && git --version && "
+        "test -f /usr/include/jpeglib.h && test -f /usr/include/zlib.h && "
         "python -c \"import ctypes; ctypes.CDLL('libgomp.so.1')\"",
         1,
     )

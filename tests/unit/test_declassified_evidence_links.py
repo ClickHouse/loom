@@ -1301,7 +1301,7 @@ def test_a_retirement_finds_the_turns_its_links_name_through_the_evidence_id_ind
         " toDateTime('2024-10-01 00:00:00') + number, toDateTime('2024-10-01 00:00:00')"
         " FROM numbers(20000)"
     )
-    setup = [ddl("memory_evidence"), *migration("533_memory_evidence_id_bloom.sql"), turns]
+    setup = [ddl("memory_evidence"), *migration("553_memory_evidence_id_bloom.sql"), turns]
     one = "00000000-0000-4000-8000-000000012345"
     plan = [
         str(r["explain"]).strip()
@@ -1354,11 +1354,12 @@ async def test_a_link_written_again_after_its_tombstone_is_live_and_retired_agai
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A link retired, then written again (a capture's own retirement, then the repair
-    linking the row once it stands), is live by its latest version: every reader serves it
-    and the next retirement takes it, before and after a merge. Fails when liveness skips
-    the NULL `tombstoned_at` of the latest version: the link reads as gone to
-    `memory.evidence`, the source passage and every retirement, while the deep pass serves
-    it."""
+    linking the row once it stands), is live by its latest version: `memory.evidence` and
+    the deep pass serve it, the source passage dates it by that version, so the namespace
+    turn's older link is the passage, and the next retirement takes it, before and after a
+    merge. Fails when the retirement's read of live links (`apart_turns._LIVE_LINKS`) skips
+    the NULL `tombstoned_at` of the latest version: it reads the link as gone and leaves it
+    served."""
     ch = _world(tmp_path, monkeypatch)
     _reads(monkeypatch, CAPTURED)
     before = await _served(monkeypatch, ch)
@@ -1366,7 +1367,7 @@ async def test_a_link_written_again_after_its_tombstone_is_live_and_retired_agai
     await apart_turns.retire_links("o", SHADOW, "fact", FACT)
     assert await _served(monkeypatch, ch) == _KEPT
     await ch.execute(_link(TURN_APART, "2024-10-06 08:00:00"))
-    assert await _served(monkeypatch, ch) == before
+    assert await _served(monkeypatch, ch) == {**before, "passage": [HOME_TEXT]}
     monkeypatch.setattr(apart_turns, "naive_utc_now_seconds", lambda: datetime(2024, 10, 7))
     await apart_turns.retire_links("o", SHADOW, "fact", FACT)
     assert await _served(monkeypatch, ch) == _KEPT
@@ -2207,7 +2208,6 @@ async def test_a_revision_committed_under_postgres_reports_its_commit_as_sent(
         return None
 
     monkeypatch.setattr(update, "fenced_once_committed", fenced)
-    monkeypatch.setattr(update, "_commits_key", AsyncMock(return_value=False))
     monkeypatch.setattr(update, "_commit_revision", committing)
     monkeypatch.setattr(update, "_publish_revision", published)
     landing = update._land_committed(

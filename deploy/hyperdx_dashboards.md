@@ -524,14 +524,16 @@ says so, in `status` on the point path and in the `conflicted` list of a
 batch, while its verdict is not `conflict`, so on both paths it counts under
 that verdict, as `created`, `updated` or `duplicate`. A `memory.set` that
 answers before its verdict (`conflict_verdict: pending`, the HTTP default for
-an ordinary write) is counted after the answer: as `created` or `updated`,
-unless its verdict lands a status on the stored row. It counts `conflicted`
-for a row flagged under two verdicts besides `conflict`: `rejected`, for a row
-close to a pinned one, where a write that waits is refused (409
-`PINNED_CONFLICT`), and `refines`, for a substitution a row of higher standing
-refuses, which a write that waits answers as `conflict`. A canonical-form
-match found after the answer counts `duplicate`, not `merged`: its row is
-stored.
+[an ordinary write](../docs/features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer))
+is counted after the answer, by the step that reaches its verdict: as
+`created` or `updated`, unless its verdict lands a status on the stored row.
+It counts `conflicted` for a row flagged under two verdicts besides
+`conflict`: `rejected`, for a row close to a pinned one, where a write that
+waits is refused (409 `PINNED_CONFLICT`), and `refines`, for a substitution a
+row of higher standing refuses, which a write that waits answers as
+`conflict`. A canonical-form match found after the answer counts `duplicate`,
+not `merged`: its row is stored. A step cancelled at shutdown before it starts
+counts nothing for the write, as does a process that stops first.
 
 `created` vs `updated` cannot be read off the response: `memory_id` is reused
 when a row already exists for that key, so both shapes return an identical

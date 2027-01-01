@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import overrides_adopted_sync, wait_until
 from tests.integration._resources import unique_org
 
@@ -135,10 +136,14 @@ def test_a_card_is_written_read_back_and_kept(
         LINTED,
     )
 
-    # A grade the model does not know is refused before anything is written.
+    # A merge can discard the previous version. Check that the accepted edit
+    # advanced the version and the refused grade left the entire latest row intact.
+    edited = _rows(ch_client, ns)[-1]
+    assert edited["version"] > row["version"]
+    assert edited["tags"] == ["team:board"]
     unknown = _post(url, admin, UPDATE, {**at, "authority": "official"})
     assert unknown.status_code == 422, unknown.text[:300]
-    assert len(_rows(ch_client, ns)) == 2
+    assert _rows(ch_client, ns)[-1] == edited
 
     # A reader sees the description, the tags and the grade, and no findings or items.
     listed = _post(url, viewer, "knowledge.source.list", {"org": ORG, "namespace": ns})
@@ -297,8 +302,9 @@ def test_a_removed_source_and_an_erased_namespace_leave_no_card(
     assert erased.status_code == 200, erased.text[:300]
     receipt = erased.json()
     assert receipt["status"] == "completed", receipt
-    assert (receipt["residue"], receipt["residue_count"]) == ({}, 0)
-    assert receipt["census"].get(TABLE, 0) == 0
+    erasure_counts.withheld(receipt)
+    census = erasure_counts.ledger_census(ch_client, receipt["erasure_id"])
+    assert not any(census.values()) and census.get(TABLE, 0) == 0, census
     assert _rows(ch_client, ns) == []
 
 

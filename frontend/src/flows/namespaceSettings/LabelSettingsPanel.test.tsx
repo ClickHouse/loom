@@ -298,6 +298,18 @@ describe("the label settings", () => {
     expect(body["default_label"]).toBeUndefined();
   });
 
+  // Fails when a token the server refuses the default label to is offered it: a platform
+  // admin, and an org admin's session in a third-party client, hold no org admin's own reach.
+  it.each([
+    ["a platform admin", roleState("platform_admin").whoami],
+    ["an org admin's third-party session", { ...roleState("org_admin").whoami, org_reach: false }],
+  ])("shows %s no default label or bots", async (_, whoami) => {
+    useStore.setState({ whoami });
+    const row = await panel();
+    expect(within(row).queryByLabelText("Default label")).toBeNull();
+    expect(within(row).queryByLabelText("Working for")).toBeNull();
+  });
+
   // Fails when a namespace offers a group.
   it("offers no group on a namespace", async () => {
     const row = await panel();

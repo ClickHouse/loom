@@ -327,6 +327,7 @@ async def test_status_follows_a_pass(org: _Org, monkeypatch: pytest.MonkeyPatch)
         "mode": "findings",
         "counts": dict.fromkeys(codes.SECTIONS, 0),
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
     due = _at(int(row["run_id"].removeprefix("cur-")) + int(settings.curator_cadence_seconds))
     ok = await _with_the_switch_on(org, team, monkeypatch)
@@ -383,6 +384,7 @@ async def test_a_failed_pass_is_reported_with_its_outcome(
         "mode": "findings",
         "counts": {},
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
     failed = await _with_the_switch_on(org, team, monkeypatch)
     assert (failed["state"], failed["last_pass"]) == ("failed", last)
@@ -764,8 +766,7 @@ async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
         daily_cost_cap_usd=cap,
     )
     await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
-    for i in range(filed):
-        await _propose(org, team, f"rule-{i}", f"Rule {i} of the deploy checklist.")
+    await _proposed(org, team, "rule", filed)
 
     await get_emitter().start()
     try:
@@ -777,7 +778,7 @@ async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
     # The share ends the model work and leaves the pass completed.
     assert (row["status"], meta["outcome"], meta["model"]) == ("completed", "ok", "over_cap")
     calls = meta["llm_calls"]
-    assert calls == len(model.prompts) == len(meta["opinions"]) < filed
+    assert calls == len(_sent(model, team)) == len(meta["opinions"]) < filed
     # The calls stop at the first read that finds the share spent: at most one call past it.
     assert share * cap <= calls * per_call < share * cap + per_call + 1e-9
     assert meta["spend_usd"] == pytest.approx(calls * per_call)
@@ -942,6 +943,7 @@ async def test_a_request_is_served_within_one_tick_and_its_row_records_the_spend
         "usd": 0.0,
         "model": "",
         "model_title": "",
+        "counts_withheld": False,
     }
     queued = await _opinions(org, team)
     assert (queued["request"], queued["items"]) == (reported, [])

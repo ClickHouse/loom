@@ -234,7 +234,7 @@ async def test_backlinks_reads_the_six_inverse_sources(
                     "created_at": "2026-09-12",
                 }
             ],
-            "loom.memory_belief_sources": [{"c": 4}],
+            "loom.memory_belief_sources": [{"n": 4}],
             "loom.entity_edge_memories": [
                 {"memory_key": "user_parish_role", "shared": ["parish", "ottawa"]},
                 {"memory_key": "user_retreat", "shared": ["parish"]},
@@ -268,12 +268,12 @@ async def test_backlinks_reads_the_six_inverse_sources(
     assert "FROM loom.memory_versions" in keys_sql and "FINAL" not in keys_sql
     assert all("user_pref" in (p.get("k"), p.get("key")) for sql, p in ch.calls if sql != keys_sql)
     # The link tables are ReplacingMergeTree(created_at): a tombstoned link is a
-    # newer version of the same key, so the reads take the latest version only, its
-    # liveness included (`argMax` skips a NULL `tombstoned_at`).
+    # newer version of the same key, so the reads take the latest version only.
     edge_sql = [sql for sql, _ in ch.calls if "loom.operator_edges" in sql]
     assert len(edge_sql) == 2 and all("loom.operator_edges FINAL" in sql for sql in edge_sql)
+    # The evidence count is one read, which judges each link by its latest row.
     [ev_sql] = [sql for sql, _ in ch.calls if "loom.memory_belief_sources" in sql]
-    assert "argMax(tombstoned_at IS NULL, created_at) AS live" in ev_sql and "HAVING live" in ev_sql
+    assert "LIMIT 1 BY" in ev_sql
 
 
 @needs_clickhouse
@@ -499,7 +499,7 @@ async def test_backlinks_list_a_link_only_beside_the_items_at_both_its_ends(
             "AND to_key = {key:String}": [link("secret"), link("plan")],
             "AND from_key = {key:String}": [link("summary:s9"), link("notes")],
             "loom.memory_versions": [{"version": 1, "status": "active"}],
-            "loom.memory_belief_sources": [{"c": 2}],
+            "loom.memory_belief_sources": [{"n": 2}],
         }
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)

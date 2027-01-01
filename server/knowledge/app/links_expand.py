@@ -18,15 +18,15 @@ import logging
 import math
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Final
 
 from server.auth import reach
+from server.auth.fail_closed import private_answer
 from server.core import naming, request_work
 from server.core.background import bounded_gather
 from server.core.ch import plain_reads, query_tag
-from server.core.diagnostics import private_work
 from server.core.errors import LoomServerError, ValidationError, error_code
 from server.core.instances import fleet_at_cached
 from server.core.read_envelope import Applied, LegCoverage, NextCall, audience_marked
@@ -196,7 +196,7 @@ def _hit_at(hit: Any, namespace: str) -> HitAt:
 def _privately() -> AbstractContextManager[None]:
     """Private work once the request reads a mirror, which the scope's source plan may be
     the first read to mark: logs reduced to codes and no instrumentation."""
-    return private_work() if request_work.mirror_marked() else nullcontext()
+    return private_answer(request_work.mirror_marked())
 
 
 def _set(hit: Any, name: str, value: Any) -> None:

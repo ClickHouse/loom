@@ -18,6 +18,7 @@ from typing import Any
 
 from server.core import label_scope, naming, org_registry
 from server.core.ch import caller_shaped, sequential_reads
+from server.core.label_scope import LabelScope
 from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_where
@@ -26,9 +27,11 @@ from server.memory.domain.copy_rules import (
     MAX_SERVED_READERS,
     RETRY_AFTER_FAILED,
     CopyRuleConditions,
+    holds_people_tag,
     served_since,
     updated_since,
 )
+from server.memory.domain.decision_filters import not_high_sql
 from server.memory.domain.delete_marks import TRACE_BODY_SQL, copy_rule_trace
 from server.memory.domain.team_contribution import PROJECT_KEY
 from server.memory.store.receipt_reads import READER, SERVED_TO_NARROW
@@ -243,6 +246,8 @@ def conditions_where(
     if c.tags_any:
         where.append("hasAny(tags, {c_tags_any:Array(String)})")
         params["c_tags_any"] = list(c.tags_any)
+    if holds_people_tag(c):
+        where.append(not_high_sql())
     if c.pinned:
         where.append("pinned = 1")
     if c.verified:
@@ -270,18 +275,18 @@ async def candidates(
     rule_id: str,
     now: datetime,
     scope: ReadFilters,
+    label: LabelScope,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[MemoryRow]:
     """The source memories `conditions` select, whole, ordered by key, agent and
-    session: the live rows of `from_namespace` that `scope` reads and the request's label
-    scope admits, at most `limit`. A row the caller may not read is no candidate, so a
-    preview never names it. A row of the source's derived shadow is never one: the
-    worker's run, which has no caller, reads none, so the bound counts the same rows for
-    every run. A row filed under a user is never one either: a copy is filed under no
-    user, so it would leave the reach of that user's erasure. `limit` bounds the rows
-    returned: the order is not the table's, so the read covers the source's whole
-    `(org, namespace)` range.
+    session: the live rows of `from_namespace` that `scope` reads and `label` admits, at
+    most `limit`. `label` is the run's label scope of the source's own rows
+    (`copy_rules._evaluate`): a row it leaves out is no candidate, so no answer names it,
+    and it reads no row of the source's derived shadow, which a rule never copies. A row
+    filed under a user is never one either: a copy is filed under no user, so it would
+    leave the reach of that user's erasure. `limit` bounds the rows returned: the order is
+    not the table's, so the read covers the source's whole `(org, namespace)` range.
 
     A rule with `served_to` also selects by the source's read receipts (`_served_to`),
     those under its `key_prefix` when it states one, counting the writer among the
@@ -296,10 +301,9 @@ async def candidates(
         "project_prefix": f"lessons/{rule_id}/",
         "project_team": f"project-team:{team}",
     }
-    own = label_scope.without_shadows(await label_scope.scope(org, [from_namespace]))
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(own, params, table="loom.memory"),
+        label_scope.namespaces_sql(label, params, table="loom.memory"),
         "user_id = '-'",
         "tombstoned_at IS NULL",
         *conditions_where(conditions, params, now=now),
@@ -369,9 +373,14 @@ async def copies(
     # name; the condition of the rows served is the request's label scope of the
     # namespace, which admits rows of no other name.
     every = label_scope.namespaces_sql(
-        label_scope.every_row(namespace, naming.shadow_of(namespace)), params, prefix="every"
+        label_scope.every_row(namespace, naming.shadow_of(namespace)),
+        params,
+        prefix="every",
+        table="loom.memory",
     )
-    own = label_scope.namespaces_sql(label_scope.every_row(namespace), params, prefix="own")
+    own = label_scope.namespaces_sql(
+        label_scope.every_row(namespace), params, prefix="own", table="loom.memory"
+    )
     served = label_scope.namespaces_sql(
         await label_scope.scope(org, [namespace]), params, table="loom.memory"
     )

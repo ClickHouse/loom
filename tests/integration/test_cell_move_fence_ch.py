@@ -2,14 +2,16 @@
 database standing for the source cell: the constraint refuses each insert of the org's
 rows, with the error `server/core/ch.py` reads as a move's refusal, and passes every other
 org's; every server shows it before the fence counts as up; an unfinished mutation naming
-the org is found; and a drop removes every run's constraint of the move, after which the
-org's inserts pass again.
+the org is found; a drop removes every run's constraint of the move, after which the org's
+inserts pass again; and a sync with a replica of the cluster down fails once within its
+bound.
 
 Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
 
 import contextlib
+import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -19,7 +21,8 @@ import pytest
 from server.cli import cell_move_fence as fence
 from server.core import ch
 from server.core.ch import ExternalCHClient
-from tests.integration._resources import ch_target
+from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
+from tests.integration._resources import REPLICA_DOWN, ch_target, replica_down_since
 
 MOVE_ID, OWNER, LATER = "c" * 32, "d" * 32, "e" * 32
 
@@ -102,3 +105,33 @@ async def test_an_unfinished_mutation_naming_the_org_is_found() -> None:
             assert await fence.mutations(c1, [db], "y") == []
         finally:
             await client.execute(f"SYSTEM START MERGES {db}.probe")
+
+
+@pytest.mark.asyncio
+async def test_a_sync_with_a_replica_down_fails_once_within_its_bound() -> None:
+    """Fails when the sync sends 'throw': the server sends the row of the replica that
+    finished, then the timeout mid-body, which the client takes for a dropped connection, so
+    it sends the sync again and fails as unavailable after twice its bound."""
+    async with _source() as (client, db):
+        since = await replica_down_since(client)
+        await client.execute(
+            f"CREATE TABLE {db}.synced (org String, id UInt64) ENGINE = "
+            f"ReplicatedMergeTree('/loom_it/{db}/synced', 'r1') ORDER BY (org, id)"
+        )
+        synced = fence.Fenced(db, "synced", "ReplicatedMergeTree")
+        started = time.monotonic()
+        with pytest.raises(Exception) as failed:
+            await fence.sync(fence.Side(client, REPLICA_DOWN, 2), [synced], 3)
+        took = time.monotonic() - started
+        await client.execute("SYSTEM FLUSH LOGS query_log")
+        [sent] = await client.query_all(
+            "SELECT count() AS n FROM system.query_log"
+            " WHERE event_time_microseconds >= {at:DateTime64(3)}"
+            " AND type != 'QueryStart' AND is_initial_query"
+            " AND position(query, 'SYSTEM SYNC REPLICA') > 0"
+            " AND position(query, {t:String}) > 0",
+            {"at": since, "t": synced.physical},
+        )
+    assert error_code(failed.value) == TIMEOUT_EXCEEDED_CODE, failed.value
+    assert sent["n"] == 1
+    assert took < 6  # one wait of its 3 s bound

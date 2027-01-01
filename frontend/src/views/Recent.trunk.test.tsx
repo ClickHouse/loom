@@ -251,8 +251,9 @@ describe("Memories on a trunk", () => {
 });
 
 describe("Memories on a trunk: the repository's own role", () => {
-  // An org or platform admin's token that names no `*`: its reach is its own, which covers
-  // no repository at the gate. The tab adds the trunk's row, which answers no role.
+  // An org admin's token that names no `*`: its reach is its own, which covers no
+  // repository at the gate, and a platform admin's gives no reach. The tab adds the trunk's
+  // row, which answers no role.
   const reach = (role: string, row: Partial<MyNamespaceEntry>) => {
     seed("admin");
     const mine = useStore.getState().myNamespaces ?? [];

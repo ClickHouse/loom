@@ -203,6 +203,10 @@ def llm_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
     return (max(0, input_tokens) / 1000.0) * in_price + (max(0, output_tokens) / 1000.0) * out_price
 
 
+# The mark on the model of an embedding call an org's own route made (`report_embed`).
+ORG_COMPUTE = "org-endpoint:"
+
+
 def embed_cost_usd(model: str, tokens: int) -> float:
     """USD for one embedding call. Embedders bill input only."""
     model = _price_key(model)
@@ -551,11 +555,12 @@ class _Accumulator:
         self.cost_usd = round(self.cost_usd + usd, 6)
         self.unpriced_calls += unpriced
 
-    def add_embed(self, model: str, tokens: int) -> None:
+    def add_embed(self, model: str, tokens: int, *, free: bool = False) -> None:
+        """`free`: the call ran on the org's own compute (`report_embed`), at no cost."""
         if tokens <= 0:
             return
-        cost = embed_cost_usd(model, tokens)
-        unpriced = not is_priced_for(model, embedding=True)
+        cost = 0.0 if free else embed_cost_usd(model, tokens)
+        unpriced = not free and not is_priced_for(model, embedding=True)
         self.embed_tokens += tokens
         self.cost_usd += cost
         self.unpriced_calls += unpriced
@@ -697,15 +702,22 @@ def current() -> _Accumulator | None:
     return _current.get()
 
 
-def report_embed(model: str, tokens: int, *, estimated: bool = False) -> None:
+def report_embed(
+    model: str, tokens: int, *, estimated: bool = False, org_compute: bool = False
+) -> None:
     """Report one embedding call. `estimated`: `tokens` is Loom's count of what it sent,
-    not the provider's (a response with no usage block)."""
-    _observed(model, embed_cost_usd(model, tokens), estimated=estimated, llm=False)
+    not the provider's (a response with no usage block). `org_compute`: the call ran on
+    the org's own embedding route, so its tokens count at no cost, under `model` marked
+    `ORG_COMPUTE`."""
+    if org_compute:
+        model = ORG_COMPUTE + model
+    cost = 0.0 if org_compute else embed_cost_usd(model, tokens)
+    _observed(model, cost, estimated=estimated, llm=False)
     acc = _current.get()
     if acc is None:
         return
     acc.cost_estimated |= estimated
-    acc.add_embed(model, tokens)
+    acc.add_embed(model, tokens, free=org_compute)
 
 
 def report_charge(model: str, cost_usd: float, *, estimated: bool = False) -> None:

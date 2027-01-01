@@ -5,7 +5,9 @@ import { axeViolations, unlabeledControls } from "../test/axe";
 import { listConnections } from "../api/connections";
 import { addKnowledgeSource, parseKnowledgeSourceLinks } from "../api/knowledgeSources";
 import { ApiError } from "../lib/errors";
+import { SIGN_IN_SESSION_LINES } from "../lib/errorWords";
 import { type KnowledgeSourceTranscription, sourceAddBody, transcriptionLines } from "../lib/knowledgeSources";
+import { KEY_TOKEN } from "../lib/sessionKeys";
 import { useStore } from "../lib/state";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
 
@@ -114,6 +116,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  localStorage.removeItem(KEY_TOKEN);
   useStore.setState({ whoami: null, identity: null, authed: false, sessionExpired: false });
 });
 
@@ -625,6 +628,22 @@ describe("connected account to document source", () => {
     expect(screen.getByLabelText(/^Content links/)).toHaveValue("");
     expect(added).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+  });
+
+  // Fails if the field sends a read the server refuses for every token without a sign-in
+  // session, on open or on each window focus.
+  it("a token with no sign-in session reads no account and says to sign in again", async () => {
+    const claims = btoa(JSON.stringify({ sub: "reader", org: NS.org, roles: ["writer"] })).replace(/=+$/, "");
+    localStorage.setItem(KEY_TOKEN, `h.${claims}.s`);
+    open();
+    expect(screen.getByText(SIGN_IN_SESSION_LINES.signIn)).toHaveAttribute("role", "status");
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "selected" } });
+    fireEvent.input(screen.getByLabelText(/^Content links/), { target: { value: LINK } });
+    fireEvent(window, new Event("focus"));
+    await act(async () => {});
+    expect(listConnections).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Refresh account" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
   });
 
   it("does not list personal accounts for a service account", async () => {

@@ -906,9 +906,11 @@ the server refused with a 4xx erased nothing and leaves no entry.
 A later `cleanup` reads the status of the erasures the file records and sends no
 request for them, also after a pass that failed. An `erasure.status` answer that does
 not find the erasure is read again, for as long as one that reads `in_progress`, and
-replaces nothing the file records. `cleanup` exits 0 when every erasure completed
-with no residue, 1 when one did not or a namespace the run registered is absent, and
-3 when it refused.
+replaces nothing the file records. The answers withhold a namespace erasure's counts
+from the tokens (`counts_withheld`), so an entry records `counts_withheld` true and a
+`residue_count` of `null`; a completed erasure left no residue. `cleanup` exits 0 when
+every erasure completed with no residue, 1 when one did not or a namespace the run
+registered is absent, and 3 when it refused.
 
 What remains, as the result's `remains` lists it: the registry rows of both
 namespaces, the admin grants their registration wrote, the reviewer's provisioned
