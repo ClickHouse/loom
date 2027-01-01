@@ -39480,6 +39480,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`test_a_persons_restore_clears_the_stamp_a_document_restore_cut_short_left`) check
       N's side; the mixed-version gate does not check this rule.
 
+1462. **The Catalogue and `loom sources catalog` say a catalogue card's withheld document
+      count is withheld** (no migration, no setting, no stored form, no wire field;
+      `CatalogueCard`, `loom.cli_catalog.card_lines`). Both builds answer a card whose
+      counts are withheld with `documents` null and `counts_withheld: true`. The dashboard
+      of N shows its documents as "Withheld: some of its documents may be hidden from
+      you", and N's CLI prints `documents withheld`; those of N-1 show a dash, as for a
+      source whose copies were not counted yet. Both builds' cards carry the same fields,
+      so what a caller sees follows the dashboard or CLI it runs, not the build that
+      answered. A rollback needs no step. `frontend/src/views/CatalogueCard.test.tsx` and
+      `tests/unit/test_sdk_cli_catalog.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
