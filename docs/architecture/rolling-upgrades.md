@@ -39227,9 +39227,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       applies the rest of the rule as N-1 does otherwise, so while N-1 serves the two
       builds leave out the same threads and never take turns removing and writing one. N's
       release of a hold judges a deferred bot thread by the same rule, reading the
-      channel's name from the source's sync state, and judges a mirror's `excluded_author`
-      records by the source in the namespace the mirror serves, where N-1 finds no source
-      in the mirror and keeps them deferred: a record N-1 keeps waits for N's pass. The
+      channel's name from the source's own sync state (a mirrored source's under its
+      mirror and id), and judges a mirror's `excluded_author` records by the source's row
+      and controls in the namespace the mirror serves, where N-1 finds no source in the
+      mirror and keeps them deferred: a record N-1 keeps waits for N's pass. The
       digest of the rule's lists (`slack_bot_threads_lists`) leaves the prefixes out, so
       both builds compute the same digest and keep each other's left-out threads; N reads
       a left-out thread again when its channel's name now matches. N-1 shows `bot_threads`

@@ -319,6 +319,8 @@ def test_the_rule_is_set_in_its_own_call(fake: _Store, controls: list[Controls])
         # stored past the model would make the source's controls unreadable.
         {"exclude": True, "keep_channel_prefixes": ["a\x1cb"]},
         {"exclude": True, "keep_channel_prefixes": ["a\x1fb"]},
+        # 41 characters sent, 82 once casefolded: the bound is on the stored form.
+        {"exclude": True, "keep_channel_prefixes": ["\u00df" * 41]},
     ],
 )
 def test_a_rule_past_its_bounds_is_refused_before_the_handler(rule: dict[str, Any]) -> None:
@@ -630,18 +632,20 @@ def test_a_released_hold_removes_a_bot_thread_while_the_rule_still_leaves_it_out
         ({}, True, "remove"),
         ({CID: {"name": "alerts-db-1"}}, False, "remove"),  # a build reads no prefixes
         (None, True, "keep"),  # the sync state could not be read
+        ("no map", True, "keep"),  # a state that holds no channel map names no channel
     ],
 )
 def test_a_released_hold_judges_a_bot_thread_by_its_channel_s_current_name(
     monkeypatch: pytest.MonkeyPatch,
-    entries: dict[str, Any] | None,
+    entries: dict[str, Any] | str | None,
     prefixes_live: bool,
     verdict: str,
 ) -> None:
     """Fails when a released hold removes a bot thread whose channel the rule now keeps by
     its name, keeps one whose channel's name is unknown or matches no prefix, or decides
-    one on a sync state it could not read."""
+    one on a sync state it could not read or that holds no channel map."""
     from server.knowledge.app import slack_release, source_controls
+    from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources as sources_store
 
     rule = BotThreads(True, keep_channel_prefixes=("alerts-",))
@@ -655,14 +659,14 @@ def test_a_released_hold_judges_a_bot_thread_by_its_channel_s_current_name(
     async def read_states(org: str, ns: str, ids: dict[str, str]) -> dict[str, Any]:
         if entries is None:
             raise RuntimeError("store unreachable")
-        return {"chat": {"detail": json.dumps({"slack_channels": entries})}}
+        assert (ns, ids) == ("n", {"chat": SID})  # a namespace source's row
+        detail = {"last_status": "ok"} if entries == "no map" else {"slack_channels": entries}
+        return {"chat": {"detail": json.dumps(detail)}}
 
     monkeypatch.setattr(source_controls, "controls_of", controls_of)
     monkeypatch.setattr(slack_release, "fleet_at_cached", fleet)
     monkeypatch.setattr(sources_store, "read_states", read_states)
-    src: Any = SimpleNamespace(
-        active=True, kind="slack", org="o", namespace="n", name="chat", source_id=SID
-    )
+    src = KnowledgeSource("o", "n", "chat", "slack", SID)
     uri = slack.thread_address("T0123TEAM", CID, slack.ts_of(AT))
     record: Any = SimpleNamespace(removal_id="r1", rule_id=BOT_THREAD_MARK, source_uri=uri)
     assert asyncio.run(slack_release.excluded_author(src, [record])) == {"r1": verdict}

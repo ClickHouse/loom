@@ -6577,8 +6577,9 @@ runs migration 415 (`BOT_THREADS_MIGRATION`), and until then a released hold kee
 (`keep`) the copies it deferred under the rule. It applies the prefixes only once every
 live process runs migration 561 (`BOT_THREAD_PREFIXES_MIGRATION`), and a released hold
 judges a deferred copy by the same rule, reading the channel's name from the source's
-sync state (`keep` when that state cannot be read); a mirror's copy is judged by the rule
-and sync state of the source in the namespace the mirror serves.
+own sync state, a mirrored source's under its mirror and id, and keeps the copy (`keep`)
+while that state or its channel map cannot be read; a mirror's copy is judged by the rule
+of the source in the namespace the mirror serves.
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,

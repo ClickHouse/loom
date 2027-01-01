@@ -28,11 +28,13 @@ Registered at import for the release leg of `knowledge_source_governance`
   when the source is gone; once the list drops one of them the thread is kept (`cancel`),
   as the next pass writes it again. A thread the bot thread rule left out
   (`slack_domain.BOT_THREAD_MARK`) is removed while the rule is on and does not keep its
-  channel, by its id or by the name the source's sync state holds for it, and kept
-  (`cancel`) once either changes; the next pass decides it again. Until every live process
-  runs the migration that stores the rule it stays deferred (`keep`): a build that copies
-  such threads may still take the source's turns. The channel name prefixes count once
-  every live process runs theirs, as the sync applies them.
+  channel, by its id or by the name the source's own sync state holds for it (a mirrored
+  source's under its mirror), and kept (`cancel`) once either changes; the next pass
+  decides it again. Until every live process runs the migration that stores the rule it
+  stays deferred (`keep`): a build that copies such threads may still take the source's
+  turns. The channel name prefixes count once every live process runs theirs, as the sync
+  applies them, and while no channel map of that state can be read the thread stays
+  deferred.
 """
 
 from __future__ import annotations
@@ -56,7 +58,12 @@ from server.knowledge.domain.source_controls import (
     BotThreads,
     ControlsUnreadable,
 )
-from server.knowledge.domain.sources import KnowledgeSource, channel_items, json_object
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    channel_items,
+    json_object,
+    slack_mirrored,
+)
 from server.knowledge.store import sources as sources_store
 
 log = logging.getLogger(__name__)
@@ -172,14 +179,14 @@ async def excluded_author(
     every entry that left the thread's messages out (the record's `rule_id`), so the
     next pass would leave it empty again, or for a thread the bot thread rule left out,
     while the rule is on and does not keep the thread's channel (`BotThreads.keeps_channel`,
-    by the name the sync state holds for it: one it holds none for matches no prefix);
-    `cancel` once that no longer holds, as the next pass writes the thread again. `keep`
-    (asked next pass) when the controls cannot be read, for a bot thread until every live
-    process runs the migration that stores the rule, so a build that copies the thread and
-    one that removes it never take turns, and for a bot thread under a rule with prefixes
-    while the sync state that holds the channel names cannot be read. The prefixes count
-    only once every live process runs their migration, as the sync applies them
-    (`_bot_threads`). No Slack request."""
+    by the name the source's own sync state holds for it: a channel its map holds no name
+    for matches no prefix); `cancel` once that no longer holds, as the next pass writes the
+    thread again. `keep` (asked next pass) when the controls cannot be read, for a bot
+    thread until every live process runs the migration that stores the rule, so a build
+    that copies the thread and one that removes it never take turns, and for a bot thread
+    under a rule with prefixes while no channel map of that state can be read
+    (`_channel_names`). The prefixes count only once every live process runs their
+    migration, as the sync applies them (`_bot_threads`). No Slack request."""
     if src is None or not src.active or src.kind != "slack":
         return {r.removal_id: "remove" for r in removals}
     try:
@@ -200,29 +207,38 @@ async def excluded_author(
     return {r.removal_id: _excluded_verdict(r, listed, rule, rule_live, names) for r in removals}
 
 
-async def _sync_detail(src: KnowledgeSource, cause: str) -> dict[str, Any] | None:
-    """The detail of the source's sync state, read at sequential consistency; None when the
-    state cannot be read, which decides nothing (`cause` names the evaluator in the log)."""
+async def _sync_detail(
+    src: KnowledgeSource, cause: str, *, mirror: str = ""
+) -> dict[str, Any] | None:
+    """The detail of the source's sync state in its namespace's row, or with `mirror` of
+    its own state under that mirror and its id (`source_sync.mirror_state`), read at
+    sequential consistency; None when the state cannot be read, which decides nothing
+    (`cause` names the evaluator in the log)."""
+    where, key = (mirror, src.source_id) if mirror else (src.namespace, src.name)
     try:
         with sequential_reads():
-            states = await sources_store.read_states(
-                src.org, src.namespace, {src.name: src.source_id}
-            )
+            states = await sources_store.read_states(src.org, where, {key: src.source_id})
     except Exception as e:  # noqa: BLE001 — an unread sync state decides nothing; the leg asks again next pass
         log.warning("slack %s release: sync state unread: %s", cause, type(e).__name__)
         return None
-    return json_object((states.get(src.name) or {}).get("detail", ""))
+    return json_object((states.get(key) or {}).get("detail", ""))
 
 
 async def _channel_names(src: KnowledgeSource) -> dict[str, str] | None:
-    """{channel id: name} as the source's sync state holds them, the names its last turn's
-    channel lookups read; None when the state cannot be read."""
-    detail = await _sync_detail(src, "excluded_author")
-    if detail is None:
+    """{channel id: name} as the source's own sync state holds them, the names its last
+    turn's channel lookups read: a mirrored source's under the mirror that holds its copies
+    (`src.mirror`, which the release leg names), where its turns keep its channels, any
+    other's in its namespace's row. None when that state cannot be read or holds no channel
+    map, and for a mirrored source that names no mirror: no name is then known, and the
+    records wait rather than match no prefix."""
+    mirrored = slack_mirrored(src)
+    if mirrored and not src.mirror:
         return None
-    raw = detail.get("slack_channels")
-    entries: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    return {cid: str(e.get("name") or "") for cid, e in entries.items() if isinstance(e, dict)}
+    detail = await _sync_detail(src, "excluded_author", mirror=src.mirror if mirrored else "")
+    raw = detail.get("slack_channels") if detail is not None else None
+    if not isinstance(raw, dict):
+        return None
+    return {cid: str(e.get("name") or "") for cid, e in raw.items() if isinstance(e, dict)}
 
 
 def _named(r: Removal) -> set[str]:

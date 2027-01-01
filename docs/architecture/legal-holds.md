@@ -432,8 +432,10 @@ records that no active hold covers any more:
    | `*`, `source_removed`          | remove: the source was removed, with its documents for good or, for a rolling source, by its removal's revocation purge, whose terms keep no copy.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
    A mirror holds no registry row, so the `credential_revoked` and `excluded_author`
-   records of a mirror are judged by the source's row, controls and sync state in the
-   namespace the mirror serves.
+   records of a mirror are judged by the source's row and controls in the namespace the
+   mirror serves, the row naming the mirror. The Slack evaluators read the revoked-token
+   clock from the source's namespace row, and the channel names from the source's own
+   sync state, which a mirrored source keeps under the mirror and its id.
 
 2. A restorable remove retires only what the sync worker wrote: a head that carries the
    source's tag, was written by the sync and is older than the deferral. A head a person
