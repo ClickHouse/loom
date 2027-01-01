@@ -292,15 +292,17 @@ async def test_a_lock_younger_than_the_git_steps_timeout_stays_and_the_pass_fail
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stale", ["index.lock", "objects/pack/pack-a.keep"])
+@pytest.mark.parametrize(
+    ("make", "name"), [(_lock, "index.lock"), (_keep, "objects/pack/pack-a.keep")]
+)
 async def test_a_pass_that_lost_its_lease_removes_nothing(
-    world: _World, monkeypatch: pytest.MonkeyPatch, stale: str
+    world: _World, monkeypatch: pytest.MonkeyPatch, make: Callable[[Path], Path], name: str
 ) -> None:
     """A pass that lost its lease removes neither a stale lock nor a stopped fetch's
-    `.keep`. Each case holds only that one stale file, so the `.keep`'s own check refuses."""
+    `.keep`. Each case holds only its one stale file, so the `.keep` case reaches the
+    `check_held()` before the `.keep`'s own removal, not the one before index.lock's."""
     taken = _mode(monkeypatch, postgres=True)
-    path = world.git_dir / stale
-    left = _keep(path) if path.suffix == ".keep" else _lock(path)
+    left = make(world.git_dir / name)
 
     async def lost_first(repo: Any, cfg: Any, result: _Result) -> None:
         taken.taken[-1].lost = True
