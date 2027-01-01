@@ -6,6 +6,7 @@ import ast
 import asyncio
 import re
 import time
+from collections.abc import Callable
 from contextlib import aclosing
 from dataclasses import dataclass
 from symtable import SymbolTable, symtable
@@ -422,7 +423,19 @@ def _matches_source(
     )
 
 
-async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> str | None:
+@dataclass(frozen=True)
+class RankedSources:
+    """A small set of related definitions that must agree at one indexed head."""
+
+    packages: set[str]
+    modules: set[str]
+    shadows: set[str]
+    match: Callable[[dict[str, str]], str | None]
+
+
+async def _verify(
+    repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan | RankedSources
+) -> str | None:
     cfg = repo_for_namespace(org, ns)
     if (
         not cfg
@@ -431,9 +444,8 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
         or not (directory := await present_dir(cfg))
     ):
         return None
-    paths = plan.packages | plan.modules.keys()
-    related = plan.related.names() if plan.related else frozenset()
-    if plan.related:
+    paths = plan.packages | set(plan.modules)
+    if isinstance(plan, _Plan) and plan.related:
         paths.add(plan.related.helpers[0].path)
     files = await repo.file_rows_for_paths(org, ns, sorted(paths | plan.shadows))
     if files.keys() != paths or any(
@@ -443,13 +455,21 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
         return None
     async with aclosing(gitrepo.LocalBlobBatch(directory)) as batch:
         texts = {}
-        for path in sorted(plan.packages):
+        for path in sorted(paths if isinstance(plan, RankedSources) else plan.packages):
             data, _ = await _verified_blob(
-                directory, path, head, files[path]["blob_sha"], max_bytes=16384, batch=batch
+                directory,
+                path,
+                head,
+                files[path]["blob_sha"],
+                max_bytes=16384 if path in plan.packages else 131072,
+                batch=batch,
             )
-            if not data:
+            if data is None:
                 return None
             texts[path] = data.decode()
+        if isinstance(plan, RankedSources):
+            return await asyncio.to_thread(plan.match, texts)
+        related = plan.related.names() if plan.related else frozenset()
         target = await asyncio.to_thread(
             imported_function,
             plan.entry,
@@ -540,7 +560,7 @@ async def _verified_symbol(
     repo: CodeRepo,
     org: str,
     ns: str,
-    plan: _Plan,
+    plan: _Plan | RankedSources,
     seconds: float,
     *,
     commit: str = "",
@@ -591,7 +611,7 @@ _CALL = re.compile(r"(?<![\w.:>])([a-z][a-z0-9_]*)\.([a-zA-Z][a-zA-Z0-9_]*)\s*\(
 
 
 async def _ranked_export(
-    repo: CodeRepo, org: str, ns: str, st: _SearchState, plan: _Plan
+    repo: CodeRepo, org: str, ns: str, st: _SearchState, plan: _Plan | RankedSources
 ) -> str | None:
     seconds = _remaining_seconds(_RANK_SECONDS)
     deadline = None

@@ -824,12 +824,16 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
 
 
 def _removals_unread(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The request's removals read failed (`summary_unread`): a row that carries any
-    removal entry is one its scope leaves out, and the scope is built all the same."""
+    """The request's removals read failed (`summary_unread`, `removals_unverified`): the
+    scope hides every row that carries any removal entry, which its caller may read."""
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         return label_scope.LabelScope(
-            targets=targets, shadows={}, summary_unread=True, loaded={SHADOW: frozenset()}
+            targets=targets,
+            shadows={},
+            summary_unread=True,
+            removals_unverified=True,
+            loaded={SHADOW: frozenset()},
         )
 
     monkeypatch.setattr(label_scope, "_loader", loader)
@@ -840,22 +844,19 @@ def _removals_unread(monkeypatch: pytest.MonkeyPatch) -> None:
     [
         pytest.param(SHADOW, {"label_set_id": LABELLED}, "", id="another-labels-document"),
         pytest.param(NS, {"reach_removed": ["fin#0:x"]}, "fin#0:x", id="a-removed-document"),
-        pytest.param(NS, {"reach_removed": ["fin#0:x"]}, None, id="removals-unread"),
     ],
 )
 async def test_an_add_over_a_document_its_caller_is_not_served_answers_as_a_first_add(
-    monkeypatch: pytest.MonkeyPatch, namespace: str, hidden: dict[str, Any], unheld: str | None
+    monkeypatch: pytest.MonkeyPatch, namespace: str, hidden: dict[str, Any], unheld: str
 ) -> None:
     """Fails when knowledge.add settles against, inherits from or answers with a document
     at its address that its caller's label scope leaves out (another label's in the
-    shadow, one under a removal the caller lacks, or, while the removals cannot be read,
-    one that carries any removal entry): its answer differs from a first add's at an empty
-    address (`unchanged` for the same text), or its row carries that document's label or
-    settings, or when it reads the target's holds more times than that add does, each run
-    as one request (the read `_holds_kept` makes before the claim over a document the
-    caller is not served is the one the add makes whatever the address holds). That
-    document goes unserved, and the add's row lands above it: unread removals degrade the
-    scope, and the add goes ahead under it."""
+    shadow, or one under a removal the caller lacks): its answer differs from a first
+    add's at an empty address (`unchanged` for the same text), or its row carries that
+    document's label or settings, or when it reads the target's holds more times than
+    that add does, each run as one request (the read `_holds_kept` makes before the claim
+    over a document the caller is not served is the one the add makes whatever the
+    address holds). That document goes unserved, and the add's row lands above it."""
     from tests.unit.document_store_fake import DocumentWrites
 
     store = DocumentWrites(monkeypatch)
@@ -885,10 +886,7 @@ async def test_an_add_over_a_document_its_caller_is_not_served_answers_as_a_firs
     await writes.handle_knowledge_add(body(URI))
     held = store.documents[URI].model_copy(update={**hidden, "auto_anchors_off": 1})
     store.documents[URI] = held
-    if unheld is None:
-        _removals_unread(monkeypatch)
-    else:
-        _scope(monkeypatch, served=False, unheld=unheld)
+    _scope(monkeypatch, served=False, unheld=unheld)
     holds_read.clear()
     with request_work.bind(request_work.RequestWork()):
         over_hidden = await writes.handle_knowledge_add(body(URI))
@@ -904,6 +902,47 @@ async def test_an_add_over_a_document_its_caller_is_not_served_answers_as_a_firs
     stored = store.documents[URI]
     assert stored.superseded_at is None and stored.doc_id == over_hidden.doc_id
     assert (stored.label_set_id, stored.reach_removed, stored.auto_anchors_off) == (0, [], 0)
+
+
+async def test_an_add_while_the_removals_cannot_be_read_refuses_before_its_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when knowledge.add, while the request's removals cannot be read, writes over
+    the document at its address that carries a removal entry, or reads the target's holds
+    first: its scope then hides rows its caller may read, so the add refuses on the scope
+    alone (503 `label_state_unavailable`), and that document stays as it was."""
+    from tests.unit.document_store_fake import DocumentWrites
+
+    store = DocumentWrites(monkeypatch)
+    holds_read: list[str] = []
+    read_holds = legal_holds.held_set
+
+    async def held_set(org: str, target: str) -> Any:
+        holds_read.append(target)
+        return await read_holds(org, target)
+
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    body = KnowledgeAddInput(
+        org=ORG, namespace=NS, source_uri=URI, content="the same text", title="T"
+    )
+    _scope(monkeypatch, served=True)
+    await writes.handle_knowledge_add(body)
+    kept = store.documents[URI].model_copy(update={"reach_removed": ["fin#0:x"]})
+    store.documents[URI] = kept
+    inserts = store.document_inserts
+    _removals_unread(monkeypatch)
+    holds_read.clear()
+    with (
+        request_work.bind(request_work.RequestWork()),
+        pytest.raises(LabelStateUnavailable) as refused,
+    ):
+        await writes.handle_knowledge_add(body.model_copy(update={"content": "new text"}))
+    assert type(refused.value) is LabelStateUnavailable
+    assert (refused.value.status_code, refused.value.extra["reason"]) == (
+        503,
+        "label_state_unavailable",
+    )
+    assert (holds_read, store.documents, store.document_inserts) == ([], {URI: kept}, inserts)
 
 
 async def test_an_add_whose_label_scope_cannot_be_built_stores_nothing(
@@ -1256,16 +1295,22 @@ async def test_holds_unread_under_the_claim_refuse_a_write_before_a_head_its_rea
     Fails when a write whose holds cannot be read under the claim answers 409 (HeadMoved)
     for another person's kept version stored since its read of the address: the holds are
     read whatever the address holds, so that 503 HOLDS_UNREADABLE, worded as the write's
-    own hold check, comes first, and the kept version stays."""
+    own hold check, comes first, and the kept version stays. The read before the claim
+    (`_target_holds`) answers; the one under it does not."""
+    from server.knowledge.domain.legal_holds import EMPTY
     from tests.unit.document_store_fake import DocumentWrites
 
     store = DocumentWrites(monkeypatch)
     removed: list[DocumentRow] = []
+    reads: list[str] = []
 
     async def remove_unserved(org: str, doc: DocumentRow, **_: Any) -> None:
         removed.append(doc)
 
     async def unreadable(org: str, namespace: str) -> Any:
+        reads.append(namespace)
+        if len(reads) == 1:
+            return EMPTY
         raise HoldsUnreadable("the holds store did not answer")
 
     monkeypatch.setattr(writes, "_remove_unserved", remove_unserved)

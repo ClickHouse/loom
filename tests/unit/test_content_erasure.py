@@ -19,7 +19,12 @@ import pytest
 from server.core import content_directory, content_placement, org_registry, pg
 from server.core.content_directory import Entry as Directory
 from server.core.content_directory import ShardRange, ShardRefused
-from server.core.errors import BackendUnavailableError, ErasureRunningError, HoldsUnreadableError
+from server.core.errors import (
+    BackendUnavailableError,
+    ErasureRunningError,
+    HoldsUnreadableError,
+    MoveHoldsWriters,
+)
 from server.erasure.app import saga, saga_steps
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations, steps_pg
@@ -879,6 +884,41 @@ async def test_a_user_step_that_a_flip_or_a_restore_changed_since_its_read_write
         fakes.entries, fakes.holds = [TEAM], [0]
         assert await ce.erase_user("acme", "ann", ["ann"]) == 1
     assert len(sent) == 2
+
+
+async def test_a_user_step_whose_writers_a_move_holds_runs_again_without_counting_its_attempt(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page whose writers a move holds, from its step 4 to its flip, fails the step with
+    MoveHoldsWriters, whose attempt the saga gives back: a split holds them for its range's
+    `term_df` recount, longer than a saga's attempts last. The writer's same answer for a
+    namespace no move holds is raised as it is, and counts."""
+    moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": (ShardRange(0, 1, 2),)})
+    now = [moving]
+
+    async def naming(*_a: Any, **_kw: Any) -> list[shard_erasure.Naming]:
+        fakes.entries = list(now)
+        return [_naming(1)]
+
+    async def held(_entry: Directory, _entries: Any) -> list[None]:
+        raise content_writer.WriterStarting(30)
+
+    monkeypatch.setattr(shard_erasure, "naming", naming)
+    monkeypatch.setattr(content_writer, "submit", held)
+    fakes.entries, fakes.holds = [TEAM], [0]
+    with pytest.raises(MoveHoldsWriters) as e:
+        await ce.erase_user("acme", "ann", ["ann"])
+    assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == ("move_holds_writers", 30)
+    assert isinstance(e.value.__cause__, content_writer.WriterStarting)
+    step = "content_shards.erase_by_user"
+    assert saga._gives_back_attempt(saga_steps.ErasureStepError(step, e.value))
+
+    now[:] = [TEAM]
+    fakes.entries, fakes.holds = [TEAM], [0]
+    with pytest.raises(content_writer.WriterStarting) as starting:
+        await ce.erase_user("acme", "ann", ["ann"])
+    assert not isinstance(starting.value, MoveHoldsWriters)
+    assert not saga._gives_back_attempt(saga_steps.ErasureStepError(step, starting.value))
 
 
 async def test_a_user_step_waits_out_a_restore_of_any_namespace_of_the_org(

@@ -3087,6 +3087,13 @@ class BackendUnavailableError(LoomServerError):
     export's audit row could not be written, the lease was lost or the steps before the
     stream ran out of time: no pack was written; resend the call.
 
+    Under the Postgres authority, in an org that may hold labelled rows, `knowledge.list`
+    with `include_superseded` or `deleted_only` or in the `stale_since` order, and a legal
+    hold's page of documents, answer it with `reason: "shadow_owed_too_many"` and a 5 s
+    wait when more than 1,000 heads of a listed namespace's derived shadow wait on their
+    publication to ClickHouse: which tombstones of moved documents to leave out could not
+    be told, so nothing was listed; resend once they are published.
+
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be
     committed before the reply (the receipt store, or a majority of the receipt table's
@@ -3252,6 +3259,15 @@ class GovernanceOutboxUnavailable(BackendUnavailableError):
             reason="governance_outbox_unavailable",
             retryable=True,
         )
+
+
+class MoveHoldsWriters(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE` with `reason: "move_holds_writers"` and a 30 s wait: a move
+    of a content namespace holds the writers a write needs, from its step 4 to its flip.
+    Retry once the move hands them back."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason="move_holds_writers", retry_after_s=30)
 
 
 class BackendTimeoutError(LoomServerError):

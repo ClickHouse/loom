@@ -381,6 +381,7 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "stored": {},
         "orphans": [],
         "episodes_deleted": [],
+        "drafts": {},
         "turns": {},
         "targets": [],
         "held_turns": {},
@@ -446,6 +447,10 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def delete_episodes(org: str, ns: str, keys: Any) -> None:
         seen["episodes_deleted"].append(list(keys))
 
+    async def reached_drafts(org: str, ns: str, *_: Any) -> dict[str, list[str]]:
+        seen["order"].append(f"drafts:{ns}")
+        return dict(seen["drafts"].get(ns, {}))
+
     async def request_purge(spec: Any, org: str, ns: str, **_: Any) -> None:
         # Both memory indexes hold copies of the reached rows: each takes one request.
         if spec is MEMORY_CHUNK_INDEX:
@@ -464,6 +469,7 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(steps_labels, "stored_versions", stored_versions)
     monkeypatch.setattr(steps_labels, "reached_episodes", reached_episodes)
     monkeypatch.setattr(steps_labels, "delete_episodes", delete_episodes)
+    monkeypatch.setattr(steps_labels, "reached_drafts", reached_drafts)
     monkeypatch.setattr(steps_labels, "reached_turns", reached_turns)
     monkeypatch.setattr(projection_failures, "held_link_turns", held_link_turns)
     monkeypatch.setattr(hold_waits, "run_page", run_page)
@@ -565,6 +571,41 @@ async def test_a_shadows_episodes_go_after_its_documents_and_a_held_addresss_sta
     # One read of the holds for the documents, one for the episodes' addresses.
     assert erased["hold_reads"][-1] == ["doc-gone", "doc-held", "doc-kept"]
     assert detail["label_outside"] == 0
+
+
+async def test_each_reached_draft_goes_whole_and_a_held_ones_wait_row_names_it(
+    erased: dict[str, Any],
+) -> None:
+    """A draft with a reached version goes whole, by its id, after the head and derived
+    rows of every namespace and its namespace's documents; one at an address a hold
+    covers stays, not counted erased, and its address's wait row names it for the release
+    (`DRAFT_KEY`), on a row of its own scope type, as no document of the step's is held
+    there. A derived shadow stores no draft, and none is read there. Fails when the step
+    leaves a reached draft, whose text and the erased incarnation's removal its publish
+    would store, or names a held one on no wait row, which no release would then take."""
+    erased["held"] = {"doc-held": (3,), "held.md": (1,)}
+    erased["drafts"] = {"d": {"a.md": ["d-1", "d-2"], "held.md": ["d-3"]}}
+    n, _detail = await _step("org")
+    drafts = [(w, p) for t, w, p in erased["deletes"] if t == steps_labels.DRAFTS]
+    by_id = f"{steps_labels.NS_EQ} AND draft_id IN {{ids:Array(UUID)}}"
+    assert drafts == [(by_id, {"ns": "d", "ids": ["d-1", "d-2"]})]
+    assert erased["hold_reads"][-1] == ["a.md", "held.md"]
+    order = erased["order"]
+    assert "drafts:c~derived" not in order
+    rows = [i for i, what in enumerate(order) if what in steps_labels.REACH_TABLES]
+    assert order[-2:] == ["drafts:d", steps_labels.DRAFTS]
+    assert rows and rows[-1] < order.index("documents")
+    (wait,) = [w for w in erased["waits"] if w[2] == {"held.md": (1,)}]
+    assert wait == (
+        "d",
+        "label_reached_drafts",
+        {"held.md": (1,)},
+        {"held.md": ["draft:d-3"]},
+        "req-made-up-1",
+    )
+    assert label_reach.DRAFT_WAIT_SCOPE == "label_reached_drafts"
+    # each namespace's rows and its asks, and the documents, as without drafts, and one delete
+    assert n == 2 * (len(steps_labels.REACH_TABLES) + 1) + 2 + 1
 
 
 async def test_a_key_whose_latest_version_is_reached_goes_whole_with_its_history_and_copies(
@@ -1556,11 +1597,11 @@ async def test_the_postgres_heads_go_before_the_clickhouse_rows_and_the_document
     # and go before the rows that name them, so a rerun finds them again through those
     # rows; the links held for retry are read before the links.
     assert order[:4] == ["pg:c~derived", "pg:d", "held:c~derived", "turns:c~derived"]
-    # Every namespace's rows, then the documents.
-    assert order[-2:] == ["documents", "episodes:c~derived"]
+    # Every namespace's rows, then the documents, and a target's drafts after them.
+    assert order[-3:] == ["documents", "episodes:c~derived", "drafts:d"]
     # Each namespace's change request asks go with its rows.
     rows = [*steps_labels.REACH_TABLES, steps_labels.CHANGE_REQUESTS]
-    assert sorted(order[4:-2]) == sorted(rows * 2)
+    assert sorted(order[4:-3]) == sorted(rows * 2)
 
 
 async def test_a_shadows_turns_are_taken_and_counted_with_its_rows(
@@ -1869,10 +1910,22 @@ async def test_the_reads_that_decide_what_the_step_takes_are_sequential(
 def released(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The release runner over fakes: the stored versions of each document, the holds, and
     what it runs and deletes."""
-    seen: dict[str, Any] = {"held": {}, "stored": {}, "docs": [], "versions": [], "order": []}
+    seen: dict[str, Any] = {
+        "held": {},
+        "stored": {},
+        "docs": [],
+        "versions": [],
+        "order": [],
+        "drafts": [],
+    }
 
     async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
         return {u: seen["held"][u] for u in uris if u in seen["held"]}
+
+    async def delete_drafts(org: str, ns: str, ids: Any) -> int:
+        seen["drafts"].append((ns, list(ids)))
+        seen["order"].append("drafts")
+        return len(ids)
 
     async def stored_versions(org: str, ns: str, uris: Any) -> dict[str, frozenset[int]]:
         return {u: frozenset(seen["stored"][u]) for u in uris if u in seen["stored"]}
@@ -1909,6 +1962,7 @@ def released(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(steps_labels, "labelled_episodes", labelled_episodes)
     monkeypatch.setattr(steps_labels, "delete_episodes", delete_episodes)
     monkeypatch.setattr(label_reach, "_erase_versions", erase_versions)
+    monkeypatch.setattr(steps_labels, "delete_drafts", delete_drafts)
     monkeypatch.setattr(hold_waits, "run_page", run_page)
     return seen
 
@@ -1949,6 +2003,35 @@ async def test_a_release_takes_the_versions_its_wait_row_names_and_never_a_newer
     with pytest.raises(hold_waits.ReleaseLeft):
         await label_reach.release_reached("acme", "c", docs, erasure_id="e", rows=rows)
     assert released["order"] == ["versions"]  # a target's episodes carry no label
+
+
+async def test_a_release_takes_each_draft_its_wait_row_names_and_runs_no_document_step_for_it(
+    released: dict[str, Any],
+) -> None:
+    """A wait row names the reached drafts the step left at a held address (`DRAFT_KEY`),
+    beside the versions of a held document or alone. Once no hold keeps the address each
+    named draft goes whole, by its id, before the documents. Fails when a named draft
+    stays, so its text and the erased incarnation's removal outlive the hold, or when an
+    address whose row names no version goes through the document steps, which would take
+    every other draft there and a document the step never reached."""
+    released["stored"] = {"same": {1}, "kept": {3}}
+    released["held"] = {"held": (9,)}
+    named = {
+        "same": ["version:1", "draft:d-1"],
+        "new.md": ["draft:d-2", "draft:d-3"],
+        "kept": ["draft:d-4"],
+        "held": ["draft:d-5"],
+    }
+    rows = [{"source_uri": uri, "decision_keys": keys} for uri, keys in named.items()]
+    with pytest.raises(hold_waits.ReleaseLeft) as left:
+        await label_reach.release_reached("acme", "c", list(named), erasure_id="e", rows=rows)
+    assert left.value.left == ("held",)
+    assert released["drafts"] == [("c", ["d-1", "d-2", "d-3", "d-4"])]
+    assert released["docs"] == [["same"]]
+    assert released["order"] == ["drafts", "versions"] and released["versions"] == [{}]
+    assert label_reach.draft_keys(["d-3", "d-2"]) == named["new.md"]
+    for scope_type in (label_reach.WAIT_SCOPE, label_reach.DRAFT_WAIT_SCOPE):
+        assert hold_waits.RELEASE_RUNNERS[scope_type].run is label_reach.release_reached
 
 
 async def test_a_release_stopped_once_its_versions_began_to_go_has_taken_their_episodes(
@@ -2379,7 +2462,7 @@ async def test_on_the_real_tables_the_census_counts_the_admitted_reached_rows_le
 @pytest.fixture
 def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The census's reads over fakes: what each reached namespace still stores, a held
-    document among them, and the Postgres heads."""
+    document among them, the drafts at its addresses, and the Postgres heads."""
     seen: dict[str, Any] = {"counted": [], "pg": [], "rows": {}, "before": None}
 
     async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
@@ -2402,12 +2485,19 @@ def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["pg"].append((ns, reach))
         return {"pg:loom.working_memory": 1} if ns == "d" else {}
 
+    async def reached_drafts(
+        org: str, ns: str, sets: Any, entries: Any, admitted: Any
+    ) -> dict[str, list[str]]:
+        seen["drafts_read"].append((ns, admitted))
+        return {u: list(ids) for u, ids in seen["drafts"].items()}
+
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
     monkeypatch.setattr(steps_labels, "count_reached", count_reached)
     monkeypatch.setattr(steps_labels, "reached_documents", documents)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     monkeypatch.setattr(label_reach.pg_steps, "count_pg_reached", count_pg_reached)
+    monkeypatch.setattr(steps_labels, "reached_drafts", reached_drafts)
 
     async def reached_turns(
         org: str, ns: str, sets: Any, entries: Any, admitted: Any, *, target: Any
@@ -2425,7 +2515,7 @@ def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["reached"].append(reached)
         return {"loom.memory_evidence": len(named)} if named else {}
 
-    seen |= {"turns": {}, "turns_read": [], "reached": []}
+    seen |= {"turns": {}, "turns_read": [], "reached": [], "drafts": {}, "drafts_read": []}
     monkeypatch.setattr(steps_labels, "reached_turns", reached_turns)
     monkeypatch.setattr(projection_failures, "held_link_turns", held_link_turns)
     monkeypatch.setattr(derived_erasure, "shadow_turns", shadow_turns)
@@ -2465,12 +2555,27 @@ async def test_the_census_counts_what_a_late_write_left_where_the_step_erased(
     ]
 
 
+async def test_the_census_counts_the_reached_drafts_a_late_write_left(
+    census: dict[str, Any],
+) -> None:
+    """A draft with a reached version, stored after the step read, is counted by its id as
+    the step would take it, at an address no hold covers; one at a held address waits
+    for the release, and a derived shadow, which stores no draft, is not read for one.
+    Fails when the census leaves such drafts out, so a saga completes beside them."""
+    census["drafts"] = {"doc-late": ["d1", "d2"], "doc-held": ["d3"]}
+    counts = await _residue("org")
+    assert counts[f"{label_reach.REACHED_RESIDUE}{steps_labels.DRAFTS}"] == 2
+    assert census["drafts_read"] == [("d", None)]
+    census["drafts"] = {"doc-held": ["d3"]}
+    assert f"{label_reach.REACHED_RESIDUE}{steps_labels.DRAFTS}" not in await _residue("org")
+
+
 async def test_the_census_counts_by_the_plan_and_nothing_without_one(
     census: dict[str, Any],
 ) -> None:
     """A scoped plan's census counts the sets it admits and skips a namespace it admits
-    nothing of; a request row with no plan, as an older build registered, counts
-    nothing and reads nothing."""
+    nothing of, reading none of its drafts; a request row with no plan, as an older
+    build registered, counts nothing and reads nothing."""
     census["rows"] = {"c~derived": {"loom.memory": 1}}
     counts = await _residue({"c~derived": [7], "d": []})
     assert counts == {
@@ -2478,8 +2583,10 @@ async def test_the_census_counts_by_the_plan_and_nothing_without_one(
         f"{label_reach.REACHED_RESIDUE}loom.documents": 2,
     }
     assert census["counted"] == [("c~derived", [7])]
+    assert census["drafts_read"] == []
     census["counted"].clear()
     assert await _residue(None) == {} and census["counted"] == []
+    assert census["drafts_read"] == []
 
 
 async def test_the_census_counts_the_turns_a_shadows_reached_rows_still_name(
@@ -2487,7 +2594,9 @@ async def test_the_census_counts_the_turns_a_shadows_reached_rows_still_name(
 ) -> None:
     """A turn a capture stored apart beside a reached row stored after the step read is
     counted as the step would take it, beside the rows of its table; a target holds no
-    such turn and is not read for one."""
+    such turn and is not read for one. The target's drafts are read under the sets the
+    plan admits there, as the step reads them, so the census counts no draft the step
+    leaves outside the plan."""
     census["rows"] = {"c~derived": {"loom.memory": 1}}
     census["turns"] = {
         "e1": steps_labels.NamedTurn({("s1", "p1")}, set()),
@@ -2497,6 +2606,7 @@ async def test_the_census_counts_the_turns_a_shadows_reached_rows_still_name(
     prefix = label_reach.REACHED_RESIDUE
     assert (counts[f"{prefix}loom.memory"], counts[f"{prefix}loom.memory_evidence"]) == (1, 2)
     assert census["turns_read"] == [("c~derived", [7], None)]
+    assert census["drafts_read"] == [("d", [0])]
     # The reached chunks are counted with their table, not again with the turns.
     assert census["reached"] == [steps_labels.reached_where("c~derived", (7, 8), (), [7])]
 

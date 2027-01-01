@@ -12550,7 +12550,12 @@ default 20) bounds the listed documents and every finding's samples.
   `section: reason`; an unread section's fields are null or empty, not zero. Under the
   Postgres authority it also says what a section that was read may miss (storage authority:
   [documents](../architecture/storage-authority.md#knowledge-documents),
-  [jobs](../architecture/storage-authority.md#ingestion-jobs)).
+  [jobs](../architecture/storage-authority.md#ingestion-jobs)). There, in an org that may
+  hold labelled rows, a section that judges a moved document's tombstone (`documents`,
+  `documents.retired_versions`, `chunks`, the ingestion sections, the listed jobs and
+  longer addresses, and the one document's report) gives the reason `ShadowOwedTooMany`
+  when more than 1,000 heads of the namespace's derived shadow wait on their publication
+  to ClickHouse, and the Postgres error's class when Postgres did not answer.
 
 Documents and their jobs are the namespace's under any read scope, as every `knowledge.*`
 read serves them (`knowledge.ingest_status` answers any job of the namespace by id).
@@ -13137,8 +13142,10 @@ labelled or not, or when the newest deleted document there is one whose
 [label](../architecture/labels.md#reading-labelled-rows) leaves the caller out: such an
 address lists as one that holds nothing. So does the address of a document a labelled
 write moved out of the caller's reach while, under the Postgres memory authority, the
-moved copy waits on its publication to ClickHouse; while Postgres does not answer, the
-list answers 503 in an org that may hold labelled rows. Another person's own kept version of a shared
+moved copy waits on its publication to ClickHouse; in an org that may hold labelled rows
+the list answers 503 while Postgres does not answer, and 503 `BACKEND_UNAVAILABLE` with
+`reason: "shadow_owed_too_many"` while more than 1,000 of the shadow's documents wait on
+that publication. Another person's own kept version of a shared
 document, live or deleted, counts only for that person, so the shared document's deletion
 is listed to every other reader. `deleted_only` combines with no filter, order or
 delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). A page

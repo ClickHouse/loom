@@ -2367,10 +2367,8 @@ def test_a_moved_documents_tombstone_stays_out_while_the_moved_row_waits_on_its_
     }
     left = {**owed, "superseded_at": datetime(2026, 12, 2, 10), "label_set_id": 0}
 
-    async def heads_owed_in(
-        org: str, namespace: str, *, limit: int, after: str = ""
-    ) -> list[tuple[str, int, bool]]:
-        return [("docs://moved", 2, False)] if namespace == SHADOW and not after else []
+    async def heads_owed_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
+        return [("docs://moved", 2, False)] if namespace == SHADOW else []
 
     async def newest_rows(
         org: str, namespace: str, uris: list[str], *_: Any, **__: Any
@@ -2378,6 +2376,9 @@ def test_a_moved_documents_tombstone_stays_out_while_the_moved_row_waits_on_its_
         row = left if namespace == "team" else owed
         return {u: {**row, "source_uri": u} for u in uris if u == "docs://moved"}
 
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(documents, "heads_owed_in", heads_owed_in)
     monkeypatch.setattr(documents, "_newest_rows", newest_rows)
     assert asyncio.run(_heads_served(ch, _OTHER_SET)) == before
