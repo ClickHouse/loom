@@ -32,6 +32,7 @@ from server.memory.store.rows import MemoryRow, build_memory_version_row
 from server.observability import degradations, pg_pipeline
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._pg_selected import selected
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FieldBoundCH
 from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_rows import CONTENT_KEY, sealed
@@ -829,8 +830,9 @@ class _Search:
 
     def _heads(self, sql: str, args: tuple[Any, ...]) -> list[dict[str, Any]]:
         """Each document's head, every one live and of the document's type: a hidden one
-        only where the statement selects whether the label scope admits it; a key with no
-        entry has no head that shows its document."""
+        only where the statement reads whether the label scope admits it; a key with no
+        entry has no head that shows its document. A row holds only the columns the
+        statement selects (`selected`)."""
         if diagnostics.codes_only():
             mine = _memos()
             read = [self.public_memos, *self.private_memos]
@@ -854,8 +856,9 @@ class _Search:
                 continue
             row = dict(zip(names.split(), doc, strict=True))
             row |= {"memory_id": _MEMORY_ID, "head_version": head[0], "head_sha": "a" * 64}
-            found.append(row | ({"admitted": not head[1]} if judged else {}))
-        return found
+            found.append(row | {"admitted": not head[1]})
+        # Only the columns the statement selects, as asyncpg returns them.
+        return selected(sql, found)
 
     async def _wait(
         self,

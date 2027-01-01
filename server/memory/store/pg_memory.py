@@ -5347,9 +5347,10 @@ async def chunk_heads(
     live head under any session: what a chunk of that writer is checked by. By default only
     the heads search serves: unexpired, servable, and inside the request's label scope,
     and apart the writers that hold a head under some session the scope leaves out,
-    whatever it holds, which `live_versions` reports as it does a document's; a redaction
-    (`servable` False) reads every live head, whatever its caller may read, and reports
-    none apart."""
+    whatever it holds, deleted or expired too, as `live_versions` reports a document's:
+    what a passage whose row its hit does not name is judged by
+    (`pg_validation.stale_flags`). A redaction (`servable` False) reads every live head,
+    whatever its caller may read, and reports none apart."""
     if not ids:
         return {}, set()
     args: list[Any] = [org, *[[i[k] for i in ids] for k in range(4)]]
@@ -5652,9 +5653,10 @@ async def live_versions(org: str, ids: Sequence[Doc]) -> tuple[set[Doc], set[Doc
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, h.memory_type, "
         "h.version, h.content_sha256, head.memory_id, head.version AS head_version, "
-        "head.content_sha256 AS head_sha FROM unnest($2::text[], $3::text[], $4::text[], "
-        "$5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[]) AS h(namespace, agent, "
-        "user_id, session_id, memory_key, memory_type, version, content_sha256) "
+        "head.content_sha256 AS head_sha, head.admitted FROM unnest($2::text[], $3::text[], "
+        "$4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[]) "
+        "AS h(namespace, agent, user_id, session_id, memory_key, memory_type, version, "
+        "content_sha256) "
         # One index probe a document for its head (the six columns are the primary key): a
         # plain join may hash every head of the org, and LIMIT 1 keeps the planner from
         # turning the probe back into that join. The head is read whatever it holds, so a

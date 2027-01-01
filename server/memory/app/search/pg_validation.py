@@ -208,8 +208,8 @@ async def admit_readable(
     answers 503 instead. Those reads' conditions pass over every revision of `namespaces`,
     so the wait runs as private work: it counts in no `Server-Timing` and leaves no span,
     metric or log record of its own until it ends (`diagnostics.private_work`). Once it
-    ends, a wait that waited for a revision it keeps records its time and outcome in
-    `loom.pg.search_wait_ms`, as `admit_seen` records a wait at the barrier (`_Waited`)."""
+    ends, a wait that waited records its time and outcome in `loom.pg.search_wait_ms`, as
+    `admit_seen` records a wait at the barrier (`_Waited` says when it waited)."""
     if not pg.enabled() or not namespaces:
         return False
     waited = _Waited()
@@ -236,11 +236,14 @@ async def admit_readable(
 
 
 class _Waited:
-    """When `admit_readable`'s wait began to wait for a revision it keeps, if it did, and
-    the outcome it records if it fails: `unpublished` when a delivery it waited for parked
-    under `published_history`, else `deadline`. Recorded once the private work ends, which
-    drops a metric recorded inside it. A wait that found nothing to wait for, or refused a
-    parked delivery before waiting, records nothing, as at the barrier."""
+    """When `admit_readable`'s wait began to wait, if it did, and the outcome it records if
+    it fails: `unpublished` when a delivery it waited for parked under `published_history`,
+    else `deadline`. Recorded once the private work ends, which drops a metric recorded
+    inside it. It begins at a revision it keeps that is owed or unconfirmed, or at a read
+    again of a name holding more than one read takes (`pg_memory.UNPUBLISHED_MAX`),
+    whoever's revisions those are, within the bound `admit_readable` states. A wait that
+    found nothing to wait for records nothing, and neither does a refusal of a parked
+    delivery, as at the barrier."""
 
     def __init__(self) -> None:
         self.since: float | None = None
@@ -249,6 +252,10 @@ class _Waited:
     def begin(self) -> None:
         if self.since is None:
             self.since = time.monotonic()
+
+    def refuse(self) -> None:
+        """A refusal of a parked delivery, which records nothing."""
+        self.since = None
 
     def record(self, outcome: str) -> None:
         if self.since is not None:
@@ -283,6 +290,7 @@ async def _wait_readable(
     )
     held = found.parked
     if held and published_history:
+        waited.refuse()
         raise ProjectionBehindError(_PARKED)
     owing: dict[str, list[int]] = {}
     for u in found.revisions:
@@ -699,10 +707,7 @@ class Verdict(enum.IntEnum):
     # Its key's head no longer shows what its document was built from: counted.
     STALE = 1
     # Its key's head is one the caller's label scope leaves out, whatever that head holds:
-    # the hit answers as one of a key with no head, as a read by key answers it, so no older
-    # document stands in for the head; it is counted nowhere, and what the page counts in
-    # `stale_dropped` and reads in counted statements is decided as if it were served
-    # (`validate`).
+    # the hit answers as one of a key with no head, counted nowhere (`validate`).
     HIDDEN = 2
 
 
@@ -765,8 +770,11 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[Verdict
         elif i in full and full[i] not in live:
             out.append(Verdict.STALE)
         elif i in chunked and tuple(h._row_chunk[2:]) not in cut.get(chunked[i], set()):
-            # A head of its writer that the scope leaves out may be the one that cuts it.
-            out.append(Verdict.HIDDEN if chunked[i] in apart else Verdict.STALE)
+            # A passage whose row the hit names is judged by that row's head, which the
+            # checks above found live and admitted. Of one it does not name, a head of its
+            # writer the scope leaves out, in any session, may be the one that cuts it.
+            unnamed = i not in full and chunked[i] in apart
+            out.append(Verdict.HIDDEN if unnamed else Verdict.STALE)
         else:
             out.append(Verdict.SERVED)
     return out
@@ -833,24 +841,8 @@ def _held(refilled: _Refilled) -> int:
 
 
 async def _read_apart[T](read: Coroutine[Any, Any, T]) -> T:
-    """`read`'s answer, awaited so that it leaves on the request nothing but the mark of a
-    check it could not verify: for validation's read of the rest of the remainder, which
-    runs only where a hidden hit's place sends a page on. It runs as private work: no count
-    or `Server-Timing` part counts it; only the search's time grows by it. The rows it fills
-    a page with are ones the legs' scopes admitted and noted, so what the label scopes it
-    builds note stays in the block (`namespace_labels.judged_apart`): no row served, no
-    check a repeat must pass, no platform grant, no read of a mirror, no degradation,
-    nothing on the answer's per-item entry, the audience's cut or the count of what the
-    audience withheld, and no read of the collection limits a later read of the request
-    takes. A tally of its own also takes what its item checks withhold
-    (`coverage_tally.collect`), such as a copy past its source's recheck age that no source
-    answers for. Its scopes start from copies of the gate checks and item loads the request
-    judged, taken for it alone (`seeded`), so it judges as the request did, within the
-    request's item bound, and no later read of the request, another pass's private read
-    included, takes a scope it built or a memo it filled in place of the statements it
-    would send. A check it could not verify leaves its rows out, so they fill no place, and
-    still marks the answer the server's once the read ends, as it fails closed: a page an
-    outage left short is the server's answer, as a links read's or an audit page's is."""
+    """`read`'s answer, read as private work that leaves on the request only the mark of a
+    check it could not verify (`namespace_labels.judged_apart`), with a tally of its own."""
     with (
         namespace_labels.judged_apart(seeded=True, logs_after=True),
         op_named(),
@@ -886,11 +878,9 @@ async def validate(ctx: SearchContext) -> list[Any]:
     updating `final_hits`, `page_tail`, `candidates_total`, `candidate_notes`,
     `stale_dropped` and `stale_versions` on `ctx`. A replaced row whose text its key still
     holds fills no place and stays in the remainder. A hidden hit (`Verdict.HIDDEN`) leaves
-    the page, its remainder and the candidates as a row no leg found, and its place is
-    filled as a stale hit's is; whether the page reads the rest of the remainder, what it
-    counts in `stale_dropped` and the names it reports rejected or replacing are decided as
-    if those hits were served, and a read on for their places alone is private
-    (`_filled_apart`). The page as it is without the Postgres authority."""
+    as a row no leg found and its place is filled as a stale hit's is; the page's counts,
+    names and reads are decided as if it were served, and a read on for its place alone is
+    private (`_filled_apart`). The page as it is without the Postgres authority."""
     page: list[Any] = ctx.final_hits
     if not pg.enabled():
         return page

@@ -3184,10 +3184,10 @@ async def test_a_folded_chunk_is_checked_by_its_parents_key(
 async def test_a_chunk_no_admitted_head_cuts_is_hidden_where_its_writer_holds_a_head_left_out(
     monkeypatch: pytest.MonkeyPatch, apart: bool
 ) -> None:
-    """A passage the heads the caller's label scope admits do not cut is stale, unless its
-    writer also holds a head the scope leaves out, which may be the one that cuts it: then
-    it answers as a hit of a key with no head. A passage an admitted head cuts is served
-    either way."""
+    """A passage whose row its hit does not name, which the heads the caller's label scope
+    admits do not cut, is stale, unless its writer also holds a head the scope leaves out,
+    which may be the one that cuts it: then it answers as a hit of a key with no head. A
+    passage an admitted head cuts is served either way."""
     from server.memory.app.search import pg_validation
     from server.settings import settings
 
@@ -3215,6 +3215,75 @@ async def test_a_chunk_no_admitted_head_cuts_is_hidden_where_its_writer_holds_a_
         verdict.SERVED,
         verdict.HIDDEN if apart else verdict.STALE,
     ]
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["named", "unnamed"])
+async def test_a_passage_is_judged_alike_whether_its_writer_holds_a_hidden_head_elsewhere(
+    monkeypatch: pytest.MonkeyPatch, named: bool
+) -> None:
+    """Two worlds. In both, the writer of key `long` holds a head in session `s` that the
+    caller reads and that no longer cuts the passage a hit shows. In one it also holds a
+    head in session `s2` that a lapsed removal the caller does not hold hides; in the other
+    it holds none. Fails when a passage whose hit names its row in `s` is judged otherwise
+    in the two worlds: a verdict, a `stale_dropped` or a page that tells the hidden head is
+    there. A passage whose row the hit does not name is judged by its writer: hidden and
+    uncounted in the first world, stale and counted in the second."""
+    from server.memory.app.search import pg_validation
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    writer = ("n", "a", "u", "long")
+    # Each head of the writer: its session, its value and whether the caller's scope admits it.
+    heads: list[tuple[str, str, bool]] = []
+
+    async def _live(org: str, ids: list[Any]) -> tuple[set[Any], set[Any]]:
+        # Each row a hit names is the head of its session `s`, live and admitted.
+        return {i for i in ids if i[3] == "s"}, set()
+
+    async def _chunk_heads(org: str, ids: list[Any]) -> tuple[dict[Any, Any], set[Any]]:
+        admitted = [(value, "semantic") for _, value, shown in heads if shown]
+        return {writer: admitted}, {writer} if not all(h[2] for h in heads) else set()
+
+    monkeypatch.setattr(pg_memory, "live_versions", _live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", _chunk_heads)
+    # An admitted head's value is cut into chunk 0 of another hash than the passage's.
+    monkeypatch.setattr(
+        pg_validation, "set_chunk_identities", lambda v, t, k, at_least=0: {(0, "now")}
+    )
+
+    async def judged(hidden_elsewhere: bool) -> tuple[list[Any], int, list[str], list[str]]:
+        heads[:] = [("s", "the value now", True)]
+        if hidden_elsewhere:
+            heads.append(("s2", "a value the caller does not read", False))
+        passage = _hit("long", user="u" if named else None)
+        passage.score_components = {"folded_from_chunk": 1.0}
+        passage._row_chunk = ("a", "u", 0, "then")
+        page, tail = [passage, _hit("p")], [_hit("t1"), _hit("t2")]
+        verdicts = await pg_validation.stale_flags("o", "n", page + tail)
+        ctx = SimpleNamespace(
+            input=SimpleNamespace(org="o", namespace="n", as_of=None),
+            final_hits=page,
+            page_tail=tail,
+            candidates_total=4,
+            candidate_notes=set(),
+            stale_dropped=0,
+            actual_work={},
+        )
+        kept = await pg_validation.validate(ctx)
+        return (
+            verdicts,
+            ctx.stale_dropped,
+            [h.memory_key for h in kept],
+            [h.memory_key for h in ctx.page_tail],
+        )
+
+    hidden, without = await judged(True), await judged(False)
+    verdict = pg_validation.Verdict
+    assert without == ([verdict.STALE, *[verdict.SERVED] * 3], 1, ["p", "t1"], ["t2"])
+    if named:
+        assert hidden == without
+    else:
+        assert hidden == ([verdict.HIDDEN, *[verdict.SERVED] * 3], 0, ["p", "t1"], ["t2"])
 
 
 async def test_a_hit_made_from_a_chunk_is_judged_by_its_row_and_its_chunk(

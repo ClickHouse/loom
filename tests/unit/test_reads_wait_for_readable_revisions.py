@@ -891,17 +891,32 @@ _READ_ROW = _row(_NS)
             _queue_wait, (_owed(_NS, _READ_ROW), _lands("park")), ["unpublished"], id="parks"
         ),
         pytest.param(_queue_wait, (_parked(_NS, _READ_ROW),), [], id="parked-before-it-waits"),
+        pytest.param(
+            _queue_wait,
+            (_parked(_NS, _READ_ROW), _backlog(2)),
+            [],
+            id="parked-after-a-backlog",
+        ),
+        # A read again past the bound is a wait, whoever's revisions the name holds.
+        pytest.param(
+            _search_wait,
+            (_owed(_NS, _REMOVED_ROW), _lands("publish"), _backlog(2)),
+            ["passed"],
+            id="backlog-of-others",
+        ),
     ],
 )
 async def test_a_wait_for_the_revisions_the_caller_reads_records_its_sample(
     monkeypatch: pytest.MonkeyPatch, read: Read, writes: tuple[Write, ...], outcomes: list[str]
 ) -> None:
     """A wait over a namespace a removal narrows records one `loom.pg.search_wait_ms`
-    sample once it waited for a revision the caller reads, with the outcome a wait at the
-    barrier records (`admit_seen`), and none when it had nothing of the caller's to wait
-    for or refused a parked delivery first. Fails when such a wait records no sample, so
-    `LoomSearchWaitDeadline` misses its 503; records one inside its private work, which
-    drops it; or records one for a revision the caller does not read."""
+    sample once it waited for a revision the caller reads, or read again a name holding
+    more than one read takes, with the outcome a wait at the barrier records
+    (`admit_seen`), and none when it had nothing to wait for or refused a parked delivery.
+    Fails when such a wait records no sample, so `LoomSearchWaitDeadline` misses its 503;
+    records one inside its private work, which drops it; records one for a revision the
+    caller does not read below the bound; or records a refusal of a parked delivery as a
+    deadline."""
     from server.core.diagnostics import codes_only
     from server.observability import pg_pipeline
 

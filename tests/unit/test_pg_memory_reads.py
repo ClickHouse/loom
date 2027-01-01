@@ -30,6 +30,7 @@ from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory, reads
 from server.memory.store.instructions import RefRow
 from server.memory.store.rows import Identity
+from tests.unit._pg_selected import selected
 from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
 
 NUL = "a\x00b"
@@ -40,20 +41,24 @@ _ORG_WIDE = LabelScope(targets=None)
 
 class _PG:
     """Records each statement and answers it with `rows`; with `projects`, each row holds
-    only the columns the statement selects (`c.<name>` or `AS <name>`)."""
+    only the columns the statement selects (`c.<name>` or `AS <name>`); with `selects`,
+    only those of its outer SELECT list, each of which a row must hold (`selected`)."""
 
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.rows = rows or []
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.status = "INSERT 0 0"
         self.projects = False
+        self.selects = False
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, args))
+        if self.selects:
+            return selected(sql, self.rows)
         if not self.projects:
             return self.rows
-        selected = sql.split("FROM", 1)[0]
-        names = set(re.findall(r"\bc\.(\w+)", selected)) | set(re.findall(r"\bAS (\w+)", selected))
+        listed = sql.split("FROM", 1)[0]
+        names = set(re.findall(r"\bc\.(\w+)", listed)) | set(re.findall(r"\bAS (\w+)", listed))
         return [{k: v for k, v in row.items() if k in names} for row in self.rows]
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
@@ -485,6 +490,8 @@ async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) 
             "hidden": servable,
         },
     ]
+    # Each row holds only the columns the statement selects, as asyncpg returns it.
+    fake.selects = True
     writers = [("n", "a", "u", "k"), ("n", "a", "u", "j")]
     out = await pg_memory.chunk_heads("o", writers, servable=servable)
     apart = {("n", "a", "u", "j")} if servable else set()
@@ -1625,7 +1632,8 @@ async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         fake.calls.append((sql, args))
-        return answers.pop(0)
+        # Only the columns the statement selects, as asyncpg returns them.
+        return selected(sql, answers.pop(0))
 
     monkeypatch.setattr(pg, "fetch", fetch)
     docs = [hashed, above, bare, hidden]
