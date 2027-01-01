@@ -282,6 +282,9 @@ async def test_incompatible_policy_call_keeps_the_original_outline(call: str) ->
         "I call walker.visit().",
         'I call visit("leaf").',
         'I call visit(node), then walker.visit("leaf").',
+        "String node = key. I call walker.visit(node).",
+        "int node; I call visit(node).",
+        "var node = 1. I call visit(node).",
     ],
 )
 async def test_policy_checks_calls_before_the_question(setup: str) -> None:
@@ -476,6 +479,8 @@ def test_only_the_documented_declaration_supports_the_group(
         _TYPED.replace("getText()", "other.getText()"),
         _TYPED.replace("PageLayout.render", "PageLayout.render(1)"),
         _TYPED.replace("getText()", "different()"),
+        "I call render(1). " + _TYPED,
+        "int style = 1. I call render(style). " + _TYPED,
     ],
 )
 def test_a_different_subject_or_source_request_preserves_the_order(query: str) -> None:
@@ -524,6 +529,44 @@ def test_wrong_literal_type_keeps_the_outline_with_the_requested_signature() -> 
 
 
 @pytest.mark.parametrize(
+    "setup",
+    [
+        "int id = 1.",
+        "final int id = 2.",
+        "Integer id = source.",
+        "String id = name. int id = 1.",
+        "var id = new Token().",
+        "var id = 1.",
+        "I call getText(1). String id = name.",
+    ],
+)
+async def test_variable_argument_cannot_promote_the_wrong_pinned_overload(setup: str) -> None:
+    rows = _typed()
+    rows[2] = _function(3, "getText", "String getText(String id) { return lookup(id); }", "Page")
+    rows[4] = _unit(5, "Page")
+    rows[4].body = "class Page {\n    String getText(int id) {\n}\n"
+    rows.append(_function(8, "getText", "String getText(int id) { return text[id]; }", "Page"))
+    rows.extend(_unit(i, f"Peer{i}") for i in range(11, 11 + _POOL_KEEP))
+    query = setup + " " + _TYPED.replace("getText()", "getText(id)")
+    st = _state(2, 3)
+    ordered = await _order(st, rows, query)
+    await _serve(st, ordered, query, 807)
+    assert [u.unit_id for u in ordered[:5]] == list("12345")
+    assert not st.body_group
+    assert "String getText(int id)" in st.result.units[4].body
+    assert st.result.tokens_returned <= 807
+
+
+def test_declared_argument_matching_the_pin_keeps_the_verified_group() -> None:
+    rows = _typed()
+    rows[2] = _function(3, "getText", "String getText(String id) { return lookup(id); }", "Page")
+    query = "String id = source. " + _TYPED.replace("getText()", "getText(id)")
+    st = _state(2, 3)
+    place_java_context(st, rows, query, [])
+    assert st.body_group == ("2", "3", "6", "7")
+
+
+@pytest.mark.parametrize(
     "query",
     [
         _LINKS.replace("batch.currentKey", "record.currentKey"),
@@ -562,6 +605,10 @@ def test_a_matching_constructor_can_confirm_the_receiver() -> None:
         _LINKS.replace("readKey(batch)", 'readKey("batch")'),
         _LINKS.replace("currentKey()", "currentKey(batch)"),
         "OtherQueue key = source. " + _LINKS.replace("readKey(batch)", "readKey(key)"),
+        _LINKS + " What does readKey() return?",
+        _LINKS + ' What does readKey("a") return?',
+        _LINKS + " What does currentKey() return?",
+        "What does readKey(batch) return? " + _LINKS,
     ],
 )
 async def test_uncertain_link_keeps_the_leading_outline_under_budget(query: str) -> None:

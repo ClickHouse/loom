@@ -129,8 +129,8 @@ def _forwarded(
     return matches[0] if len(matches) == 1 else ()
 
 
-def _accepts_policy(method: _Method, text: str, flag: str = "", value: str = "") -> bool:
-    # A setup sentence can contradict the requested policy. Check every
+def _accepts_calls(method: _Method, text: str, flag: str = "", value: str = "") -> bool:
+    # A setup sentence can contradict the requested overload. Check every
     # explicit invocation, including calls with a receiver, before grouping.
     calls = []
     for call in re.finditer(rf"\b{method.name} *\(", text):
@@ -138,21 +138,29 @@ def _accepts_policy(method: _Method, text: str, flag: str = "", value: str = "")
         if not close or not _compatible(method, args):
             return False
         calls.append(args.split(","))
-    if not calls or not flag:
+    if not calls:
         return True
-    # A matching boolean signature can still select the opposite policy.
     params = re.search(rf"\b{method.name} *\(([^()]*)\)", method.declaration)
-    if not params:
+    if not params or sum(map(len, calls)) > _MAX_NAMES:
         return False
-    positions = [
-        i
-        for i, param in enumerate(params[1].split(","))
-        if re.fullmatch(rf"(?:final )?boolean {flag}", param.strip())
-    ]
-    if len(positions) != 1:
+    declarations = [p.strip().removeprefix("final ") for p in params[1].split(",")]
+    if flag and declarations.count(f"boolean {flag}") != 1:
         return False
-    slot = positions[0]
-    return all(args[slot].strip() in {flag, value} for args in calls)
+    for arguments in calls:
+        for declaration, raw in zip(declarations, arguments, strict=True):
+            arg = raw.strip()
+            policy = declaration == f"boolean {flag}"
+            if policy and arg not in {flag, value}:
+                return False
+            # _compatible checks literals and arity. A bare variable can
+            # select a different overload even when its spelling is valid.
+            if arg in {"", '""', "true", "false"} or re.fullmatch(r"[+-]?\d+", arg):
+                continue
+            kind = declaration.partition(" ")[0].removeprefix("java.lang.")
+            implied = kind if policy or _receiver(arg, kind) else ""
+            if _variable_type(text, arg, implied=implied) != kind:
+                return False
+    return True
 
 
 def _policy(
@@ -188,7 +196,7 @@ def _policy(
     source, constant = choices[0]
     if tuple(constant.split(".")) not in links:
         return ()
-    if not _accepts_policy(source, text, flag, value):
+    if not _accepts_calls(source, text, flag, value):
         return ()
     local = set(_METHOD_LINK.findall(doc))
     targets = [
@@ -202,7 +210,7 @@ def _policy(
     if len(targets) != 1:
         return ()
     target = targets[0]
-    if not _accepts_policy(target, text):
+    if not _accepts_calls(target, text):
         return ()
     unit = ranked[target.index]
     if any(u.path == unit.path and u.symbol == unit.symbol for u in duplicates):
@@ -237,18 +245,22 @@ def _string_calls(
     return tuple(docs) if found == calls and len(docs) == 1 else ()
 
 
-def _variable_type(text: str, variable: str) -> str:
+def _variable_type(text: str, variable: str, *, implied: str = "") -> str:
     if not re.fullmatch(r"[a-z]\w*", variable):
         return ""
     matches = {t for t in _TYPE.findall(text) if _receiver(variable, t)}
+    if implied:
+        matches.add(implied)
     matches.update(_assignment_types(text, "", variable, variable) or ())
     text = text.replace("`", "")
+    if re.search(rf"\bvar +{variable} *=(?! *new )", text):
+        return ""
     matches.update(re.findall(rf"\b([A-Z]\w*) (?:named|called) {variable}\b", text))
     # A declaration before an initializer can contradict a suffix match.
     matches.update(t for t in re.findall(rf"\b([A-Z]\w*) +{variable}\b", text) if not t.isupper())
     declared = re.findall(
         rf"\b([A-Z]\w*|boolean|byte|char|double|float|int|long|short)"
-        rf"(?: *<[^;=()]*>)?((?: *\[\])*) +{variable}\b *(?=[=):])",
+        rf"(?: *<[^;=()]*>)?((?: *\[\])*) +{variable}\b *(?=[=):;,.]|$)",
         text,
     )
     matches.update(kind + dimensions for kind, dimensions in declared)
@@ -307,7 +319,11 @@ def _linked_peer(
     # Each receiver must have one plausible class and an explicit link on
     # that class. A shared method name cannot identify the other receiver.
     pairs = re.findall(r"(?<![\w$.])([a-z]\w*)\.([a-z]\w*) *\(([^(){}]*)\)", request)
-    if len(pairs) != len(calls) or {name for _, name, _ in pairs} != calls:
+    if (
+        request.count("(") != len(pairs)
+        or len(pairs) != len(calls)
+        or {name for _, name, _ in pairs} != calls
+    ):
         return ()
     bindings = {receiver: _variable_type(text, receiver) for receiver, _, _ in pairs}
     root = pool[0].symbol.rpartition("::")[2]
@@ -350,7 +366,10 @@ def _group(
         # would receive the body budget, even when a duplicate accepts the call.
         requested = [i for i in direct if page[i].symbol.rpartition(".")[2] in calls]
         if len(requested) != len(calls) or not all(
-            (target := _method(i, page[i])) and _accepts(target, request, "") for i in requested
+            (target := _method(i, page[i]))
+            and _accepts(target, request, "")
+            and _accepts_calls(target, text)
+            for i in requested
         ):
             return ()
         for i in direct:
@@ -360,6 +379,7 @@ def _group(
                 and u.via == "both"
                 and (m := _method(i, u))
                 and re.search(rf"\b{m.owner}\.{m.name}\b(?! *\()", text)
+                and _accepts_calls(m, text)
                 and (extra := _forwarded(ranked, duplicates, m, types))
             ):
                 return (*extra, *(j for j in requested if j != i))
