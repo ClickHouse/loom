@@ -35220,9 +35220,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1253. **A label namespace's erasure takes the turns a capture stored apart beside the
+1336. **A label namespace's erasure takes the turns a capture stored apart beside the
       facts it takes, and starts once every live build does** (migration
-      `548_label_reach_turns_gate.sql`, no statement;
+      `552_label_reach_turns_gate.sql`, no statement;
       `label_scope.LABEL_REACH_TURNS_MIGRATION`; no setting, no wire field;
       `steps_labels.reached_turns`, `derived_erasure.shadow_turns`,
       `projection_failures.held_link_turns`, `derived_erasure.live_ids`,
@@ -35244,7 +35244,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       takes the facts and their chunks and leaves the turns, which no memory then links
       and no read serves, and its census counts none of them. N's plan for a namespace
       erasure whose reach names another namespace waits for every live process to run
-      migration 548 (503 `rollout_incomplete`, with nothing written), so N-1 resumes no
+      migration 552 (503 `rollout_incomplete`, with nothing written), so N-1 resumes no
       saga N starts. A saga N-1 starts runs N-1's step where N-1 runs it and N's where N
       does, and a saga N failed on one of those keys and N-1 resumes runs N-1's step again
       and completes. A saga whose step N-1 ran last, and every label erasure a build

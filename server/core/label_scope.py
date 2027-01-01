@@ -143,10 +143,10 @@ IMPORT_CHUNKS_MIGRATION: Final = 533
 EPISODE_LABEL_MIGRATION: Final = 539
 # The first build whose label namespace erasure takes the turns a capture stored apart
 # beside the facts it takes, which carry no label column, and whose census counts them
-# (schemas/migrations/548_label_reach_turns_gate.sql, no statement): an older build's step
+# (schemas/migrations/552_label_reach_turns_gate.sql, no statement): an older build's step
 # leaves them, and no census finds them once the facts are gone. So that erasure starts
 # only once every live build runs it, after `EPISODE_LABEL_MIGRATION`.
-LABEL_REACH_TURNS_MIGRATION: Final = 548
+LABEL_REACH_TURNS_MIGRATION: Final = 552
 # A row's label columns: its label set id and its removals (`label_set_id`,
 # `reach_removed`).
 RowLabel = tuple[int, tuple[str, ...]]
