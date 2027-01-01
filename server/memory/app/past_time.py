@@ -221,21 +221,12 @@ class Fence:
         *,
         consolidated: bool = False,
     ) -> bool:
-        """`drops` over the versions a read at a bound returned (`store.versions_at`), with
-        `admitted` the request's test of a version. Of the versions the request may not
-        read it judges only those among the `store.VERSIONS_PER_KEY` newest at the bound
-        under their name: the read returns more of them only where the versions the
-        request may read reach further down the name, and whether one it may not read
-        drops the key does not turn on that."""
+        """`drops` over the versions a read at a bound returned (`store.versions_at`) that a
+        check of the key as a whole judges (`_judged_whole`), with `admitted` the
+        request's test of a version."""
         if not self.users:
             return self.drops_writer(key[0], key[1], key[2])
-        above: dict[str, int] = {}
-        judged = []
-        for r in sorted(rows, key=lambda r: r.version, reverse=True):
-            if above.get(r.namespace, 0) < store.VERSIONS_PER_KEY or admitted(r):
-                judged.append(r)
-            above[r.namespace] = above.get(r.namespace, 0) + 1
-        return self.drops(judged, key, consolidated=consolidated)
+        return self.drops(_judged_whole(rows, admitted), key, consolidated=consolidated)
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,6 +409,24 @@ def _admits(label: LabelScope, row: MemoryRow) -> bool:
     """Whether `label`, the request's label scope of the namespace, admits `row`, a version
     read from the history by the names alone."""
     return label_scope.admits(row, label, table="loom.memory_versions")
+
+
+def _judged_whole(
+    rows: Sequence[MemoryRow], admitted: Callable[[MemoryRow], bool]
+) -> list[MemoryRow]:
+    """Of the versions a read at a bound returned (`store.versions_at`), those a check of
+    the key as a whole judges (the erasure fence, a search's test for a consolidation's
+    version): each `admitted`, the request's test of a version, lets in, and of the others
+    those among the `store.VERSIONS_PER_KEY` newest at the bound under their name. The
+    read returns more of the others only where the versions the request may read reach
+    further down the name, and what such a check answers does not turn on that."""
+    above: dict[str, int] = {}
+    judged = []
+    for r in sorted(rows, key=lambda r: r.version, reverse=True):
+        if above.get(r.namespace, 0) < store.VERSIONS_PER_KEY or admitted(r):
+            judged.append(r)
+        above[r.namespace] = above.get(r.namespace, 0) + 1
+    return judged
 
 
 def judge(
@@ -2318,7 +2327,8 @@ class RankedRead:
 def _by_meaning(answer: KeyAnswer, rows: Sequence[MemoryRow]) -> bool:
     """Whether a search may return the key by vector or by words: never one deleted
     since the version it matched, one that is `high` in any version, or one a
-    consolidation wrote into, whose text may quote rows removed since."""
+    consolidation wrote into, whose text may quote rows removed since, judged over `rows`,
+    the versions read that a check of the key as a whole judges (`_judged_whole`)."""
     return (
         not answer.high
         and answer.since != "deleted"
@@ -2398,13 +2408,14 @@ async def read_ranked(
             answer.verdict == "value"
             and row is not None
             and str(row.content_sha256) == matched[key]
-            and _by_meaning(answer, versions.get(key, []))
+            and _by_meaning(answer, _judged_whole(versions.get(key, []), admits))
             and matches(row)
         )
 
     candidates: list[tuple[KeyId, MemoryRow]] = []
     counted: list[KeyId] = []
     label = await label_scope.scope(org, [namespace])
+    admits = partial(_admits, label)
     for key in matched:
         answer = judge_names(
             key,
@@ -2450,7 +2461,6 @@ async def read_ranked(
     # request whatever an erasure reaches; its ledger is read after its own text. It
     # names no candidate the fence of the first read hides: under a fence over the
     # whole namespace that is every one, and nothing is read.
-    admits = partial(_admits, label)
     rest = (
         key for key in order[limit:] if not fence.drops_read(versions.get(key, []), key, admits)
     )

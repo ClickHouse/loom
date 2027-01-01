@@ -37557,10 +37557,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a read of named versions two a version asked), at least twice the readable versions
       it may return. Past that, which takes more than 1,048,576 hidden versions, N answers
       with the 422 of a request too broad, where N-1 returns at most 256 rows a list and
-      never refuses so. Under a user erasure N's erasure fence judges a key's hidden
-      versions among each name's newest 256, as N-1 does, and its readable ones down to
-      the 256th, so N can drop a key for a consolidated version the caller reads that N-1
-      leaves unread. The change stores nothing, so a rollback needs no step.
+      never refuses so. N's erasure fence under a user erasure, and N's search where it
+      tests a key for a version a consolidation wrote, judge a key's hidden versions among
+      each name's newest 256, as N-1 does, and its readable ones down to the 256th, so N
+      can drop a key, or leave it out of a search, for a consolidated version the caller
+      reads that N-1 never reads. The change stores nothing, so a rollback needs no step.
       `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the mixed-version
       gate does not check this rule.
 

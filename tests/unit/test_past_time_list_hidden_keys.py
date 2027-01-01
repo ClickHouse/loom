@@ -2543,3 +2543,35 @@ async def test_each_version_asked_holds_what_a_read_at_it_alone_holds(
     # the hidden versions between the readable ones are among them
     assert (_KEY_M, readable_v[4]) in named
     assert hidden_v[1] in [r.version for r in named[(_KEY_M, readable_v[4])]]
+
+
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_search_judges_a_consolidations_version_below_a_names_newest_by_what_it_reads(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """With three versions walked a key, a search whose candidate is a key whose newest
+    version the reader reads and decides, above three hidden versions, a version a
+    consolidation wrote and a readable version below it, serves the key where the
+    consolidation's version is hidden, as where it was never written, and leaves the key
+    out where the reader reads it. Fails when the search tests every version read for a
+    consolidation's: the hidden one, below the key's three newest, then leaves the key
+    out, which a reader of the hidden versions, whose read stops above it, is served."""
+    monkeypatch.setattr(past_time.store, "VERSIONS_PER_KEY", 3)
+    below, consolidated = _LONG_FROM, _LONG_FROM + _STEP
+    above = [_LONG_FROM + (2 + i) * _STEP for i in range(3)]
+    newest = _LONG_FROM + 5 * _STEP
+    rows = (
+        _readable(way, version=below),
+        *(_hidden(way, version=v) for v in above),
+        _readable(way, version=newest),
+    )
+    worlds = {
+        "hidden": _hidden(way, version=consolidated, tags=("consolidated",)),
+        "readable": _readable(way, version=consolidated, tags=("consolidated",)),
+        "none": None,
+    }
+    hits = {}
+    for world, version in worlds.items():
+        ch = clickhouse(_setup(*rows, *((version,) if version else ())))
+        hits[world], _ = await _searched(ch, False)
+    assert hits == {"hidden": ["m"], "readable": [], "none": ["m"]}

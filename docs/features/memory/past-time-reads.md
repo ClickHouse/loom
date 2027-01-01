@@ -196,17 +196,21 @@ read, on a read by key and on a list alike, and only when none of the versions r
 decides it. A version the caller may not read takes none of the 256 places, so it keeps
 no version the caller may read out of a read and changes no `cut`, though one that
 decides still answers as a key that never existed. It comes without its value and the
-columns drawn from it. While a user erasure is unfinished, a version a consolidation
-wrote that the caller may not read drops the key only when it is among the 256 newest at
-the record time under its name. Under a label scope that reads label columns, the
-versions one read returns over all its statements, hidden ones included, are at most
-2,097,152 for each 4,096 lists of 256 versions the caller may read that it can return, a
-part of 4,096 counted whole: at least twice what it returns with nothing hidden. A read
-by key counts four lists a key (under each name, the identity asked and one it widens
-to), each read of up to 4,096 keys of a list page or a search two a key, and a read of
-named versions two a version asked. A read past that, which takes more than 1,048,576
-hidden versions, is refused with a 422 ([limits](#limits)). A read of named versions
-reads each version once, however many of the versions asked it lies under.
+columns drawn from it. On a read by key, a list's walk, a search and a read of named
+versions, a version a consolidation wrote that the caller may not read counts only when
+it is among the 256 newest at the record time under its name: only then does it drop the
+key while a user erasure is unfinished, or keep a search from returning the key. The
+statements with which a list names and counts its keys drop a key for such a version at
+any depth while a user erasure is unfinished ([reading labelled
+rows](../../architecture/labels.md#reading-labelled-rows)). Under a label scope that
+reads label columns, the versions one read returns over all its statements, hidden ones
+included, are at most 2,097,152 for each 4,096 lists of 256 versions the caller may read
+that it can return, a part of 4,096 counted whole: at least twice what it returns with
+nothing hidden. A read by key counts four lists a key (under each name, the identity
+asked and one it widens to), each read of up to 4,096 keys of a list page or a search two
+a key, and a read of named versions two a version asked. A read past that, which takes
+more than 1,048,576 hidden versions, is refused with a 422 ([limits](#limits)). A read of
+named versions reads each version once, however many of the versions asked it lies under.
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp
