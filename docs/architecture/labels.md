@@ -8124,10 +8124,10 @@ tombstones links under a shadow's name alone, so a count that reads targets alon
 one of a caller that reads no set of the shadow, reads plainly and costs no sync
 (`evidence_support._counted_reads`). The rows and bytes all three read grow with
 those other rows and their links, so each holds the request's store figures back by the
-scope it reads under ([reading labelled rows](#reading-labelled-rows)). The search's count
-reads the hits' live links first and judges versions only at a key that holds one, so a
-page whose keys hold no link reads no version, and hits that name no memory send no
-statement. Every other read that serves a session's
+scope it reads under ([reading labelled rows](#reading-labelled-rows)); hits that name no
+memory send no statement. For a page whose hits name their memories by key, the search's
+count reads those keys' live links first and judges versions only at a key that holds one,
+so a page whose keys hold no link reads no version. Every other read that serves a session's
 turns reads the target alone, the session read that tells whether a session holds evidence
 turns among them (`session_lexical.session_source`), so such a turn never shows. Who may
 delete a session counts such a turn only for its writer and an admin of the namespace
