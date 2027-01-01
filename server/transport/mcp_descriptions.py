@@ -2143,9 +2143,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "reported, not flagged."
     ),
     "code.search": (
-        "Find implementations and source with the full behavior question as `query`, "
+        "For source set `query` (full behavior question), "
         "`bodies: 'auto'` and `token_budget: 2400`. "
-        "Omit `bodies` for matching lines. Use `paths` for file names only in one index. "
+        "`coding` may default to source. "
+        "Omit `bodies` for matching lines on lookups. `paths` lists files in one index. "
         "For a definition use "
         "code.symbol, for callers use code.callers, and for exact text use code.grep. "
         "Pass `next_cursor` as `cursor` to continue. "

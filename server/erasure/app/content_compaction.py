@@ -46,16 +46,17 @@ works on:
    parts they may mask, `content_compaction_part_batch` parts a statement, each applied
    before the next. It rewrites what the steps before it deleted, supersessions' masks
    and the retired-version purge's deletes with erasures'. Where the directory records
-   more than one replica for the warehouse's writer service (`Warehouse.writer_replicas`),
-   each statement first reads how many of them answer; while fewer do, or the read fails,
-   the step starts no further statement and keeps the shard's `rewrite` mark, and the
-   worker's looks run step 6 alone on the shard (`rewrite_shard`) until it goes through,
-   so the rewrite yields the one replica left to inserts and the masking pass. One
-   interval past the bound it runs whatever the replicas (`compaction_bound.overdue`).
+   more than one replica for the warehouse's writer service (`Warehouse.writer_replicas`,
+   the least the service keeps), each statement first reads how many of its replicas
+   answer; while fewer than that do, or the read fails, the step starts no further
+   statement and keeps the shard's `rewrite` mark, and the worker's looks run step 6 alone
+   on the shard (`rewrite_shard`) until it goes through, so the rewrite yields the replicas
+   left to inserts and the masking pass. One interval past the bound it runs whatever the
+   replicas (`compaction_bound.overdue`).
 7. Once `content_space_pass_days` passed since the last, the space pass: each `segments`
    partition whose masked share passed `content_space_pass_masked_share` takes
    `APPLY DELETED MASK` (docs/architecture/content-shards.md#the-space-pass). It waits
-   for the writer replicas as step 6 does, with no deadline: a replica down keeps the
+   for the writer replicas as step 6 does, with no deadline: too few answering keeps the
    shard's `space` mark, and the next pass runs it.
 8. `vector_codes_merge.forced_merge` merges the `vector_codes` partitions that are due.
 
@@ -273,8 +274,9 @@ async def _rewrite_due(
     result: Result,
 ) -> None:
     """Step 6 on a shard whose rewrite is due and whose bound ends at `ends`: the `rewrite`
-    mark moves once every table is rewritten. While one of the writer service's `replicas`
-    is down, until one interval past `ends`, the shard waits with its mark kept."""
+    mark moves once every table is rewritten. While fewer than the recorded `replicas` of
+    the writer service answer, until one interval past `ends`, the shard waits with its
+    mark kept."""
     overdue = compaction_bound.overdue(ends, now, settings.content_compaction_interval_hours)
     # Past that the rewrite runs on the replicas that answer, with no replica read.
     if await _rewrite(c, result, 1 if overdue else replicas):
@@ -286,7 +288,7 @@ async def _rewrite_due(
 
 
 async def _writer_replicas(shard_id: int) -> int:
-    """The replicas the directory records for the writer service of the shard's warehouse."""
+    """The least replicas the shard's writer service keeps, as the directory records it."""
     shard = await content_directory.get_shard(shard_id)
     return (await content_directory.get_warehouse(shard.warehouse)).writer_replicas
 
@@ -325,8 +327,8 @@ def _last(marks: dict[tuple[int, int, str], store.Mark], pass_: str) -> datetime
 
 async def _space(c: ch.ContentShardClient, replicas: int, result: Result) -> bool:
     """Step 7: each `segments` partition past the masked share rewritten without its masked
-    rows. Each statement waits for the writer service's `replicas` to answer: False once one
-    does not, with no further statement sent."""
+    rows. Each statement waits for at least `replicas` of the writer service's replicas to
+    answer: False once fewer do, with no further statement sent."""
     share = settings.content_space_pass_masked_share
     for found in await store.space_shares(c):
         if found.total and found.masked / found.total > share:
@@ -435,9 +437,9 @@ async def _groups(
 
 
 async def _rewrite(c: ch.ContentShardClient, result: Result, replicas: int) -> bool:
-    """Step 6: each table's masked rows out of its parts. Each statement waits for the
-    writer service's `replicas` to answer: False once one does not, with no further
-    statement sent."""
+    """Step 6: each table's masked rows out of its parts. Each statement waits for at
+    least `replicas` of the writer service's replicas to answer: False once fewer do, with
+    no further statement sent."""
     for found in await store.masked_tables(c):
         if found.table not in store.DROPPED or found.table in store.SEALED:
             continue
@@ -468,8 +470,8 @@ async def _rewrite(c: ch.ContentShardClient, result: Result, replicas: int) -> b
 
 
 async def _writers_answer(c: ch.ContentShardClient, replicas: int) -> bool:
-    """Whether each of the `replicas` replicas of the shard's writer service answers; with
-    one, no read. A read that fails counts as a replica down."""
+    """Whether at least `replicas` of the shard's writer service's replicas answer; with
+    one, no read. A read that fails counts as too few answering."""
     if replicas <= 1:
         return True
     try:

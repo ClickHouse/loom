@@ -153,10 +153,13 @@ def as_of_set(
     it does not read (`label_scope.unkept_and`), so another person's kept version is no
     as-of head, delete or `high` version of a key: each leg reads the head version it
     ranks under the whole condition. Where such a kept version is a key's newest version
-    under its name, that name still serves nothing after ranking:
-    `app.past_time.read_ranked` judges each ranked key under each name against that name's
-    head, read under the whole condition (`bounds_and_heads`), and a name whose head the
-    reader may not read contributes nothing (`app.past_time.judge_names`).
+    under its name, `app.past_time.read_ranked` judges each ranked key under each name
+    against that name's head (`bounds_and_heads`): on ClickHouse the head taken from the
+    history below the kept version (`past_time._heads_taken`), so the name serves what it
+    would serve had the kept version never been written; under the Postgres authority the
+    authority's head, read under the whole condition, so that name serves nothing after
+    ranking, as a name whose head the reader may not read contributes nothing
+    (`app.past_time.judge_names`).
 
     Under a scope that reads label columns, the head, its rows, whether they differ and
     their count are those of the versions the condition admits (`past_time._READABLE`),
