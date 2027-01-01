@@ -4572,6 +4572,10 @@ class KnowledgeSettings(BaseModel):
     # candidates on content shards: the leg reads none of its postings, and its IDF stays
     # in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_df_share_cap: Annotated[float, LIVE] = Field(default=0.1, gt=0, le=1)
+    # Reads of the query's adjacent-term pairs one shard's candidate statement holds, fewer
+    # when its words leave less room under the parse limits; 0 reads none
+    # (docs/architecture/content-shards.md#the-lexical-leg).
+    knowledge_content_lexical_pair_reads: Annotated[int, LIVE] = Field(default=6, ge=0, le=12)
     # Key ranges of reads cut at a level one shard's candidate statement holds, whose
     # planning time grows with them: past them, cut reads of one term on the shard share a
     # range, read to their deepest cut-off, with the same candidates and more rows read; a
@@ -10206,6 +10210,11 @@ class StorageSettings(BaseModel):
     # Revisions per namespace ClickHouse may not hold yet that a memory.search scores
     # from Postgres beside its legs, in a namespace its caller's label scope reads whole;
     # a search of such a namespace with more waits for the publication of those not parked.
+    # Under a read scope narrowed to a user or a session only that user's or session's
+    # revisions count, and no more than 1000 of a kind: past 1000 owed deliveries, or
+    # markers on self-managed replicas, in the namespace, whoever's, the search waits until
+    # fewer are pending or answers 503 PROJECTION_BEHIND, and past 1000 parked deliveries
+    # it names writes_parked.
     pg_search_overlay_rows: int = Field(default=64, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
     # in another write's check without reading ClickHouse; at least 1.

@@ -135,3 +135,10 @@ class NamespaceFindingsHistoryOutput(BaseModel):
             "and in no other list or map of the answer."
         )
     )
+    counts_withheld: bool = Field(
+        default=False,
+        description=(
+            "True when your labels may hide a row of the namespace or of its shadow: the "
+            "pass counted every row, so `codes`, `days` and `not_shown` are empty, not read."
+        ),
+    )

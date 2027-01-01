@@ -30,6 +30,7 @@ from server.memory.domain.code_change import (
     dependency_fields,
     without_dependencies,
 )
+from server.memory.domain.code_link_keys import WRITER
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.store.code_links import LINK_COLS
 from server.settings import settings
@@ -229,7 +230,9 @@ def _excerpt(mid: str, key: str, *, pinned: int = 0) -> dict:
         "mid": mid,
         "memory_id": mid,
         "content_sha256": b"a" * 64,
+        "agent": "a",
         "user_id": "user",
+        "session_id": "-",
         "files": [],
         "tags": [],
         "memory_key": key,
@@ -264,6 +267,13 @@ async def _lessons(
     from server.memory.store import code_links
     from server.memory.store import code_plane_reads as store
 
+    # each link is made from the stored row its memory's excerpt is read from
+    rows = {e["mid"]: e for e in excerpts}
+    links = [
+        a | {c: rows[a["memory_id"]][c] for c in WRITER} if a["memory_id"] in rows else a
+        for a in links
+    ]
+
     async def for_paths(org, cns, paths, *, include_former, namespaces):
         assert cns == ["code-a"] and paths == [path] and include_former
         return links
@@ -284,7 +294,7 @@ async def _lessons(
     async def served(org, nss, memories, *, limit, changed):
         assert nss == list(scopes)  # the lesson scope bounds the read
         # each memory is read by the identity its link was made from
-        assert set(memories) <= {code_links.linked_memory(a) for a in links}
+        assert set(memories) <= {code_links.stored_at(a) for a in links}
         assert limit == 3
         if changed_read is not None:
             changed_read.append(set(changed))
@@ -842,7 +852,7 @@ async def test_a_lesson_reads_changed_where_the_definition_differs_from_the_link
     # each says the day it was first written beside its state
     assert {o["first_written"] for o in out} == {"2026-03-02"}
     # the read ranks a changed memory last before its cut, at its place
-    assert changed_read == [{("agent-a", "m2")}]
+    assert changed_read == [{("agent-a", "a", "user", "-", "k2", "m2")}]
     # a branch still holding the definition k2 was written against reads it fresh
     branch = [("src/a.py", "src.a::Reader::read", "h0")]
     out = await _lessons(monkeypatch, links, excerpts, branch, ns="code-a-26-8")
@@ -1859,8 +1869,9 @@ async def test_scope_statements_read_files_and_links(tmp_path: Path) -> None:
     )
     await ch.execute(
         "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
-        f"namespace, memory_id, memory_key, state) VALUES ('o', 'code-shop', 'svc/d.py', "
-        f"'svc.d.f', 'code-shop', '{ids['linked']}', 'linked', 'fresh')"
+        "namespace, memory_id, memory_key, agent, user_id, session_id, state) VALUES ('o', "
+        f"'code-shop', 'svc/d.py', 'svc.d.f', 'code-shop', '{ids['linked']}', 'linked', 'a', "
+        "'-', '-', 'fresh')"
     )
     where = {"path": "svc", "exact": "", "prefix": "svc/"}
     found = await reads.scope_decided("o", "code-shop", **where, limit=50, ch=ch)
@@ -1882,6 +1893,47 @@ async def test_scope_statements_read_files_and_links(tmp_path: Path) -> None:
         "under",
     ]
     assert len(await reads.scope_decided("o", "code-shop", **where, limit=2, ch=ch)) == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_copy_linked_to_other_code_is_out_of_the_originals_scope(tmp_path: Path) -> None:
+    """A decision linked to a file of the scope, and two copies restored into its namespace
+    under other agents with its id and key, each rewritten and linked to code outside the
+    scope, one decided and one proposed: the scope lists the original alone and counts no
+    undecided row, since each row is in it by the links made from its own text."""
+    from server.memory.store import code_plane_reads as reads
+
+    mid = "00000000-0000-4000-8000-0000000000c1"
+    key = "decision:00000000000000c1"
+    rows = {  # agent -> (tags, linked path)
+        "a": ("['decision', 'decision:decided']", "svc/a.py"),
+        "b": ("['decision', 'decision:decided']", "web/b.py"),
+        "c": ("['decision', 'decision:proposed']", "web/c.py"),
+    }
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_code_links"))
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, tags, files, sensitivity, status) VALUES "
+        + ", ".join(
+            f"('o', 'code-shop', '{agent}', '-', '-', '{key}', '{mid}', 'decision', "
+            f"'v-{agent}', 1, {tags}, [], 'low', 'active')"
+            for agent, (tags, _) in rows.items()
+        )
+    )
+    await ch.execute(
+        "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
+        "namespace, memory_id, memory_key, agent, user_id, session_id, state) VALUES "
+        + ", ".join(
+            f"('o', 'code-shop', '{path}', 'f', 'code-shop', '{mid}', '{key}', '{agent}', "
+            "'-', '-', 'fresh')"
+            for agent, (_, path) in rows.items()
+        )
+    )
+    where = {"path": "svc", "exact": "", "prefix": "svc/"}
+    found = await reads.scope_decided("o", "code-shop", **where, limit=50, ch=ch)
+    assert [r["agent"] for r in found] == ["a"]
+    assert await reads.scope_undecided_count("o", "code-shop", **where, ch=ch) == 0
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

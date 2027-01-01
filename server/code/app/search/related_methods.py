@@ -5,18 +5,25 @@ from __future__ import annotations
 import re
 
 from server.code.app.search.called_helpers import _SCRIPT
+from server.code.app.search.emitted_hook import select_emitted_hook
+from server.code.app.search.factory_member import VerifyFactory, select_decorator
+from server.code.app.search.failure_source import select_failure
 from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
+from server.code.app.search.java_members import select_java_members
 from server.code.app.search.priors import query_names_file
 from server.code.app.search.receiver_methods import select_receiver
 from server.code.app.search.script_evidence import select_script
+from server.code.app.search.script_factories import select_factory
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.units import CodeUnit
 
 
-def _eligible(st: _SearchState, ranked: list[CodeUnit], query: str) -> bool:
+def _eligible(
+    st: _SearchState, ranked: list[CodeUnit], query: str, *, fixed: int | None = None
+) -> bool:
     from server.code.app.search_fanout import FANOUT_MEMBER
 
     result = st.result
@@ -47,28 +54,38 @@ def _eligible(st: _SearchState, ranked: list[CodeUnit], query: str) -> bool:
         or any(u.namespace for u in ranked)
     ):
         return False
-    # Preserve the slot of a second name the query resolved. A lower or
-    # ambiguous definition takes precedence over any proposed placement.
-    return not st.definition_rows or (
-        len(st.definition_rows) == 1
-        and st.work.get("named_definitions") == 1
-        and len(st.definition_rows[0].get("symbol_ids") or ()) == 1
-        and str(st.definition_rows[0].get("chunk_id")) in {u.unit_id for u in ranked[:2]}
+    # A caller can reserve a longer prefix, for example when a type and its
+    # constructor both resolved. Never move a resolved or ambiguous name.
+    rows = st.definition_rows
+    if not rows:
+        return True
+    ids = {str(row.get("chunk_id")) for row in rows}
+    return (
+        len(ids) == len(rows) == st.work.get("named_definitions")
+        and (fixed is not None or len(ids) == 1)
+        and all(len(row.get("symbol_ids") or ()) == 1 for row in rows)
+        and ids.issubset(u.unit_id for u in ranked[: fixed or 2])
     )
 
 
 def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed: int) -> list[int]:
+    # A cycle between a decorator and its callback cannot occupy two slots.
+    if len(set(selected)) != len(selected):
+        return []
     # A directly ranked function can have namesakes in its tests. Leave
     # every mentioned hit in place and fill the free slots around them.
     # A type alone cannot settle which competing method the caller means.
     mentioned = set(re.findall(r"\b\w+\b(?!\.\w)", query))
+    if ranked[0].path.endswith(".java"):
+        # In a qualified call the type before the dot can have its own slot.
+        mentioned.update(re.findall(r"\b\w+\b(?=\s*\.)", query))
     named = {
         i
         for i, unit in enumerate(ranked[:_POOL_KEEP])
         if bare_name(unnumbered(unit.symbol)) in mentioned
     }
     pinned = set(range(fixed))
-    if ranked[0].kind == "function":
+    if ranked[0].kind == "function" or ranked[0].path.endswith(".java"):
         pinned.update(named.difference(selected))
     moved = [i for i in selected if i not in pinned]
     free = iter(moved + [i for i in range(len(ranked)) if i not in pinned and i not in selected])
@@ -82,13 +99,14 @@ def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed:
     return order
 
 
-def _one_definition(unit: CodeUnit, duplicates: list[CodeUnit]) -> bool:
+def _one_definition(unit: CodeUnit, duplicates: list[CodeUnit], *, python_parts: bool) -> bool:
     # A large method or factory can span several search chunks. One run of
     # continuation lines is not a second definition with the same name.
     parts = [unit, *(u for u in duplicates if u.path == unit.path and u.symbol == unit.symbol)]
     if len(parts) == 1:
         return True
-    if len(parts) > 4 or not unit.path.endswith(_SCRIPT):
+    suffixes = (*_SCRIPT, ".py") if python_parts else _SCRIPT
+    if len(parts) > 4 or not unit.path.endswith(suffixes):
         return False
     parts.sort(key=lambda u: u.start_line)
     prefixes = continuation_prefixes()
@@ -119,13 +137,15 @@ async def place_related(
     duplicates: list[CodeUnit],
     *,
     allow_callback: bool = True,
+    verify_factory: VerifyFactory | None = None,
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
-    if (
-        not ranked
-        or not ranked[0].path.endswith((".go", ".py", *_SCRIPT))
-        or not _eligible(st, ranked, query)
-    ):
+    if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", *_SCRIPT)):
+        return ranked
+    # The outline and its constructor can have separate definition hits.
+    # Keep the leading slots and use at most two for the Java methods.
+    java = ranked[0].path.endswith(".java")
+    if not _eligible(st, ranked, query, fixed=3 if java else None):
         return ranked
     # Resolve the shared question parser here because it imports search.
     from server.code.app.search.function_question import _OTHER_SUBJECT
@@ -133,7 +153,32 @@ async def place_related(
     query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
         return ranked
+    if java:
+        selected = select_java_members(ranked, query, duplicates)
+        return _place(st, ranked, query, duplicates, selected, fixed=3) if selected else ranked
+    if ranked[0].path.endswith(".py") and (hook := select_emitted_hook(ranked, query, duplicates)):
+        generator, documentation = hook
+        return _place(st, ranked, query, duplicates, (generator,), entry=documentation)
+    if "@" not in query and (failure := select_failure(ranked, query, duplicates)):
+        # A package can also export a function with the package name.
+        # "What does pkg use?" refers to the qualifier of pkg.api here.
+        query = re.sub(
+            rf"\b(?i:does|did|will|would|can)\s+{re.escape(failure.owner)}(?=\s+\w+)",
+            "it",
+            query,
+        )
+        return _place(st, ranked, query, duplicates, failure.helpers, entry=failure.entry)
     selected = _select(ranked, query, duplicates)
+    if not selected and allow_callback and ranked[0].path.endswith(_SCRIPT):
+        selected = await select_factory(st, ranked, query, duplicates)
+    if not selected and "@" in query and ranked[0].path.endswith(".py"):
+        selected = await select_decorator(ranked, query, duplicates, verify_factory)
+        # Split helpers or pinned results can leave room for only the decorator.
+        if len(selected) > 1:
+            order = _place(st, ranked, query, duplicates, selected)
+            if order is not ranked:
+                return order
+            selected = selected[:1]
     if not selected:
         return ranked
     if allow_callback and ranked[0].path.endswith(".go"):
@@ -154,6 +199,8 @@ def _place(
     selected: tuple[int, ...],
     *,
     priority: tuple[int, ...] = (),
+    entry: int | None = None,
+    fixed: int = 1,
 ) -> list[CodeUnit]:
     from server.code.app.answer_excerpts import asks_for_named_callers
     from server.code.app.search.function_question import asks_for_wrapper
@@ -163,21 +210,28 @@ def _place(
         if asks_for_named_callers(query, name) or asks_for_wrapper(query, name):
             return ranked
     if (
-        not all(_one_definition(ranked[i], duplicates) for i in selected)
+        not all(
+            _one_definition(ranked[i], duplicates, python_parts=entry is not None) for i in selected
+        )
         or len({u.unit_id for u in ranked}) != len(ranked)
         or any(not ranked[i].unit_id for i in selected)
     ):
         return ranked
-    fixed = 1
-    if st.definition_rows and str(st.definition_rows[0]["chunk_id"]) == ranked[1].unit_id:
+    if (
+        fixed == 1
+        and st.definition_rows
+        and str(st.definition_rows[0]["chunk_id"]) == ranked[1].unit_id
+    ):
         fixed = 2
-    order = _order(ranked, selected, query, fixed)
+    # Reserve the public card before larger helpers can exhaust a small page.
+    placement = selected if entry is None or entry in selected else (entry, *selected)
+    order = _order(ranked, placement, query, fixed)
     if not order:
         return ranked
     # A short page can fit the direct pair even when the supporting bodies are too large.
     group = priority or selected
     st.body_group = tuple(ranked[i].unit_id for i in order[:_FIRST_PAGE] if i in group)
-    st.supporting_ids = tuple(ranked[i].unit_id for i in selected if i not in group)
+    st.supporting_ids = tuple(ranked[i].unit_id for i in placement if i not in group)
     st.result.score_explanation_extra = f"related_methods={len(selected)}"
     return [
         ranked[j].model_copy(update={"score": ranked[i].score})

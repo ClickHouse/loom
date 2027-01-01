@@ -273,6 +273,34 @@ async def test_a_killed_weekly_run_is_retried_after_six_hours_not_a_week(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_a_checkout_another_process_holds_is_a_skip_that_starts_no_run(
+    tmp_path, monkeypatch
+) -> None:
+    """The checkout's lock is taken once the tier accepted the checkout, before the run
+    stamps its start: an entry whose checkout a git job of another process holds is not
+    held back for the retry window once that job is gone."""
+    import fcntl
+
+    from server.code.app.index.compiler_tier import resolve_checkout
+    from server.code.app.index.git_locks import CHECKOUT_LOCK
+
+    cfg = _cfg(tmp_path, "code-a")
+    checkout, _, missing = resolve_checkout(cfg, full_index_app.PRODUCER)
+    assert missing is None
+    held = os.open(checkout / ".git" / CHECKOUT_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    state = {("code-a", "git_head"): "a" * 40}
+    try:
+        res, run = await _full_pass(tmp_path, monkeypatch, state, [cfg])
+    finally:
+        os.close(held)
+    assert res.skipped == ["code-a: checkout held (another process runs git in it)"]
+    assert run.await_count == 0 and res.started == 0 and not res.errors
+    res, run = await _full_pass(tmp_path, monkeypatch, state, [cfg])
+    assert run.await_count == 1 and res.started == 1
+
+
+@pytest.mark.asyncio
 async def test_a_failed_run_restarts_the_retry_window_at_its_end(tmp_path, monkeypatch) -> None:
     """A run that fails at its timeout hours after it started is not due again
     on the next pass."""
