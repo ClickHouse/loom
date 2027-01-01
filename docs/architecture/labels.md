@@ -3030,14 +3030,14 @@ The other labelled tables follow the same placement:
   today is hidden is named too, and the head check drops it. One key the read lists is not
   named: a hidden version a restore wrote with a snapshot's older first write, the head at
   the bound, whose first write the retention window has passed but not that of a readable
-  version below it. The read drops the restored version before the rule runs and serves
-  the one below, while the statement judges the restored head. Where the namespace's
-  history starts, which a read at a past time reports as `before_retained_history` and
-  `retained_from`, is read under the whole condition on each version
-  (`past_time.oldest_version`, `before_retained_history`), and a read that found only
-  versions the condition leaves out at the bound asks it as a read that found none. Those
-  statements pass over the versions the condition leaves out, so they run as private work
-  under the op's name and count in no `Server-Timing`. The statements that read the
+  version below it. The read drops the restored version before the rule that picks the
+  deciding version runs and serves the one below, while the statement judges the restored
+  head. Where the namespace's history starts, which a read at a past time reports as
+  `before_retained_history` and `retained_from`, is read under the whole condition on each
+  version (`past_time.oldest_version`, `before_retained_history`), and a read that found
+  only versions the condition leaves out at the bound asks it as a read that found none.
+  Those statements pass over the versions the condition leaves out, so they run as private
+  work under the op's name and count in no `Server-Timing`. The statements that read the
   versions of a key a read asks for (`past_time.versions_at`), its bounds
   (`past_time.bounds_and_heads`) and the identity a read by key widens to
   (`past_time.holders_at`) read the ones the condition leaves out too, since the guards
