@@ -36722,21 +36722,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       curator prepared judge their peers beside only the rows every reader of the
       namespace reads** (no migration, no setting, no stored form, no wire field;
       `label_scope.peers_judged_as`, `label_scope.judging_peers`,
-      `namespace_labels.unattended_loader`, `decision_extract._frozen_restatement`). N
-      binds the label scope of no principal around each of these writes for the reads of
-      its peers alone: the conflict check's candidates, the other rows of the key, a
-      restored row's duplicate original and conflict peers, and the frozen decisions the
-      extractor reads a candidate as a restatement of. Both builds read the writes' own
-      rows with the plain filter, and their pin guards hide no pinned row that holds the
-      write's key. N-1 judges the peers with the plain filter too, and weighs every row,
-      one that carries a removal entry whose rule lapsed included. While
-      both serve, a decision that N-1's extractor, cascade or re-derivation writes,
-      restores or revises, or that a split N-1 runs rewrites, can be flagged `conflicted`
-      beside such a row, and flag it; N-1's extractor can leave a candidate unwritten as
-      `already_recorded` by a pinned or attested decision that carries one; a revision
-      N-1's code link worker makes can be refused beside one, and the memory keeps its old
-      name; and a correction N-1's curator prepares can be cancelled `already_stated` or
-      `pinned_conflict`, where N judges each as beside no such row. A row N-1 judged so
+      `namespace_labels.unattended_loader`, `decision_extract._frozen_restatement`,
+      `conflict_candidates.pinned_key_holders`). N binds the label scope of no principal
+      around each of these writes for the reads of its peers alone: the conflict check's
+      candidates, the other rows of the key, a pinned row that holds the key under another
+      agent, user or session, a restored row's duplicate original and conflict peers, and
+      the frozen decisions the extractor reads a candidate as a restatement of. Both builds
+      read the writes' own rows with the plain filter. N-1 judges the peers with the plain
+      filter too, and weighs every row, one that carries a removal entry whose rule lapsed
+      included. While both serve, a decision that N-1's extractor, cascade or
+      re-derivation writes, restores or revises, or that a split N-1 runs rewrites, can be
+      flagged `conflicted` beside such a row, and flag it; N-1's extractor can leave a
+      candidate unwritten as `already_recorded` by a pinned or attested decision that
+      carries one; a revision N-1's code link worker makes can be refused beside one, and
+      the memory keeps its old name; and a correction N-1's curator prepares can be
+      cancelled `already_stated` or `pinned_conflict`, where N judges each as beside no
+      such row. Beside a pinned row of the key under another name that carries one, a write
+      of these writers that N-1 makes of the row's own text lands, and one of another text
+      is refused naming the row, where N refuses both and names no row. A row N-1 judged so
       keeps its status and links after the upgrade. Neither build stores anything new, so
       a rollback needs no step. `tests/unit/test_peer_judged_writes.py` checks N's side;
       the mixed-version gate does not check this rule.

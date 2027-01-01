@@ -2671,9 +2671,11 @@ def peers_judged_as(loader: Loader | None) -> Iterator[None]:
 def judging_peers() -> Iterator[None]:
     """The block reads a write's peers: the rows under other keys it may merge into, be
     stored as a duplicate of, be refused by, flag in conflict or refine, the other rows of
-    its key, and the rows a restored row was a duplicate of or in conflict with. Inside
-    `peers_judged_as`, every `scope` of the block answers through its loader, as inside
-    `judged_as`; elsewhere the block reads as any other."""
+    its key, a pinned row of its key under another name, the rows a restored row was a
+    duplicate of or in conflict with, and the frozen decisions the extractor weighs a
+    candidate against. Inside `peers_judged_as`, every `scope` of the block answers
+    through its loader, as inside `judged_as`, and `judging` is true; elsewhere the block
+    reads as any other."""
     with judged_as(_peers.get()):
         yield
 

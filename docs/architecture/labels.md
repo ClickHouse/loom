@@ -841,12 +841,13 @@ it states the row's text or another, and the refusal names no row.
 The writes below run in no request too, but rewrite a row they read, held to its hash, so
 they take that scope for their peers alone (`label_scope.peers_judged_as`): the conflict
 check's candidates (the rows a write may merge into, be stored as a duplicate of, be
-refused by, flag in conflict or refine), the other rows of its key, the rows a restored
-row was a duplicate of or in conflict with, and the frozen decisions under other keys that
-the extractor reads a candidate as a restatement of (`label_scope.judging_peers`). Every
-other read, of the write's own row among them, takes the plain filter, as a read with no
-caller does, so a row of their own that carries a lapsed entry is still found and
-rewritten, where the whole scope would answer it as missing and refuse or skip the write.
+refused by, flag in conflict or refine), the other rows of its key, a pinned row that
+holds its key under another name, the rows a restored row was a duplicate of or in
+conflict with, and the frozen decisions under other keys that the extractor reads a
+candidate as a restatement of (`label_scope.judging_peers`). Every other read, of the
+write's own row among them, takes the plain filter, as a read with no caller does, so a
+row of their own that carries a lapsed entry is still found and rewritten, where the
+whole scope would answer it as missing and refuse or skip the write.
 
 - The decision extractor: the `decision_mining` and `code_pr_decisions` workers,
   `loom decisions extract` and `loom decisions extract-pr`
@@ -861,13 +862,14 @@ rewritten, where the whole scope would answer it as missing and refuse or skip t
   fact ([prepared corrections](curator.md#prepared-corrections)).
 
 So no row whose removal lapsed is their peer either: it takes none of their writes in,
-refuses none, is flagged in conflict with none, and keeps no candidate of the extractor
-unwritten as one it restates. The key a write states is its own, so their pin guards hide
-none of the pinned rows that hold it, as for a write with no caller that binds no scope
-(`conflict_candidates.pinned_key_holders`): such a row refuses another text whatever it
-carries, and its own text passes beside it. In the scope of no principal, a read whose
-scope was never loaded is refused, as under an installed loader (`label_scope.scoped`). A
-serving replica reports not ready until the loader is installed.
+refuses none as a close pinned peer, is flagged in conflict with none, and keeps no
+candidate of the extractor unwritten as one it restates. Their pin guards hide a pinned
+row under another agent, user or session that scope leaves out, as the pin guards of the
+writes above do (`conflict_candidates.pinned_key_holders`): such a row refuses the write
+whether it states the row's text or another, and the refusal names no row. The write's
+own pinned row is read as outside. In the scope of no principal, a read whose scope was
+never loaded is refused, as under an installed loader (`label_scope.scoped`). A serving
+replica reports not ready until the loader is installed.
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
 fact leg's head test (`fact_sql.head_test_sql`), at the outer level of an `argMax` read, or

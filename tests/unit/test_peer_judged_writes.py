@@ -14,8 +14,9 @@ Each of them rewrites a row it read, held to its hash, so the scope of no princi
 bind all its reads (`label_scope.judged_as`): its own row would read as missing when it
 carries such an entry. It binds that scope for its peers alone
 (`label_scope.peers_judged_as`): the conflict check's peer reads, the other rows of its
-key and a restored row's duplicate original and conflict peers answer through it, and its
-own row is read as it is read outside.
+key, a pinned row of its key under another name, a restored row's duplicate original and
+conflict peers and the frozen decisions the extractor weighs a candidate against answer
+through it, and its own row is read as it is read outside.
 """
 
 from __future__ import annotations
@@ -851,6 +852,104 @@ async def test_a_settle_moves_a_decisions_row_that_carries_a_lapsed_entry(
     assert moved == [served_content_sha256(row.value)]
     with label_scope.judged_as(namespace_labels.unattended_loader()):
         assert not await move()
+
+
+# --- the pinned row that holds the write's key --------------------------------------------
+
+
+async def _beside_a_pinned_holder(
+    monkeypatch: pytest.MonkeyPatch,
+    writer_name: str | None,
+    value: str,
+    removed: str | None,
+    *,
+    own: bool = False,
+) -> tuple[Any, ...]:
+    """What a fact worded `value`, written alone (`memory.set`) by the writer `writer_name`,
+    leaves beside a pinned row of its key that holds `_HELD` and carries `removed`, under
+    another agent (`own`: the write's own row): the real pin guard over the read of the
+    row (`test_queued_write_label_scope._holding`). `writer_name` None writes inside the
+    scope of no principal for every read (`label_scope.judged_as`)."""
+    from tests.unit.test_memory_set_verdict import _wire
+    from tests.unit.test_queued_write_label_scope import _HELD, _answer, _holding
+
+    left: list[Any] = []
+
+    async def write() -> None:
+        ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+        _holding(monkeypatch, ch, "deploy_day", removed, _HELD)
+        found = ch.query_all
+
+        async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+            rows: list[dict[str, Any]] = await found(sql, params, **kw)
+            held = "AS own" in sql and "pinned = 1" in sql
+            return [{**r, "own": 1} for r in rows] if own and held else rows
+
+        monkeypatch.setattr(ch, "query_all", query_all)
+        try:
+            left.append(
+                await write_mod.handle_memory_set(_input(memory_key="deploy_day", value=value))
+            )
+        except Exception as e:  # noqa: BLE001 — a refusal is what the write leaves
+            left.append(e)
+
+    if writer_name is None:
+        with label_scope.judged_as(namespace_labels.unattended_loader()):
+            await write()
+    else:
+        await _WRITERS[writer_name](monkeypatch, write)
+    (out,) = left
+    return _answer(out)
+
+
+@pytest.mark.pinned_holders  # the real guard over its read
+@pytest.mark.parametrize("writer_name", list(_WRITERS))
+async def test_a_write_beside_a_pinned_key_holder_some_reader_is_not_served_is_refused_whatever_its_text(
+    monkeypatch: pytest.MonkeyPatch, writer_name: str
+) -> None:
+    """Two worlds for a fact each writer writes, worded as the text of a pinned row of its
+    key under another agent, which carries an entry lapsed for some of the namespace's
+    readers, and worded otherwise: the guard refuses both the same way and names no row,
+    as it refuses a request that cannot read the row. Fails when the binding leaves the
+    guard's judgement of that row to the plain filter: the row's own text lands, and
+    another text is refused naming the row."""
+    from tests.unit.test_queued_write_label_scope import _HELD, _HOLDER_ID, _OTHER
+
+    held = await _beside_a_pinned_holder(monkeypatch, writer_name, _HELD, LAPSED)
+    other = await _beside_a_pinned_holder(monkeypatch, writer_name, _OTHER, LAPSED)
+    assert held == other
+    assert held[0] == "refused" and "PINNED_CONFLICT" in held[2]
+    assert _HOLDER_ID not in held[2]
+
+
+@pytest.mark.pinned_holders  # the real guard over its read
+async def test_a_pinned_key_holder_every_reader_reads_refuses_a_bound_write_only_another_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the binding hides from the guard a pinned row of the key that every reader
+    reads: the row's own text lands beside it, and another text is refused naming it."""
+    from tests.unit.test_queued_write_label_scope import _HELD, _HOLDER_ID, _OTHER
+
+    held = await _beside_a_pinned_holder(monkeypatch, "extractor", _HELD, peers.STANDING)
+    other = await _beside_a_pinned_holder(monkeypatch, "extractor", _OTHER, peers.STANDING)
+    assert held[0] == "written"
+    assert other[0] == "refused" and _HOLDER_ID in other[2]
+
+
+@pytest.mark.pinned_holders  # the real guard over its read
+async def test_a_writers_own_pinned_row_that_carries_a_lapsed_entry_is_read_as_outside(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guard reads the writer's own pinned row of the key that carries a lapsed entry as
+    a write with no caller reads it, so the refusal over it names it. Fails when the
+    binding hides the writer's own row from its guard, as the scope of no principal for
+    every read does (`label_scope.judged_as`), where the refusal names no row."""
+    from tests.unit.test_queued_write_label_scope import _HOLDER_ID, _OTHER
+
+    bound = await _beside_a_pinned_holder(monkeypatch, "extractor", _OTHER, LAPSED, own=True)
+    assert bound[0] == "refused" and _HOLDER_ID in bound[2]
+    whole = await _beside_a_pinned_holder(monkeypatch, None, _OTHER, LAPSED, own=True)
+    assert whole[0] == "refused" and _HOLDER_ID not in whole[2]
 
 
 # --- the other rows of the key and a restored row's peers --------------------------------
