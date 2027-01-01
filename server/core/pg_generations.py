@@ -61,9 +61,10 @@ async def bump(conn: Any, org: str, kinds: Iterable[str], namespace: str = "") -
     return notices
 
 
-async def send(notices: Sequence[str]) -> None:
-    """Send `notices` now, in a transaction of their own (`_NOTIFY`)."""
-    await pg.execute(_NOTIFY, CHANNEL, list(notices))
+async def send(notices: Sequence[str], *, conn: Any = None) -> None:
+    """Send `notices` now, in a transaction of their own (`_NOTIFY`), on `conn` when given:
+    another cell's Postgres, whose processes listen there."""
+    await (conn or pg).execute(_NOTIFY, CHANNEL, list(notices))
 
 
 async def notify(notices: Sequence[str], *, strict: bool = False) -> None:

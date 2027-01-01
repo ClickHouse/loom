@@ -58,7 +58,14 @@ async def judged_ends(org: str, namespace: str, keys: Iterable[str], *, scope: R
     found, withheld, held = await gather_or_cancel(*reads)
     # A `summary:` key names a session's digest only when no live row holds it.
     digests = {k for k in asked if k.startswith(DIGEST_KEY_PREFIX)} - found.live
-    return Ends(found.hidden | (withheld & digests) | (asked - digests - held), found.read)
+    return Ends(unserved_of(found, withheld) | (asked - digests - held), found.read)
+
+
+def unserved_of(found: HiddenKeys, withheld: set[str]) -> set[str]:
+    """The keys not served, of those `found` judges and of the digest keys `withheld`
+    names (`withheld_digests`): a key whose rows are hidden, and a withheld digest key,
+    since a `summary:` key names a session's digest only when no live row holds it."""
+    return found.hidden | (withheld - found.live)
 
 
 async def _every(keys: set[str]) -> set[str]:

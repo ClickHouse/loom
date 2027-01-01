@@ -168,16 +168,18 @@ def test_the_guard_refuses_every_case_off_the_function_loop_in_its_fixtures_name
     )
 
 
-# The guard of a fixture on the session loop, alone, in a fresh process. The fixture carries
-# no `loop_scope`, as the fixtures that call the guard are declared.
+# The guard of a fixture on the session loop, alone, in a fresh process, reached in the same
+# three ways. The fixture carries no `loop_scope`, as the fixtures that call the guard are
+# declared. A case off the session loop is one on a function loop, named by `loop_scope` or
+# by the mark's older `scope`, on its class's loop or on its module's.
 _SESSION_GUARD_CONFTEST = """
 import pytest
 
 from tests.unit.clock_fake import needs_session_loop
 
 
-@pytest.fixture
-async def a_clock(request):
+@pytest.fixture({autouse})
+async def {name}(request):
     needs_session_loop(request)
     yield
 """
@@ -185,49 +187,89 @@ _SESSION_GUARD_TESTS = """
 import pytest
 
 
-async def test_on_the_session_loop(a_clock):
+async def test_on_the_session_loop({asked}):
     pass
 
 
 @pytest.mark.asyncio
-async def test_under_a_bare_mark(a_clock):
+async def test_under_a_bare_mark({asked}):
     pass
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_on_a_function_loop(a_clock):
+async def test_on_a_function_loop({asked}):
     pass
 
 
-def test_a_plain_function(a_clock):
+@pytest.mark.asyncio(scope="function")
+async def test_under_the_older_scope_argument({asked}):
+    pass
+
+
+@pytest.mark.asyncio(loop_scope="class")
+class TestOnAClassLoop:
+    async def test_on_a_class_loop(self, {asked}):
+        pass
+
+
+def test_a_plain_function({asked}):
+    pass
+"""
+_SESSION_GUARD_MODULE_LOOP_TESTS = """
+import pytest
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
+
+
+async def test_on_a_module_loop({asked}):
     pass
 """
 
 
+@pytest.mark.parametrize(
+    ("name", "reached"),
+    [("a_clock", "asked_for"), ("_a_clock_of_every_case", "autouse"), ("a_clock", "by_name")],
+    ids=["asked_for", "autouse", "asked_for_by_name"],
+)
 def test_the_session_guard_refuses_every_case_off_the_session_loop_in_its_fixtures_name(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, name: str, reached: str
 ) -> None:
     monkeypatch.setenv("PYTHONPATH", str(_REPO))
     pytester.makeini(_INNER_INI)
-    pytester.makeconftest(_SESSION_GUARD_CONFTEST)
-    pytester.makepyfile(test_inner=_SESSION_GUARD_TESTS)
+    conftest = _SESSION_GUARD_CONFTEST.format(
+        name=name, autouse="autouse=True" if reached == "autouse" else ""
+    )
+    pytester.makeconftest(conftest + (_ASKS_BY_NAME if reached == "by_name" else ""))
+    asked = name if reached == "asked_for" else ""
+    pytester.makepyfile(
+        test_inner=_SESSION_GUARD_TESTS.format(asked=asked),
+        test_module_loop=_SESSION_GUARD_MODULE_LOOP_TESTS.format(asked=asked),
+    )
     result = pytester.runpytest_subprocess(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=INNER_TIMEOUT_S
     )
     # A conftest that fails at import ends the run with no summary line for the outcomes.
     assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
-    result.assert_outcomes(passed=2, errors=2)
+    result.assert_outcomes(passed=2, errors=5)
     result.stdout.fnmatch_lines(
         [
             "*ERROR at setup of test_on_a_function_loop*",
-            "*a_clock needs the session loop, not loop_scope='function'*",
+            f"*{name} needs the session loop, not loop_scope='function'*",
+            "*ERROR at setup of test_under_the_older_scope_argument*",
+            f"*{name} needs the session loop, not loop_scope='function'*",
+            "*ERROR at setup of TestOnAClassLoop.test_on_a_class_loop*",
+            f"*{name} needs the session loop, not loop_scope='class'*",
             "*ERROR at setup of test_a_plain_function*",
-            "*a_clock needs an async test function, not a plain one*",
+            f"*{name} needs an async test function, not a plain one*",
+            "*ERROR at setup of test_on_a_module_loop*",
+            f"*{name} needs the session loop, not loop_scope='module'*",
         ]
     )
 
 
-# The fixtures that run a loop on a manual clock, each with the guard its body calls.
+# The fixtures that run a loop on a manual clock, each with the guard its body calls. A new
+# fixture gets its row here by hand: a case that reads every file of the folder to find one
+# costs 25 to 35 s alone on a loaded host.
 _GUARDED = [
     ("conftest.py", "pg_clock", "needs_function_loop"),
     ("test_cell_attach.py", "_trigger_try_clock", "needs_function_loop"),

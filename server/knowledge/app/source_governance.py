@@ -46,6 +46,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
+from server.auth.context import reads_every_copy
 from server.code.app.anchor_reads import Cursor
 from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, leases
@@ -1891,15 +1892,20 @@ async def _revocations_held(
     org: str, targets: Mapping[tuple[str, str], Sequence[tuple[str, str]]]
 ) -> dict[tuple[str, str], int]:
     """Per hold, the deferred records whose purge a revoked credential asked for that its
-    targets cover: in its namespace and the namespace's mirrors by a source target's name,
-    and in its namespace by a document target its source targets do not name, read at the
-    targets themselves, so a draft that no active hold's targets match yet counts as its
-    placed hold would. Two statements with a source target, and one with a document
-    target, for every hold of the answer at once: none for holds that name neither."""
+    targets cover: in its namespace by a source target's name, and in the namespace's
+    mirrors too for a request that reads every copy (`context.reads_every_copy`), since
+    each mirror copy is read through its own access list; and in its namespace by a
+    document target its source targets do not name, read at the targets themselves, so a
+    draft that no active hold's targets match yet counts as its placed hold would. Two
+    statements with a source target (one for a request that counts no mirror), and one
+    with a document target, for every hold of the answer at once: none for holds that name
+    neither."""
     namespaces = sorted(
         {ns for (ns, _), ts in targets.items() if any(k == "source" for k, _ in ts)}
     )
-    owner_of = await mirrors_store.mirrors_of(org, namespaces)  # mirror -> namespace
+    owner_of = (  # mirror -> namespace
+        await mirrors_store.mirrors_of(org, namespaces) if reads_every_copy() else {}
+    )
     counts = await holds_store.deferred_counts(org, [*namespaces, *owner_of])
     at = {(ns, v) for (ns, _), ts in targets.items() for k, v in ts if k == "document"}
     on_docs = await holds_store.deferred_at(org, at, cause=REVOKED_CAUSE)

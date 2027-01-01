@@ -384,6 +384,29 @@ async def flipped_onto(shard: int) -> list[Move]:
     return [_move(r) for r in rows]
 
 
+# The namespace of move `m` still has the id the move started with: a namespace erasure
+# gives it a fresh one and drops both copies of the old one.
+_SAME_ID = (
+    "EXISTS (SELECT 1 FROM loom.content_namespaces n WHERE n.org = m.org "
+    "AND n.namespace = m.namespace AND n.ns_id = m.ns_id)"
+)
+
+
+async def claimed_onto(shard: int) -> list[Move]:
+    """The open moves onto `shard` whose drop a run claimed (`claim_drop`) and whose
+    namespace keeps the id it moved with. A whole restore names those it points at the
+    shard it restores into (`retarget`), read on the lost shard until then and on the new
+    one after. No worker runs a move, so each one's source copy stays, and every erasure
+    batch of its namespace writes it (`draining`), until `loom content move` runs it
+    again."""
+    rows = await pg.fetch(
+        f"SELECT {_COLUMNS} FROM loom.content_moves m WHERE target = $1 "
+        f"AND ended_at IS NULL AND step = 'dropping' AND {_SAME_ID} ORDER BY org, namespace",
+        shard,
+    )
+    return [_move(r) for r in rows]
+
+
 # The moves onto shard $1, of org $2 ('' for every org), that flipped after $3 and whose
 # namespace still serves from the shard under the id it moved with.
 _ONTO_SINCE = (
@@ -439,7 +462,15 @@ async def retarget(conn: Any, lost: int, into: int) -> None:
     """Point every move onto `lost` whose drop a run claimed at `into`, in the transaction
     of `conn` that sets `lost` `replaced`: the whole restore of `lost` brought what such a
     move copied back on `into` from the backup the claim waited for, and its run goes on
-    with the drop from there."""
+    with the drop from there. One whose namespace an erasure renumbered since the claim
+    ends `dropped` instead, as its next run would end it (`content_move.move`): the erasure
+    drops both copies of the old id, and the restore deletes the rows its backup holds of
+    that id."""
+    await conn.execute(
+        "UPDATE loom.content_moves m SET step = 'dropped', ended_at = now() "
+        f"WHERE ended_at IS NULL AND step = 'dropping' AND target = $1 AND NOT {_SAME_ID}",
+        lost,
+    )
     await conn.execute(
         "UPDATE loom.content_moves SET target = $2 "
         "WHERE ended_at IS NULL AND step = 'dropping' AND target = $1",
@@ -1007,6 +1038,7 @@ __all__ = [
     "check_no_split",
     "check_open",
     "claim_drop",
+    "claimed_onto",
     "copy",
     "copy_postings",
     "copy_term_df",
@@ -1027,6 +1059,7 @@ __all__ = [
     "sending",
     "sending_until",
     "sent",
+    "set_back_flip",
     "source_lost_onto",
     "spans",
     "tables",

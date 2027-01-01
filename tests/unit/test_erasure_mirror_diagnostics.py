@@ -86,7 +86,9 @@ async def test_a_mirrored_scope_s_status_keeps_codes_only(
 async def test_an_ordinary_scope_keeps_the_receipt(
     registry: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(context, "current_auth", lambda: _reader())
+    # With auth off: a caller with a principal reads a namespace receipt without its counts
+    # (`receipts.counts_withheld`), whether or not it counts a mirror.
+    monkeypatch.setattr(context, "current_auth", lambda: None)
     out = await _status(
         monkeypatch,
         _status_row(
@@ -108,7 +110,8 @@ async def test_the_list_uses_the_persisted_mark_without_a_registry_read(
     registry: list[list[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(context, "current_auth", lambda: _reader())
+    # With auth off, which keeps an ordinary namespace receipt's counts.
+    monkeypatch.setattr(context, "current_auth", lambda: None)
 
     async def scope(*a: Any, **kw: Any) -> Any:
         return "1", {}

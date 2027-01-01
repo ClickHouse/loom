@@ -9,7 +9,6 @@ import asyncio
 import json
 import logging
 import os
-import subprocess
 import sys
 import textwrap
 import uuid
@@ -27,6 +26,7 @@ from server.core.ch import current_query_tag
 from server.llm import customer
 from server.observability import cost_accumulator, ledger, metrics, sli, usage_meter
 from server.operations.base import Role
+from tests._inner_run import run_inner
 from tests.unit.schema_ddl import column_names
 
 DAY = date(2030, 5, 17)
@@ -529,15 +529,7 @@ usage_meter.add("acme", "requests.read", 2)
 def test_a_script_that_exits_normally_lands_its_totals_through_the_atexit_hook() -> None:
     root = Path(__file__).resolve().parents[2]
     env = {**os.environ, "PYTHONPATH": str(root)}
-    done = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(_SCRIPT)],
-        cwd=root,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+    done = run_inner([sys.executable, "-c", textwrap.dedent(_SCRIPT)], cwd=root, env=env)
     assert done.returncode == 0, done.stderr
     (rows,) = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("[")]
     assert [(r["org"], r["meter"], r["value"]) for r in rows] == [("acme", "requests.read", 2)]

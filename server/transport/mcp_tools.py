@@ -1243,20 +1243,21 @@ def graph_listing(toolset: str | None, schema_profile: str | None) -> bool:
     )
 
 
-_GRAPH_DESCRIPTION = """Inspect the bound repository with Loom. Select an operation by scope.
+_GRAPH_DESCRIPTION = """Inspect the bound repository. Put operation inputs in arguments.
 
-For architecture, onboarding or a runtime tour, submit one request:
+For architecture, onboarding or a runtime tour, make one call.
 {"op":"code.context_pack","arguments":{}}
-This covers the whole tour, including call paths, neighboring code and test examples.
-Read result.structuredContent in full on the first call. Its context contains the source
-and its next field guides follow-up. When next.action is "answer", answer from that
-result. Do not subdivide the overview into extra symbol or file requests to recheck
-what is already there. A missing user requirement is a reason for a focused lookup.
+Read all of result.structuredContent on the first call. Its context covers source,
+call paths, nearby code and tests. Follow next. When next.action is "answer",
+answer from this result without rechecking it. Look up only missing details.
 
-For focused work use code.search (query), code.grep (pattern), code.symbol (name),
-code.read (ranges of file:start-end), code.callers, code.callees, code.impact or
-code.edit_context. Discover operations and input fields with {"op":"help","query":"code"}.
-Put operation inputs in arguments."""
+Use code.search with query for locations. Keep names and inputs.
+For behavior that depends on branches or return values, request source.
+{"op":"code.search","arguments":{"query":"retry after a timeout","bodies":"auto"}}
+Use code.read (ranges of file:start-end) for missing lines at known locations.
+Use code.grep (pattern), code.symbol (name), code.callers, code.callees,
+code.impact or code.edit_context. Discover operations and fields with
+{"op":"help","query":"code"}"""
 
 
 async def _tools_descriptor(

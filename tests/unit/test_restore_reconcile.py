@@ -4569,7 +4569,11 @@ def test_a_user_erasure_s_pin_is_copied_with_its_ledger_row(
 
 
 def _clickhouse_replay(
-    monkeypatch: pytest.MonkeyPatch, fail: bool, done: list[str] | None = None, **entry: Any
+    monkeypatch: pytest.MonkeyPatch,
+    fail: bool,
+    done: list[str] | None = None,
+    restored_status: str = "in_progress",
+    **entry: Any,
 ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
     from server.erasure.store import ledger
 
@@ -4587,7 +4591,7 @@ def _clickhouse_replay(
     async def restored(org: str, erasure_id: str, **kw: Any) -> dict[str, Any] | None:
         if not done:
             return None
-        return {"status": "in_progress", "completed_at": None, "done": set(done)}
+        return {"status": restored_status, "completed_at": None, "done": set(done)}
 
     _steps(monkeypatch, order, fail=fail)
     monkeypatch.setattr(ledger, "trusted_row", restored)
@@ -4627,6 +4631,107 @@ def test_a_clickhouse_replay_runs_the_name_rewrite_its_restored_checkpoint_names
     assert pending["current_step"] == 1
     assert "document_people.scrub" in order and "documents.tombstone" not in order
     assert "document_people.scrub" in checkpoints[-1]["steps_completed"]
+
+
+@pytest.mark.parametrize(
+    "done, listed",
+    [
+        (["llm_response_cache.delete"], []),
+        (["llm_response_cache.delete", "memory.retire"], ["memory.retire"]),
+    ],
+)
+def test_a_clickhouse_replay_of_a_user_erasure_runs_the_cached_response_step_its_restored_checkpoint_names(
+    monkeypatch: pytest.MonkeyPatch, done: list[str], listed: list[str]
+) -> None:
+    """Fails when a replay of a user erasure leaves out `llm_response_cache.delete`
+    because the restored checkpoint names it: the step deletes cached model responses
+    alone, and a replay runs no census whose count would open it again, so a replay runs
+    it whatever the checkpoint names, once and in saga order, and its pending row does
+    not list it. `memory.retire` is left out where the checkpoint names it too."""
+    order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=done)
+    pending = checkpoints[0]
+    assert pending["status"] == "failed"
+    assert pending["steps_completed"] == listed
+    assert pending["current_step"] == len(listed)
+    ran = [n for n in order if n != "bump" and not n.startswith("checkpoint:")]
+    assert ran.count("llm_response_cache.delete") == 1
+    assert ("memory.retire" in ran) == ("memory.retire" not in done)
+    at = ran.index("llm_response_cache.delete")
+    assert ran[at - 1 : at + 2] == [
+        "graph_links.delete",
+        "llm_response_cache.delete",
+        "ask_precedents.delete",
+    ]
+    assert checkpoints[-1]["status"] == "completed"
+    assert "llm_response_cache.delete" in checkpoints[-1]["steps_completed"]
+
+
+@pytest.mark.parametrize(
+    "scope_type, scope_value",
+    [("namespace", "a"), ("namespace_list", '{"namespaces":["a","b"]}')],
+)
+def test_a_clickhouse_replay_of_a_namespace_erasure_leaves_out_the_cached_response_step_its_restored_checkpoint_names(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
+) -> None:
+    """Fails when a replay of a namespace erasure, of one namespace or of a list, runs
+    `llm_response_cache.delete` again over a restored checkpoint that names it: a replay
+    runs the step whatever the checkpoint names for a user erasure alone, and the
+    pending row of a namespace erasure lists the step as its checkpoint does."""
+    order, checkpoints, _ = _clickhouse_replay(
+        monkeypatch,
+        fail=False,
+        done=["llm_response_cache.delete"],
+        scope_type=scope_type,
+        scope_value=scope_value,
+    )
+    assert checkpoints[0]["steps_completed"] == ["llm_response_cache.delete"]
+    assert "llm_response_cache.delete" not in order
+
+
+def test_a_clickhouse_replay_of_a_user_erasure_runs_the_cached_response_step_a_pending_row_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replay of a user erasure over the row an earlier run of the reconcile left
+    pending, which reads `failed`, runs `llm_response_cache.delete` whatever that row
+    names, once and in saga order: its own pending row lists `memory.retire` alone,
+    `memory.retire` is left out, and the completed row names the step."""
+    order, checkpoints, _ = _clickhouse_replay(
+        monkeypatch,
+        fail=False,
+        done=["llm_response_cache.delete", "memory.retire"],
+        restored_status="failed",
+    )
+    pending = checkpoints[0]
+    assert pending["status"] == "failed"
+    assert pending["steps_completed"] == ["memory.retire"]
+    assert pending["current_step"] == 1
+    ran = [n for n in order if n != "bump" and not n.startswith("checkpoint:")]
+    assert ran.count("llm_response_cache.delete") == 1
+    assert "memory.retire" not in ran
+    at = ran.index("llm_response_cache.delete")
+    assert ran[at - 1 : at + 2] == [
+        "graph_links.delete",
+        "llm_response_cache.delete",
+        "ask_precedents.delete",
+    ]
+    assert checkpoints[-1]["status"] == "completed"
+    assert "llm_response_cache.delete" in checkpoints[-1]["steps_completed"]
+
+
+def test_the_census_step_a_reconcile_reads_is_the_step_a_saga_always_runs_again() -> None:
+    """The step name the census of a reconcile reads in a trusted row is one a run of
+    the saga takes out of its checkpoint, as it does the census: over that name and
+    `memory.retire` the run skips `memory.retire` alone."""
+    from server.erasure.app import saga
+    from server.erasure.app.saga_steps import HOLD_WAITS_STEP, steps_for
+
+    checkpointed = {replay._CENSUS_STEP, "memory.retire"}
+    skipped = saga._reopen_checkpointed_steps("org-a", "e-1", checkpointed, None, "user_id")
+    assert asyncio.run(skipped) == {"memory.retire"}
+    # No scope's step table holds the name, and it is not `HOLD_WAITS_STEP`.
+    for scope_type in ("user_id", "namespace", "session", "speaker"):
+        assert replay._CENSUS_STEP not in _names(steps_for(scope_type)), scope_type
+    assert replay._CENSUS_STEP != HOLD_WAITS_STEP
 
 
 def test_a_clickhouse_replay_bounds_the_name_rewrite_alone_by_the_second_after_the_completion(
@@ -4675,7 +4780,8 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_compl
     second, which the ledger's whole seconds cannot tell from one set before the
     completion. The step is the saga's own, over a kept local ClickHouse and the heads
     and owed rows of a `DocumentPeopleConn`; the restored checkpoint names every other
-    step, so the replay runs the name rewrite alone."""
+    step, so the replay runs the name rewrite and, over empty tables, the cached-response
+    step."""
     from server.auth import aliases
     from server.erasure.app import saga_steps
     from server.erasure.store import ledger, steps_pg
@@ -4709,7 +4815,13 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_compl
         text = at.replace(microsecond=0).isoformat()  # whole seconds, as `encode_row` keeps a head
         return {"namespace": "docs", "source_uri": uri, **key, column: ana, set_at: text}
 
-    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl("memory_versions"),
+        clickhouse_local.ddl("llm_response_cache"),
+    )
     asyncio.run(ch.insert("loom.documents", [version(uri, at) for uri, at in stored.items()]))
     heads = DocumentPeopleConn(
         {
@@ -9305,8 +9417,11 @@ async def test_a_postgres_restore_stores_the_removals_clickhouse_rows_carry(
             ("beta", "docs", "ops#1:public"),
         ]
 
-    async def record_write(org: str, target: str, label: Any, *, actor: str) -> None:
+    async def record_write(
+        org: str, target: str, label: Any, *, actor: str, as_stored: bool = False
+    ) -> None:
         assert not label.entries
+        assert as_stored  # the removals its rows carry, an earlier incarnation's too
         stored.append((org, target, label.reach_removed, actor))
 
     monkeypatch.setattr(label_sets, "carried_removals", carried)

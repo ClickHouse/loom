@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.llm.embedding_route import Reads
 from server.memory.app.search import computed
 from server.observability import degradations
 
@@ -35,6 +36,7 @@ async def test_a_date_difference_whose_operands_did_not_embed_is_named() -> None
             session_ids=[],
         ),
         embedder=_Embedder(),
+        reads=Reads.of("o", ("n",)),
         actual_work={"embedding_calls": 0},
         obs_date=None,
     )

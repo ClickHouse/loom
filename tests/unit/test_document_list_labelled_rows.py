@@ -411,7 +411,7 @@ async def test_a_get_and_a_list_answer_one_protection_for_a_shadow_document(
     async def get_one(org: str, namespace: str, at: str, **_: Any) -> DocumentRow | None:
         return stored.get(namespace) if at == uri else None
 
-    async def shown(*_: Any) -> bool:
+    async def shown(*_: Any, **__: Any) -> bool:
         return False
 
     async def rules_for_reader(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:

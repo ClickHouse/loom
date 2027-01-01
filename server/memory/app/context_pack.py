@@ -23,11 +23,11 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from server.auth import namespace_labels, reach
+from server.auth.fail_closed import private_answer
 from server.core import bm25, cut_deadline, per_item_scope, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import stops_when_cut
 from server.core.datetimes import to_naive_utc
-from server.core.diagnostics import private_work
 from server.core.errors import error_code
 from server.core.hashing import served_content_sha256
 from server.core.ifc import UNKNOWN
@@ -634,7 +634,10 @@ def _start_out_of_date(st: _PackState) -> None:
     """Start the startup slot's read beside the sections, for a startup pack whose hook
     prints the attention section (`attention_slot`) in a checkout (X-Loom-Repo). That
     opt-in alone lets the slot's memories leave the pack: the header alone, which the
-    MCP transport sends too, changes nothing. The read stops at the request's deadline."""
+    MCP transport sends too, changes nothing. The read stops at the request's deadline,
+    and at `_START_READ_TIMEOUT_S`; ClickHouse stops its statements then too, since the
+    task, which copies the context it is started in, sends them read-only
+    (`stops_when_cut`)."""
     from server.memory.app.event_ref_reads import out_of_date_slot
 
     input = st.input
@@ -643,7 +646,8 @@ def _start_out_of_date(st: _PackState) -> None:
         return
     seconds = max(0.0, min(_START_READ_TIMEOUT_S, st.sections_left()))
     read = out_of_date_slot(input.org, input.namespace, repo_tag=f"repo:{tag}")
-    st.out_of_date = asyncio.create_task(asyncio.wait_for(read, seconds))
+    with stops_when_cut():
+        st.out_of_date = asyncio.create_task(asyncio.wait_for(read, seconds))
 
 
 # not a setting: how long the vocabulary plan may take (a cache hit takes microseconds, a
@@ -3717,14 +3721,14 @@ class CheckedPack:
 
     async def ordinary(self) -> ContextPackOutput:
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 return await self._fallback()
 
     async def current(self) -> ContextPackOutput:
         from server.knowledge.app.source_corpus import LostCorpus
 
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 if self._failed:
                     raise LostCorpus()
                 if self._ordinary_mode:
@@ -3803,7 +3807,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         if scopes
         else source_access.ReadPlan(input.org)
     )
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         _start_out_of_date(st)
         _start_vocabulary(st)
         # Under the Postgres authority the search sections' ClickHouse reads, and those of a

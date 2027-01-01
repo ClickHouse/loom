@@ -11,9 +11,8 @@ it could apply its write a second time. Read-only ops, ops declared `replays=Fal
 a call its op's `keeps_answer` answers false for bypass the cache. Storing the answer
 stays best-effort: the write has applied by then, so a failed store lets one resend run
 again, except for the ops that record their key with their write. Under Postgres the
-ops in `COMMITTED_REPLAY_OPS` commit it with their revisions (the update ops once every
-replica reads such a commit, `server.memory.app.update._commits_key`); under ClickHouse
-only the ops in `ROW_REPLAY_OPS` record it on the revision they write (`client_op_id`).
+ops in `COMMITTED_REPLAY_OPS` commit it with their revisions; under ClickHouse only the
+ops in `ROW_REPLAY_OPS` record it on the revision they write (`client_op_id`).
 
 A stored answer belongs to whoever caused it: the row key
 is `scoped_key` over the caller's own org and subject, the end user its token is
@@ -72,6 +71,7 @@ from server.core import (
     election_fence,
     governance_journal,
     leases,
+    naming,
     org_registry,
     pg,
     request_work,
@@ -103,7 +103,8 @@ class CacheHit:
     body: dict[str, Any] | list[Any] | str | int | float | bool | None
     headers: dict[str, str]
     # The namespace the row records (`store`), or that holds the row a committed
-    # memory.update_by_id revised (`_committed_hit`): "" where it records none.
+    # memory.update_by_id revised, a shadow's target for a row of a derived shadow
+    # (`_committed_hit`): "" where it records none.
     row_namespace: str = ""
     # The checks the row records (`store`): namespace to role name; empty for none.
     handler_checks: dict[str, str] = field(default_factory=dict)
@@ -853,7 +854,9 @@ async def _committed_hit(conn: Any, row: Any) -> CacheHit:
     and hash for memory.update and memory.update_by_id, marked
     `idempotent_replay: committed`. memory.update_by_id is addressed by the row's id, so
     its answer records the namespace that holds the row, as its stored answer does
-    (`gates._stored_answer_admitted`). Their ClickHouse rows are the publication lanes'
+    (`gates._stored_answer_admitted`): for a row of a derived shadow its target, the one
+    the handler admits the caller on (`id_namespace.namespace_for_id`), since no caller
+    holds a role on the shadow's reserved name. Their ClickHouse rows are the publication lanes'
     to send, as for any commit. The memory journal keeps each revision for as long as
     its answer is kept (`pg_journal_partitions`). The answer touched a labelled row when
     one of its revisions is labelled (`_labelled_revision`), or when it names none."""
@@ -904,7 +907,7 @@ async def _committed_hit(conn: Any, row: Any) -> CacheHit:
         if operation == "memory.update":
             body |= {"memory_id": first["memory_id"], "memory_key": first["memory_key"]}
         else:
-            row_namespace = first["namespace"]
+            row_namespace = naming.target_of(first["namespace"])
     else:  # memory.set's: the row at the top level
         body = {**(revisions[0] if revisions else {}), "revisions": revisions}
     body["idempotent_replay"] = "committed"

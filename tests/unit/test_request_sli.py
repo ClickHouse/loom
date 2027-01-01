@@ -1424,7 +1424,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     `reach_among`, `restricted_verdict` or `readable_among` call outside `authz`, or a
     `CachedGate.verdict` or `verdict_without_reach` call in a module that names
     `CachedGate`, marks nothing unless its function calls `note_answered_unverified`, on
-    some path."""
+    some path. The label step inside the check still marks a label it could not verify at
+    each of them, and a check keeps that mark through the private work a mirrored request
+    runs its page reads in when its namespace is one the caller is served or names, or
+    when the answer already notes the same unverified check
+    (`fail_closed.keeping_unverified`, `test_gate_label_marks_kept.py`)."""
     import ast
 
     from server.core.paths import REPO_ROOT
@@ -1661,6 +1665,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An erasure's status is served either way; this picks whether its legal hold
         # fields are shown.
         ("server/erasure/app/hold_waits.py", "admin_namespaces", never),
+        # An erasure's receipt is served either way; this picks whether an org admin is
+        # told its counts of the erased namespaces' own rows, and `counts_withheld` says
+        # whether they are.
+        ("server/erasure/app/count_state.py", "_reads_each", never),
         # A hit, a source's card or a namespace's settings are served either way; this
         # picks which of an archive's replacements are named.
         ("server/identity/app/namespace_lifecycle.py", "reaches", never),
@@ -1805,9 +1813,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # dropped as one the caller cannot read, as `_reach` drops it: a row the caller may
         # not read marks nothing of the request.
         ("server/knowledge/app/link_targets.py", "_held_check", never),
-        # A worker registration the op's gate admitted the caller to read: list and
-        # inspect show it either way; this picks whether its binding is shown.
-        ("server/knowledge/app/sources.py", "_role", never),
         # A document is served either way; this picks what a writer reads of its drafts:
         # the other authors' drafts, the marks an open draft clears and what publishing
         # the named draft does. An unread writer check marks where it alone withholds the
@@ -1927,14 +1932,16 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An answer served either way; the gate picks an optional part of it: a listed
         # namespace's review counts, a skill's publishing hint, its approval flags, the
         # original of a fork, its evidence (`evidence_withheld` counts what is left out), a
-        # usage report's fork codes (an unread original counted), a suite case's origins, a
-        # memory lineage's candidate and whether a proposal's learning source is available.
+        # usage report's fork codes (an unread original counted) and the positions of its
+        # changed evidence (every changed entry counted), a suite case's origins, a memory
+        # lineage's candidate and whether a proposal's learning source is available.
         ("server/identity/app/namespace_membership.py", "_say_review_counts", never),
         ("server/identity/app/skill_publishers.py", "publishing_of", never),
         ("server/identity/app/skills.py", "_team_get", never),
         ("server/identity/app/skills.py", "_lineage_fields", never),
         ("server/identity/app/skills.py", "_evidence_fields", never),
         ("server/identity/app/skill_usage.py", "_fork_codes", never),
+        ("server/identity/app/skill_usage.py", "_evidence_checks", never),
         ("server/knowledge/app/suites.py", "_served_origins", never),
         ("server/memory/app/dedup.py", "_lineage_from_memory_tags", never),
         ("server/memory/app/dedup.py", "handle_memory_lineage", never),

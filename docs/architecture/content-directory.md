@@ -66,7 +66,13 @@ cell's Postgres sequence (`loom.content_org_ids`, `loom.content_ns_ids`) the low
 sequence never goes back, so a cell never issues an id twice, and no two cells issue the same
 one. An org moved to another cell keeps its ids. A cell behind a router (`LOOM_CELL` set)
 issues no id while its number is 0, the default, since two cells left at 0 would issue the
-same ids.
+same ids. A content shard's id is built the same way from `loom.content_shard_ids`, so one
+id names one shard in the fleet. A shard that two cells reach is registered at the second
+with `loom content shard add --shard <id>`, under the id the first gave it: an org moves
+between two cells only over shards both hold under one id
+([moving an org](cells.md#content-shards)). The registry refuses an id it holds, a drawn one
+included, which a rewound sequence draws again, and a given one that carries the cell's own
+number, which only its sequence draws.
 
 A shard's `placement` rows outlive the directory rows that named them: a deleted org's rows,
 and the row a namespace leaves on a shard it moved away from, stay as `dropped` rows with
@@ -285,6 +291,12 @@ sized for the writes, not for the searches.
 single-service warehouse, such as a self-managed shard's one server, names its one endpoint
 in both roles, and that service takes every statement and runs the merges beside the
 searches. The registry row holds the writer service's endpoint, then the search service's.
+`register_warehouse` refuses an endpoint that is not `host:port`. Where a row edited by hand
+holds one, each statement routed to that service fails as one sent to a service that does
+not answer does: a request answers 503, and a search leaves the shard out and answers
+`partial`. A step that waits for a service that does not answer (an org deletion's
+pooled-shard read and cache drop, a set-back's source read) fails on it instead, and the org
+deletion logs the shard or warehouse and the endpoint.
 
 The row also records the search service's least and most replicas (`search_replicas`, one
 and one by default), which `register_warehouse` refuses below one or with the most under the

@@ -16,8 +16,9 @@ heavy keys there are (docs/architecture/failure-and-recovery.md#tenant-reserve).
 
 The key is the org of the running request's tenant slot (`current_key`), "-" for a request
 that holds none and outside a request. A route or a task that works for one org may take
-that org's key (`set_key`), and a write a request moves off its path keeps the request's
-(`server.core.background.callers_keys`);
+that org's key (`set_key`), a read or task of one org's data that no request holds takes it
+together with the org's quota key (`server.auth.context.set_org_keys`), and a write a
+request moves off its path keeps the request's (`server.core.background.callers_keys`);
 docs/architecture/failure-and-recovery.md#tenant-reserve lists those that do. A code index
 status counts under the org of its namespace, whichever call started it, and the auth check
 of a token exchange under the org of its trust. A unit taken before its request's key is

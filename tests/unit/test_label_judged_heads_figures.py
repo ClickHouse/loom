@@ -4,20 +4,22 @@ back, decided before its first counted statement whatever it finds: `documents.l
 `label_hidden`, `admitted_heads`, `known_uris` and `revision_heads`,
 `document_reads.document_heads` and `document_heads_split` (which read every head through
 `document_reads.served_heads` first), `note_documents`, `readable_heads`,
-`document_state.stored_at`, `knowledge.dataset_get`, `knowledge.get` at an address a native
-withhold leaves out, `knowledge.query`'s live versions, the documents
-`knowledge.source.inspect` names, the items `knowledge.source.consolidate` names, a code
-index page's purpose lines, `facet_dictionaries.served_catalogs` and
-`item_links_read.head_rows`. A read that judges by the request's scope of the target holds
-them back by that scope and the org (`documents.judged_scope`), for a list of no address
+`document_state.stored_at`, `knowledge.dataset_get` and `knowledge.dataset_approve`,
+`knowledge.get` at an address a native withhold leaves out, `knowledge.query`'s
+live versions, the documents `knowledge.source.inspect` names, the items
+`knowledge.source.consolidate` names, a code index page's purpose lines,
+`facet_dictionaries.served_catalogs` and `item_links_read.head_rows`. A
+read that judges by the request's scope of the target holds them back by
+that scope and the org (`documents.judged_scope`), for a list of no address
 too, since a caller may pass what its own read found; a read with no scope before it, a
 write's label read of the documents it cites, judged by a scope built from what it found,
 the live versions a dictionary facet reads, whose condition leaves out a document that
-carries a removal entry, and a links read's head read, judged by its caller, holds them
-back where the org may hold a labelled row (`request_work.withhold_store_parts_in`). A
-native withhold applies in the target, so a withhold's address check reads the tags of
-every row at its addresses first, counted, and the fakes note each counted statement sent
-before the hold, which fails the two-world case.
+carries a removal entry, a links read's head read, judged by its caller, and a withhold's
+address check, holds them back where the org may hold a labelled row
+(`request_work.withhold_store_parts_in`). A native withhold applies in the target, so a
+withhold's address check reads the tags of every row at its addresses first, counted, and
+the fakes note each counted statement sent before the hold, which fails the two-world
+case.
 
 The target's read takes a head at an address whatever label columns it carries, so its
 rows and bytes, and under the Postgres authority its statements, would tell a document
@@ -43,6 +45,8 @@ from server.auth import namespace_labels
 from server.core import ch, label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import (
+    KnowledgeDatasetApproveInput,
+    KnowledgeDatasetApproveOutput,
     KnowledgeDatasetGetInput,
     KnowledgeDatasetGetOutput,
     KnowledgeGetInput,
@@ -74,6 +78,7 @@ from server.knowledge.store import (
 )
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import sources as sources_store
+from server.observability import degradations
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 
@@ -147,6 +152,8 @@ class _CH:
         self.rows: dict[tuple[str, str], dict[str, Any]] = state["rows"]
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        if "groupUniqArrayArray(tags)" in sql and "ns" not in params:
+            return self._served_tags(params)
         if "groupUniqArrayArray(tags)" in sql:
             # The withhold's tags read (`documents.tags_of`): every row at the addresses.
             tagged = [r for u in params["uris"] if (r := self.rows.get((params["ns"], u)))]
@@ -172,14 +179,43 @@ class _CH:
             found = [row for row in found if not row["reach_removed"]]
         return found
 
+    def _served_tags(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """The withhold's tags read under the request's scope (`documents.served_tags`):
+        every row of the target and its shadow at the addresses, counted, by name, the
+        target's and those of the shadow the scope admits, each marked when its name has a
+        say, one version each here: the head served, a live one, the newest, the target's,
+        and the target's whenever admitted."""
+        scope = self.state["scope"]
+        read = [r for (ns, u), r in self.rows.items() if ns in (NS, SHADOW) and u in params["uris"]]
+        _counted(self.state, len(read), "documents.served_tags")
+        out = []
+        for r in read:
+            admitted = label_scope.admits(r, scope)
+            if r["namespace"] != NS and not admitted:
+                continue
+            uri = r["source_uri"]
+            rivals = [o for o in read if o["source_uri"] == uri and label_scope.admits(o, scope)]
+            served = max(
+                rivals,
+                key=lambda o: (o["superseded_at"] is None, o["version"], o["namespace"] == NS),
+                default=None,
+            )
+            say = admitted and (r is served or r["namespace"] == NS)
+            out.append(
+                {"source_uri": uri, "namespace": r["namespace"], "tags": r["tags"], "has_say": say}
+            )
+        return out
+
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The target holds a published document at `URI2`; the request's scope of the target
     and the scope a write's label judges cited heads by are `scope`, and the org check
-    answers `possible`, noting each org it is asked about in `asked`. A native withhold
+    answers `possible`, noting in `asked` each org it is asked about before the request
+    holds its figures back: an ask after that decides no hold. A native withhold
     applies in the target, so every address check reads the tags of the rows there
-    (`copy_freshness.served`, `documents.tags_of`), counted, before the address is read.
+    (`copy_freshness.served`; `documents.tags_of`, or `documents.served_tags` under a
+    scope whose condition reads a label column), counted, before the address is read.
     Each counted statement sent before the request holds its figures back is noted in
     `before_hold`."""
     state: dict[str, Any] = {
@@ -262,7 +298,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return SimpleNamespace(marked=False)
 
     async def possible(org: str) -> bool:
-        state["asked"].append(org)
+        if not request_work.store_parts_withheld():
+            state["asked"].append(org)
         for _ in range(3):  # as the loader: the check reads the org's label state
             await asyncio.sleep(0)
         return bool(state["possible"])
@@ -363,11 +400,23 @@ async def _dataset_get() -> Any:
     return out.model_dump()
 
 
+async def _dataset_approve() -> Any:
+    """`knowledge.dataset_approve` at `URI`, which reads the whole document there as
+    `knowledge.dataset_get` does, under the same scope and hold."""
+    out = await datasets.handle_knowledge_dataset_approve(
+        KnowledgeDatasetApproveInput(
+            org=ORG, namespace=NS, source_uri=URI, dataset_id="d1", snapshot_id="1"
+        )
+    )
+    return out.model_dump()
+
+
 async def _knowledge_get() -> Any:
     """`knowledge.get` at `URI`, whole. Where `URI` holds a hidden document, it carries
     `WITHHELD` too, so the withhold's tags read finds it before any document is read and
     the address answers as withheld, which skips the document read and the drafts' label
-    check that hold the figures back where `URI` holds nothing."""
+    check that hold the figures back where `URI` holds nothing: `knowledge.get` holds them
+    back by the scope before it starts either read."""
     out = await document_reads.handle_knowledge_get(
         KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI)
     )
@@ -439,6 +488,7 @@ async def _head_rows() -> Any:
 
 
 _NO_DATASET = KnowledgeDatasetGetOutput(found=False).model_dump()
+_NO_APPROVAL = KnowledgeDatasetApproveOutput(found=False).model_dump()
 # The caller writes the namespace, so an address that holds nothing lists no draft.
 _GET_MISSING = KnowledgeGetOutput(found=False, source_uri=URI, drafts=[]).model_dump()
 _NO_PURPOSE = {URI: None, URI2: ""}
@@ -481,12 +531,15 @@ _READERS: dict[str, _Reader] = {
     "document_state.stored_at": _Reader(_stored_at, [address_sha256(URI2)], [address_sha256(URI2)]),
     "document_state.stored_at at a hidden address": _Reader(_stored_at_uri, [], []),
     "knowledge.dataset_get": _Reader(_dataset_get, _NO_DATASET, _NO_DATASET),
+    "knowledge.dataset_approve": _Reader(_dataset_approve, _NO_APPROVAL, _NO_APPROVAL),
     "knowledge.get at a withheld address": _Reader(
         _knowledge_get, _GET_MISSING, _GET_MISSING, withheld=True
     ),
     "knowledge.query live versions": _Reader(_query_live_versions, {URI2: 1}, {URI2: 1}),
     "knowledge.source.inspect documents": _Reader(_inspect_documents, [URI2], [URI2]),
-    "knowledge.source.consolidate names": _Reader(_consolidate_names, [URI, URI2], [URI2]),
+    "knowledge.source.consolidate names": _Reader(
+        _consolidate_names, [URI, URI2], [URI2], by_org=True
+    ),
     "code_drafts.purpose_lines": _Reader(_purpose_lines, _NO_PURPOSE, _NO_PURPOSE),
     "facet_dictionaries.served_catalogs": _Reader(
         _served_catalogs, {(URI, "d1"): None}, {(URI, "d1"): None}, by_org=True
@@ -530,17 +583,22 @@ async def test_a_hidden_target_head_tells_nothing_by_the_figures(
     document there that carries a removal its caller does not hold from none. The figures
     are held back in both worlds, decided before the read's first counted statement, the
     withhold's tags read included: by the scope a read judges by, without asking the org,
-    or by the org where the read judges by no scope taken before it."""
+    or by the org where the read judges by no scope taken before it. Every withhold's
+    tags read answers: an address the check leaves out because the read failed would
+    answer as missing too, and test no hold before it."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     case = _READERS[reader]
-    missing = await _figures(case.read)
-    _store(world, _hidden_row(case))
-    hidden = await _figures(case.read)
+    with degradations.scoped():
+        missing = await _figures(case.read)
+        _store(world, _hidden_row(case))
+        hidden = await _figures(case.read)
+        noted = degradations.current()
     assert (missing[0], hidden[0]) == (case.missing, case.hidden)
     assert hidden[1:] == missing[1:]
     assert missing[1:] == ("app;dur=5", {}, True)
     assert bool(world["asked"]) is case.by_org
     assert world["before_hold"] == []
+    assert not [n for n in noted if "source_withhold_unread" in n]
 
 
 @pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])

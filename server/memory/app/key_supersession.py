@@ -7,7 +7,9 @@ Under `newest_wins` the newest row of a key retires every older one
 (`supersede_same_key_rows`). Under any other policy a shared key is not proof of one
 attribute (extraction reuses generic keys): the conflict resolver judges the rows
 (`memory.workers.conflict_resolver`); docs/architecture/memory-architecture.md has the
-rules."""
+rules. Both same-key reads judge the namespace's rows under the request's label scope
+(`same_key_scope`): a row it leaves out is a row the writer is not served, which no write
+made in a request retires, flags, marks or records beside its own."""
 
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import pg
+from server.core import label_scope, pg, request_work
 from server.core.naming import is_anonymous_user, session_spellings
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.app import conflicts
@@ -152,6 +154,21 @@ def victim(row: Mapping[str, Any], superseded_by: str) -> dict[str, Any]:
     }
 
 
+async def same_key_scope(org: str, namespace: str) -> label_scope.LabelScope:
+    """The label scope a same-key read judges `namespace`'s rows under: the request's, over
+    the namespace's own rows alone (`label_scope.without_shadows`), the rows an unlabelled
+    write is judged beside. It leaves out a row that carries a removal the writer does not
+    hold and, while the removals could not be read, a row that carries any entry the
+    writer does not hold. Such a row answers as missing: a write neither retires nor flags
+    it and owes no judgement against it, and the write's answer, its audit rows and the
+    request's store figures are those of a key that never held it. A write such as the
+    extraction queue's replay of a deferred `memory.set_from_messages` or the observe
+    worker's extraction runs with no caller bound, so it judges over every row of the key,
+    as its conflict check does: a deferred extraction can still retire or flag a row its
+    enqueuer's labels hide."""
+    return label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+
+
 async def keys_held_elsewhere(
     *, org: str, namespace: str, memory_rows: list[dict[str, Any]], ch: Any
 ) -> set[str]:
@@ -160,8 +177,9 @@ async def keys_held_elsewhere(
     such a pair, since a shared key is not proof of one attribute. None for the
     anonymous user (`-`, or a user_id sent empty), whose sessions are separate tasks: a
     verdict there could only clear a flag, and a fresh write has none. Inside the
-    writer's read scope only; a 'high' row is never a peer, nor one past its end, nor an
-    undecided one, which is no rule to contradict (the resolver judges no unflagged idea)."""
+    writer's read scope and its label scope (`same_key_scope`) only; a 'high' row is never a
+    peer, nor one past its end, nor an undecided one, which is no rule to contradict (the
+    resolver judges no unflagged idea)."""
     if not memory_rows:
         return set()
     # The stored values as they are: a session sent empty is stored "", so a '-'
@@ -172,7 +190,6 @@ async def keys_held_elsewhere(
         return set()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "keys": sorted({str(r.get("memory_key") or "") for r in memory_rows} - {""}),
         "own_agent": str(writer["agent"]),
         "own_user": user,
@@ -181,6 +198,7 @@ async def keys_held_elsewhere(
     scope = conflicts._writer_scope(user)
     if scope is None:
         return set()
+    label = await same_key_scope(org, namespace)
     if pg.enabled():
         # The authority's heads: a first write of the key elsewhere answers at its
         # commit, before ClickHouse holds it.
@@ -195,13 +213,18 @@ async def keys_held_elsewhere(
             and h.get("status") in ("active", "conflicted")
             and not memory_stage.row_ended(h)
             and memory_stage.row_stage(h) != "undecided"
+            and label_scope.admits(h, label, table="loom.memory")
         }
+    # The condition applies to the rows the name prunes to: the scope decides the request's
+    # store figures before the read.
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND memory_key IN {{keys:Array(String)}} AND user_id = {{own_user:String}}
           AND NOT (agent = {{own_agent:String}}
                    AND session_id IN {{own_sessions:Array(String)}})
@@ -240,9 +263,11 @@ async def live_rows(
     scope: ReadFilters,
     superseded_by: str = "",
 ) -> list[dict[str, Any]]:
-    """The live rows of `keys` inside `scope` that a supersession may retire, each with its
-    identity, type, status, value, `pinned`, `tags` and ends; with `superseded_by`, also the
-    rows already superseded behind that row. Under Postgres the authority's heads."""
+    """The live rows of `keys` inside `scope` and the request's label scope
+    (`same_key_scope`) that a supersession may retire, each with its identity, type,
+    status, value, `pinned`, `tags` and ends; with `superseded_by`, also the rows already
+    superseded behind that row. Under Postgres the authority's heads."""
+    label = await same_key_scope(org, namespace)
     if pg.enabled():
         heads = await pg_memory.live_key_heads(org, namespace, keys, scope=scope)
         behind = ("superseded", superseded_by) if superseded_by else None
@@ -260,13 +285,20 @@ async def live_rows(
                 "valid_to": h.get("valid_to"),
             }
             for h in heads
-            if h.get("status") in _SUPERSEDABLE
-            or (h.get("status"), h.get("superseded_by")) == behind
+            if (
+                h.get("status") in _SUPERSEDABLE
+                or (h.get("status"), h.get("superseded_by")) == behind
+            )
+            and label_scope.admits(h, label, table="loom.memory")
         ]
+    # The label condition applies to the rows the name prunes to: the scope decides the
+    # request's store figures before the read.
+    await request_work.withhold_store_parts_under(org, label)
     # The rows this write inserted moments ago must be visible so they are recognised as
     # the new rows and not retired themselves (CH Cloud replicas; no-op on plain
     # MergeTree).
-    params: dict[str, Any] = {"org": org, "ns": namespace, "keys": keys}
+    params: dict[str, Any] = {"org": org, "keys": keys}
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     in_scope = scope_and(scope, params)
     statuses = "status IN ('active', 'duplicate', 'conflicted')"
     if superseded_by:
@@ -277,7 +309,7 @@ async def live_rows(
         SELECT toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
                memory_key, memory_type, status, value, pinned, tags, expires_at, valid_to
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
           AND {statuses}{in_scope}
         SETTINGS select_sequential_consistency = 1
@@ -298,10 +330,11 @@ async def supersede_same_key_rows(
     agent: str = "",
     flagged: set[str] | None = None,
 ) -> int:
-    """Retire every older live row that shares a key with one of `new_rows`; the
-    retired pairs go to `follows`, for the caller to follow once its relations are in.
-    A row of `new_rows` that an older row outranks is flagged `conflicted` beside it
-    instead (`refuse_outranked`), and its id added to `flagged` when the flag landed.
+    """Retire every older live row the writer reads (`live_rows`) that shares a key with
+    one of `new_rows`; the retired pairs go to `follows`, for the caller to follow once
+    its relations are in. A row of `new_rows` that an older row outranks is flagged
+    `conflicted` beside it instead (`refuse_outranked`), and its id added to `flagged`
+    when the flag landed.
 
     Only under `newest_wins`; every other policy leaves same-key rows live for the
     conflict resolver to judge.

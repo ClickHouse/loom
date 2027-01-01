@@ -26,6 +26,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
@@ -399,6 +400,23 @@ async def test_a_place_passes_on_down_a_chain_of_refusals(writes: Any) -> None:
     }
 
 
+async def test_a_refused_writes_place_goes_to_a_plain_row_first(writes: Any) -> None:
+    """Fails when the place a refused write hands on goes to a deferred row that carries a
+    removal ahead of a deferred plain one, so whether a plain row is written depends on a
+    row some reader of the source does not read."""
+    writes.read = [_memory("p0"), _memory("l0", reach_removed=["r1#0:everyone"]), _memory("p1")]
+    writes.copies.update(undecided=MAX_PENDING - 1, pending=MAX_PENDING - 1)
+    apart = LabelTooWideError("apart", namespaces=["k"], limit=0, cause="record")
+    writes.raises = {"p0": apart}
+    out = await real()
+    assert [key for key, _, _ in writes.written] == ["p0", "p1"]
+    assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
+        "p0": ("refused", "kind_row_apart"),
+        "l0": ("noop", "deferred"),
+        "p1": ("applied", ""),
+    }
+
+
 async def test_a_run_whose_places_all_went_to_refusals_is_recorded_ran(
     writes: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -582,7 +600,9 @@ def test_a_copy_of_a_rule_made_copy_carries_no_rule_origin() -> None:
 async def test_a_labelled_candidate_is_proposed_as_any_other(writes: Any) -> None:
     """A copy computes its own label from the row it copies, so the evaluation judges a
     candidate that carries a label or a removal as any other: it takes a slot under the
-    bound and is proposed. Fails when a labelled candidate is left out of the run."""
+    bound, after every match that carries no removal entry, and is proposed after them.
+    Fails when a labelled candidate is left out of the run, or takes a slot ahead of a
+    plain one."""
     writes.read = [
         _memory("a1", reach_removed=["r1#0:everyone"]),
         _memory("a2", reach_removed=[f"{TEAM}#2:everyone"]),
@@ -592,7 +612,7 @@ async def test_a_labelled_candidate_is_proposed_as_any_other(writes: Any) -> Non
     seen = await run(ALICE)
     assert (seen.would_apply, seen.noop, seen.reasons) == (2, 1, {"deferred": 1})
     out = await real()
-    assert [key for key, _, _ in writes.written] == ["a1", "a2"]
+    assert [key for key, _, _ in writes.written] == ["b1", "a1"]
     assert (out.applied, out.refused) == (2, 0)
     assert ("rows_at_keys", ORG, TEAM, ["a1", "a2", "b1"]) in writes.calls
 
@@ -662,6 +682,7 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         "origin": "copy_rule:runbooks@3",
         "selects": lambda src: "runbook" in src.tags,
         "scope": WHOLE_NAMESPACE,
+        "source_label": LabelScope(targets=(SOURCE,)),
         "actor": "human:alice",
         "audit_actor": "sa:scheduler",
         "trigger": "request",
