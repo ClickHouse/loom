@@ -35809,7 +35809,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `frontend/src/views/Runs.url.test.tsx` check N's side; the mixed-version gate does
       not check this rule.
 
-1352. **A write that stores a memory under a label admitting more readers retires its links
+1354. **A write that stores a memory under a label admitting more readers retires its links
       to the turns stored beside it in the shadow** (no migration, setting or wire field).
       N's `governance.declassify`, its disclosure of a labelled row, N's memory.set or share
       by id whose row, stored in the shadow, drops the kept entry of a version it is written
@@ -35835,7 +35835,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       request may not be served, and the reads and judgements of heads it depends on, run as
       private work under the op's name. A link this build wrote stands only while no head of
       its id under its key, a deleted one included, reads it wider than its turn's label,
-      which N's capture recheck (rule 1353) and these retirements keep, so a row no wider
+      which N's capture recheck (rule 1355) and these retirements keep, so a row no wider
       than a live head retires none. A deleted head serves no reader, and one N-1 stored may
       read the links wider, so it keeps none: a row stored over a deleted head, or beside
       deleted heads alone, retires the links, so a restore or rollback that puts a deleted
@@ -35863,7 +35863,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_label_storage_rows.py` and `tests/unit/test_copy_rule_run.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1353. **A link of a fact stored apart is checked against the version its capture stored**
+1355. **A link of a fact stored apart is checked against the version its capture stored**
       (no migration, setting or wire field). N records a `memory_belief_sources_apart`
       failure with `versions` in its payload: each row's id to the version the capture
       stored and that version's `label_set_id` and `reach_removed`. N's retry reads the
@@ -35891,7 +35891,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reads no row again, so a link N-1 writes, from a capture or a failure N recorded, can
       name the turns under the row's later version, a declassified one included, until every
       replica runs N, unless the second retirement of a write N makes runs after it lands. N
-      keeps a link only beside a live head a row is no wider than (rule 1352). The exception
+      keeps a link only beside a live head a row is no wider than (rule 1354). The exception
       left after the rollout is a link live beside a live head that reads it wider than its
       turn's label, from two sources: a link N-1 wrote beside such a head, and a link N
       wrote beside which an N-1 restore, rollback or copy stored such a head, retiring
@@ -35901,7 +35901,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_extraction_stored_apart.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1354. **A link's retirement finds the turns its links name through a skip index both builds
+1356. **A link's retirement finds the turns its links name through a skip index both builds
       keep** (`553_memory_evidence_id_bloom.sql`): the migration adds a bloom filter skip
       index on `loom.memory_evidence.evidence_id`, a metadata change N-1 neither reads nor
       writes around. Inserts and merges on either build write it into every new part; in a
