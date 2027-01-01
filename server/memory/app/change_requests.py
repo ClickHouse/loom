@@ -545,7 +545,9 @@ async def _history(org: str, namespace: str, memory_id: str, fingerprint: str) -
     return (await _told(org, namespace, memory_id, fingerprint))[0]
 
 
-async def _told(org: str, namespace: str, memory_id: str, fingerprint: str) -> tuple[History, int]:
+async def _told(
+    org: str, namespace: str, memory_id: str, fingerprint: str, own: str = ""
+) -> tuple[History, store.ChangeRows]:
     """What was asked and decided of one change, as the caller may know it: its asks in the
     caller's read scope and a decision of them (`store.for_change`), and none of it when
     the caller is not served every ask of the change, one under another copy of the memory
@@ -553,28 +555,30 @@ async def _told(org: str, namespace: str, memory_id: str, fingerprint: str) -> t
     or only of a copy of the memory its read scope does not keep, answers as one nobody
     asked for. A decision apart from the caller's asks (`apart`) is not told, and still
     decides whether the change waits, as the list judges it: a rejected change stays
-    rejected for every copy. Then the asks of the change in the caller's read scope,
-    whatever their labels, which only decide the key a new ask is filed under
-    (`_filed_as`)."""
-    change = await store.for_change(org, namespace, memory_id, fingerprint, read=request_scope())
+    rejected for every copy. Then the rows read, whose count of asks in the caller's read
+    scope, whatever their labels, and whether the asker `own` holds a row only decide the
+    key a new ask is filed under (`_filed_as`)."""
+    read = request_scope()
+    change = await store.for_change(org, namespace, memory_id, fingerprint, read=read, own=own)
     if not await _served(org, namespace, change.labels):
-        return History.of([]), change.stored
+        return History.of([]), change
     past = History.of(change.rows)
     if change.apart is None:
-        return past, change.stored
-    return replace(past, open=History.of([*change.rows, change.apart]).open), change.stored
+        return past, change
+    return replace(past, open=History.of([*change.rows, change.apart]).open), change
 
 
-def _filed_as(actor: str, input: SuggestChangeInput, past: History, stored: int) -> str:
-    """The key an ask of the change `past` tells of is filed under: its session's or run's
-    (`requester`), one that asked already included, while the caller's read scope holds
-    fewer than `MAX_ASKS` asks of the change, and past them its principal's ask that names
-    neither, which replaces that one, so the change's rows stop growing with the sessions
-    that ask it. The answer counts a caller `past` tells nothing of as the change's one
-    asker, whichever key its ask is filed under, and a caller it tells of the change is
-    served every ask `stored` counts, so the key turns on nothing hidden from it."""
-    own = requester(actor, input.session_id, input.run_id)
-    if stored < MAX_ASKS or own in past.askers:
+def _filed_as(actor: str, own: str, change: store.ChangeRows) -> str:
+    """The key a new ask of `change` is filed under: its session's or run's, `own`, while
+    the caller's read scope holds fewer than `MAX_ASKS` asks of the change or `own` holds a
+    row of it already, and past them its principal's ask that names neither, which
+    replaces that one, so the change's rows stop growing with the sessions that ask it.
+    The answer counts a caller not served every ask of the change as its one asker,
+    whichever key its ask is filed under, and the statements sent are the same either way,
+    so neither turns on an ask hidden from the caller. The key does: `change.stored` counts
+    asks the caller is not served, so when those are erased later, the caller's asks folded
+    into its principal's row show as one where they would show as several."""
+    if change.stored < MAX_ASKS or change.mine:
         return own
     return requester(actor)
 
@@ -603,17 +607,18 @@ async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
     await _refuse_text(input, head)
 
     fp = fingerprint(input.action, input.value)
+    actor, agent = writer_actor(), named(input.agent) or ""
+    own = requester(actor, input.session_id, input.run_id)
     with sequential_reads():
-        past, stored = await _told(input.org, input.namespace, str(head.memory_id), fp)
+        past, change = await _told(input.org, input.namespace, str(head.memory_id), fp, own)
         if past.rejected_on is not None:
             return SuggestChangeOutput(recorded=False, rejected_on=past.rejected_on)
         # Requests under way at once do not count each other and may pass the limit together.
         if not past.open and await _shown_total(input.org, input.namespace) >= MAX_OPEN:
             raise ChangeRequestLimitError(f"{MAX_OPEN} changes wait for a person already.")
-    actor, agent = writer_actor(), named(input.agent) or ""
     label = await _asker_label(input.org, head, actor)
     await _refuse_unserved(input.org, input.namespace, label)
-    asker = _filed_as(actor, input, past, stored)
+    asker = _filed_as(actor, own, change)
     await store.put(
         [
             store.ask_row(

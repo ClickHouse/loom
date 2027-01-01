@@ -908,6 +908,58 @@ async def test_an_ask_past_the_bound_answers_a_caller_as_one_below_it(
     assert len(rows) == 5
 
 
+async def test_a_session_that_asked_below_the_bound_keeps_its_row_past_it(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a session that asked below `MAX_ASKS` and asks again past it, where its
+    caller is not served every ask of the change, is filed as its principal's ask: its own
+    row would keep its first ask, and a reader served every ask would count the session
+    twice. Its second ask replaces its own row, as below the bound, and the change holds
+    no row of the principal."""
+    monkeypatch.setattr(app, "MAX_ASKS", 3)
+    memory_id = await _pinned(store)
+    _bot_reads(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    first = await _suggest(memory_id, session_id="s-1", reason="first")
+    await _asks(table, store, memory_id, n=3, prefix="h", at=5, change=ASKED_FP, labelled=True)
+    again = await _suggest(memory_id, session_id="s-1", reason="again")
+    assert {(a.recorded, a.asked, a.agents) for a in (first, again)} == {(True, 1, 1)}
+    own = domain.requester(app.writer_actor(), "s-1")
+    rows = await _rows(table, "requester", "asked_session", "reason")
+    mine = [(r["asked_session"], r["reason"]) for r in rows if r["requester"] == own]
+    assert mine == [("s-1", "again")]
+    assert domain.requester(app.writer_actor()) not in {r["requester"] for r in rows}
+    assert len(rows) == 4
+
+
+async def test_an_erasure_of_a_session_takes_its_ask_filed_in_its_principals_row(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an erasure of a session leaves its ask past `MAX_ASKS`, which is filed in
+    its principal's row over that principal's ask that named no session: the row keeps the
+    session in `asked_session`, which the step matches in every version of the row. No
+    version holds the session after it, and the other session's row stays."""
+    monkeypatch.setattr(app, "MAX_ASKS", 2)
+    memory_id = await _pinned(store)
+    _bot_reads(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    for session in ("", "s-1", "s-2"):
+        assert (await _suggest(memory_id, session_id=session)).recorded
+    principal = domain.requester(app.writer_actor())
+    rows = await _rows(table, "requester", "asked_session")
+    assert {(r["requester"] == principal, r["asked_session"]) for r in rows} == {
+        (True, "s-2"),
+        (False, "s-1"),
+    }
+    assert await steps_memory.delete_change_requests_by_session(ORG, NS, "s-2", ch=table) >= 1
+    every = await table.query_all(
+        "SELECT asked_session FROM loom.memory_change_requests WHERE requester != ''"
+    )
+    assert "s-2" not in {r["asked_session"] for r in every}
+    left = {r["asked_session"] for r in await _rows(table, "asked_session")}
+    assert "s-1" in left and left <= {"", "s-1"}
+
+
 @pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "unlabelled"])
 async def test_a_person_kept_to_a_user_is_judged_by_every_ask_of_the_change_they_decide(
     store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch, labelled: bool

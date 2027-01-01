@@ -1996,7 +1996,7 @@ _CHANGE_ROWS = rows_by_substring(
                 "keys": 1,
             }
         ],
-        " AS stored": [{"labels": [], "stored": 1}],
+        " AS stored": [{"labels": [], "stored": 1, "mine": 0}],
     }
 )
 

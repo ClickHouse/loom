@@ -673,7 +673,8 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   counts once, and so do the asks of one caller (its token's subject) that name neither.
   A change stores up to 1,000 asks in the caller's read scope; past them, a new session's
   or run's ask is stored as that caller's ask that names neither, in its place: the change
-  waits from it, and `asked` counts it once.
+  waits from it, and `asked` counts it once. A session or run that asked already keeps its
+  own ask.
 - **A rejected change stays rejected.** The next refusal of the same change carries
   `rejected_on` and no `next`, and `memory.suggest_change` answers `recorded: false`.
 - **A change that already happened leaves the list**: the memory holds the text, lost its

@@ -1,5 +1,6 @@
 """Every statement on `loom.memory_change_requests`: what agents asked a person to change on
-a memory, one row an asking session, and what was decided, one row a change. A change is
+a memory, one row a session or run that asks and one a principal whose asks name neither
+(`change_requests.requester`), and what was decided, one row a change. A change is
 open or not by its rows together (`change_requests.is_open`), so the read of the open ones
 groups them. Every row is inserted under the refusal policy (`put`), so none holds a text
 that was deleted and none lands after an erasure of its scope. An ask carries the label of
@@ -248,8 +249,11 @@ def ask_row(
     now: datetime,
     label: LabelSet,
 ) -> dict[str, Any]:
-    """One session's request for `change`: every column set. `identity` is the memory's own
-    (agent, user_id, session_id), and `label` the label of what the asker read."""
+    """One ask of `change`, every column set, filed under `requester`: its session's or
+    run's, or its principal's when it names neither or comes past `MAX_ASKS`, which
+    replaces that row's ask and keeps its session in `asked_session`. `identity` is the
+    memory's own (agent, user_id, session_id), and `label` the label of what the asker
+    read."""
     return {
         "org": change.org,
         "namespace": change.namespace,
@@ -357,6 +361,9 @@ class ChangeRows(NamedTuple):
     # The asks of the change in the reader's read scope, whatever their labels, which
     # bound the asks it stores (`MAX_ASKS`) and are told to nobody.
     stored: int
+    # Whether the asker the reader files under (`own`) holds a row of the change, whatever
+    # its label, so its next ask replaces that row past `MAX_ASKS` too.
+    mine: bool = False
 
 
 async def for_change(
@@ -366,6 +373,7 @@ async def for_change(
     fingerprint: str,
     *,
     read: ReadFilters = WHOLE_NAMESPACE,
+    own: str = "",
     ch: _CHClient | None = None,
 ) -> ChangeRows:
     """What a reader is told of one change of one memory. Under a read scope bound to a
@@ -374,8 +382,10 @@ async def for_change(
     filed under the scope's identity, which is that of an ask it decided, or dated at or
     after the reader's first ask. So a change asked only of another copy of the memory
     reads as one nobody asked for, and the decision on it stays untold once the reader
-    asks too (`apart`)."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "mid": memory_id, "fp": fingerprint}
+    asks too (`apart`). With `own`, whether that asker holds a row of the change."""
+    params: dict[str, Any] = {
+        "org": org, "ns": namespace, "mid": memory_id, "fp": fingerprint, "own": own
+    }  # fmt: skip
     asked, told = _scoped(read, params), "1"
     if read.narrowed:
         own = " AND ".join(scope_where(read, params))
@@ -395,7 +405,8 @@ async def for_change(
     # Read after the rows, so every ask they hold has its label judged.
     (held,) = await client.query_all(
         f"""
-        SELECT groupUniqArrayIf(({_LABEL}), {LABELLED_ASK}) AS labels, countIf({asked}) AS stored
+        SELECT groupUniqArrayIf(({_LABEL}), {LABELLED_ASK}) AS labels, countIf({asked}) AS stored,
+          countIf({_ASKED} AND requester = {{own:String}}) AS mine
         FROM loom.memory_change_requests FINAL
         WHERE {_NS} AND {_ONE}
         """,
@@ -404,7 +415,8 @@ async def for_change(
     labels = [_ask_label(x) for x in held["labels"]]
     decision = rows[0] if rows and rows[0]["requester"] == DECISION else None
     apart = decision if decision is not None and not decision["told"] else None
-    return ChangeRows([r for r in rows if r["told"]], labels, apart, int(held["stored"]))
+    kept = [r for r in rows if r["told"]]
+    return ChangeRows(kept, labels, apart, int(held["stored"]), int(held["mine"]) > 0)
 
 
 async def labelled_asks(
@@ -506,18 +518,18 @@ async def open_changes(
     cut = f"{memory} AND {asked}" if read.narrowed else memory
     with _ceiling():
         cuts = (await client.query_all(_cuts_sql(cut), params=params))[0]["cuts"]
-        kept: list[tuple[Any, ...]] = []
+        kept: list[_Kept] = []
         for j, (sliced, bounds) in enumerate(_slices(memory, cuts)):
             where = sliced + (_asked_there(sliced, asked) if read.narrowed else "")
             sql = _waiting_sql(where, asked, unserved=unserved, below=below_sql)
             rows = await client.query_all(f"{sql}{_ONE_THREAD}", params=params | bounds)
             ranked = (
-                (r["last_asked"], j, -i, str(r["memory_id"]), hash_text(r["fingerprint"]),
-                 int(r["keys"]))
+                _Kept(r["last_asked"], j, -i, str(r["memory_id"]), hash_text(r["fingerprint"]),
+                      int(r["keys"]))
                 for i, r in enumerate(rows)
             )  # fmt: skip
             kept = heapq.nlargest(OPEN_READ_MAX, [*kept, *ranked])
-        places = {(mid, fp): Place(at, mid, fp) for at, _, _, mid, fp, _ in kept}
+        places = {(k.memory_id, k.fingerprint): k.place for k in kept}
         groups: list[Group] = []
         for batch in _batched(kept):
             sent = ExternalData(
@@ -533,27 +545,45 @@ async def open_changes(
     return Window(groups, [*places.values()][-1] if len(kept) == OPEN_READ_MAX else None)
 
 
-def _batched(kept: Sequence[tuple[Any, ...]]) -> Iterator[list[tuple[str, str]]]:
+class _Kept(NamedTuple):
+    """A change a range's statement judged open, in the order of the open ones as fields
+    compare: the last asked first, then the earlier range, then the earlier row of it."""
+
+    last_asked: datetime
+    range_index: int
+    # Its row's place in its range, negated, so the earlier row compares larger.
+    row_rank: int
+    memory_id: str
+    fingerprint: str
+    # Its row keys, the rows it adds to a batch.
+    keys: int
+
+    @property
+    def place(self) -> Place:
+        return Place(self.last_asked, self.memory_id, self.fingerprint)
+
+
+def _batched(kept: Sequence[_Kept]) -> Iterator[list[tuple[str, str]]]:
     """The (memory id, fingerprint) of the changes `kept` holds, each with its rows last, in
     batches of at most `OPEN_READ_BATCH` rows, a change of more alone, in the order of the
     table's key, so each batch reads a stretch of it."""
     batch: list[tuple[str, str]] = []
     rows = 0
-    for mid, fp, keys in sorted((change[-3:] for change in kept), key=_in_key_order):
-        if batch and rows + keys > OPEN_READ_BATCH:
+    for change in sorted(kept, key=_in_key_order):
+        if batch and rows + change.keys > OPEN_READ_BATCH:
             yield batch
             batch, rows = [], 0
-        batch.append((mid, fp))
-        rows += keys
+        batch.append((change.memory_id, change.fingerprint))
+        rows += change.keys
     if batch:
         yield batch
 
 
-def _in_key_order(change: tuple[str, str, int]) -> tuple[int, int, str]:
-    """Where the rows of a (memory id, fingerprint, ...) fall in the order of the table's
-    key: ClickHouse orders a UUID by its second half first."""
-    memory = UUID(change[0]).int
-    return memory & _HALF, memory >> 64, change[1]
+def _in_key_order(change: _Kept) -> tuple[int, int, str]:
+    """Where the rows of a kept change fall in the order of the table's key: ClickHouse
+    orders a UUID by its second half first."""
+    memory = UUID(change.memory_id).int
+    return memory & _HALF, memory >> 64, change.fingerprint
 
 
 def _slices(memory: str, cuts: Sequence[Any]) -> Iterator[tuple[str, dict[str, Any]]]:

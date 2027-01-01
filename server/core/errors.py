@@ -3059,8 +3059,10 @@ class BackendUnavailableError(LoomServerError):
     `memory.change_request_decide` do, when a statement of a read of the namespace's open
     changes needs more memory than one statement may hold: the read groups the
     namespace's change rows a range of memories and changes at a time, and reads the
-    changes it keeps a batch of their rows at a time, each far below it, so only a fault
-    reaches it. Nothing was filed or decided.
+    changes it keeps a batch of their rows at a time, each far below it. A change stores a
+    bounded number of asks, so a fault reaches it, or one change of more than about a
+    million rows, as a build before the bound can store while both serve. Nothing was
+    filed or decided, and the refusal ends once the rows past the bound are deleted.
     `namespace.worklist` lists its change requests as unavailable then.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it
