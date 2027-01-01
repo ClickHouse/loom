@@ -64,6 +64,7 @@ from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.provenance import SOURCE_CLASSES
 from server.memory.domain.search_sql import user_session_bounds
+from server.memory.domain.search_types import KeyRowsPastCeiling
 from server.memory.domain.session_memory import Head
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
@@ -3136,7 +3137,7 @@ async def evidence_marks(
 # `_judged` names `actor`: an alias named `actor` would hide the column from the label
 # condition. Each carries its newest version (`newest`: an aggregate aliased to its own
 # column is refused) and, when deleted, its newest deletion (`deleted_at`, NULL for the
-# live rows).
+# live rows). The keys are read from the table `_listed_rows` sends at `/*listed*/`.
 _KEY_LABELS_SQL = """
         SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces,
                if(endsWith(namespace, {suffix:String}) AND actor = {own_actor:String}, actor, '')
@@ -3145,7 +3146,7 @@ _KEY_LABELS_SQL = """
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
-          AND memory_key IN {keys:Array(String)}/*scope*/
+          AND memory_key IN /*listed*/ /*scope*/
         GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces,
                  row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
@@ -3189,10 +3190,14 @@ _ID_LABELS_SQL = """
                  row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
-# The rows read for one slice of keys, at most two per label set and state of each. More
-# than these raise, since a row left out could hide a key the caller reads, or show one it
-# does not.
+# The rows read for one slice of writer keys or memories, at most two per label set and
+# state of each; the keys `_KEY_LABELS_SQL` takes whole answer at most `_KEY_ROWS_EACH` rows
+# for each key, and never fewer than this in all. More than these raise, since a row left
+# out could hide a key the caller reads, or show one it does not.
 _KEY_LABELS_MAX = 20_000  # not a setting: a scale bound
+_KEY_ROWS_EACH = 10  # not a setting: a scale bound
+# The external table `_KEY_LABELS_SQL` reads its keys from (`_listed_rows`).
+_KEYS_TABLE: Final = "judged_keys"
 
 
 class WriterKey(NamedTuple):
@@ -3254,6 +3259,7 @@ async def hidden_keys(
         ch=ch,
         step="hidden_keys",
         scope=WHOLE_NAMESPACE,
+        listed=True,
     )
     read = {
         k: [r for r, admitted in zip(j.rows, j.admitted, strict=True) if admitted]
@@ -3328,6 +3334,7 @@ async def keys_held_in_scope(
         ch=ch,
         step="keys_held_in_scope",
         scope=scope,
+        listed=True,
     )
     return {k for k, j in judged.items() if j.live and any(j.admitted)}
 
@@ -3535,6 +3542,24 @@ def _id_row(row: dict[str, Any]) -> tuple[str, str, str]:
     return str(row["namespace"]), str(row["mid"]), str(row["memory_key"])
 
 
+async def _listed_rows(
+    ch: _CHClient, sql: str, params: dict[str, Any], name: str
+) -> list[dict[str, Any]]:
+    """`sql` with the keys of `params[name]` sent as the external table `_KEYS_TABLE` of
+    one `memory_key` column in the request's body, read at `/*listed*/`, rather than bound a
+    form field at a time: one statement however many keys. It answers at most
+    `_KEY_ROWS_EACH` rows a key, and never fewer than `_KEY_LABELS_MAX` in all; a read
+    answering more raises `KeyRowsPastCeiling`."""
+    keys: list[str] = params.pop(name)
+    ceiling = max(_KEY_LABELS_MAX, _KEY_ROWS_EACH * len(keys))
+    data = ExternalData(**ch_params.column_file(_KEYS_TABLE, "memory_key", keys))
+    sql = sql.replace("/*listed*/", f"(SELECT memory_key FROM {_KEYS_TABLE})")
+    rows = await ch.query_all(sql, params | {"lim": ceiling + 1}, external_data=data)
+    if len(rows) > ceiling:
+        raise KeyRowsPastCeiling(f"{len(keys)} keys answered more than {ceiling} label rows")
+    return rows
+
+
 async def _judged[K](
     org: str,
     namespace: str,
@@ -3546,10 +3571,12 @@ async def _judged[K](
     ch: _CHClient | None,
     step: str,
     scope: ReadFilters,
+    listed: bool = False,
 ) -> dict[K, _Judged]:
     """Each key, writer's key or memory of the label sets `sql` answers (`_KEY_LABELS_SQL`,
     `_WRITER_LABELS_SQL`, `_ID_LABELS_SQL`), as `group` names it, with `params[sliced]`
-    bound a slice at a time, judged by its live rows, else by its newest deleted one
+    bound a slice at a time, or, `listed`, sent whole as an external table
+    (`_listed_rows`), judged by its live rows, else by its newest deleted one
     (`label_scope.judged_rows`): a tombstone carries the label of the row it replaced. It
     reads every row of the namespace and its derived shadow under the plain filter, a
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
@@ -3562,9 +3589,10 @@ async def _judged[K](
     memory.provenance keeps for one only the link ends a live row inside its read scope
     holds (`keys_held_in_scope`). Each row is judged under the rows the request serves
     (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's own
-    rows. Raises past `_KEY_LABELS_MAX` rows in a slice. What it reads follows rows its
-    caller may not be served, so in an org that may hold one the request holds its store
-    figures back (`request_work.withhold_store_parts_in`)."""
+    rows. Raises past `_KEY_LABELS_MAX` rows in a slice, or past the ceiling of keys sent
+    whole (`_listed_rows`). What it reads follows rows its caller may not be served, so in
+    an org that may hold one the request holds its store figures back
+    (`request_work.withhold_store_parts_in`)."""
     await request_work.withhold_store_parts_in(org)
     label = await label_scope.scope(org, [namespace])
     # `admits` compares a shadow row's writer with the scope's alone.
@@ -3573,9 +3601,11 @@ async def _judged[K](
     sql = label_scope.fill(sql, every, params, table="loom.memory")
     sql = sql.replace("/*scope*/", scope_and(scope, params))
     with query_step_tag(step), decision_reads():
-        rows = await query_all_sliced(
-            ch or _default_client(), sql, params, sliced, ceiling=_KEY_LABELS_MAX
-        )
+        client = ch or _default_client()
+        if listed:
+            rows = await _listed_rows(client, sql, params, sliced)
+        else:
+            rows = await query_all_sliced(client, sql, params, sliced, ceiling=_KEY_LABELS_MAX)
     held: dict[K, list[dict[str, Any]]] = {}
     # The shadow's rows last, as `naming.key_names` orders a key's names: of two deleted at
     # one version, the shadow's is judged.

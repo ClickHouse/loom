@@ -1181,9 +1181,9 @@ can say what was used. These lists travel on `run.complete`:
 [per-item decision](../architecture/decision-lineage.md#per-item-decisions) that its
 namespace does not hold, whoever begins or closes the run: its key is taken out of every list above, of
 `metadata.recalled_keys` and of `reflection.evidence`. Such a decision is served only to the
-people its item's list admits, and a run is read by every viewer of the namespace. `run.get`
-serves no such key that a stored row holds unless the namespace holds a row at it that you
-read. The plugins send no key served with `access: "per_item"` in
+people its item's list admits, and a run is read by every viewer of the namespace. `run.get`,
+`run.list` and `run.reliance` serve no such key that a stored row holds unless the namespace
+holds a row at it that you read. The plugins send no key served with `access: "per_item"` in
 `recalled_keys` or `memories_likely_used`.
 
 **Labelled rows.** The search trace log and a run's `recalled_keys` list what a search served
@@ -1196,12 +1196,42 @@ when your labels hide no row of the namespace, and is left out whatever rows are
 it when they may hide one. A memory key, chunk or summary no row holds any more is left out
 too. A run whose stored `recalled_keys` are all hidden from you answers with no
 `recalled_keys` in its `metadata`, as one that stored none does.
-`run.list` leaves `recalled_keys` out of each run's `metadata`: judging them would read the
-namespace's rows at every key a page of runs stores.
-`run.complete` counts its recalled keys before it writes anything, and what the run wrote
-before it credits the memories you name, so a count that fails fails the call with nothing
-credited, and the call can be sent again. A failed wait for Postgres is the exception: the
-close is stored and `recalled` is `-1`.
+`run.list` leaves `recalled_keys` out of each run's `metadata`: nothing reads them from
+`run.list`, and up to 500 keys a run would add up to 100,000 keys to the page's read.
+The keys of the report a run's row stores, in `memories_used`, `misled` and `likely_used`,
+and on `run.list` the `memories_written` its close counted, name no row either, and are
+served by the same rule: none while your labels may hide a row of the namespace, and
+otherwise each key only while every row stored at it is one you read. A key left out
+answers as if the list never held it, and so does its version in `used_versions`.
+`run.get` judges them in the read that judges its recalled keys, and `run.reliance` judges
+its report's keys by the same rule, so a key you are not served is left out of its report
+too (a receipt of that key lists it as served unreported). `run.list` judges every key of a
+page in one read, made when `fields` asks for one of those lists or for `used_versions`, or
+names no field, as the SDKs' default does: one statement for the keys, a read of the derived
+shadow's live label sets, and a scan of the shadow's stored memory rows for one of a set no
+longer stored, whose work grows with the labelled rows the shadow holds, within what is left
+of the op's latency budget (at least 100 ms). A per-item decision's key adds a read of
+whether the namespace holds its live row. Under the Postgres memory authority the request
+first waits for ClickHouse once, as `run.get` does, for its lists and its `memory_activity`
+filter alike. When the read does not end in time, ClickHouse lags past the wait, the wait
+finds Postgres down or every connection to it busy, or the page stores more than 5,000
+distinct keys, the lists the fields ask for answer empty and `degraded` names
+`stored_keys_unread`; the runs are still listed, and a key is never served unjudged. The
+same Postgres failure after the wait, at the read of the shadow's label sets, fails the
+request with a 503 instead. Raising the op's budget (`LOOM_LATENCY_BUDGET_OVERRIDES`) gives
+a large namespace's pages more time; a smaller `limit` keeps a page under the key bound. The
+dashboard draws such a page's Used and Wrote figures as unread, and so the lists of a run
+opened from it until the run's own read answers. While your labels may hide a row of the
+namespace, `run.list` with `memory_activity` and its `relied_on_*` orders read every run's
+lists as empty, as its rows answer them: `with` keeps only the active runs and those off the
+record, `without` every other run, and the relied-on orders fall to start time. So they do
+too while the namespace's derived shadow holds a label set you do not read, or a labelled
+row whose set an erasure took, and while ClickHouse lags behind Postgres past the wait or
+the wait finds Postgres down or busy, which `degraded` names as `stored_keys_unread`.
+Otherwise they read the lists as stored. `run.complete` counts its recalled keys before it
+writes anything, and what the run wrote before it credits the memories you name, so a count
+that fails fails the call with nothing credited, and the call can be sent again. A failed
+wait for Postgres is the exception: the close is stored and `recalled` is `-1`.
 
 **Your private notes.** A run's row names the memories of its namespace alone. A key of your
 own [private notes](namespaces-and-sharing.md#private-notes) is taken out of every list
@@ -2895,14 +2925,17 @@ ungraded, graded, passed or failed runs (`run.list(grade=...)`). The **Used** an
 wrote once its close names and counts them, and the run's replay reads its writes live. A
 session heading's sums count its closed runs only.
 
-By default, History hides closed runs with no reported memory use or writes, except
-runs marked **Off the record**. A hidden run may have received a memory without
-reporting that it used it. Select **Show runs with no reported memory use or writes**
-to include these runs, then open a run to check what it received. A link
-that names an agent includes these runs too. Picking a status shows them as well,
-and **Clear filters** shows every run. The page does not write its agent filter to
-the address: picking an agent, **Every agent** and **Clear filters** remove `agent`, and so
-does switching namespace.
+By default, History hides closed runs with no reported memory use or writes, except runs
+marked **Off the record**. A hidden run may have received a memory without reporting that it
+used it. Select **Show runs with no reported memory use or writes** to include these runs,
+then open a run to check what it received. A link that names an agent includes these runs
+too. Picking a status shows them as well, and **Clear filters** shows every run. When the
+server answers a page without reading its runs' memory use (`stored_keys_unread`), closed
+runs may not be shown: the page says so over its runs and on an empty page, with
+**Show hidden runs** to list every run, and beside a search that finds nothing, whose row
+then says that nothing is shown for it rather than that no run matches. The page does not
+write its agent filter to the address: picking an agent, **Every agent** and
+**Clear filters** remove `agent`, and so does switching namespace.
 
 The page reads the run with `run.get` under the reader's own token, whether or not the
 list shows it. A run id the namespace holds no run for and a run the reader may not read
