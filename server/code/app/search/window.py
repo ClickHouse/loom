@@ -14,6 +14,7 @@ from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
+from server.code.app.search.related_methods import place_related
 from server.code.app.search.state import _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.focus import PathFocus
@@ -194,7 +195,17 @@ async def _focus_window(
         ranked = place_forwarded(st, ranked, query)
         if duplicates is None:
             return ranked
-        return await place_called(repo, org, ns, st, ranked, query)
+        ranked = await place_called(repo, org, ns, st, ranked, query)
+        # A deeper cursor can find a name that turns file saturation off.
+        # Place helpers only if the first hit already settles that decision
+        # or the remaining hits cannot change it.
+        if 0.0 < settings.code_search_file_saturation < 1.0 and _saturation_skip_reason(
+            route=st.result.route, path_prefix=st.result.path_prefix, query=query, head=ranked[:1]
+        ) != _saturation_skip_reason(
+            route=st.result.route, path_prefix=st.result.path_prefix, query=query, head=ranked
+        ):
+            return ranked
+        return place_related(st, ranked, query, duplicates)
     result, work = st.result, st.work
     # Explicit session context only breaks ties in a plain relevance ranking.
     # Never move a picked unit, named definition, history anchor or exact lookup.

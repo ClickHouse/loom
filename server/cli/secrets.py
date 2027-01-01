@@ -27,6 +27,10 @@ from server.cli._ch import OrgFree, reads, run_connected, run_control_connected,
 from server.cli.signing_keys import publish_later
 from server.core.sealed_columns import FEED_NOT_CHECKED, STORED, STORED_PG, SealedColumn
 
+# The content leases this module takes (the fault gate's census reads it): none. The leases
+# it holds while it reseals guard stored credentials and keys, which no content shard holds.
+LEASE_KINDS: tuple[str, ...] = ()
+
 # STORED's tables the Postgres authority holds in Postgres alone: those STORED_PG lists, and
 # oauth_state, whose sessions' refresh grants are read there and lapse unresealed
 # (`_pg_grants`).

@@ -569,6 +569,77 @@ async def test_a_file_is_read_first_for_a_lesson_that_is_current_or_still_true(
     assert first == {"fresh.py", "moved.py", "confirmed.py", "attested.py"}
 
 
+async def test_every_file_gets_its_hint_when_its_links_name_more_rows_than_one_field_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """512 links, the most a hint reads, at definitions in 512 files, each made from a
+    stored row of its own writer with a UUID user and session: one parameter of those rows
+    would pass the field cap, so the heads read binds them a slice at a time, each under
+    the cap, and every file gets its hint."""
+    import uuid
+
+    from server.core import ch_params
+    from server.memory.store import code_links as store
+
+    head = {
+        "sha": "b" * 64,
+        "tags": [],
+        "files": [],
+        "confirmed_at": None,
+        "verified_by": "",
+        "verified_at": None,
+        "verified_sha256": "",
+    }
+    named = ("namespace", "agent", "user_id", "session_id", "memory_key", "mid")
+    stored = [
+        ("mem-home", "claude-code", str(uuid.UUID(int=i)), str(uuid.UUID(int=10**6 + i)))
+        + (f"rule/{i}", str(uuid.UUID(int=2 * 10**6 + i)))
+        for i in range(512)
+    ]
+    links = [
+        _moved_link(
+            path=f"f{i}.py",
+            qualified_name=f"f{i}::load_rows",
+            state="fresh",
+            inputs_hash=path_lessons.inputs_now("acme", head | dict(zip(named, at, strict=True))),
+            **dict(zip(named[:-1], at, strict=False)),
+            memory_id=at[-1],
+            mid=at[-1],
+        )
+        for i, at in enumerate(stored)
+    ]
+    bound: list[list[Any]] = []
+
+    class _Heads:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            bound.append(params["candidates"])
+            return [head | dict(zip(named, at, strict=True)) for at in params["candidates"]]
+
+    async def linked(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return links
+
+    async def held(params: dict[str, Any], org: str, names: Any) -> str:
+        return "1"
+
+    monkeypatch.setattr(store, "path_hint_links", linked)
+    monkeypatch.setattr(store, "_held_heads_condition", held)
+    monkeypatch.setattr(store, "_default_client", lambda: _Heads())
+    paths = [f"f{i}.py" for i in range(512)]
+    hinted = await path_lessons.paths_with_matched_links(
+        "acme",
+        ["mem-home"],
+        "code-repo",
+        paths,
+        {path: {"load_rows"} for path in paths},
+        path_lessons.SourceSpans({}, {path: {"a" * 40} for path in paths}),
+        timeout_s=5,
+    )
+    assert hinted == set(paths)
+    assert not ch_params.fits(sorted(stored)) and len(bound) > 1
+    assert all(ch_params.fits(part) for part in bound)
+    assert sorted(at for part in bound for at in part) == sorted(stored)
+
+
 async def _left_out(paths: list[str]) -> int:
     """`lessons_left_out` of the read `_lessons` last stubbed."""
     found = await path_lessons.lessons_for_paths(

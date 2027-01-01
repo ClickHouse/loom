@@ -337,6 +337,20 @@ def _owns_call(
     )
 
 
+def _group_lookup(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> bool:
+    # A method named Find or a string argument such as ["file"] can look
+    # like a lookup. Keep any request outside those tokens intact.
+    if not _LOOKUP.search(query):
+        return False
+    for unit in page:
+        if unit.unit_id in ids and unit.kind == "function":
+            name = bare_name(unnumbered(unit.symbol))
+            if _LOOKUP.fullmatch(name):
+                query = re.sub(rf"\b\w+\.{re.escape(name)}\b", "it", query)
+    prose = re.sub(r'(?<=[(,\[]) *"(?:\\.|[^"\\])*" *(?=[,\])])', " ", query)
+    return bool(_LOOKUP.search(prose))
+
+
 def group_subject(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> bool:
     """A caller question needs the wrapper even when its callees form a complete chain."""
     query = " ".join(query.split())
@@ -345,7 +359,7 @@ def group_subject(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> boo
         or _asks_for_its_callers(query)
         or _TEST_REQUEST.search(query)
         or _ASSERTION.search(query)
-        or _LOOKUP.search(query)
+        or _group_lookup(query, page, ids)
     ):
         return False
     # A setup statement may identify the user's inputs. Keep other functions
