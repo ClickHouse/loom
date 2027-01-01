@@ -1,0 +1,253 @@
+"""knowledge.source.consolidate against copies its caller's labels hide: each case runs the
+same request in two worlds that differ only by copies a removal entry the caller lacks
+hides, in a retiring registration's namespace, the survivor's, or another registration's
+of the tenant that the survivor's readiness counts.
+
+A caller whose labels keep every row of the namespaces the consolidation counts is
+answered every count and the outcome they decide, and its confirm runs, as for a request
+with no caller. Any other caller is decided so by its label state alone, before any count
+is read: its dry run answers no count, no outcome the counts decide, no item name and no
+hash, with `counts_withheld`, reads no copy, and is refused nothing a count decides; its
+confirm is refused before any count is read. So its answer, and whether it is refused, are
+the same in both worlds. The labelled rows a per-item retirement leaves served to nobody
+sit in any namespace's shadow under labels each item's list decides, so a caller with a
+principal is counted them only in an org that may hold no labelled row. An offered grant
+counts the items of a source it opens only for a caller whose labels keep every row of
+that source's namespace."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from server.core import label_scope, naming
+from server.core.errors import BackendUnavailableError
+from server.core.label_scope import LabelScope
+from server.knowledge.app import consolidate
+from server.observability import degradations
+from tests.unit.test_consolidate import (
+    MIRROR,
+    OPS,
+    SURVIVOR,
+    TEAM,
+    TEAM_COPIES,
+    World,
+    _call,
+    _per_item,
+    _refused,
+    _src,
+)
+from tests.unit.test_consolidate import world as world  # the fixture
+
+# A removal entry that lapsed, which the partial caller does not hold.
+ENTRY = "hr#1:everyone"
+SURVIVOR_COPIES = f"source:wiki@{SURVIVOR}"
+OTHER = "col-other"
+HASH = "a" * 64
+
+
+def _labels(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    partial: frozenset[str] = frozenset(),
+    unread: bool = False,
+    labelled: bool = False,
+) -> None:
+    """The request's label scope: it lacks a removal entry of each of `partial` and reads
+    every row of each other namespace and of its shadow; `unread`, it cannot be read; and
+    whether the org may hold a labelled row."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        if unread:
+            raise BackendUnavailableError("the label state could not be read")
+        names = tuple(targets or ())
+        shadows = {naming.shadow_of(n): (7,) for n in names}
+        loaded = {naming.shadow_of(n): frozenset({7}) for n in names}
+        unheld = {n: (ENTRY,) for n in names if n in partial}
+        return LabelScope(targets=names, shadows=shadows, loaded=loaded, unheld=unheld)
+
+    async def possible(org: str) -> bool:
+        return labelled
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+
+
+def _hide(world: World, where: str) -> None:
+    """A copy the partial caller is not served: of an item only the retiring registration
+    holds, of an item both hold in the survivor's namespace, or, in another registration
+    of the tenant, of an item the survivor holds."""
+    if where == "retiring":
+        world.held[TEAM_COPIES].add("h1")
+    elif where == "survivor":
+        world.held[SURVIVOR_COPIES].add("v1")
+    else:
+        world.held[f"source:wiki@{OTHER}"] = {"u1"}
+
+
+def _answers(world: World, where: str, **over: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The answer in the world without the hidden copy, then in the one with it."""
+    without = _call(**over).model_dump()
+    _hide(world, where)
+    return without, _call(**over).model_dump()
+
+
+def _other(world: World) -> None:
+    """Another registration of the tenant, kept without a reason, in a namespace of its own."""
+    world.others = [_src(OTHER, "wiki")]
+    world.held[f"source:wiki@{OTHER}"] = set()
+
+
+@pytest.mark.parametrize("where", ["retiring", "survivor", "other"])
+def test_a_dry_run_answers_a_partial_caller_the_same_whatever_copy_its_labels_hide(
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Fails when a dry run's answer to a caller whose labels hide a copy differs with that
+    copy: the items a retiring registration holds, those the survivor holds too, those only
+    it holds, their names, and the survivor's readiness that counts the tenant's other
+    registrations."""
+    _other(world)
+    _labels(monkeypatch, partial=frozenset({SURVIVOR, TEAM, OTHER}))
+    without, hidden = _answers(world, where)
+    assert hidden == without
+    [retiring] = without["retiring"]
+    assert without["counts_withheld"] is True and without["preview_sha256"] == ""
+    assert (retiring["items"], retiring["shared"], retiring["only_here"]) == (None, None, None)
+    assert (retiring["only_here_named"], retiring["only_here_named_truncated"]) == ([], None)
+    assert (retiring["labelled_rows"], retiring["labelled_rows_truncated"]) == (None, None)
+    assert retiring["outcome"] == "retire"  # no option sent: it retires whatever it holds
+    assert (retiring["decisions"], retiring["decisions_kept"]) == (3, 1)  # judged by row
+    assert without["losing_reach"] == ["person:bo"]
+    assert set(world.reads) == {("source_decisions", "")}  # no copy is read
+
+
+@pytest.mark.parametrize(
+    ("over", "where"),
+    [
+        ({"extend": True}, "retiring"),  # one hidden item only it holds: not_extendable
+        ({"keep_reason": "read by support only"}, "retiring"),  # kept, or retired
+        ({"extend": True}, "survivor"),  # the survivor holds the one item only it held
+    ],
+)
+def test_a_partial_callers_outcome_and_refusal_do_not_turn_on_a_hidden_copy(
+    world: World, monkeypatch: pytest.MonkeyPatch, over: dict[str, Any], where: str
+) -> None:
+    """Fails when what a dry run says the confirm does with a registration, or whether it
+    refuses `not_extendable`, turns for a partial caller on a copy its labels hide."""
+    world.held[TEAM_COPIES] = {"u1"} if where == "retiring" else {"u1", "v1"}
+    _labels(monkeypatch, partial=frozenset({SURVIVOR, TEAM}))
+    without, hidden = _answers(world, where, **over)
+    assert hidden == without
+    assert without["retiring"][0]["outcome"] is None
+    # Who loses reach counts a registration whose outcome is withheld as one it may retire.
+    assert without["losing_reach"] == ["person:bo"]
+
+
+def test_the_readiness_gate_counts_no_copy_for_a_partial_caller(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the survivor's readiness refuses a partial caller's dry run on copies its
+    labels may hide: another registration's copy of an item the survivor holds."""
+    _other(world)
+    _labels(monkeypatch, partial=frozenset({OTHER}))
+    world.held[f"source:wiki@{OTHER}"] = {"u1", "u2"}  # past 1.05 copies per item
+    out = _call()
+    assert out.counts_withheld and out.retiring[0].items is None
+    assert ("held_items", SURVIVOR_COPIES) not in world.reads
+
+
+@pytest.mark.parametrize("where", ["retiring", "survivor", "other"])
+def test_a_partial_callers_confirm_is_refused_before_any_count(
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Fails when a confirm from a caller whose labels may hide a copy the consolidation
+    counts runs, or is refused by anything but its label state: the same refusal in both
+    worlds, before any copy is read or any step recorded."""
+    _other(world)
+    _labels(monkeypatch, partial=frozenset({SURVIVOR, TEAM, OTHER}))
+    first = _refused(dry_run=False, preview_sha256=HASH)
+    _hide(world, where)
+    second = _refused(dry_run=False, preview_sha256=HASH)
+    assert (first.code, first.extra["reason"]) == ("VALIDATION_FAILED", "labels_leave_rows_out")
+    assert (second.code, second.extra, str(second)) == (first.code, first.extra, str(first))
+    assert world.reads == [] and world.journal == [] and world.removed == []
+
+
+def test_an_unread_label_state_withholds_the_counts_and_refuses_the_confirm(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a dry run whose caller's label scope cannot be read answers counts, or
+    answers without noting it in `degraded`, or when such a confirm runs."""
+    _labels(monkeypatch, unread=True)
+    degradations.begin()
+    out = _call()
+    assert out.counts_withheld and out.retiring[0].only_here is None
+    [note] = degradations.on_response(out.model_dump())["degraded"]
+    assert note.startswith("knowledge.source.consolidate: label_scope_unread")
+    refused = _refused(dry_run=False, preview_sha256=HASH)
+    assert refused.extra["reason"] == "labels_leave_rows_out"
+    assert world.journal == [] and world.removed == []
+
+
+def test_a_whole_caller_is_answered_every_copy_and_its_confirm_runs(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a caller whose labels keep every row of the namespaces counted is not
+    answered the copies other callers are not served, or its consolidation does not run as
+    it does for a request with no caller."""
+    _other(world)
+    _labels(monkeypatch)
+    _hide(world, "retiring")
+    out = _call()
+    [retiring] = out.retiring
+    assert out.counts_withheld is False and len(out.preview_sha256) == 64
+    assert (retiring.items, retiring.shared, retiring.only_here) == (3, 1, 2)
+    assert retiring.only_here_named == ["h1", "v1"] and retiring.outcome == "retire"
+    done = _call(dry_run=False, preview_sha256=out.preview_sha256)
+    assert done.retiring[0].done and world.removed == ["wiki"]
+
+
+def test_labelled_rows_are_counted_only_where_no_reader_is_hidden_a_row(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a caller with a principal is counted the labelled rows a per-item
+    retirement leaves served to nobody in an org that may hold a labelled row: they sit in
+    any namespace's shadow under labels each item's list decides, which no label state
+    vouches the caller reads."""
+    [team] = _per_item(world, TEAM)
+    world.held[f"source-id:{team.source_id}@{MIRROR}"] = {"u1", "v1"}
+    world.rows[(SURVIVOR, "wiki")] = replace(world.rows[(SURVIVOR, "wiki")], access="observed")
+    world.held[f"source-id:id-{SURVIVOR}-wiki@{MIRROR}"] = world.held.pop(SURVIVOR_COPIES)
+    world.labelled = {f"v1#{team.source_id}"}
+    monkeypatch.setattr(consolidate, "current_auth", lambda: object())
+    _labels(monkeypatch, labelled=True)
+    [retiring] = _call().retiring
+    assert (retiring.only_here, retiring.labelled_rows, retiring.labelled_rows_truncated) == (
+        1,
+        None,
+        None,
+    )
+    assert ("rows_carrying_items", "") not in world.reads
+    _labels(monkeypatch, labelled=False)
+    assert _call().retiring[0].labelled_rows == 1
+
+
+def test_an_offer_counts_only_the_items_of_a_source_whose_rows_the_caller_keeps(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an offered grant counts the items of a source it opens in a namespace
+    whose rows the caller's labels may hide, or reads them."""
+    world.under.append(OPS)
+    world.rows[(OPS, "notes")] = _src(OPS, "notes", tenant_key="notion:ws2")
+    world.held[f"source:notes@{OPS}"] = {"n1"}
+    world.rows[(TEAM, "notes")] = _src(TEAM, "notes", tenant_key="notion:ws3")
+    world.held[f"source:notes@{TEAM}"] = {"n1", "n2"}
+    _labels(monkeypatch, partial=frozenset({OPS}))
+    [offer] = _call().offers
+    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [
+        (OPS, "notes", None),
+        (TEAM, "notes", 2),
+    ]
+    assert ("held_items", f"source:notes@{OPS}") not in world.reads

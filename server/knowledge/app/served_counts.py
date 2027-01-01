@@ -5,15 +5,16 @@ of a retention change and of an exclusion rule, and the governance counts a sour
 answers. Each counts every document it reaches, those its caller is not served included,
 since that is what it deletes. So the counts go to a caller whose label scope keeps every
 row of the namespace (`counts_whole`) and to no other caller in part, decided by the label
-state alone before any count is read. A pending change is listed to every reader, so only
-in an org where no reader is hidden a row may what a change finds decide whether it waits
-its hour (`held_back`, `plan_decides`). The audit row records the counts whole, whoever
-sent the op (`answered`, `whole`). Each op counts the source's copies in their home alone,
-never in a derived shadow, so a counted copy carries no label set and is hidden from a
-reader only by a removal entry whose rule lapsed: the row records the keyed hash of each
-lapsed removal entry of the namespace the counts were decided under (`labels`), and each
-reader is served them where its labels hide no row they count (`audit_counts_shown`,
-`served_counts.audit_subject`)."""
+state alone before any count is read; a consolidation's, over several namespaces, to one
+whose label scope keeps every row of each (`kept_whole`). A pending change is listed to
+every reader, so only in an org where no reader is hidden a row may what a change finds
+decide whether it waits its hour (`held_back`, `plan_decides`). The audit row records the
+counts whole, whoever sent the op (`answered`, `whole`). Each op counts the source's copies
+in their home alone, never in a derived shadow, so a counted copy carries no label set and
+is hidden from a reader only by a removal entry whose rule lapsed: the row records the keyed
+hash of each lapsed removal entry of the namespace the counts were decided under (`labels`),
+and each reader is served them where its labels hide no row they count
+(`audit_counts_shown`, `served_counts.audit_subject`)."""
 
 from __future__ import annotations
 
@@ -85,6 +86,30 @@ async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
     if not whole:
         request_work.withhold_store_parts()
     return whole
+
+
+async def kept_whole(org: str, namespaces: Iterable[str], *, op: str) -> frozenset[str]:
+    """Those of `namespaces` whose every row, and every row of whose derived shadow, the
+    request's caller is served (`label_scope.keeps_every_row`): the namespaces over whose
+    documents `op`, whose counts span several and whose audit row records none, may answer
+    its counts. Decided from the label state alone, before any count is read, as
+    `counts_whole` decides, the scope taken inside `request_work.uncollected()`. A scope
+    that cannot be read keeps none, noted in `degraded` (`label_scope_unread`). Where it
+    leaves one out, the request's store figures are held back
+    (`request_work.withhold_store_parts`). A request with no caller keeps every one."""
+    names = sorted(set(namespaces))
+    if not names:
+        return frozenset()
+    try:
+        with request_work.uncollected():
+            scope = await label_scope.scope(org, names)
+        kept = frozenset(n for n in names if label_scope.keeps_every_row(scope, n))
+    except Exception as e:  # noqa: BLE001 — an unread scope withholds the counts, not the op
+        degradations.partial(op, "label_scope_unread", e)
+        kept = frozenset()
+    if len(kept) < len(names):
+        request_work.withhold_store_parts()
+    return kept
 
 
 def _decided(
@@ -183,16 +208,18 @@ def labels() -> list[str] | None:
     return sorted({label_hmac(org, namespace, entry) for entry in lapsed})
 
 
-async def held_back(org: str) -> None:
+async def held_back(org: str) -> bool:
     """Before an op's first statement: where the org may hold a labelled row
     (`label_scope.may_hold_labelled_rows`, a yes when its label state cannot be read),
     hold the request's store figures back (`request_work.withhold_store_parts`), since its
     reads take every row of the namespace whatever the caller reads, and let nothing a
-    change finds decide whether it waits its hour (`plan_decides`)."""
+    change finds decide whether it waits its hour (`plan_decides`). Answers whether it
+    may."""
     labelled = await label_scope.may_hold_labelled_rows(org)
     if labelled:
         request_work.withhold_store_parts()
     _unlabelled.set(not labelled)
+    return labelled
 
 
 def plan_decides() -> bool:

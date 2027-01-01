@@ -1491,6 +1491,7 @@ const dryRun = (over: Partial<ConsolidateAnswer> = {}): ConsolidateAnswer => ({
   losing_reach_count: 1,
   offers: [],
   preview_sha256: "a".repeat(64),
+  counts_withheld: false,
   ...over,
 });
 
@@ -1732,6 +1733,35 @@ describe("Health → Sources → Duplicates", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     expect(await within(dialog).findByText(/^Grant person:cy reader on col-company/)).toBeTruthy();
     expect(within(dialog).queryByText(unverified)).toBeNull();
+  });
+
+  it("shows no count and offers no confirm when the admin's labels may hide a copy", async () => {
+    const dialog = await openConsolidate(
+      dryRun({
+        counts_withheld: true,
+        preview_sha256: "",
+        retiring: [
+          retiringRow({
+            items: null,
+            shared: null,
+            only_here: null,
+            only_here_named_truncated: null,
+            labelled_rows: null,
+            labelled_rows_truncated: null,
+            outcome: null,
+          }),
+        ],
+        offers: [offer({ opens: [{ namespace: "col-eng", name: "notes", items: null }] })],
+      }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "col-team/wiki: counts withheld; retired, or kept as you chose for items only it holds.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).getByText(/Your labels may hide copies these registrations count/)).toBeTruthy();
+    expect(within(dialog).getByText(/Also opens col-eng\/notes\./)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("counts everyone apart from the people it names", async () => {

@@ -487,26 +487,30 @@ export interface ConsolidateOffer {
   role: "viewer";
   /** The people named in `losing_reach` it keeps reading. */
   keeps: number;
-  opens: { namespace: string; name: string; items: number }[];
+  /** `items` is null where your labels may hide a row of the source's namespace. */
+  opens: { namespace: string; name: string; items: number | null }[];
   opens_truncated: boolean;
   renewal: GrantRenewalPreview;
 }
 
-/** One retiring registration in a consolidation's answer. */
+/** One retiring registration in a consolidation's answer. Its counts are null when the
+ *  answer's `counts_withheld` is true; `labelled_rows` is also null for one read per item
+ *  in an org that may hold a labelled row. */
 export interface ConsolidateRetiring {
   namespace: string;
   name: string;
-  items: number;
-  shared: number;
-  only_here: number;
+  items: number | null;
+  shared: number | null;
+  only_here: number | null;
   only_here_named: string[];
-  only_here_named_truncated: boolean;
-  labelled_rows: number;
-  labelled_rows_truncated: boolean;
+  only_here_named_truncated: boolean | null;
+  labelled_rows: number | null;
+  labelled_rows_truncated: boolean | null;
   decisions: number;
   decisions_kept: number;
   extendable: boolean;
-  outcome: "retire" | "extend" | "keep";
+  /** Null when the counts are withheld and `extend` or `keep_reason` leaves it to them. */
+  outcome: "retire" | "extend" | "keep" | null;
   done: boolean;
 }
 
@@ -522,7 +526,11 @@ export interface ConsolidateAnswer {
   /** A dry run: how many people lose reach, named or not. */
   losing_reach_count: number;
   offers: ConsolidateOffer[];
+  /** '' when `counts_withheld`: such a caller's confirm is refused. */
   preview_sha256: string;
+  /** Your labels may hide a row of a namespace the consolidation counts: no count is
+   *  answered, and an admin whose labels hide none confirms it. */
+  counts_withheld: boolean;
   /** `<provider>: <effect>` notes of what the answer left out: a dry run that could not
    *  check a namespace for the caller lists none of its sources under an offer and notes
    *  `identity: source_opens_unverified`. */

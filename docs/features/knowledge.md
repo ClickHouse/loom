@@ -4963,6 +4963,17 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   every lineage named, so a grant confirmed since, or an outcome that changed, asks for a
   new dry run (`preview_changed`).
 
+The counts go only to an admin whose labels leave out no row of a namespace the
+consolidation counts: the survivor's, each retiring registration's and those of the
+upstream's other registrations. Any other admin's dry run answers `counts_withheld: true`,
+with each count null, no item named, an `outcome` that `extend` or `keep_reason` leaves to
+the counts null, and no `preview_sha256`; its confirm answers `VALIDATION_FAILED` (422,
+`reason: labels_leave_rows_out`), and the dialog says an admin whose labels hide nothing
+there confirms it. `labelled_rows` for a registration read per item is counted only where
+the org may hold no labelled row, since those rows sit in any namespace under labels each
+item's list decides, and an offered grant counts a source's items only where your labels
+leave out no row of its namespace.
+
 A registration that holds items the survivor does not is retired with them unless the
 call sends `extend: true`, which adds the entries of its item list the survivor's lacks
 and leaves it until a later consolidation finds the survivor holding them, or

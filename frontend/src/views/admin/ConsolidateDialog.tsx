@@ -26,6 +26,9 @@ const OPENS_UNVERIFIED =
   "Loom couldn't check whether you can read every namespace, so a grant may open more sources than listed. Reopen this dialog to retry.";
 // The people the dialog names before it counts the rest.
 const NAMED = 20;
+// What a dry run whose counts are withheld says, in place of the confirm.
+const WITHHELD =
+  "Your labels may hide copies these registrations count, so Loom shows no counts and you can't consolidate them. An org admin whose labels hide nothing here can.";
 
 const path = (s: SourceAt) => `${s.namespace}/${s.name}`;
 const people = (n: number) => `${fmtInt(n)} ${n === 1 ? "person" : "people"}`;
@@ -36,15 +39,21 @@ const WIDE: Readonly<Record<string, string>> = {
 };
 const who = (subject: string) => WIDE[subject] ?? subject;
 
-/** What the confirm does with one retiring registration, and what it holds. */
+/** What the confirm does with one retiring registration, and what it holds; its counts and
+ *  an outcome they decide are null when withheld. */
 function retiringLine(r: ConsolidateRetiring): string {
-  const held = `${fmtInt(r.items)} items, ${fmtInt(r.shared)} also in the survivor, ${fmtInt(r.only_here)} only here`;
+  const held =
+    r.items === null
+      ? "counts withheld"
+      : `${fmtInt(r.items)} items, ${fmtInt(r.shared)} also in the survivor, ${fmtInt(r.only_here)} only here`;
   const what =
-    r.outcome === "keep"
-      ? "kept with your reason"
-      : r.outcome === "extend"
-        ? "kept until the survivor's next listing holds its items, which are added to the survivor's"
-        : "retired, with its copies";
+    r.outcome === null
+      ? "retired, or kept as you chose for items only it holds"
+      : r.outcome === "keep"
+        ? "kept with your reason"
+        : r.outcome === "extend"
+          ? "kept until the survivor's next listing holds its items, which are added to the survivor's"
+          : "retired, with its copies";
   return `${path(r)}: ${held}; ${what}.`;
 }
 
@@ -69,7 +78,9 @@ function losingLine(a: ConsolidateAnswer): string | null {
 
 /** The other sources an offered grant opens, and the acknowledgements it renews. */
 function opensWords(o: ConsolidateOffer): { opens: string; renewals: string } {
-  const opens = o.opens.map((s) => `${s.namespace}/${s.name} (${fmtInt(s.items)} items)`);
+  const opens = o.opens.map((s) =>
+    s.items === null ? `${s.namespace}/${s.name}` : `${s.namespace}/${s.name} (${fmtInt(s.items)} items)`,
+  );
   if (o.opens_truncated) opens.push("more");
   const renewals = o.renewal.renewals.length
     ? ` Renews the acknowledgement of ${o.renewal.renewals.map((r) => `${r.namespace}/${r.name}`).join(", ")}.`
@@ -98,8 +109,9 @@ function grantMessage(o: ConsolidateOffer): string {
  * a dry run could not check a namespace, whose sources no offer lists), what each retiring
  * registration holds and what the confirm does with it. Items only a retiring registration
  * holds are extended into the survivor's, kept with a reason, or left to go with it. The
- * confirm sends the dry run's hash after a prompt. Only the newest call's answer is shown.
- * `onClose` says whether it ran.
+ * confirm sends the dry run's hash after a prompt; a dry run whose counts are withheld from
+ * an admin whose labels may hide a copy says so and offers no confirm. Only the newest
+ * call's answer is shown. `onClose` says whether it ran.
  */
 export function ConsolidateDialog({
   org,
@@ -224,7 +236,7 @@ export function ConsolidateDialog({
     }
   };
 
-  const onlyHere = answer?.retiring.filter((r) => r.only_here > 0) ?? [];
+  const onlyHere = answer?.retiring.filter((r) => (r.only_here ?? 0) > 0) ?? [];
   // `extend` adds items only where every registration holding some reads an item list.
   const extendable = onlyHere.length > 0 && onlyHere.every((r) => r.extendable);
   const losing = answer && losingLine(answer);
@@ -273,6 +285,11 @@ export function ConsolidateDialog({
                 )}
               </section>
             )}
+            {answer.counts_withheld && !done && (
+              <p className="m-0 text-warn" role="status">
+                {WITHHELD}
+              </p>
+            )}
             <section aria-label="Retiring registrations" className="space-y-2">
               {answer.retiring.map((r) => (
                 <div key={path(r)} className="space-y-1">
@@ -317,7 +334,7 @@ export function ConsolidateDialog({
         <Button
           type="danger"
           htmlType="button"
-          disabled={busy || done || !answer || !retiring.length}
+          disabled={busy || done || !answer || answer.counts_withheld || !retiring.length}
           onClick={() => void confirm()}
         >
           Consolidate

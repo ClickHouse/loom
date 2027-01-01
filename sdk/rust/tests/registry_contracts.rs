@@ -8938,6 +8938,11 @@ fn knowledge_source_consolidate() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.consolidate:preview_sha256"
     );
+    assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.consolidate:counts_withheld"
+    );
 }
 #[test]
 fn knowledge_source_list_org() {
