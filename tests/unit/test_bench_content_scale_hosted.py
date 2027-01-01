@@ -2728,7 +2728,7 @@ async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_re
     run.chunks, run.copies, run.load_window = 900, 100, (1000.0, 2000.0)
     run.floor_vcpu = 24.0
     searches: list[Any] = []
-    seen: set[tuple[str, tuple[str, ...]]] = set()
+    seen: set[tuple[frozenset[bytes], str, tuple[str, ...]]] = set()
     state = {"cache": load.Cache.WARM}
     service = _Service(searches)
     stage = content_search.Stage.CANDIDATES
@@ -2751,13 +2751,14 @@ async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_re
 
     async def search_once(org, namespaces, text, caller, *, whole_org, tag):
         # Two rescoring rounds, then the candidate statement: slow on a dropped cache and on
-        # a query's first search over its namespaces, and each warm one a little slower than
-        # the last, so past the p95 of warm times alone. It is hedged as the server hedges
-        # it, once its shard has timed enough answers and it runs past their p95; then the
-        # answer and the candidate stage are timed.
+        # a reader's first search of a query over its namespaces, as it rescores and pages
+        # rows another reader does not, and each warm one a little slower than the last, so
+        # past the p95 of warm times alone. It is hedged as the server hedges it, once its
+        # shard has timed enough answers and it runs past their p95; then the answer and the
+        # candidate stage are timed.
         for _ in range(2):
             await vector_leg.rescore_round([], None)
-        read = (text, tuple(namespaces))
+        read = (caller, text, tuple(namespaces))
         cold = read not in seen or state["cache"] is load.Cache.COLD_DATA
         seen.add(read)
         elapsed = 1.0 if cold else 0.01 + len(searches) * 1e-6
@@ -2791,15 +2792,17 @@ async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_re
 
     results = await hosted.cost(run, np.random.default_rng(3))
 
-    # A pass of every class that fills the caches, its slow answers forgotten, then warm
-    # passes until the shard has timed 12 answers: two passes of 9 searches. Then every
-    # class warm by the reference reader, then warm by the whole reader, then cold, each
-    # pass over the same namespaces as the warm ones.
+    # A pass of every class by each reader that fills the caches, its slow answers
+    # forgotten, then warm passes until the shard has timed 12 answers: one pass of each
+    # reader's 9 searches. Then every class warm by the reference reader, then warm by the
+    # whole reader, then cold, each pass over the same namespaces as the warm ones.
     n = len(run.query_texts)
-    warm, priced = searches[: 3 * 3 * n], searches[3 * 3 * n :]
+    warm, priced = searches[: 4 * 3 * n], searches[4 * 3 * n :]
     reference = load.reader(range(math.ceil(run.layouts[hosted.FIXED].groups * 0.3)))
     assert reference != run.caller
-    assert all((s.caller, s.cache) == (reference, load.Cache.WARM) for s in warm)
+    readers = [reference] * 3 * n + [run.caller] * 3 * n
+    assert [s.caller for s in warm] == readers * 2
+    assert all(s.cache is load.Cache.WARM for s in warm)
     passes = [priced[i : i + n] for i in range(0, len(priced), n)]
     want = [(reference, load.Cache.WARM)] * 3 + [(run.caller, load.Cache.WARM)] * 3
     want += [(reference, load.Cache.COLD_DATA)] * 3
@@ -2807,11 +2810,11 @@ async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_re
     for k, cls in enumerate(gates.CLASSES):
         drawn = [[s.namespaces for s in p] for p in passes[k::3]]
         drawn += [[s.namespaces for s in warm[i : i + n]] for i in range(k * n, len(warm), 3 * n)]
-        assert len(drawn) == 6 and all(d == drawn[0] for d in drawn)
+        assert len(drawn) == 7 and all(d == drawn[0] for d in drawn)
         assert all(s.whole_org == (cls == "org") for p in passes[k::3] for s in p)
     # Every priced search runs past the p95 of the warm answers before it and hedges, the
-    # cold ones too, whose answers and stage times join no window; a query's slow first
-    # answer kept in the window would leave the warm ones unhedged.
+    # cold ones too, whose answers and stage times join no window; a reader's slow first
+    # answer of a query kept in the window would leave the later ones unhedged.
     assert all(s.hedge for p in passes for s in p)
     window = settings.content_hedge_window
     for times in (
@@ -2845,23 +2848,24 @@ async def test_the_warm_passes_fill_each_shards_answer_times_or_fail(monkeypatch
     run = _h2_run()
     for i, ns in enumerate(load.NAMESPACES):
         run.entries[ns].shard_ids = lambda i=i: (i,)
-    searched: list[list[str]] = []
-    read: set[tuple[str, int]] = set()
+    narrow = load.reader(range(1))
+    searched: list[tuple[frozenset[bytes], list[str]]] = []
+    read: set[tuple[frozenset[bytes], str, int]] = set()
     dead: set[int] = set()
     percentile = content_search._percentile
     modes: list[tuple[bool, bool]] = []
 
     async def search_once(org, namespaces, text, caller, *, whole_org, tag):
-        assert (org, caller, whole_org) == (load.ORG, run.caller, namespaces == org_scope)
-        searched.append(list(namespaces))
+        assert (org, whole_org) == (load.ORG, namespaces == org_scope)
+        searched.append((caller, list(namespaces)))
         uncut = content_search.budget_s(content_search.ORG) == hosted.UNCUT_S
         assert uncut == (ch.class_timeout_s("read") == hosted.UNCUT_S)
         modes.append((uncut, content_search._percentile is not percentile))
         for ns in namespaces:
             for shard in set(run.entries[ns].shard_ids()) - dead:
-                # A query's first answer from a shard reads what no cache holds.
-                elapsed = 0.01 if (text, shard) in read else 1.0
-                read.add((text, shard))
+                # A reader's first answer of a query from a shard reads what no cache holds.
+                elapsed = 0.01 if (caller, text, shard) in read else 1.0
+                read.add((caller, text, shard))
                 window = settings.content_hedge_window
                 content_search.answer_times(shard, content_search.CANDIDATES).add(elapsed, window)
         return _answer(1.0)
@@ -2870,14 +2874,17 @@ async def test_the_warm_passes_fill_each_shards_answer_times_or_fail(monkeypatch
     org_scope = list(load.NAMESPACES)
     scopes = {"one": [[hosted.FIXED]] * 3, "org": [org_scope] * 3}
 
-    # A pass that fills the caches, its slow answers forgotten; then each pass gives the
-    # first namespace's shard 6 answers and every other 3: two more passes.
-    await hosted.warmed(run, scopes, run.caller)
+    # A pass by each reader that fills the caches, its slow answers forgotten; then each
+    # reader's pass gives the first namespace's shard 6 answers and every other 3: one more
+    # pass of each.
+    await hosted.warmed(run, scopes, (narrow, run.caller))
 
-    assert searched == ([[hosted.FIXED]] * 3 + [org_scope] * 3) * 3
+    one_pass = [[hosted.FIXED]] * 3 + [org_scope] * 3
+    each = [(narrow, ns) for ns in one_pass] + [(run.caller, ns) for ns in one_pass]
+    assert searched == each * 2
     # The filling pass runs uncut and unhedged, so a cold statement reads every list; the
     # warm passes as the server runs them.
-    assert modes == [(True, True)] * 6 + [(False, False)] * 12
+    assert modes == [(True, True)] * 12 + [(False, False)] * 12
     window = settings.content_hedge_window
     for shard in range(len(load.NAMESPACES)):
         times = content_search.answer_times(shard, content_search.CANDIDATES)
@@ -2887,7 +2894,7 @@ async def test_the_warm_passes_fill_each_shards_answer_times_or_fail(monkeypatch
     searched.clear()
     dead.add(7)
     with pytest.raises(RuntimeError, match=r"shards \[7\] timed too few answers"):
-        await hosted.warmed(run, scopes, run.caller)
+        await hosted.warmed(run, scopes, (run.caller,))
     assert len(searched) == (1 + 4) * 6
 
 

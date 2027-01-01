@@ -88,14 +88,15 @@ The legs (`--leg`, every one of the rung's by default):
   the gate holds to the largest size its rule picks.
 - cost, at H2, once the other legs are done: each class searched one search at a time as the
   server runs it, deadlines included, its namespaces drawn as the latency leg draws them, by
-  a reader of `gates.COST_SHARE` of each namespace read whole. An uncut, unhedged pass first
-  fills the caches, then warm searches fill each shard's answer times with warm answers
-  alone, so the warm passes hedge as a warm server does (`warmed`); then every class is
-  searched warm by that reader and by the latency legs' reader, and last with the shards'
-  caches dropped, each search hedging and setting its cut-offs on the warm times as a cold
-  search among a warm server's many warm ones does, so a cold search's GETs include its
-  hedge's (`warm_times`). Each search's statements give its CPU by what it did, its GETs and
-  the bytes they returned, from every replica's query log (`spent`); beside them the search
+  a reader of `gates.COST_SHARE` of each namespace read whole. An uncut, unhedged pass by
+  that reader and by the latency legs' reader, which rescores and pages rows the first never
+  reads, fills the caches; then warm searches by both fill each shard's answer times with
+  warm answers alone, so the warm passes hedge as a warm server does (`warmed`). Every class
+  is then searched warm by each reader, and last by the first with the shards' caches
+  dropped, each search hedging and setting its cut-offs on the warm times as a cold search
+  among a warm server's many warm ones does, so a cold search's GETs include its hedge's
+  (`warm_times`). Each search's statements give its CPU by what it did, its GETs and the
+  bytes they returned, from every replica's query log (`spent`); beside them the search
   service's vCPU read before the load (`Run.floor_vcpu`), the writer service's CPU over the
   load from every replica's metric log, and the codes' bytes a chunk of the first namespace.
   Each of `gates.COST_COMPONENTS` is priced a PB-month at the reference mix from those, at
@@ -120,7 +121,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import copy
 import ctypes
 import functools
 import heapq
@@ -162,7 +162,7 @@ from server.knowledge.app import (
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import chunking, vector_lists
 from server.knowledge.domain.access_groups import AccessScope
-from server.knowledge.domain.content_search import HEDGE_AT
+from server.knowledge.domain.content_search import HEDGE_AT, AnswerTimes
 from server.knowledge.domain.vector_lists import Candidate, Key, Rescored
 from server.knowledge.store import vector_codes
 from server.settings import settings
@@ -1119,15 +1119,7 @@ def warm_times() -> Iterator[None]:
     """This process's answer and stage times kept as they stand: each search of the block
     hedges and sets its cut-offs on them and adds none of its own, as a cold search among a
     warm server's many warm ones does."""
-    answers, stages = content_search.answer_times, content_search.stage_times
-    with (
-        mock.patch.object(
-            content_search, "answer_times", lambda shard, kind: copy.deepcopy(answers(shard, kind))
-        ),
-        mock.patch.object(
-            content_search, "stage_times", lambda shape, stage: copy.deepcopy(stages(shape, stage))
-        ),
-    ):
+    with mock.patch.object(AnswerTimes, "add", lambda *_: None):
         yield
 
 
@@ -1976,12 +1968,14 @@ async def cost_pass(
 
 
 async def warmed(
-    run: Run, scopes: Mapping[str, Sequence[Sequence[str]]], caller: frozenset[bytes]
+    run: Run,
+    scopes: Mapping[str, Sequence[Sequence[str]]],
+    callers: Sequence[frozenset[bytes]],
 ) -> None:
     """One uncut, unhedged pass of each class's searches over its namespaces in `scopes`, by
-    `caller`, to fill the caches, its times then forgotten; then warm passes until every
-    shard they reach has timed `content_hedge_min_samples` candidate answers. RuntimeError
-    when that many passes leave one short."""
+    each of `callers`, to fill the caches, its times then forgotten; then warm passes by
+    each until every shard they reach has timed `content_hedge_min_samples` candidate
+    answers. RuntimeError when that many passes leave one short."""
     shards = {
         shard
         for found in scopes.values()
@@ -1999,12 +1993,13 @@ async def warmed(
     pass_id = uuid.uuid4().hex
 
     async def one_pass() -> None:
-        for cls, found in scopes.items():
-            for i, (namespaces, text) in enumerate(zip(found, run.query_texts, strict=True)):
-                tag = tag_of(pass_id, i)
-                await search_once(
-                    load.ORG, namespaces, text, caller, whole_org=cls == "org", tag=tag
-                )
+        for caller in callers:
+            for cls, found in scopes.items():
+                for i, (namespaces, text) in enumerate(zip(found, run.query_texts, strict=True)):
+                    tag = tag_of(pass_id, i)
+                    await search_once(
+                        load.ORG, namespaces, text, caller, whole_org=cls == "org", tag=tag
+                    )
 
     # The first search of each query may read what no cache holds: no warm answer time, and
     # a deadline would cut its statements before they read every list.
@@ -2127,7 +2122,10 @@ async def cost(run: Run, rng: np.random.Generator) -> dict[str, Any]:
     scopes = {cls: [drawn(cls, rng) for _ in run.query_texts] for cls in gates.CLASSES}
     passes: dict[str, dict[str, list[Spent]]] = {"reference": {}, "whole": {}, "cold": {}}
     with load.generator_embeds(run.source.queries):
-        await warmed(run, scopes, reference)
+        # The latency legs' reader rescores the vectors and pages the passages of groups the
+        # reference reader never reads, so the caches are filled for both: its pass below
+        # reads warm, and the times the cold pass hedges and cuts on are warm times alone.
+        await warmed(run, scopes, (reference, run.caller))
         for name, caller in (("reference", reference), ("whole", run.caller)):
             for cls in gates.CLASSES:
                 passes[name][cls] = await cost_pass(run, cls, scopes[cls], caller, load.Cache.WARM)
