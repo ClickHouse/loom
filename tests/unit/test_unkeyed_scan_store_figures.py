@@ -829,7 +829,7 @@ async def test_the_overlay_gap_read_holds_its_figures_where_labels_may_be(
     async def listing() -> None:
         return None
 
-    async def gap(org: str, namespaces: Any, cap: int, listing: Any) -> pg_memory.Gap:
+    async def gap(org: str, namespaces: Any, cap: int, listing: Any, read: Any) -> pg_memory.Gap:
         gaps.append(list(namespaces))
         return pg_memory.Gap(rows={}, over={}, parked=[])
 
