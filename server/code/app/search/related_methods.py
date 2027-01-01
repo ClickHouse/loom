@@ -13,6 +13,7 @@ from server.code.app.search.go_evidence import select_go
 from server.code.app.search.go_method_path import select_go_path
 from server.code.app.search.java_members import select_java_members
 from server.code.app.search.priors import query_names_file
+from server.code.app.search.python_branches import select_python_branch
 from server.code.app.search.receiver_methods import select_receiver
 from server.code.app.search.rust_evidence import select_rust
 from server.code.app.search.script_evidence import select_script
@@ -173,10 +174,11 @@ async def place_related(
         order = _place_path(st, ranked, query, duplicates)
         if order is not ranked:
             return order
-    # The outline and its constructor can have separate definition hits.
-    # Keep the leading slots and use at most two for the Java methods.
+    # Some selectors reserve enough leading slots for two resolved
+    # definitions, such as an outline and its constructor.
     java = ranked[0].path.endswith(".java")
-    if not _eligible(st, ranked, query, fixed=3 if java else None):
+    python_pair = ranked[0].path.endswith(".py") and len(st.definition_rows) == 2
+    if not _eligible(st, ranked, query, fixed=3 if java or python_pair else None):
         return ranked
     # Resolve the shared question parser here because it imports search.
     from server.code.app.search.function_question import _OTHER_SUBJECT
@@ -191,6 +193,21 @@ async def place_related(
             return ranked
         placed = _place(st, rust.ranked, query, rust.duplicates, rust.selected)
         return ranked if placed is rust.ranked else placed
+    if ranked[0].path.endswith(".py") and st.definition_rows:
+        defined = {str(row["chunk_id"]) for row in st.definition_rows}
+        if branch := select_python_branch(ranked, query, duplicates, defined):
+            return _place(
+                st,
+                ranked,
+                query,
+                duplicates,
+                branch.members,
+                fixed=branch.fixed,
+                entry=branch.entry,
+            )
+        # Other selectors only protect one resolved definition.
+        if python_pair:
+            return ranked
     if ranked[0].path.endswith(".py") and (hook := select_emitted_hook(ranked, query, duplicates)):
         generator, documentation = hook
         return _place(st, ranked, query, duplicates, (generator,), entry=documentation)

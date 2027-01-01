@@ -1,0 +1,278 @@
+"""Keep a named Python call with the branch that decides its result."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.related_methods import place_related
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.app.search.window import _order_window
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
+
+_OPTION = "I call Packet.encode(options={'format': 'text'}). What result do I get?"
+_HOOK = "I registered a @before_write hook. When I call Packet.verify, will the hook run?"
+_ERROR = "With codecs.Packet and PacketError('bad'), what are notes and partial on the outer PacketError?"
+
+
+def _unit(
+    name: str, source: str, start: int, *, module: str = "codecs", outline: bool = False
+) -> CodeUnit:
+    return CodeUnit(
+        unit_id=name,
+        path=f"src/lib/{module}.py",
+        symbol=f"src.lib.{module}::{name}",
+        kind="class_skeleton" if outline else "function",
+        start_line=start,
+        end_line=start + (30 if outline else source.count("\n") - 1),
+        body=source,
+        via="both",
+    )
+
+
+def _state(*definitions: CodeUnit) -> _SearchState:
+    return _SearchState(
+        result=CodeSearchResult(),
+        work={"named_definitions": len(definitions)},
+        model="m",
+        scope=None,
+        constrained=False,
+        shape="issue",
+        legs_mode="hybrid",
+        run_lexical=True,
+        run_vector=True,
+        fusion_signals=True,
+        definition_rows=[
+            dict(chunk_id=u.unit_id, symbol_ids=[u.symbol], kind=u.kind) for u in definitions
+        ],
+    )
+
+
+def _rows(query: str) -> tuple[list[CodeUnit], _SearchState]:
+    if query == _OPTION:
+        caller = _unit(
+            "Packet::encode",
+            "    def encode(self, options):\n        return _render(self.parts, options)\n",
+            10,
+        )
+        lead = _unit("test_encoding", "def test_encoding(): pass\n", 1, module="test_packets")
+        dispatch = _unit(
+            "_render",
+            "def _render(parts, options):\n    for key, value in options.items():\n"
+            '        if key == "format":\n            return _format(parts, value)\n'
+            "    return _raw(parts)\n",
+            30,
+        )
+        branch = _unit("_format", "def _format(parts, value):\n    return value.join(parts)\n", 50)
+        rows, state = [lead, caller, dispatch], _state(caller)
+    elif query == _HOOK:
+        hook = _unit(
+            "before_write",
+            "def before_write(fn):\n    return register(fn, BEFORE_WRITE)\n",
+            1,
+            module="events",
+        )
+        caller = _unit(
+            "Packet::verify",
+            "    def verify(self):\n        self._check(write=False)\n        return True\n",
+            10,
+        )
+        branch = _unit(
+            "Packet::_check",
+            "    def _check(self, *, write=True):\n"
+            "        if write and self.events[BEFORE_WRITE]:\n            self.commit()\n",
+            20,
+        )
+        rows, state = [hook, caller], _state(caller, hook)
+    else:
+        caller = _unit(
+            "Packet::encode",
+            "    def encode(self):\n        try:\n            return self.inner.encode()\n"
+            "        except PacketError as err:\n"
+            "            raise PacketError(err.notes, partial=err.partial)\n",
+            10,
+        )
+        owner = _unit("Packet", "class Packet: ...\n", 1, outline=True)
+        error = _unit(
+            "PacketError", "class PacketError(Exception): ...\n", 1, module="errors", outline=True
+        )
+        branch = _unit(
+            "PacketError::__init__",
+            "    def __init__(self, text, partial=None):\n"
+            "        self.notes = [text] if isinstance(text, str) else text\n"
+            "        self.partial = partial\n",
+            3,
+            module="errors",
+        )
+        rows, state = [caller, error, owner], _state(owner, error)
+    rows.extend(_unit(f"side{i}", f"def side{i}(): pass\n", 100 + i) for i in range(4))
+    rows.append(branch)
+    for i, row in enumerate(rows):
+        row.score = 1 / (i + 1)
+        row.vector_rank = i + 1
+    return rows, state
+
+
+@pytest.mark.parametrize(
+    "query,group",
+    [
+        (_OPTION, ("Packet::encode", "_render", "_format")),
+        (_HOOK, ("Packet::verify", "Packet::_check")),
+        (_ERROR, ("Packet::encode", "PacketError::__init__")),
+    ],
+)
+async def test_only_the_helper_moves_and_its_source_keeps_its_ranks(
+    query: str, group: tuple[str, ...]
+) -> None:
+    rows, st = _rows(query)
+    original = [u.model_copy() for u in rows]
+    result = await place_related(st, rows, query, [])
+    fixed = 2 if query == _HOOK else 3
+    assert [u.unit_id for u in result] == [
+        u.unit_id for u in [*rows[:fixed], rows[-1], *rows[fixed:-1]]
+    ]
+    assert st.body_group == group
+    assert [u.score for u in result] == [u.score for u in original]
+    assert all(
+        u == original[u.vector_rank - 1].model_copy(update={"score": u.score}) for u in result
+    )
+    assert rows == original
+
+
+@pytest.mark.parametrize("query", [_OPTION, _HOOK, _ERROR])
+async def test_duplicate_helpers_and_ambiguous_names_keep_the_order(query: str) -> None:
+    rows, st = _rows(query)
+    other = rows[-1].model_copy(update={"unit_id": "another"})
+    assert await place_related(st, rows, query, [other]) is rows
+    other.symbol += "#2"
+    assert await place_related(st, rows, query, [other]) is rows
+    st.definition_rows[0]["symbol_ids"].append("ambiguous")
+    assert await place_related(st, rows, query, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("query", "index", "before", "after"),
+    [
+        (_OPTION, 2, '"format"', '"size"'),
+        (_OPTION, 2, "_format(parts, value)", "_format(parts, _extra(value))"),
+        (_OPTION, 2, "parts, options", "parts, options, _format=None"),
+        (_OPTION, 1, "_render", "self._render"),
+        (_HOOK, -1, "BEFORE_WRITE", "AFTER_WRITE"),
+        (_HOOK, -1, "if write", "if enabled"),
+        (_HOOK, 1, "write=False", "write=self.write"),
+        (_HOOK, 1, "self._check(", "other._check("),
+        (_ERROR, 0, "raise PacketError", "raise OtherError"),
+        (_ERROR, 0, "except PacketError", "except OtherError"),
+        (_ERROR, 0, "self):", "self, PacketError):"),
+        (_ERROR, 0, "err.notes", "(err := self).notes"),
+        (_ERROR, -1, "self.", "other."),
+    ],
+)
+async def test_the_selected_branch_must_connect_the_named_sources(
+    query: str, index: int, before: str, after: str
+) -> None:
+    rows, st = _rows(query)
+    assert before in rows[index].body
+    rows[index].body = rows[index].body.replace(before, after)
+    assert await place_related(st, rows, query, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("query", [_HOOK, _ERROR])
+async def test_either_named_definition_can_come_first(query: str) -> None:
+    rows, st = _rows(query)
+    i = 0 if query == _HOOK else 1
+    rows[i], rows[i + 1] = rows[i + 1], rows[i]
+    result = await place_related(st, rows, query, [])
+    assert result[: i + 2] == rows[: i + 2]
+    assert result[i + 2].unit_id == rows[-1].unit_id
+
+
+@pytest.mark.parametrize("query", [_OPTION, _HOOK, _ERROR])
+async def test_a_different_subject_or_incomplete_helper_keeps_the_ranking(query: str) -> None:
+    rows, st = _rows(query)
+    for other in (query.replace("Packet", "Parcel"), "Where is " + query):
+        assert await place_related(st, rows, other, []) is rows
+    hidden_decorator = rows[-1].model_copy(update={"body": "@replace\n" + rows[-1].body})
+    decorated = [*rows[:-1], hidden_decorator]
+    assert await place_related(st, decorated, query, []) is decorated
+    rows[-1].elided = True
+    assert await place_related(st, rows, query, []) is rows
+    assert not st.body_group
+
+
+async def test_an_explicit_name_keeps_its_slot_before_the_helper() -> None:
+    rows, st = _rows(_ERROR)
+    query = "I also use side0. " + _ERROR
+    result = await place_related(st, rows, query, [])
+    assert result[:4] == rows[:4]
+    assert result[4].unit_id == rows[-1].unit_id
+
+
+async def test_hook_flag_and_caller_fit_before_a_long_registration_body() -> None:
+    rows, st = _rows(_HOOK)
+    rows[0].body = rows[0].body.replace("fn):", "fn):\n    #" + " registration" * 25)
+    rows[0].end_line += 1
+    rows[-1].body = rows[-1].body.replace("True):", "True):\n        #" + " side effect" * 60)
+    rows[-1].end_line += 1
+    repo = cast(Any, Mock(spec_set=[]))
+
+    async def order(state: _SearchState, k: int) -> list[CodeUnit]:
+        return await _order_window(
+            repo,
+            "o",
+            "ns",
+            state,
+            rows,
+            query=_HOOK,
+            top_k=k,
+            path_prefix="",
+            sort_by="score",
+            min_fan_in=0,
+            exclude_unit_ids=None,
+            allow_forwarded=True,
+        )
+
+    ranked = await order(st, 5)
+    assert ranked == st.result.pool
+    assert st.supporting_ids == ("before_write",)
+    retry = _rows(_HOOK)[1]
+    retry.result.page_offset = 1
+    assert await order(retry, len(rows)) == ranked
+    page = ranked[:5]
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [cards[0], *page[1:3], *cards[3:]]))
+    assert budget_units(page, cap)[0][2].elided
+    await _serve_page(
+        repo,
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=_HOOK,
+    )
+    assert st.result.units[1:3] == page[1:3]
+    assert st.result.tokens_returned <= cap
+    await _serve_page(
+        repo,
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=2,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=_HOOK,
+    )
+    assert st.result.units == budget_units(page[:2], cap)[0]
