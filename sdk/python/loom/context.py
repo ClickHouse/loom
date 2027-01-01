@@ -285,8 +285,9 @@ class ContextClient:
             last line of `rendered`. Sent only when true. Raises `LoomError`
             when the server names the field in `ignored_args`: it built the pack
             unfiltered.
-          omit_abstained: print nothing in the memories or decisions section
-            when its search abstained; `section_meta` still holds `abstain` and
+          omit_abstained: print no hit in the memories or decisions section when
+            its search abstained; the memories section still says a name is marked
+            not an entity, and `section_meta` still holds `abstain` and
             `abstain_reason`. Sent only when true.
           include_vocabulary: the "Team vocabulary" section, the terms this
             namespace's admins defined that the query names (at startup, an

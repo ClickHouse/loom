@@ -430,7 +430,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         input = input.model_copy(update={"query": payload.get("query") or input.query})
     # Read with the flagged rows: a page that omits them all has not exhausted the list.
     verdict = _page_verdict(hits, nxt, offset)
-    dropped_flagged = _omit_flagged_page(input, hits, served_at)
+    dropped_flagged = _omit_flagged_page(input, payload, hits, served_at)
     unit_counts = await _shape_page_hits(
         hits, _page_source_input(input, payload), ranked=not payload.get("reply_cut")
     )
@@ -462,6 +462,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     out._pass_type_check = None if checked is None else checked.model_copy(deep=True)
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters.from_payload(payload)
+    out._omit_choice = dropped_flagged is not None
     out._page_query = str(payload.get("query") or "")
     omitted = frozenset(payload.get("history_omitted") or ())
     if any(h.superseded_by for h in hits):
@@ -491,12 +492,20 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
 
 
 def _omit_flagged_page(
-    input: MemorySearchInput, hits: list[_MemorySearchHit], served_at: list[int]
+    input: MemorySearchInput,
+    payload: dict[str, Any],
+    hits: list[_MemorySearchHit],
+    served_at: list[int],
 ) -> int | None:
     """Under `omit_below_threshold`, take the rows flagged `below_threshold` out of a parked
-    page's `hits`, and their places out of `served_at`; answers how many. None when the
-    call did not ask."""
-    if not input.omit_below_threshold:
+    page's `hits`, and their places out of `served_at`; answers how many, None when the
+    page omits none. A call that says nothing does as the first call did, since a read here
+    can flag a row anew (`recheck_promoted`); a page stored without that choice keeps the
+    call's, the deployment default for the op."""
+    omit = input.omit_below_threshold
+    if omit is None or input._omit_defaulted:
+        omit = payload.get("omit_below_threshold", omit)
+    if not omit:
         return None
     kept = [(at, hit) for at, hit in zip(served_at, hits, strict=True) if not hit.below_threshold]
     dropped = len(hits) - len(kept)
@@ -1387,6 +1396,7 @@ async def _finish_search_output(
     _output._settled_input = input
     # What the reads beside this pass add to (`finish_beside`), for `searched`.
     _output._looked = ctx.looked
+    _output._omit_choice = bool(input.omit_below_threshold)
     if getattr(input, "_merged_into_parent", False):
         # Only this pass's hits reach the caller, through the parent that merges them: the
         # page, the trace log, the exposure record and the hints are the parent's.
@@ -1423,6 +1433,7 @@ async def _finish_search_output(
                     demote_tags=input.demote_tags,
                     counted_notes=_output._counted_notes,
                     tier_stopped=ctx.looked.tier_stopped,
+                    omit_below_threshold=bool(input.omit_below_threshold),
                     extra={**history, "source_filter": _source_filters(input)},
                 )
                 _blob_key = await _pages.store_page(

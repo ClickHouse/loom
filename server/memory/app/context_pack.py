@@ -2580,22 +2580,28 @@ async def _pack_memories(st: _PackState) -> None:
     _put_memories(st, out, hits, actors, tags_of)
 
 
-def _omit_abstained(st: _PackState, name: str, search: MemorySearchOutput) -> bool:
-    """Whether `omit_abstained` leaves section `name` out: its `search` abstained. The
-    section then has no body and no line counted as served, and keeps the verdict in
-    `section_meta`."""
+def _omit_abstained(st: _PackState, name: str, search: MemorySearchOutput, lines: str = "") -> bool:
+    """Whether `omit_abstained` leaves out the hits of section `name`: its `search`
+    abstained. The section then has no body but `lines` and no line counted as served, and
+    keeps the verdict in `section_meta`."""
     if not (st.input.omit_abstained and search.abstain):
         return False
-    st.section_meta[name] = {
-        "source_count": 0,
-        "citations": [],
-        "truncated": False,
-        "char_count": 0,
+    verdict = {
         "abstain": True,
         "abstain_reason": search.abstain_reason,
         "retrieval_confidence": search.retrieval_confidence,
         "retrieval_risk": search.retrieval_risk,
     }
+    if lines:
+        st.put(name, lines, extra_meta=verdict)
+    else:  # an empty body puts no section
+        st.section_meta[name] = {
+            "source_count": 0,
+            "citations": [],
+            "truncated": False,
+            "char_count": 0,
+            **verdict,
+        }
     return True
 
 
@@ -2623,14 +2629,14 @@ def _put_memories(
     budget. The search's `identity` block prints nothing but one line for each name a
     person marked not an entity: first in the section, inside its budget, or alone when
     no hit is printed."""
-    if _omit_abstained(st, "memories", out):
-        return
     input = st.input
     hidden = "\n".join(
         hidden_name_line(entry.asked, entry.namespace, input.namespace)
         for entry in out.identity or ()
         if entry.hidden
     )
+    if _omit_abstained(st, "memories", out, hidden):
+        return
     if not hits:
         st.put("memories", hidden)  # the lines alone: an empty body puts no section
         return

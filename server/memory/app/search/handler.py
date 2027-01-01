@@ -262,6 +262,7 @@ async def _search_op(input: MemorySearchInput) -> MemorySearchOutput:
         from server.settings import settings
 
         input.omit_below_threshold = settings.memory_search_omit_below_threshold
+        input._omit_defaulted = True
     input._private_notes = input._names_replaced = input._follow_replaced = True
     input._ranks_settled = rank_reasons(input.tags)
     # The memories the search withheld for the audience (`audience_count`), the label scope

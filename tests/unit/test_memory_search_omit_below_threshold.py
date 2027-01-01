@@ -136,6 +136,100 @@ async def test_a_page_that_omits_every_row_is_not_the_end_of_the_list(
     assert (page.below_threshold_dropped, page.abstain) == (1, False)
 
 
+@pytest.mark.parametrize("asked", [False, None], ids=["call-said-false", "default-turned-on"])
+async def test_a_later_page_keeps_the_first_calls_choice_over_the_default(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, asked: bool | None
+) -> None:
+    _hold(world, first=0.9, weak=0.2, weaker=0.1)
+    monkeypatch.setattr(settings, "memory_search_omit_below_threshold", asked is False)
+    out = await handler.handle_memory_search_op(
+        _asked(top_k=1, paging=True, omit_below_threshold=asked)
+    )
+    monkeypatch.setattr(settings, "memory_search_omit_below_threshold", True)
+    seen = _keys(out)
+    while out.next_page:
+        out = await handler.handle_memory_search_op(_asked(top_k=1, page=out.next_page))
+        seen += _keys(out)
+        assert "below_threshold_dropped" not in out.model_dump()
+    assert seen == ["first", "weak", "weaker"]
+
+
+@pytest.mark.parametrize(
+    ("default", "asked"),
+    [(True, None), (False, True)],
+    ids=["deployment-omitted", "call-omitted"],
+)
+async def test_a_later_page_of_an_omitting_call_still_counts(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, default: bool, asked: bool | None
+) -> None:
+    _hold(world, first=0.9, weak=0.2, second=0.8)
+    monkeypatch.setattr(settings, "memory_search_omit_below_threshold", default)
+    out = await handler.handle_memory_search_op(
+        _asked(top_k=1, paging=True, omit_below_threshold=asked)
+    )
+    monkeypatch.setattr(settings, "memory_search_omit_below_threshold", False)
+    page = await handler.handle_memory_search_op(_asked(top_k=1, page=out.next_page))
+    assert (_keys(page), page.below_threshold_dropped) == (["second"], 0)
+    assert not page.next_page
+    # the page call's own word wins, and brings back nothing the first call left out
+    said = await handler.handle_memory_search_op(
+        _asked(top_k=1, page=out.next_page, omit_below_threshold=False)
+    )
+    assert (_keys(said), said.below_threshold_dropped) == (["second"], None)
+
+
+async def test_a_page_of_a_reply_cut_keeps_the_first_calls_choice(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold(world, first=0.9, weak=0.2)
+    asked = _asked()
+    out = await handler.handle_memory_search_op(asked)
+    assert _keys(out) == ["first", "weak"]
+    cut = await search_pages.memory_search_parker(out, None, asked)([{}], 1)
+    assert cut is not None
+    monkeypatch.setattr(settings, "memory_search_omit_below_threshold", True)
+    page = await handler.handle_memory_search_op(MemorySearchInput(**cut.arguments))
+    assert _keys(page) == ["weak"]
+
+
+async def test_a_cut_of_a_later_page_keeps_the_first_calls_choice(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold(world, first=0.9, second=0.8, weak=0.2)
+    first = await handler.handle_memory_search_op(_asked(top_k=1, paging=True))
+    asked = _asked(top_k=2, page=first.next_page)
+    out = await handler.handle_memory_search_op(asked)
+    assert _keys(out) == ["second", "weak"]
+    cut = await search_pages.memory_search_parker(out, None, asked)([{}], 1)
+    assert cut is not None
+    monkeypatch.setattr(settings, "memory_search_omit_below_threshold", True)
+    page = await handler.handle_memory_search_op(MemorySearchInput(**cut.arguments))
+    assert _keys(page) == ["weak"]
+
+
+async def test_a_cut_of_a_page_that_left_nothing_out_still_omits(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A count of 0 is a choice too: a row flagged as the cut is read stays out."""
+    _hold(world, first=0.9, second=0.8, third=0.7)
+    first = await handler.handle_memory_search_op(
+        _asked(top_k=1, paging=True, omit_below_threshold=True)
+    )
+    asked = _asked(top_k=2, page=first.next_page)
+    out = await handler.handle_memory_search_op(asked)
+    assert (_keys(out), out.below_threshold_dropped) == (["second", "third"], 0)
+    cut = await search_pages.memory_search_parker(out, None, asked)([{}], 1)
+    assert cut is not None
+
+    async def flag(_: Any, hits: list[Any]) -> None:
+        for hit in hits:
+            hit.below_threshold = True
+
+    monkeypatch.setattr(output, "recheck_promoted", flag)
+    page = await handler.handle_memory_search_op(MemorySearchInput(**cut.arguments))
+    assert (_keys(page), page.below_threshold_dropped) == ([], 1)
+
+
 @pytest.mark.parametrize("fresh_hit", [False, True], ids=["empty-pool", "fresh-hit"])
 async def test_a_retry_whose_rows_are_all_omitted_still_answers(
     monkeypatch: pytest.MonkeyPatch, fresh_hit: bool

@@ -55,13 +55,19 @@ def _pack(
     monkeypatch: pytest.MonkeyPatch,
     hits: list[_MemorySearchHit],
     block: list[IdentityEntry],
+    abstain: bool = False,
     **more: Any,
 ) -> ContextPackOutput:
     """The pack's memories section over a search that answers `hits` and the identity
     block `block`."""
 
     async def search(*a: Any, **k: Any) -> MemorySearchOutput:
-        return MemorySearchOutput.model_construct(results=hits, identity=block or None)
+        return MemorySearchOutput.model_construct(
+            results=hits,
+            identity=block or None,
+            abstain=abstain,
+            abstain_reason="low_confidence" if abstain else "",
+        )
 
     async def no_writers(*a: Any, **k: Any) -> dict[Any, Any]:
         return {}
@@ -101,6 +107,21 @@ def test_a_search_that_served_no_hit_prints_the_line_alone(
     out = _pack(monkeypatch, [], [other, TOM.model_copy(update={"namespace": "team"})])
     assert out.sections["memories"] == "('todo' is marked not an entity in namespace team)"
     assert out.section_meta["memories"]["citations"] == []
+
+
+@pytest.mark.parametrize("keys", [[], ["list"]], ids=["no-hit", "weak-hit"])
+def test_an_omitted_abstaining_section_still_prints_the_line(
+    monkeypatch: pytest.MonkeyPatch, keys: list[str]
+) -> None:
+    """`omit_abstained` leaves out the hits, never the line that a name is hidden."""
+    hits = [_hit(key, "Ship the list.") for key in keys]
+    out = _pack(monkeypatch, hits, [TOM, TODO], abstain=True, omit_abstained=True)
+    assert out.sections["memories"] == HIDDEN
+    assert "Ship the list." not in out.rendered
+    meta = out.section_meta["memories"]
+    assert (meta["abstain"], meta["abstain_reason"]) == (True, "low_confidence")
+    assert (meta["citations"], meta["source_count"]) == ([], 0)
+    assert out._served_rows == []
 
 
 def test_the_line_is_inside_the_sections_budget(monkeypatch: pytest.MonkeyPatch) -> None:
