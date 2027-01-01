@@ -45,9 +45,12 @@ LABELS_RECORDED_MAX: Final = 1_000
 # The hex characters of a keyed hash a row keeps.
 _HMAC_CHARS: Final = 16
 
-# What this request's audit row names the label state its counts are decided under by
-# (`labels`). Unset, or where the label state cannot vouch for it, None.
-_labels: ContextVar[list[str] | None] = ContextVar("loom_served_counts_labels", default=None)
+# The org, namespace and label scope this request's counts were decided under
+# (`counts_whole`), whose lapsed removal entries its audit row names (`labels`). Unset, or
+# where the label state cannot vouch for them, None.
+_labels: ContextVar[tuple[str, str, LabelScope] | None] = ContextVar(
+    "loom_served_counts_labels", default=None
+)
 # This request's answer before a count was cut from it (`answered`).
 _whole: ContextVar[Mapping[str, Any] | None] = ContextVar("loom_served_counts_whole", default=None)
 # Whether the org holds no row some reader of its namespaces is not served
@@ -67,7 +70,8 @@ async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
     the same for every caller, but their size moves with what they count. A request with no
     caller (auth off) has no reader to hide a row from, and is answered them. Keeps, for
     the audit row, the label state the scope was built from (`labels`), none where the
-    scope could not be read."""
+    scope could not be read; it hashes nothing, since only the ops that write such a row
+    ask for it."""
     _whole.set(None)
     scope: LabelScope | None = None
     try:
@@ -77,23 +81,21 @@ async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
     except Exception as e:  # noqa: BLE001 — an unread scope withholds the counts, not the op
         degradations.partial(op, "label_scope_unread", e)
         whole = False
-    _labels.set(None if scope is None else _recorded(org, namespace, scope))
+    _labels.set(_decided(org, namespace, scope))
     if not whole:
         request_work.withhold_store_parts()
     return whole
 
 
-def _recorded(org: str, namespace: str, scope: LabelScope) -> list[str] | None:
-    """The keyed hash of each removal entry of `namespace` whose rule lapsed, whoever holds
-    it, sorted (`label_hmac`). None for a request with no caller, whose scope reads no
-    removal, removals that could not be read, and more than `LABELS_RECORDED_MAX`
-    entries."""
-    if auth_context.current_auth() is None or scope.summary_unread:
+def _decided(
+    org: str, namespace: str, scope: LabelScope | None
+) -> tuple[str, str, LabelScope] | None:
+    """What `labels` names the lapsed removal entries of: None for a scope that could not
+    be read, a request with no caller, whose scope reads no removal, and removals that
+    could not be read."""
+    if scope is None or auth_context.current_auth() is None or scope.summary_unread:
         return None
-    lapsed = {*scope.unheld.get(namespace, ()), *scope.lapsed_held.get(namespace, ())}
-    if len(lapsed) > LABELS_RECORDED_MAX:
-        return None
-    return sorted({label_hmac(org, namespace, entry) for entry in lapsed})
+    return org, namespace, scope
 
 
 def read_labels(org: str, namespace: str, scope: LabelScope) -> frozenset[str]:
@@ -165,10 +167,20 @@ async def audit_counts_shown(
 
 
 def labels() -> list[str] | None:
-    """The keyed hashes this request's audit row names the lapsed removal entries its
-    counts were decided under by (`counts_whole`); None where the label state could not
-    vouch for them."""
-    return _labels.get()
+    """The keyed hash of each removal entry of the namespace whose rule lapsed when this
+    request's counts were decided (`counts_whole`), whoever holds it, sorted
+    (`label_hmac`): what its audit row names them by. None where the label state could not
+    vouch for them, and for more than `LABELS_RECORDED_MAX` entries. Only the audit
+    subjects of the ops whose rows record them call it, so a source read that asks
+    `counts_whole` hashes nothing."""
+    decided = _labels.get()
+    if decided is None:
+        return None
+    org, namespace, scope = decided
+    lapsed = {*scope.unheld.get(namespace, ()), *scope.lapsed_held.get(namespace, ())}
+    if len(lapsed) > LABELS_RECORDED_MAX:
+        return None
+    return sorted({label_hmac(org, namespace, entry) for entry in lapsed})
 
 
 async def held_back(org: str) -> None:

@@ -5957,7 +5957,9 @@ caller counts every row. Where the caller's label scope cannot be read,
   bound to the org and namespace (`label_hmacs`, `served_counts.label_hmac`): an entry
   names a namespace, which would let a reader confirm a guess. The list is null for a
   request with no caller, whose scope reads no removal, for removals that could not be
-  read, and past 1,000 entries (`LABELS_RECORDED_MAX`).
+  read, and past 1,000 entries (`LABELS_RECORDED_MAX`). The hashes are computed when the
+  op builds its audit row (`served_counts.labels`), so a source read, which asks
+  `counts_whole` too, computes none.
 - Every reader of the namespace's audit lists the row, so `audit.list` and
   `erasure.export` cut its counts for each reader when the row is read
   (`served_counts.audit_counts_shown`, `served_counts.audit_subject`). A reader is served
