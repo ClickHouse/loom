@@ -3200,6 +3200,10 @@ it to choose where to search.
   the request fills a part that reads such a figure (`items` or `mode_advice`, both filled
   by default, `progress`, or `cost_30d` to a namespace admin) and left out otherwise
   ([counts over every document](../architecture/labels.md#counts-over-every-document)).
+  The Catalogue shows such a card's documents as "Withheld: your labels may hide
+  documents of this namespace, or could not be read.", and `loom sources catalog` prints
+  `documents withheld`, in place of the dash of a source whose copies were not counted
+  yet.
 - `mode_advice` holds the moves of a data set's mode that its reads, live legs and spend
   over a window advise, computed once a day
   ([mode advice](../architecture/source-contract.md#mode-advice)), with `computed_at` the

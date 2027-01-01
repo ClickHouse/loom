@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
 
@@ -118,14 +118,19 @@ from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of, fenced_class
-from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.record_kinds import KINDS, SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     is_content_hash,
     records_of_versions,
     same_text,
 )
-from server.memory.domain.sensitivity import listed_text, value_reads_high
+from server.memory.domain.sensitivity import (
+    ATTRIBUTE_TAG_PREFIX,
+    SENSITIVITY_TAG_PREFIX,
+    listed_text,
+    value_reads_high,
+)
 from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
@@ -634,19 +639,42 @@ def _served_sha256(r: HistoryVersion) -> str:
     return served_hash({"value": r.value, "value_json": r.value_json})
 
 
+# Tags that say what a version's text holds: the note a person wrote about the row, and
+# the labels a write sets from the text.
+_ABOUT_THE_TEXT: Final = (SET_ASIDE_NOTE, SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
+
+
+def _tags_without_text(r: HistoryVersion, guard: HistoryGuard) -> list[str]:
+    """The tags of a revision memory.history lists without its text: every tag but its
+    set-aside note, free text a person wrote about the row, its `sensitivity:` and
+    `attribute:` labels, which a write sets from the text, and, of a key with a `high`
+    version, its people tags, which name the owner and the decision maker as the text
+    does."""
+    tags = [t for t in r.tags if not t.startswith(_ABOUT_THE_TEXT)]
+    return without_people_tags(tags) if guard.high_key(r) else tags
+
+
 def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _MemoryHistoryRow:
     """`r` as memory.history lists it: its text as `guard` serves it, and the ids its
     `conflict_with` holds among `readable`, those the caller may read. A revision listed
-    without its text of a key with a `high` version is listed without its people tags,
-    which name the owner and the decision maker as the text does."""
+    without its text is listed without its rejection reason, its lock reason, the hash its
+    attestation names and the tags `_tags_without_text` drops, each taken from that text
+    or written about it. `verified_sha256` is served where it names the text the revision
+    serves, which is where memory.get reads the revision, as the head, as `human` or
+    `process`: a revision carries its attestation forward (`rows.ATTESTATION_RESETS`), so
+    it can store the hash of an earlier text. Who attested and when, and the lock's mode
+    and end, are served on every revision."""
     import server.memory.store as memory_repo
 
     withheld = guard.withholds(r)
     valid_from, valid_basis = world_start(r)
     written_at = _version_time(r.version)
-    # The reason is a reviewer's own text and can quote the value: it is served only with
-    # the text. A redaction clears it; a build one release behind redacts and leaves it.
-    text_served = not withheld and r.redacted_at is None
+    # A redacted revision serves no rejection reason (a redaction by a build one release
+    # behind leaves it stored), lock reason or attested hash. Neither does one whose value
+    # the read found no row of.
+    text_served = bool(r.value) and not withheld and r.redacted_at is None
+    sha = _served_sha256(r) if r.value and not withheld else ""
+    attested = text_served and trust.attests(r.verified_by, r.verified_sha256, sha)
     return _MemoryHistoryRow(
         memory_id=r.memory_id,
         version=r.version,
@@ -659,7 +687,7 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
         tombstoned_at=r.tombstoned_at,
         redacted_at=guard.redacted_at(r),
         redaction_reason=guard.redaction_reason(r),
-        content_sha256=_served_sha256(r) if r.value and not withheld else "",
+        content_sha256=sha,
         withheld="refused" if guard.refused(r) else None,
         actor=r.actor,
         source_class=fenced_class(r.source_class),
@@ -670,12 +698,12 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
         if r.status == "rejected" and text_served
         else None,
         conflict_with=[p for p in r.conflict_with if str(p) in readable],
-        tags=list(r.tags) if text_served or not guard.high_key(r) else without_people_tags(r.tags),
+        tags=list(r.tags) if text_served else _tags_without_text(r, guard),
         verified_at=r.verified_at,
         verified_by=r.verified_by,
-        verified_sha256=r.verified_sha256,
+        verified_sha256=r.verified_sha256 if attested else "",
         lock_mode=r.lock_mode,
-        lock_reason=r.lock_reason,
+        lock_reason=r.lock_reason if text_served else "",
         lock_until=r.lock_until,
         valid_from=valid_from,
         valid_basis=valid_basis,
