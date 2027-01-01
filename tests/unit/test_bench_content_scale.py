@@ -2104,19 +2104,18 @@ async def test_the_statements_section_holds_the_most_statements_a_call_of_each_o
         if ch.current_query_tag():
             tags.append(("content.write", ch.current_query_tag()))
 
-    async def reads(servers: Any, tag: str) -> load.Reads:
-        return load.Reads(next(counts), 0, 0, 0, 0.0, 0)
+    async def counted(tag: str) -> int:
+        return next(counts)
 
     monkeypatch.setattr(load, "search_of", search_of)
     monkeypatch.setattr(run, "_get", get)
     monkeypatch.setattr(load, "write_batch", write_batch)
-    monkeypatch.setattr(load, "reads", reads)
     monkeypatch.setattr(run, "STATEMENT_CALLS", 2)
     layout = corpus.Layout(400)
     start = 10**6
 
     found = await run.statement_counts(
-        ingest, KEYED_SPEC, layout, start, corpus.queries(KEYED_SPEC, 3), [], 0
+        ingest, KEYED_SPEC, layout, start, corpus.queries(KEYED_SPEC, 3), [7, 9], counted
     )
 
     # Each call under a tag of its own that names its op first; the most a call sent.

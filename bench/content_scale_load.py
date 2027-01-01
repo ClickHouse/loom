@@ -1231,6 +1231,12 @@ WHERE event_date >= yesterday() AND event_type = 'MutatePart'
 _DELETED_FROM = re.compile(r"\bDELETE FROM (\w+)")
 
 
+def deleted_table(query: str) -> str | None:
+    """The table a lightweight delete's text deletes from, None for a text that names none."""
+    named = _DELETED_FROM.search(query)
+    return None if named is None else named.group(1)
+
+
 @dataclass(frozen=True)
 class Deleted:
     """A masking delete's table, and the rows it read: its own and its mutation's."""
@@ -1249,10 +1255,9 @@ async def masking_deletes(server: Any, since_us: int) -> list[Deleted]:
     out = []
     params = {"tag": MASKING_TAG, "since": since_us}
     for row in await _log_rows(server, _DELETES, params):
-        named = _DELETED_FROM.search(str(row["query"]))
-        if named is None:
+        table = deleted_table(str(row["query"]))
+        if table is None:
             raise ValueError(f"a masking delete that names no table: {row['query']}")
-        table = named.group(1)
         # The log holds a statement with parameters as the server formatted it, without its
         # comment: the pass's masking deletes are those of the tables it masks.
         if table not in content_passes.DROPPED:
