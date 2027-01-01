@@ -226,6 +226,7 @@ from server.knowledge.store import (
     catalog,
     discussion_turns,
     document_facets,
+    document_label_heads,
     document_marks,
     document_parses,
     document_purge,
@@ -468,6 +469,70 @@ class _SettingsRecorder:
                 yield chunk
 
         yield body()
+
+
+@asynccontextmanager
+async def _reads_answer(
+    client: _SettingsRecorder, *answers: list[dict[str, Any]]
+) -> AsyncIterator[None]:
+    """`client`, whose first `query_all` calls answer `answers` in order and every later
+    one none, so a funnel that reads keys or places first sends the statements they
+    lead to."""
+    left = list(reversed(answers))
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        return left.pop() if left else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        yield
+
+
+async def _label_heads_released_deleted(client: _SettingsRecorder) -> None:
+    """The delete of the label heads a release left, whose read finds one key left: the
+    delete's own count follows it."""
+    async with _reads_answer(client, [{"k": 1}]):
+        await steps_memory.delete_label_heads_left_at(
+            "acme",
+            "docs",
+            ["kb://acme/notes.md"],
+            ch=client,  # type: ignore[arg-type]
+        )
+
+
+async def _label_heads_fill(client: _SettingsRecorder) -> None:
+    """The fill, whose read of the places finds a small namespace and one past the batch
+    bound: one copy of the small namespace, one of the large one's month, the marker."""
+    large = document_label_heads.FILL_BATCH_ROWS + 1
+    places = [
+        {"org": "acme", "namespace": "docs", "month": 202601, "n": 1},
+        {"org": "acme", "namespace": "wiki", "month": 202601, "n": large},
+    ]
+    async with _reads_answer(client, places):
+        await document_label_heads.fill(client, progress=lambda _: None)  # type: ignore[arg-type]
+
+
+# The census of the saga whose label heads re-verify counts and deletes.
+_HEADS_CENSUS = datetime(2026, 12, 3, 9, 30)
+
+
+async def _label_heads_left_paged(client: _SettingsRecorder) -> None:
+    """The delete of the label heads an erasure left past the rows that stay one delete
+    binds: its read of those rows finds more of them, its page read one key left, and
+    the delete's own count follows it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(steps_memory, "LABEL_HEADS_KEPT_MAX", 0)
+        async with _reads_answer(client, [{"k": 1}], [{"k": 2}]):
+            await steps_memory.delete_label_heads_left(
+                "acme",
+                "namespace",
+                ["docs"],
+                before=_HEADS_CENSUS,
+                ch=client,  # type: ignore[arg-type]
+            )
 
 
 async def _access_sets_count(client: _SettingsRecorder) -> None:
@@ -5224,6 +5289,48 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         scope=LabelScope(targets=("docs",)),
         ch=c,  # type: ignore[arg-type]
     ),
+    # A delete of documents rows writes each address's label head again from what is left,
+    # or deletes it: the heads decide which held values a reader is shown.
+    "label heads a delete writes again": lambda c: document_label_heads.refresh(
+        "acme",
+        "docs",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The label heads an erasure left without their step: the answer is what is erased.
+    "label heads an erasure left": lambda c: steps_memory.label_heads_left(
+        "acme",
+        "user_id",
+        "alice",
+        before=_HEADS_CENSUS,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Their delete binds the rows that stay, or pages the keys of the rows left.
+    "label heads an erasure left, deleted": lambda c: steps_memory.delete_label_heads_left(
+        "acme",
+        "namespace",
+        ["docs"],
+        before=_HEADS_CENSUS,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "label heads an erasure left, deleted a page at a time": _label_heads_left_paged,
+    # The hold waits whose release finished since: the addresses whose heads it checks.
+    "hold waits released since": lambda c: hold_waits.released_since(
+        datetime(2026, 1, 2),
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The label heads a release left at those addresses, counted, then deleted.
+    "label heads a release left": lambda c: steps_memory.label_heads_left_at(
+        "acme",
+        "docs",
+        ["kb://acme/notes.md"],
+        user_id="alice",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "label heads a release left, deleted": _label_heads_released_deleted,
+    # The fill copies what the heads do not hold yet, and its marker records the copy done.
+    "label heads a fill copies": _label_heads_fill,
     # A write that does not land puts these back; a move copies these where it goes.
     "held rows a write replaces": lambda c: held_items.stored_rows(
         "acme",

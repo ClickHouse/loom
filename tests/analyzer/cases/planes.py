@@ -2683,16 +2683,17 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # over other namespaces the call names.
     window, session = (_DT, _DT), "mcp-" + "0" * 40
     own, both = runs.run_label("r1", window), runs.run_label("r1", window, session)
-    report = [Reported("k1", 1)]
-    await runs.receipted_items(ch, ORG, NS, own, report)
-    await runs.receipted_items(ch, ORG, NS, both, report)
-    await runs.receipted_items(ch, ORG, NS, own, report, others=["team"])
-    await runs.receipted_items(ch, ORG, NS, both, report, others=["team"])
+    # A memory item is read only in the namespaces whose keys the caller may be served.
+    report, judged = [Reported("k1", 1)], [NS]
+    await runs.receipted_items(ch, ORG, NS, own, report, memory_in=judged)
+    await runs.receipted_items(ch, ORG, NS, both, report, memory_in=judged)
+    await runs.receipted_items(ch, ORG, NS, own, report, others=["team"], memory_in=judged)
+    await runs.receipted_items(ch, ORG, NS, both, report, others=["team"], memory_in=judged)
     # The same read narrowed to named items, and for one request in place of a run, as
     # a caller who administers the namespace is listed it.
     request = runs.request_label("q1", admin=[NS], own_subjects=["ana"])
-    await runs.receipted_items(ch, ORG, NS, own, report, keys=["k1"])
-    await runs.receipted_items(ch, ORG, NS, request, [])
+    await runs.receipted_items(ch, ORG, NS, own, report, keys=["k1"], memory_in=judged)
+    await runs.receipted_items(ch, ORG, NS, request, [], memory_in=judged)
     # Whether receipts were kept when the run began, the passages of the documents it
     # was served, and the runs one item was served to.
     await runs.receipts_kept_by(ch, ORG, NS, _DT)

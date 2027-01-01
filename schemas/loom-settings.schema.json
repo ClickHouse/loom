@@ -6177,12 +6177,6 @@
           "type": "integer",
           "description": "Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval."
         },
-        "knowledge_source_held_max_rows_to_read": {
-          "default": 5000000,
-          "minimum": 100000,
-          "type": "integer",
-          "description": "Rows a held list's page or held_now's count may read where the caller's labels hide documents of the namespace; past it the list answers 422 held_list_too_large, held_now null."
-        },
         "knowledge_source_linear_comment_reconcile_days": {
           "default": 7,
           "maximum": 30,

@@ -1158,6 +1158,7 @@ FROM loom.read_receipts
 WHERE org = {org:String} AND namespace IN {nss:Array(String)}
   AND (namespace = {ns:String}
        OR (ts >= toStartOfSecond({opened:DateTime64(3)}) AND ts <= {closed:DateTime64(3)}))
+  AND (kind != 'memory' OR namespace IN {memory_in:Array(String)})
   AND run_id = {rid:String}
 GROUP BY namespace, kind, item_key
 ORDER BY (kind = 'memory' AND namespace = {ns:String}
@@ -1168,7 +1169,11 @@ LIMIT {lim:UInt32}
 
 `{ns}` is the run's namespace and `{nss}` holds it and the others the call named.
 `{reported}` holds the report's keys and `{named}` the version each one names, 0 for a
-key that names none.
+key that names none. `{memory_in}` holds the namespaces whose memory keys the caller may be
+served, none once the wait for Postgres failed. `{lim}` is one more than the 5,000 items
+the judgment of those keys takes, or than the 500 the answer keeps when `{memory_in}` is
+empty: the statement and that judgment are private work, and the answer's cut of 500 items
+follows the judgment ([labels](labels.md#reading-a-shadow) gives the rule).
 
 The report is read from the run's row: `memories_used` with `used_versions`, the version
 the client named beside each key (`reported_entries` in

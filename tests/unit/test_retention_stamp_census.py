@@ -152,6 +152,18 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/discussion_turns.py", "<module>"): (
         "a recording link change copies the turn map in the same namespace"
     ),
+    ("server/knowledge/store/document_label_heads.py", "rewrite"): (
+        "the label heads, which carry no retention stamps (the retention reconcile gives the "
+        "table the documents' TTL on the copied `ingested_at`): an address's newest rows of "
+        "`loom.documents`, copied within one (org, namespace)"
+    ),
+    ("server/knowledge/store/document_label_heads.py", "_fill_copy"): (
+        "the label heads, which carry no retention stamps: the rows `loom.documents` held "
+        "before the view, each copied within its own (org, namespace)"
+    ),
+    ("server/knowledge/store/document_label_heads.py", "<module>"): (
+        "the label heads' fill marker (`org = ''`), which carries no retention stamps"
+    ),
     ("server/knowledge/store/held_items.py", "carry_decisions"): (
         "held-item decisions, outside namespace retention: each copied within its "
         "(org, namespace) at its document's floor revision"
