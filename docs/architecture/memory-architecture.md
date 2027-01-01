@@ -2604,22 +2604,25 @@ no code state. A relabel in place keeps the name, so the links stay.
 
 A row moved between the target and its derived shadow with its text, by a labelled
 restatement or a declassification, tombstones its row under the old name as it writes
-the new one. A served row with no link under its name, whose id holds live links under
-the other name of its namespace all made from the same inputs, takes copies of those
-links with their state, baseline, `changed_since` and changed callees when a read of the
-heads of its id, taken for such a row alone, finds no live row under the other name.
+the new one, with source trace `superseded:label` (`labels.left_by_a_move`). A served row
+with no link under its name, whose id holds live links under the other name of its
+namespace all made from the same inputs, takes copies of those links with their state,
+baseline, `changed_since` and changed callees when a read of the heads of its id, taken
+for such a row alone, finds every row of the id under the other name left by a move.
 Beside a live row there, as for a shared row written again after a delete that left its
 kept version, or a kept version written with the shared row's text, the row is linked
 anew from its own text: the other row's links hold that row's code state, which a reader
-of this one may not be served. Each copy takes a fresh version, so it outlasts the
-tombstone of an earlier copy at its key, and is left uncovered so the follow engine
-checks it at the next head; the pass reads the row again after the insert, as it does a
-row it links, and links a text rewritten meanwhile. `memory.get`, `memory.list`,
-`memory.bulk_get`, `memory.get_by_id`, a symbol's lessons and the path lessons serve the
-code state the copies hold. The pass over a moved row's tombstone drops the old links. A
-row moved with another text is linked anew. The backfill reads rows by identity, so it
-can read a moved row's tombstone first: the old links go, and the moved row is linked
-anew.
+of this one may not be served. So is a row beside one a delete left there, as for the
+shared row rewritten with its kept version's text, or restored, in the batch in which
+the person deleted that version, and a row whose id holds no head there. Each copy takes
+a fresh version, so it outlasts the tombstone of an earlier copy at its key, and is left
+uncovered so the follow engine checks it at the next head; the pass reads the row again
+after the insert, as it does a row it links, and links a text rewritten meanwhile.
+`memory.get`, `memory.list`, `memory.bulk_get`, `memory.get_by_id`, a symbol's lessons
+and the path lessons serve the code state the copies hold. The pass over a moved row's
+tombstone drops the old links. A row moved with another text is linked anew. The
+backfill reads rows by identity, so it can read a moved row's tombstone first: the old
+links go, and the moved row is linked anew.
 
 `namespace.restore` with `rebind_agent` writes a snapshot of a namespace into that
 namespace with each memory's id under the other agent, so one id has rows under two keys

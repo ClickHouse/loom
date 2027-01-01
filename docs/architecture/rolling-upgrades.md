@@ -36585,6 +36585,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_unlinked.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1380. **A moved row copies only the code links of the version its move left** (no
+      migration, no setting, no stored form, no wire field; `code_links._moved`). N's
+      linking pass copies the links of a row's id under the other name of its namespace
+      only when every row of the id stored there is the version a move left, a
+      tombstone with source trace `superseded:label`, and links the row anew from its own
+      text otherwise. N-1 copies them whenever it finds no live row of the id there, so a
+      row written with the text of the other row of its id, or restored, in the batch
+      that deleted that row takes the deleted row's code state: the shared row the state
+      of a person's kept version, or a kept version the state of the shared row. While
+      both builds run the link worker, such a row holds copies or links of its own by the
+      build whose pass read the batch, and reads serve them until a write of the row
+      links it again. N's head reads of the link worker select `source_trace`, a column
+      both builds store. Both builds read and write rows of the same shapes, so a
+      rollback needs no step, and no operator step is needed.
+      `tests/unit/test_code_links_own_row.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -712,7 +712,8 @@ SELECT org, namespace, agent, user_id, session_id, memory_key, actor,
        toString(content_sha256) AS sha,
        CAST(status AS String) AS status, tombstoned_at,
        pinned, lock_mode, lock_until, verified_by, verified_sha256, verified_at,
-       confirmed_at, sensitivity, updated_at, memory_type, valid_to, invalid_at, temporal_anchor
+       confirmed_at, sensitivity, updated_at, memory_type, valid_to, invalid_at, temporal_anchor,
+       source_trace
 FROM loom.memory FINAL
 """
 # The `_HEADS` columns a stored row holds under the same name.
@@ -720,7 +721,7 @@ _HEAD_FIELDS = (
     "org", "namespace", "agent", "user_id", "session_id", "memory_key", "actor", "value",
     "tags", "files", "tombstoned_at", "pinned", "lock_mode", "lock_until", "verified_by",
     "verified_sha256", "verified_at", "confirmed_at", "sensitivity", "updated_at", "memory_type",
-    "valid_to", "invalid_at", "temporal_anchor",
+    "valid_to", "invalid_at", "temporal_anchor", "source_trace",
 )  # fmt: skip
 
 
