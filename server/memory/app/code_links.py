@@ -191,10 +191,11 @@ class _Sorted:
         self, live: Collection[tuple[str, ...]]
     ) -> tuple[list[LinkRow], list[dict[str, Any]]]:
         """The copies of the memories of `across` that moved, whose row under the other
-        name is no longer `live`, and those memories. A move tombstones the old name's row
-        as it writes the new one. A memory beside a live row of its id under the other
-        name, a shared row and a person's kept version of it, holds a code state of its
-        own: it goes to `todo`, to be linked anew."""
+        name (the same writer and id, `store.other_name`) is no longer `live`, and those
+        memories. A move tombstones the old name's row as it writes the new one. A memory
+        beside a live row of its writer and id under the other name, a shared row and a
+        person's kept version of it, holds a code state of its own: it goes to `todo`, to
+        be linked anew."""
         copies: list[LinkRow] = []
         copied: list[dict[str, Any]] = []
         for cns, r, links in self.across:
@@ -241,8 +242,9 @@ def _copied_across(
     memory: dict[str, Any], existing: Mapping[StoredAt, list[LinkRow]]
 ) -> list[LinkRow]:
     """The links of `memory`, which holds none of its own, copied from its row under the
-    other name of its namespace (`store.other_name`) when every live link that row holds
-    was made from the same inputs. A pass writes them only for a row moved there with its text, a
+    other name of its namespace, the same writer and id (`store.other_name`), when every
+    live link that row holds was made from the same inputs. Another writer's row of the
+    id there gives none. A pass writes them only for a row moved there with its text, a
     labelled restatement or a declassification, whose row under the old name is deleted
     (`_Sorted.settle`): the copies say what the old links say of the code. Each keeps its
     state, baseline, `changed_since` and changed callees; the pass of the row left behind

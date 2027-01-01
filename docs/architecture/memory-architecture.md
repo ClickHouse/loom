@@ -2618,14 +2618,16 @@ stay.
 
 A row moved between the target and its derived shadow with its text, by a labelled
 restatement or a declassification, tombstones its row under the old name as it writes
-the new one. A served row with no link under its name, whose id holds live links under
-the other name of its namespace all made from the same inputs, takes copies of those
-links with their state, baseline, `changed_since` and changed callees when a read of the
-heads of its id, taken for such a row alone, finds no live row under the other name.
-Beside a live row there, as for a shared row written again after a delete that left its
-kept version, or a kept version written with the shared row's text, the row is linked
-anew from its own text: the other row's links hold that row's code state, which a reader
-of this one may not be served. Each copy takes a fresh version, so it outlasts the
+the new one. A served row with no link under its name takes copies only from the row of
+the same writer and id under the other name of its namespace (`store.other_name`): when
+every live link that row holds was made from the same inputs, it copies those links with
+their state, baseline, `changed_since` and changed callees, once a read of the heads of
+its id, taken for such a row alone, finds no live row of that writer and id under the
+other name. Another writer's row of the id there neither gives copies nor keeps them
+back. Beside a live row of the same writer there, as for a shared row written again
+after a delete that left its kept version, or a kept version written with the shared
+row's text, the row is linked anew from its own text: the other row's links hold that
+row's code state, which a reader of this one may not be served. Each copy takes a fresh version, so it outlasts the
 tombstone of an earlier copy at its key, and is left uncovered so the follow engine
 checks it at the next head; the pass reads the row again after the insert, as it does a
 row it links, and links a text rewritten meanwhile. `memory.get`, `memory.list`,

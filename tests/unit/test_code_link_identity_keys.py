@@ -257,6 +257,38 @@ async def test_a_page_of_links_ends_after_every_writers_link_of_its_last_place(
     assert pages == [[("p1", "a")], [("p2", "a"), ("p2", "b")], [("p3", "a")], links[4:], []]
 
 
+def _pending(path: str, agent: str, version: int) -> str:
+    """A pending link at `path` of the memory `_MID`, made from the row `agent` wrote, at
+    `version`."""
+    return (
+        "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
+        "namespace, memory_id, memory_key, agent, user_id, session_id, state, version) "
+        f"VALUES ('o', 'c', '{path}', 'q', 'n', '{_MID}', 'k', '{agent}', 'u', '-', "
+        f"'pending', {version})"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_page_of_pending_names_ends_after_every_writers_row_at_its_last_version(
+    tmp_path: Path,
+) -> None:
+    """The original's and the copy's pending links at one place and version share the
+    cursor a page of pending names starts after (its version and a digest of the place
+    and memory): a page that reaches one of them takes both, so neither is passed over."""
+    ch = KeptCH(tmp_path, ddl("memory_code_links"))
+    links = [("p1", "a", 1), ("p2", "a", 2), ("p2", "b", 2), ("p3", "a", 3)]
+    for link in links:
+        await ch.execute(_pending(*link))
+    pages: list[list[tuple[str, str, int]]] = []
+    after: tuple[int, str] | None = None
+    while not pages or after is not None:
+        rows, after = await code_links.pending(
+            "o", "c", days=1, after=after, before=10, limit=2, ch=ch
+        )
+        pages.append(sorted((r["path"], r["agent"], int(r["version"])) for r in rows))
+    assert pages == [links[:3], links[3:]]
+
+
 class _ReadCounted:
     """A client over `kept` that notes the rows ClickHouse read for each read of the
     links."""

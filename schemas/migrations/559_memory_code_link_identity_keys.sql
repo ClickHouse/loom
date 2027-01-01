@@ -28,18 +28,30 @@
 -- newest a tombstone and writes nothing. It reads only the memories that hold rows of
 -- more than one identity under one name, told apart by a hash of the identity, whose
 -- minimum and maximum hold half the memory a tuple of its strings holds for each memory
--- of the table. As a statement before the target it is a step on the old key, run where
--- the rows are copied (docs/development/migrations.md).
+-- of the table. It ranks their rows by place, identity, version and tombstone alone, and
+-- reads in full only the rows it tombstones, joined back on those columns: ranking whole
+-- rows held every column of every such memory in memory. As a statement before the
+-- target it is a step on the old key, run where the rows are copied
+-- (docs/development/migrations.md).
 INSERT INTO loom.memory_code_links
-SELECT * EXCEPT (retracted) REPLACE (
-    retracted AS version, now() AS tombstoned_at, now() AS checked_at, '' AS suggestion,
+SELECT l.* REPLACE (
+    t.retracted AS version, now() AS tombstoned_at, now() AS checked_at, '' AS suggestion,
     '' AS judged_hash, [] AS deps_changed, 0 AS deps_more)
-FROM (
-    SELECT * FROM (
-        SELECT *,
+FROM loom.memory_code_links AS l
+INNER JOIN (
+    SELECT org, code_namespace, path, qualified_name, namespace, memory_id,
+           agent, user_id, session_id, memory_key, version, retracted
+    FROM (
+        SELECT org, code_namespace, path, qualified_name, namespace, memory_id,
+               agent, user_id, session_id, memory_key, version, tombstoned_at,
                max(version) OVER (
                    PARTITION BY org, code_namespace, path, qualified_name, namespace, memory_id
-               ) - 1 AS retracted
+               ) - 1 AS retracted,
+               row_number() OVER (
+                   PARTITION BY org, code_namespace, path, qualified_name, namespace, memory_id,
+                                agent, user_id, session_id, memory_key
+                   ORDER BY version DESC, tombstoned_at IS NULL
+               ) AS nth
         FROM loom.memory_code_links
         WHERE (org, namespace, memory_id) IN (
             SELECT org, namespace, memory_id FROM loom.memory_code_links
@@ -47,12 +59,14 @@ FROM (
             HAVING min(sipHash128(agent, user_id, session_id, memory_key))
                 != max(sipHash128(agent, user_id, session_id, memory_key))
         )
-        ORDER BY version DESC, tombstoned_at IS NULL
-        LIMIT 1 BY org, code_namespace, path, qualified_name, namespace, memory_id,
-                   agent, user_id, session_id, memory_key
     )
-    WHERE tombstoned_at IS NULL AND version <= retracted
-);
+    WHERE nth = 1 AND tombstoned_at IS NULL AND version <= retracted
+) AS t
+ON l.org = t.org AND l.code_namespace = t.code_namespace AND l.path = t.path
+    AND l.qualified_name = t.qualified_name AND l.namespace = t.namespace
+    AND l.memory_id = t.memory_id AND l.agent = t.agent AND l.user_id = t.user_id
+    AND l.session_id = t.session_id AND l.memory_key = t.memory_key
+    AND l.version = t.version;
 
 CREATE TABLE loom.memory_code_links
 (
@@ -115,13 +129,22 @@ SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 -- The same step for the refs: each identity's live newest ref older than the newest row
 -- at its memory's ref is tombstoned one version below it.
 INSERT INTO loom.memory_event_refs
-SELECT * EXCEPT (retracted) REPLACE (retracted AS version, now() AS tombstoned_at)
-FROM (
-    SELECT * FROM (
-        SELECT *,
+SELECT r.* REPLACE (t.retracted AS version, now() AS tombstoned_at)
+FROM loom.memory_event_refs AS r
+INNER JOIN (
+    SELECT org, namespace, memory_id, code_namespace, ref,
+           agent, user_id, session_id, memory_key, version, retracted
+    FROM (
+        SELECT org, namespace, memory_id, code_namespace, ref,
+               agent, user_id, session_id, memory_key, version, tombstoned_at,
                max(version) OVER (
                    PARTITION BY org, namespace, memory_id, code_namespace, ref
-               ) - 1 AS retracted
+               ) - 1 AS retracted,
+               row_number() OVER (
+                   PARTITION BY org, namespace, memory_id, code_namespace, ref,
+                                agent, user_id, session_id, memory_key
+                   ORDER BY version DESC, tombstoned_at IS NULL
+               ) AS nth
         FROM loom.memory_event_refs
         WHERE (org, namespace, memory_id) IN (
             SELECT org, namespace, memory_id FROM loom.memory_event_refs
@@ -129,12 +152,13 @@ FROM (
             HAVING min(sipHash128(agent, user_id, session_id, memory_key))
                 != max(sipHash128(agent, user_id, session_id, memory_key))
         )
-        ORDER BY version DESC, tombstoned_at IS NULL
-        LIMIT 1 BY org, namespace, memory_id, code_namespace, ref,
-                   agent, user_id, session_id, memory_key
     )
-    WHERE tombstoned_at IS NULL AND version <= retracted
-);
+    WHERE nth = 1 AND tombstoned_at IS NULL AND version <= retracted
+) AS t
+ON r.org = t.org AND r.namespace = t.namespace AND r.memory_id = t.memory_id
+    AND r.code_namespace = t.code_namespace AND r.ref = t.ref AND r.agent = t.agent
+    AND r.user_id = t.user_id AND r.session_id = t.session_id
+    AND r.memory_key = t.memory_key AND r.version = t.version;
 
 CREATE TABLE loom.memory_event_refs
 (
