@@ -1109,19 +1109,17 @@ async def _reviewed_row(org: str, memory_id: str) -> tuple[MemoryRow, str]:
         collection, ns = found
     with private_answer(bool(collection)):
         row = await live_head_by_id(org, ns, memory_id, shared=True) if ns is not None else None
-    item = await _admitted_item(collection, row) if collection and row is not None else ""
+    item = ""
+    if collection and row is not None:
+        item = await decision_mirror.admitted_item(
+            row.org, collection, row.namespace, row.memory_key
+        )
     if row is None or (collection and not item):
         raise _not_found(memory_id)
     refuse_wildcard_row(row.namespace)
     if collection:
         _note_per_item_audit(row, collection, item)
     return row, collection
-
-
-async def _admitted_item(collection: str, row: MemoryRow) -> str:
-    """The item the per-item decision `row` governs from, when that item's list admits the
-    caller now; '' otherwise."""
-    return await decision_mirror.admitted_item(row.org, collection, row.namespace, row.memory_key)
 
 
 def _note_per_item_audit(row: MemoryRow, collection: str, item: str) -> None:
