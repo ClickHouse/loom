@@ -217,8 +217,10 @@ async def _consolidate_identity(
         ch=ch,
     )
     # A row whose value reads as high, whatever its label, is never sent to the fold model,
-    # whose output becomes a plain profile section. Nor is one that carries removals: the
-    # section is stored through profile.set, which stores none of them.
+    # whose output becomes a plain profile section. The sources already leave out a row
+    # that carries removals or a label set, since the section is stored through
+    # profile.set, which stores neither: `derive_from` is the funnel every derivation's
+    # input goes through, and leaves none out here.
     rows = [r for r in rows if not value_reads_high(r.get("value"))]
     rows = derivations.derive_from(WORKER, rows, gated=False)
     facts = render_fold_input(rows)

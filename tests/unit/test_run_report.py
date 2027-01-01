@@ -29,6 +29,7 @@ from server.tasks.domain.session_runs import session_run_id
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_run_ledger import (
     T0,
+    _items_stored,
     _none_hidden,
     _run_row,
     _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
@@ -117,8 +118,10 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> Callable[..., _Ledger]:
         ch = _Ledger(**{"environment": "claude-code", **run})
         ch.install(monkeypatch, "server.tasks.app.run")
         monkeypatch.setattr(memory_repo, "record_usage_event", ch.record)
-        # run.reliance judges the report's keys: the caller reads every row at each.
+        # run.reliance judges the report's keys: the caller reads every row at each, and
+        # every document and skill its receipts name.
         monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
+        _items_stored(monkeypatch)
         return ch
 
     return make

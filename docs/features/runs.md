@@ -1205,7 +1205,8 @@ served by the same rule: none while your labels may hide a row of the namespace,
 otherwise each key only while every row stored at it is one you read. A key left out
 answers as if the list never held it, and so does its version in `used_versions`.
 `run.get` judges them in the read that judges its recalled keys, and `run.reliance` judges
-its report's keys and the memory items its receipts name by the same rule
+its report's keys and the memory items its receipts name by the same rule, and the
+documents and skills its receipts name by the rule a read of each takes
 ([what is not listed](#what-is-not-listed)). `run.list` judges every key of a
 page in one read, made when `fields` asks for one of those lists or for `used_versions`, or
 names no field, as the SDKs' default does: one statement for the keys, a read of the derived
@@ -1618,13 +1619,21 @@ kept, then the items served most recently.
 Those bounds are on the answer, not on the read. The read's cost grows with the receipts
 the named namespaces keep and with the receipts that carry the run's id. An id that one
 long-lived client sends on every read is the costly case: it is one list of every read
-labelled with it. The read runs under the caller-shaped caps
-(`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its time and memory peers); one that needs
-more answers 422, and a run id of its own for each run avoids it. A call that names
-other namespaces is one statement over all of them, so its 422 also says to name fewer.
+labelled with it, and a run id of its own for each run keeps the read short. Each other
+namespace a call names adds the receipts it keeps to the one statement's cost. The read
+also takes the receipts of keys whose items the caller is not served, so it runs under no
+caller-shaped row or memory cap (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`,
+`LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`), which would count them. Its grouping spills to
+disk past 256 MiB, though one item's recorded pairs, which do not split, can take memory
+past it. Its time is bounded by `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S` or by the read
+deadline (`LOOM_CH_TIMEOUT_READ_S`), each 30 s by default, whichever is shorter, and by
+nothing when both are 0.
+Its time, and so whether it ends inside that bound, still grows with those receipts, as do
+its latency, its memory through one item's pairs, and whether the spill runs out of
+temporary disk: none of them answers 422, but a read past the bound answers 504.
 
 For [a run opened in an MCP session](#a-run-opened-in-an-mcp-session) the cost also grows
-with the receipts of the session's run, and a run id of its own does not avoid the 422:
+with the receipts of the session's run, and a run id of its own does not keep it short:
 such a run has one. The run's window decides which of the session's receipts are grouped
 into the list, not which are read. The read takes every granule of the run's namespace
 that holds a receipt of the session's run, in the window or not, so a run of five seconds
@@ -1632,8 +1641,9 @@ opened in a session that has read the namespace for weeks reads the granules tha
 those weeks' receipts. Closing the run bounds what is grouped. A new MCP session bounds
 what is read: its run starts with no receipt, and a run opened in it names that run.
 
-A read past the read deadline (`LOOM_CH_TIMEOUT_READ_S`, 30 s by default) fails the op.
-Neither a 422 nor a failed read answers a partial list.
+No failed read answers a partial list. With `include_content`, the read of the passages of
+the documents listed takes their receipts alone and runs under the caller-shaped caps:
+past one it answers 422 and says what narrows it.
 [The op that reads a run](../architecture/read-receipts.md#the-op-that-reads-a-run) gives
 the measured cost.
 
@@ -1660,12 +1670,12 @@ those its agent reported using, "at least" the first on a cut list. It shows a
 Namespace column when an item was read outside the run's namespace, and says under the
 list which namespaces were read and how many were not. After a refusal it offers the
 run's namespace alone. When the answer names `stored_keys_unread` in `degraded`, it says
-above the list that the list leaves out the memories, which could not be checked against
-your access this time, adds "Try again in a moment." unless the run is past one of the
-bounds or a key read answered more rows than its ceiling (`KeyRowsPastCeiling`), which a
-retry meets again, and lists the rest. A memory's key opens the memory in the namespace that
-holds it; a document's opens it on the Documents page only when the Runs page's namespace
-holds it, since the Documents page reads that namespace.
+above the list that the list leaves out the memories, documents and skills, which could not
+be checked against your access this time, adds "Try again in a moment." unless the run is
+past one of the bounds or a key read answered more rows than its ceiling
+(`KeyRowsPastCeiling`), which a retry meets again, and lists the rest. A memory's key opens
+the memory in the namespace that holds it; a document's opens it on the Documents page only
+when the Runs page's namespace holds it, since the Documents page reads that namespace.
 
 Each memory and document row with a revision listed offers **Report a problem…**, which
 files a [problem report](knowledge.md#knowledge-reports) about the item in the namespace
@@ -1774,16 +1784,34 @@ answers without the session's reads while a rolling upgrade lasts
   key, and none of a namespace where your labels may hide a row
   ([labels](../architecture/labels.md)). A key left out answers as if the run was never
   served it and never reported it, takes no place in the 500 items, and a request whose
-  every receipt is of such a key answers `found: false`. Under the Postgres
-  memory authority the call first waits for ClickHouse once, for what your
-  label scope admits, loaded once over every namespace the call names, and it
-  judges a namespace's keys only where that scope and the namespace's own scope
-  both read every row. When that wait fails, the judgment of the keys does
-  not end within the op's latency budget or reads more rows than its keys' ceiling, or the
-  receipts hold more than 5,000 items or name, with the report, more than 5,000 keys, no
-  memory item and no reported key is listed, `degraded` names `stored_keys_unread` and the
-  coverage's gaps name `access_unchecked`, so the coverage is not complete; documents,
-  skills and catch-up positions are still listed.
+  every receipt is of such a key answers `found: false`.
+- **A document or a skill a read of it would not find for you.** A document is listed only
+  while you read its newest row, under the namespace or a derived shadow you read, a
+  deleted one included; one whose newest row your labels leave out, and one no row holds
+  now, are not. A deleted document stays listed, though `knowledge.get` serves no deleted
+  head: the run read it. A document reads withhold is not listed while they withhold it: a
+  copy of a source whose connection nobody verified within the bound
+  ([withheld copies](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
+  a document of a source past its deletion bound, and one of a source past the deadline of
+  an acknowledgement or a declaration it lacks. Where that state cannot be read, the
+  documents it decides are not listed and `degraded` names `knowledge: copy_stamps_unread`
+  or `knowledge: source_withhold_unread`. A skill is listed by the rule of a read of its
+  revisions: while one of its acts is stored, your labels hide none of them and, below
+  writer, a revision is served now. A skill whose every revision was deleted stays listed
+  to a writer, as a deleted document does. No skill of a namespace is listed while an
+  erasure that may be removing its rows is unfinished, or finished since a minute before
+  the oldest act of a skill listed. Such an item answers as if the run was never served
+  it, as a hidden memory key does. A catch-up position names the scope its reader asked
+  for and no stored row, and is listed as recorded.
+- **Every memory item, document, skill and reported key, when they could not be judged.**
+  Under the Postgres memory authority the call first waits for ClickHouse once, for what
+  your label scope admits, loaded once over every namespace the call names, and it judges
+  a namespace's keys only where that scope and the namespace's own scope both read every
+  row. When that wait fails, the judgment does not end within the op's latency budget or
+  reads more rows than its keys' ceiling, or the receipts hold more than 5,000 items or
+  name, with the report, more than 5,000 keys, none of them is listed, `degraded` names
+  `stored_keys_unread` and the coverage's gaps name `access_unchecked`, so the coverage is
+  not complete; catch-up positions are still listed.
 - **An item of a namespace the call did not name.** A receipt is filed under the
   namespace that holds the item, and the call reads the run's namespace and the ones it
   names. A report keeps only keys of the run's namespace.
@@ -2060,8 +2088,8 @@ What the answer leaves unknown:
 The reads of the record take the item's range of the table's sort key inside the window,
 so their cost grows with the item's own receipts and not with the namespace's. The read
 of the run rows grows with the run rows of the namespaces read. Each runs under the
-caller-shaped caps, as `run.reliance` does: an item read too often for one call answers
-422 and says to send a shorter window, and run rows past a cap answer 422 and say to name
+caller-shaped caps: an item read too often for one call answers 422 and says to send a
+shorter window, and run rows past a cap answer 422 and say to name
 fewer run namespaces or send a shorter window. A failed read fails the call; no answer
 carries a zero for a count that was not read.
 

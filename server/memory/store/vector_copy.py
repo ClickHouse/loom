@@ -139,10 +139,11 @@ _FACT_KEY_SELECT = (
 )
 _FACT_KEY_TYPE = "Tuple(String, String, String, String, String, UInt64, String)"
 # The servable heads of the model whose value vector is of its row's width: the row
-# predicate (`vector_index.servable`), as the index's fill reads it.
-_FACT_HEADS = f"{fact_index.SERVABLE} AND embedding_dim > 0 AND length(embedding) = embedding_dim"
+# predicate (`vector_index.servable`), as the index's fill reads it. The width test reads
+# the size subcolumn, not the vector.
+_FACT_HEADS = f"{fact_index.SERVABLE} AND embedding_dim > 0 AND embedding.size0 = embedding_dim"
 _KEY_OF_WIDTH = (
-    "memory_key_embedding_dim = embedding_dim AND length(memory_key_embedding) = embedding_dim"
+    "memory_key_embedding_dim = embedding_dim AND memory_key_embedding.size0 = embedding_dim"
 )
 _FACT_MISSING_ROWS = (
     "FROM loom.memory_embeddings FINAL ARRAY JOIN "
@@ -325,7 +326,7 @@ _CHUNK_KEY_SELECT = (
 _CHUNK_KEY_TYPE = "Tuple(String, UInt32, String, UInt32)"
 _CHUNK_HEADS = (
     "tombstoned_at IS NULL AND embedding_model = {model:String} AND embedding_dim > 0 "
-    "AND length(embedding) = embedding_dim"
+    "AND embedding.size0 = embedding_dim"
 )
 _CHUNK_MISSING_ROWS = (
     f"FROM loom.memory_chunks FINAL WHERE {_OF_SOURCE} AND {chunk_vector_index.RANGE} "

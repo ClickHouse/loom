@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.list_order import PathBound
 from server.knowledge.store.documents import excluded_sql, path_after_sql, prefixes_sql
@@ -81,9 +81,12 @@ async def grep_keys(
     ch: _CHClient | None = None,
 ) -> list[GrepKey]:
     """The next `limit` live documents in path order after `after` (Q-G1): key columns only,
-    each term a range of the primary key but the withheld one."""
+    each term a range of the primary key but the withheld one. The read scans the
+    namespaces by their names, so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`)."""
     params: dict[str, Any] = {"org": org, "n": int(limit)}
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    label = await request_work.decided_scope(org, namespaces)
+    names = label_scope.namespaces_sql(label, params)
     where = _scope_sql(params, after=after, prefixes=prefixes, exclude=exclude)
     rows = await (ch or _default_client()).query_all(
         f"""

@@ -116,6 +116,104 @@ async def _none_hidden(org: str, namespace: str, keys: Any, **_: Any) -> Any:
     return memory_repo.HiddenKeys(set(), set(keys), read, {(namespace, k): True for k in keys})
 
 
+# The removal entry a stored item of `hidden` carries (`_items_stored`): a case whose
+# caller does not hold it leaves such a row out.
+REMOVED = "acl:secret"
+
+
+def _items_stored(
+    monkeypatch: pytest.MonkeyPatch,
+    hidden: AbstractSet[str] = frozenset(),
+    *,
+    deleted_docs: AbstractSet[str] = frozenset(),
+    absent: AbstractSet[str] = frozenset(),
+    withdrawn: AbstractSet[str] = frozenset(),
+    fenced: bool = False,
+    writer: bool = True,
+    fenced_from: list[Any] | None = None,
+) -> list[str]:
+    """Each document address and skill name a read of `run.reliance`'s receipts judges is
+    stored under the namespace it is named in, but those of `absent`, which no row holds:
+    a document as one head of version 1 (`documents.head_reach`), and a skill as a save
+    and a publish of revision 1 (`skills.acts_of`, whose rule leaves out a skill with an
+    act the request's label scope hides). The rows of `hidden` carry the removal entry
+    `REMOVED`; a document of `deleted_docs` has a deleted head, which the read answers
+    only when asked for deleted heads; a skill of `withdrawn` was archived after its
+    publish, so it serves nothing now, and its acts are an hour older than the others'.
+    The caller reads every namespace and writes to each when `writer` (`skills.reach`),
+    and the erasure ledger's fence (`past_reads.fenced`) answers `fenced`, the oldest act
+    time it is read from appended to `fenced_from`. Each read counts one statement on the
+    request, as the client counts each statement's summary. The name of each read made is
+    kept."""
+    from server.core import label_scope, request_work
+    from server.core.naming import is_shadow
+    from server.identity.app import past_reads, skills
+    from server.identity.store import skills as skills_repo
+    from server.knowledge.store import documents
+
+    made: list[str] = []
+
+    def note(name: str) -> None:
+        made.append(name)
+        request_work.note_ch_summary({"read_rows": 10, "read_bytes": 100, "elapsed_ns": 1000})
+
+    def row(namespace: str, key: str) -> dict[str, Any]:
+        removed = [REMOVED] if key in hidden else []
+        return {"namespace": namespace, "label_set_id": 0, "reach_removed": removed}
+
+    async def head_reach(
+        org: str, namespace: str, source_uris: Any, *, deleted: bool = False, **_: Any
+    ) -> Any:
+        note("head_reach")
+        if is_shadow(namespace):
+            return {}
+        heads = {
+            uri: {
+                "source_uri": uri,
+                "version": 1,
+                "superseded_at": T0 if uri in deleted_docs else None,
+                "revision": 1,
+            }
+            | row(namespace, uri)
+            for uri in source_uris
+            if uri not in absent
+        }
+        return {u: h for u, h in heads.items() if deleted or h["superseded_at"] is None}
+
+    def acts(namespace: str, name: str) -> list[dict[str, Any]]:
+        done = [("save", 1), ("publish", 2), *([("archive", 3)] if name in withdrawn else [])]
+        at = T0 - timedelta(hours=1) if name in withdrawn else T0
+        return [
+            {"name": name, "seq": seq, "act": act, "revision": 1, "content_sha256": "h", "at": at}
+            | row(namespace, name)
+            for act, seq in done
+        ]
+
+    async def acts_of(org: str, namespace: str, names: Any, **_: Any) -> Any:
+        note("acts_of")
+        label = await label_scope.scope(org, [namespace])
+        rows = [act for n in names if n not in absent for act in acts(namespace, n)]
+        out: dict[str, list[dict[str, Any]]] = {}
+        for act in skills_repo._readable(rows, label):
+            out.setdefault(act["name"], []).append(act)
+        return out
+
+    async def fence(org: str, namespace: str, oldest: Any) -> bool:
+        note("fenced")
+        if fenced_from is not None:
+            fenced_from.append(oldest)
+        return fenced
+
+    async def reach(org: str, namespaces: Any, **_: Any) -> Any:
+        return list(namespaces), set(namespaces) if writer else set(), set()
+
+    monkeypatch.setattr(documents, "head_reach", head_reach)
+    monkeypatch.setattr(skills_repo, "acts_of", acts_of)
+    monkeypatch.setattr(past_reads, "fenced", fence)
+    monkeypatch.setattr(skills, "reach", reach)
+    return made
+
+
 def _traced(*keys: str) -> list[dict[str, str]]:
     """A run's trace page that lists `keys`, each a hit no row is named for, as an older
     build logs it."""
@@ -147,6 +245,8 @@ def env(monkeypatch):
     # The caller's labels read every row at every key a run's searches served, unless a
     # case says otherwise.
     monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
+    # And every document and skill a run.reliance's receipts name is stored and read.
+    _items_stored(monkeypatch)
     # run.get's decisions come from the memory plane's own client, its commits from the
     # code plane's.
     monkeypatch.setattr(run_progress, "decisions_for_runs", no_decisions)
