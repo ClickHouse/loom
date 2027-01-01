@@ -47,9 +47,10 @@ KEYED = 500
 # code_summaries also holds module cards and file cards without a summary, which no
 # graph holds.
 MODULES, UNSUMMARIZED = 100, 100
-# Plain columns also hold, after those rows, live heads of the model whose vector is not
-# of their width, by key number % 3: an empty vector or a half-width one at the build's
-# width, and an empty one at width 0. No count takes them. A coded column refuses them.
+# Plain columns also hold, after those rows, live heads of the model, by key number % 3:
+# an empty vector or a half-width one at the build's width, and a stub at width 0
+# holding [], there to pin integrity's `size0 > 0` and the copies' `embedding_dim > 0`.
+# No count takes them. A coded column refuses them.
 MISFITS = 300
 
 
@@ -60,8 +61,8 @@ def _within(lo: int, n: int) -> str:
 _STUB = _within(HEADS, STUBS)
 _OTHER = _within(HEADS + STUBS, OTHER_MODEL)
 _DEAD = _within(HEADS + STUBS + OTHER_MODEL, TOMBSTONED)
-ROWS = HEADS + STUBS + OTHER_MODEL + TOMBSTONED
-FIRST_MISFIT = ROWS + MODULES + UNSUMMARIZED
+_ROWS = HEADS + STUBS + OTHER_MODEL + TOMBSTONED
+_FIRST_MISFIT = _ROWS + MODULES + UNSUMMARIZED
 
 _ZEROS = f"arrayWithConstant({WIDTH}, toBFloat16(0))"
 _FULL = f"arrayMap(j -> toBFloat16(((number + j) % 97 + 1) / 97), range({WIDTH}))"
@@ -79,11 +80,14 @@ _NEWER = {
     "tombstoned_at": f"if({_DEAD}, toDateTime('2026-01-02 00:00:00'), NULL)",
     **_KEYS,
 }
-# On plain columns the memory heads from KEYED on carry a key vector that is empty or
-# half as wide, at the build's key width: no count takes a key row of them.
+# On plain columns the memory heads from KEYED on carry, by key number % 3, an empty or
+# a half-width key vector at the build's key width, or the coded shape of no key vector:
+# the zero placeholder at width 0, which only the `memory_key_embedding_dim` term leaves
+# out. No count takes a key row of them.
 _PLAIN_KEYS = {
-    "key": f"if(number < {KEYED}, {_FULL}, if(number % 2 = 0, [], {_HALF}))",
-    "key_dim": str(WIDTH),
+    "key": f"multiIf(number < {KEYED}, {_FULL}, number % 3 = 0, [], number % 3 = 1, {_HALF}, "
+    f"{_ZEROS})",
+    "key_dim": f"if(number >= {KEYED} AND number % 3 = 2, 0, {WIDTH})",
 }
 _MISFIT = {
     "model": "'m'",
@@ -110,9 +114,9 @@ def _code_summaries(rows: int, version: int, v: dict[str, str], start: int = 0) 
     return (
         "INSERT INTO loom.code_summaries (org, namespace, embedding_model, scope_type, "
         "scope_path, summary, embedding, embedding_dim, tombstoned_at, version) "
-        f"SELECT 'o', 'n', {v['model']}, if({_within(ROWS, MODULES)}, 'module', 'file'), "
+        f"SELECT 'o', 'n', {v['model']}, if({_within(_ROWS, MODULES)}, 'module', 'file'), "
         "concat('p', toString(number)), "
-        f"if({_within(ROWS + MODULES, UNSUMMARIZED)}, '', 'a file'), {v['vector']}, "
+        f"if({_within(_ROWS + MODULES, UNSUMMARIZED)}, '', 'a file'), {v['vector']}, "
         f"{v['dim']}, {v['tombstoned_at']}, {version} FROM numbers({start}, {rows})"
     )
 
@@ -160,10 +164,10 @@ def _catalog_cards() -> list[str]:
 
 
 _BASES = {
-    "code_chunks": (_code_chunks, ROWS),
-    "code_summaries": (_code_summaries, ROWS + MODULES + UNSUMMARIZED),
-    "memory_embeddings": (_memory_embeddings, ROWS),
-    "memory_chunks": (_memory_chunks, ROWS),
+    "code_chunks": (_code_chunks, _ROWS),
+    "code_summaries": (_code_summaries, _ROWS + MODULES + UNSUMMARIZED),
+    "memory_embeddings": (_memory_embeddings, _ROWS),
+    "memory_chunks": (_memory_chunks, _ROWS),
 }
 # The tables a count reads beside its base table: they stay empty, so every head is
 # missing from its index and its copy.
@@ -175,7 +179,7 @@ _EMPTY = (
     "memory_ivf",
     "memory",
 )
-TABLES = (*_BASES, "knowledge_catalog_index", *_EMPTY)
+_TABLES = (*_BASES, "knowledge_catalog_index", *_EMPTY)
 _VECTORS = (
     ("code_chunks", "embedding"),
     ("code_summaries", "embedding"),
@@ -187,14 +191,14 @@ _VECTORS = (
 _CATALOG_VECTOR = ("knowledge_catalog_index.embedding",)
 
 
-def seed(wide_from_bytes: int, *, plain: bool = False) -> list[str]:
+def _seed(wide_from_bytes: int, *, plain: bool = False) -> list[str]:
     """The statements that create the tables, their parts wide from `wide_from_bytes`, and
     write the rows above: the older versions first, in inserts of their own. `plain`
     creates the vector columns without their codec and writes the misfits too. They run
     under `enable_quantized_codec = 1`."""
     create = ddl_less_vector_codec if plain else ddl
     newer = {**_NEWER, **_PLAIN_KEYS} if plain else _NEWER
-    statements = [create(t) for t in TABLES]
+    statements = [create(t) for t in _TABLES]
     statements += [
         f"ALTER TABLE loom.{t} MODIFY SETTING min_bytes_for_wide_part = {wide_from_bytes}"
         for t in (*_BASES, "knowledge_catalog_index")
@@ -202,7 +206,7 @@ def seed(wide_from_bytes: int, *, plain: bool = False) -> list[str]:
     statements += [rows(REWRITTEN, 1, _OLDER) for rows, _ in _BASES.values()]
     statements += [rows(n, 2, newer) for rows, n in _BASES.values()]
     if plain:
-        statements += [rows(MISFITS, 2, _MISFIT, FIRST_MISFIT) for rows, _ in _BASES.values()]
+        statements += [rows(MISFITS, 2, _MISFIT, _FIRST_MISFIT) for rows, _ in _BASES.values()]
     return statements + _catalog_cards()
 
 
@@ -231,7 +235,7 @@ def coded(
     vectors."""
     path = _seeded(
         tmp_path_factory.mktemp(f"vector-counts-{request.param}"),
-        seed(_WIDE_FROM[request.param]),
+        _seed(_WIDE_FROM[request.param]),
     )
     parts = run(
         [],
@@ -249,7 +253,7 @@ def plain(tmp_path_factory: pytest.TempPathFactory) -> Path:
     answer does not depend on the part type."""
     return _seeded(
         tmp_path_factory.mktemp("vector-counts-plain"),
-        seed(_WIDE_FROM["compact"], plain=True),
+        _seed(_WIDE_FROM["compact"], plain=True),
     )
 
 
@@ -278,12 +282,12 @@ _SCOPE = {"scope": "shared"}
 _CODE_VECTORS = ("code_chunks.embedding", "code_summaries.embedding")
 _CHUNK_VECTORS = ("memory_chunks.embedding",)
 _FACT_VECTORS = ("memory_embeddings.embedding", "memory_embeddings.memory_key_embedding")
-# The code class counts the file cards with a summary beside the chunks. A memory head of
-# a key vector of the build's width gives a key row too, and the label sets alternate by
-# key, so each holds half of both.
+# A memory head of a key vector of the build's width gives a key row too, and the label
+# sets alternate by key, so each holds half of both.
 _MEMORY_ROWS = HEADS + KEYED
 
-COUNTS = {
+_COUNTS = {
+    # The code class counts the file cards with a summary beside the chunks.
     "class graph rows": Count(
         graph_rows_sql("code"), _BUILD, SOURCE_SETTINGS, _CODE_VECTORS, [{"n": 2 * HEADS}]
     ),
@@ -380,9 +384,9 @@ def _named_by_size(sql: str, columns: tuple[str, ...]) -> bool:
     )
 
 
-@pytest.mark.parametrize("name", sorted(COUNTS))
+@pytest.mark.parametrize("name", sorted(_COUNTS))
 def test_a_vector_count_names_the_size_subcolumn(name: str) -> None:
-    count = COUNTS[name]
+    count = _COUNTS[name]
     assert _named_by_size(count.sql, count.columns)
 
 
@@ -392,21 +396,21 @@ async def test_the_catalog_index_read_names_the_size_subcolumn() -> None:
 
 
 @needs_clickhouse
-@pytest.mark.parametrize("name", sorted(COUNTS))
+@pytest.mark.parametrize("name", sorted(_COUNTS))
 def test_a_vector_count_reads_the_sizes_not_the_vectors(
     coded: tuple[Path, dict[str, int]], name: str
 ) -> None:
     path, vectors = coded
-    count = COUNTS[name]
+    count = _COUNTS[name]
     _, summary = summarized([], count.sql, count.params, path=path, settings=count.settings)
     held = sum(vectors[c] for c in count.columns)
     assert summary["read_bytes"] < held / 10, (summary, held)
 
 
 @needs_clickhouse
-@pytest.mark.parametrize("name", sorted(COUNTS))
+@pytest.mark.parametrize("name", sorted(_COUNTS))
 def test_a_vector_count_answers_as_before(plain: Path, name: str) -> None:
-    count = COUNTS[name]
+    count = _COUNTS[name]
     rows, _ = summarized([], count.sql, count.params, path=plain, settings=count.settings)
     assert _numbers(rows) == count.answer
 
