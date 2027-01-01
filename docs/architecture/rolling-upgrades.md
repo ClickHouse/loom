@@ -38615,7 +38615,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_decisions_residue.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1433. **A person erasure clears a person's people tags, and finds, judges, scrubs and
+1438. **A person erasure clears a person's people tags, and finds, judges, scrubs and
       records outside its reach the decisions that quote them, under the namespace's
       derived shadow too, and a provider's terms purge the rows derived from a decision
       there** (no migration, no setting, no wire field; `decision_purge.clear_people`
