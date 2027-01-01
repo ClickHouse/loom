@@ -58,8 +58,8 @@ _FIELD = re.compile(r"\{(\w+)\}")
 # A namespace term of the read's own, beside the helper's condition.
 OWN_TERM = re.compile(r"\bnamespace\s*(?:=|IN)\s*\{", re.IGNORECASE)
 # The table a `FROM` or `JOIN` reads, when it names one or a constant that does (not a
-# subquery).
-_SOURCE = re.compile(r"\b(?:FROM|JOIN)\s+(?:loom\.(\w+)|\{(\w+)\})?", re.IGNORECASE)
+# subquery). An `ARRAY JOIN` unrolls a column of the rows already read and reads no table.
+_SOURCE = re.compile(r"\b(?:FROM|(?<!ARRAY\s)JOIN)\s+(?:loom\.(\w+)|\{(\w+)\})?", re.IGNORECASE)
 _SELECT = re.compile(r"\bSELECT\b", re.IGNORECASE)
 # The calls that apply the condition; not `key_sql`, which filters by the names alone, nor
 # `scope`, which only computes the condition. A `fill` or `filled` applies it when its
