@@ -275,3 +275,35 @@ def test_the_module_and_function_can_share_a_name(reference: str) -> None:
     rows = [_body("ops::build"), _body("lib.parse::parse")]
     assert called_body(f"How does {reference}(x) handle empty input?", rows) == 1
     assert called_body(f"How does {reference}(x) compare with other.parse(y)?", rows) is None
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What should I assert in my test for Runner.compile(x)?",
+        "What does the assertion in my test of Runner.compile(x) prove?",
+        "What should I include in my test for Runner.compile(x)?",
+        "What should I assert for Runner.compile(x)?",
+        "In my test Runner.compile(x) throws. Which assertions cover this?",
+        "In my test Runner.compile(x) throws. How do I test the other branch?",
+    ],
+)
+def test_a_request_about_a_test_cannot_trade_its_outline_for_the_call(query: str) -> None:
+    rows = [
+        _body("test_flow::RunnerTests", kind="class_skeleton", path="tests/test_flow.py"),
+        _body("ops::Runner::compile"),
+    ]
+    assert called_body(query, rows) is None
+
+
+async def test_whitespace_in_prose_keeps_body_selection_consistent_with_the_memo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", False)
+    query = "What will ops.compose(clean, save) return?"
+    full, _, _ = await _find(query, token_budget=0)
+    cards = budget_units(full, 0, bodies="none")[0]
+    cap = estimate_unit_tokens(full[0]) + estimate_unit_tokens(cards[1])
+    for q in (query, "     " + query, query.replace(" ", "   "), query.replace(" ", "\n")):
+        page, _, _ = await _find(q, token_budget=cap)
+        assert [u.body for u in page] == ["", full[1].body]

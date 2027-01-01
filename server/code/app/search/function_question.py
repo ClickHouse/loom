@@ -28,6 +28,7 @@ _LOCATION = re.compile(
     r"\b(?:director(?:y|ies)|locations?|folders?|(?:file|path)names?|modules?)\b", re.I
 )
 _TEST_CONTEXT = re.compile(r"\b(?:test|testing)\b", re.I)
+_ASSERTION = re.compile(r"\b(?:assert(?:s|ed|ing)?|assertions?)\b", re.I)
 _TEST_REQUEST = re.compile(
     r"\b(?:write|writing|list|show|find|locate|add|create|update|provide|generate)\s+"
     r"(?:\w+\s+){0,3}tests?\b",
@@ -185,7 +186,7 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
         or not _TEST_CONTEXT.search(setup)
         or _TEST_REQUEST.search(setup)
         or query_names_file(setup)
-        or re.search(r"\b(?:assert(?:s|ed|ing)?|assertions?)\b", request, re.I)
+        or _ASSERTION.search(request)
         or not asks_for_implementation(rest)
         or _LOOKUP.search(re.sub(r"\b\w+\s*=(?!=)", "", rest))
         or not asks_for_implementation(request)
@@ -210,6 +211,9 @@ def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool
     if not extra and asks_for_implementation(re.sub(r"\bpipeline\b", "", query, flags=re.I)):
         return True
     # "In my test" can supply inputs. It does not ask to write a test.
+    questions = [s for s in re.split(r"(?<=[.?!])\s+", query) if "?" in s]
+    if not questions or any(_TEST_CONTEXT.search(s) for s in questions):
+        return False
     setup = re.sub(r"\b(?:in|during) (?:my|our|a|one|another|the) test\b", "", query, flags=re.I)
     return (
         qualified
@@ -222,12 +226,17 @@ def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool
 
 def called_body(query: str, units: list[CodeUnit]) -> int | None:
     """Keep the one called function on a tight page, with its actual owner visible."""
+    if "```" in query:
+        return None
+    # The search memo treats whitespace variants of the same prose as one request.
+    query = " ".join(query.split())
     if (
         len(units) < 2
         or "(" not in query
         or not (asks_about_behavior(query) or _RESULT_QUESTION.search(query.rpartition("?")[0]))
         or _LOOKUP.search(query)
         or _TEST_REQUEST.search(query)
+        or _ASSERTION.search(query)
         or re.search(r"\bconstructor\b", query, re.I)
         or query_names_file(query)
         or any(u.namespace for u in units)
