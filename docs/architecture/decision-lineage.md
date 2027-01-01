@@ -586,22 +586,39 @@ removal reached in part is judged version by version before these rules act on t
 whole decision ([a removal, version by version](#a-removal-version-by-version)).
 
 The head these rules take is the row the decision's readers are served
-(`decision_cascade._where_stored`): the key's newest row under the namespace's name, or,
-where that name holds none or holds the tombstone a move left (`labels.SUPERSEDED_TRACE`),
-its newest row under the key's other name, the derived shadow a labelled write stored it
-in, unless that is a move's tombstone too. The frozen rule reads that row, and its author
-is the actor of the first version holding its content, under the namespace's name first,
-since the versions there came before the move. So a pin, an attestation, an edit or a
-recorded outcome on a row stored in the shadow keeps it (R8), and the purge of a delete,
-which takes the key's rows under both names ([the decision purge](#the-decision-purge)),
-takes no row a person stood behind. A decision's row stored there takes no new version
-(`labels.refuse_kind_row_in_shadow`), so it is judged whole: under a privacy cause on an
-own edge or document it stays while a person or a process stands behind it and the cause
-is not a provider's terms, its edges kept with their quotes emptied, and is deleted whole
-otherwise (`decision_cascade_acts.judged_whole`). The candidates statement reads the head
-under the namespace's name, which for such a decision is the move's tombstone: a key whose
-edges a keep wrote under a privacy cause is selected again at each sweep of its namespace,
-and one whose document is live again is not selected to release its edges.
+(`decision_cascade._where_stored`). Every key is read under both names, at one statement
+more a batch, fewer than the reads that would tell whether the org may hold a labelled
+row. The head is the key's newest row under the namespace's name, or, where that
+name holds none or holds the tombstone a move left (`labels.SUPERSEDED_TRACE`), its newest
+row under the key's other name, the derived shadow a labelled write stored it in, unless
+that is a move's tombstone too. The frozen rule reads that row, and its author is the
+actor of the first version holding its content, under the namespace's name first, since
+the versions there came before the move. A decision's row stored there takes no new
+version (`labels.refuse_kind_row_in_shadow`), so once a removal reached one of its own
+edges or documents it is judged whole, never version by version
+(`decision_cascade_acts.judged_whole`):
+
+- while a person or a process stands behind it (a pin, an attestation, an edit, a
+  recorded outcome) and the cause is not a provider's terms, it stays (R8), its own edges
+  at the removed documents written `kept`, with their quotes emptied under a privacy cause;
+- otherwise, under a privacy cause, the cascade's tombstone under the shadow's name takes
+  it out of every read and the purge takes it whole;
+- otherwise, with no privacy cause, its own edges at the gone documents are dropped and
+  the row stays served with the rest, as the move's tombstone under the namespace's name
+  is judged (R4): no retire tombstones it, so a revive has nothing to restore.
+
+Where the namespace's name holds any other row, standing or tombstoned, and the shadow a
+served one (a supersede that failed), the namespace's row is the head and the shadow's is
+beside it (`Batch.beside`): a person or a process behind either keeps the key, in its
+version plan too, unless a provider's terms took a source, and a delete tombstones both.
+So the purge
+of a delete, which takes the key's rows under both names
+([the decision purge](#the-decision-purge)), takes no row a person stood behind. The
+candidates statement reads the head under the namespace's name, which for a decision
+kept by its row in the shadow is a tombstone, the move's or another hand's: a key whose
+edges a keep wrote under a privacy cause is selected again at each sweep of its
+namespace, under its review lease and with its lineage link set sent again, and one whose
+document is live again is not selected to release its edges.
 
 ### Causes
 
@@ -3425,7 +3442,13 @@ then `decision_purge.settle_versions` and `purge_versions`), which make the late
 version left current. A decision left with no version is purged whole, and so is one
 whose row cannot move to the version left: a lock refuses the change of value, read
 before any write, or the blacklist or a lock set since refuses the move. The removal's
-whole delete goes past the lock, as the removal's own pass does. Each row turns `purged`
+whole delete goes past the lock, as the removal's own pass does. It takes the key's rows
+under both names ([the decision purge](#the-decision-purge)), but a served row under the
+key's other name that a person or a process stands behind (a pin, an attestation, an
+edit, a recorded outcome) stays, unless the cause is a provider's terms, since the plan
+the rows came from may have read the namespace's row alone
+(`decision_rederive._kept_under_other_name`); while the author of that row's content is
+not read, nothing is purged and a later pass tries again. Each row turns `purged`
 with the reason of its last failed try or of the cap, else `deadline`, and its audit row
 names its own removal; a decision deleted meanwhile ends its rows `gone`. The expiry
 stops at the pass's deadline; a busy lease leaves the rows for the next pass, and while
