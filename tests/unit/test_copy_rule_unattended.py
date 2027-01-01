@@ -1013,7 +1013,7 @@ async def test_a_failed_write_is_counted_only_to_a_reader_of_the_source(
     async def copy_one(row: Any, **named: Any) -> copy_ops.Proposed:
         # As `copy_ops.copy_one` keeps the label it computed: `c`'s copy keeps its removal.
         label = LabelSet((), tuple(row.reach_removed or ()), "person", "person")
-        named["label_bound"].labelled(row, copy_ops.bound_of(TEAM, label), label)
+        named["label_bound"].keep_label(row, copy_ops.bound_of(TEAM, label), label)
         if row.memory_key in ("b", "c"):
             raise BackendUnavailableError("the write did not answer")
         return copy_ops.Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"), everyone=True)

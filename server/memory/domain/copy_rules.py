@@ -402,7 +402,7 @@ LabelKey = tuple[str, int, tuple[str, ...], tuple[str, ...]]
 # The name a source memory is stored under and the label columns it carries
 # (`labels.row_label`). Within one run they decide its copy's label, with the rule's
 # destination and its owner, which the run holds.
-SourceLabel = tuple[str, RowLabel]
+SourceKey = tuple[str, RowLabel]
 
 
 def label_key(
@@ -412,45 +412,56 @@ def label_key(
     return (str(namespace), int(label_set_id), tuple(map(str, entries)), tuple(map(str, removed)))
 
 
-def source_label(row: Any) -> SourceLabel:
+def source_key(row: Any) -> SourceKey:
     """The name the source memory `row` is stored under and its label columns."""
     return (str(row.namespace), row_label(row))
 
 
 class LabelBound:
     """A rule's undecided proposals under each label some reader of the destination does
-    not read, as one run writes them: at most `MAX_PENDING` a label. Whether a proposal of
-    one label is written turns on the proposals of that label alone, which every reader of
-    the proposal reads too. A run holds the rule's claim, so the counts its evaluation read
-    stay exact while it writes.
+    not read, as one run writes them: at most `MAX_PENDING` a label, beside those that
+    replace an undecided proposal every reader reads (`shared`). Whether a proposal of one
+    label is written turns on the proposals of that label alone, which every reader of the
+    proposal reads too, and on the proposals every reader reads. A run holds the rule's
+    claim, so the counts its evaluation read stay exact while it writes.
 
-    The run's writes keep the label each copy they labelled carries (`labelled`), by its
-    source's name and label columns (`source_label`), so the run knows the label of a later
+    The run's writes keep the label each copy they labelled carries (`keep_label`), by its
+    source's name and label columns (`source_key`), so the run knows the label of a later
     candidate's copy before it writes (`copy_of`): one whose label holds its bound waits
-    with no write, and a failed write is known to be of a copy every reader reads. `defer`
-    keeps each label a match waited for, whose entry the run's audit row carries
+    with no write, and a failed write is known to be of a copy some reader does not read.
+    `defer` keeps each label a match waited for, whose entry the run's audit row carries
     (`entries`)."""
 
-    def __init__(self, held: Mapping[LabelKey, int]) -> None:
+    def __init__(self, held: Mapping[LabelKey, int], shared: Iterable[str] = ()) -> None:
         self._held = Counter(held)
-        self._copies: dict[SourceLabel, tuple[LabelKey | None, LabelSet]] = {}
+        self._shared = frozenset(shared)
+        self._copies: dict[SourceKey, tuple[LabelKey | None, LabelSet]] = {}
         self._deferred: dict[LabelKey, None] = {}
 
-    def labelled(self, source: Any, key: LabelKey | None, label: LabelSet) -> None:
+    def keep_label(self, source: Any, key: LabelKey | None, label: LabelSet) -> None:
         """Keep `label`, the label a write computed for the copy of the source memory
         `source`, and `key`, the label's bound, None for a copy every reader of the
         destination reads."""
-        self._copies[source_label(source)] = (key, label)
+        self._copies[source_key(source)] = (key, label)
 
     def copy_of(self, source: Any) -> tuple[LabelKey | None, LabelSet] | None:
         """The bound and the label a write of this run computed for the copy of a source
         memory of `source`'s name and label columns, or None when no write computed one."""
-        return self._copies.get(source_label(source))
+        return self._copies.get(source_key(source))
 
-    def full(self, key: LabelKey) -> bool:
-        """Whether the rule holds `MAX_PENDING` undecided proposals of the label `key`, so
-        a proposal of it waits."""
-        return self._held[key] >= MAX_PENDING
+    def replaces_shared(self, replaces: str) -> bool:
+        """Whether `replaces`, the copy the evaluation judged a write beside, is an
+        undecided proposal every reader of the destination reads, which the write would
+        replace or supersede."""
+        return replaces in self._shared
+
+    def waits(self, key: LabelKey, replaces: str) -> bool:
+        """Whether a proposal of the label `key`, judged beside the copy `replaces`, waits:
+        the rule holds `MAX_PENDING` undecided proposals of the label, and the proposal
+        replaces no undecided proposal every reader reads (`replaces_shared`). Such a
+        replacement is written whatever the label holds, so whether the run record counts
+        a proposal as replaced turns on no label's bound."""
+        return self._held[key] >= MAX_PENDING and not self.replaces_shared(replaces)
 
     def defer(self, key: LabelKey) -> None:
         """Keep the label `key`, whose bound a match waited for."""

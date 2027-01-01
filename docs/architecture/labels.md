@@ -8547,8 +8547,13 @@ tombstoned one included.
     proposals of its copy's label alone: a caller of the run who is not served that label,
     such as the owner where their copy's label names a removal or a namespace they are not
     served, or a requester who reads the source, can learn from a match deferred so that
-    the rule holds 25 proposals of that label. A match deferred so keeps its place, so no
-    other match's outcome, and no count of the run record, turns on it. Under the
+    the rule holds 25 proposals of that label. A match deferred so keeps its place, and a
+    write that replaces or supersedes a proposal every reader reads waits for no label's
+    bound and takes no place handed on, so no count of the run record turns on a label's
+    bound. What the match's write would have done can: a write refused after its label
+    had room hands its place to a later match, and the run's audit row carries the label
+    only when its bound deferred the match, so whether the row is served to a viewer
+    outside that label turns on it too. Under the
     ClickHouse authority a run on another replica within its watermark poll of a new label
     set (`acl_watermark_poll_seconds`) may not read the proposal just written under that
     set, and writes the source's proposal again over it, one more version and audit row.

@@ -624,12 +624,13 @@ async def test_a_labelled_candidate_is_proposed_as_any_other(writes: Any) -> Non
 
 @pytest.fixture
 def one(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """`copy_one` over a source and a destination head the test sets, with the insert
-    and the audit row recorded instead of sent."""
+    """`copy_one` of the candidate `read` over a source and a destination head the test
+    sets, with the insert and the audit row recorded instead of sent."""
     import server.memory.store as memory_repo
     from server.memory.app import copy_ops
 
     state = SimpleNamespace(
+        read=_memory("a"),
         source=_memory("a"),
         head=None,
         other=None,
@@ -698,7 +699,9 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     async def copy(trigger: str = "request", caller: Any = ALICE) -> Outcome:
         with acting_as(caller):
-            state.proposed = await copy_ops.copy_one(_memory("a"), **{**write, "trigger": trigger})
+            state.proposed = await copy_ops.copy_one(
+                state.read, **{**write, "trigger": trigger, "replaces": ""}
+            )
         return state.proposed.outcome
 
     async def propose() -> Outcome:
@@ -1105,6 +1108,7 @@ async def test_a_single_user_servers_copy_lands_in_the_destination_unlabelled(
     monkeypatch.setattr(labels, "label_for_copy", _LABEL_FOR_COPY)
     serve(monkeypatch)
     one.source = _memory("a", input_namespaces=["r1#0"], reach_removed=["n#0:everyone"])
+    one.read = one.source
     out = await one.copy()
     [(row, _, _)] = one.inserts
     assert (out.status, row["namespace"]) == ("applied", TEAM)

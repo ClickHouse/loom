@@ -37387,11 +37387,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the rule that are stored under the destination's own name with no label set and no
       removal entry, and records `waiting` only when the rule held 25 of those; a copy of
       any other label waits, keeping its place, when the rule holds 25 undecided proposals
-      of that label, which the write judges once the copy's label is computed, and a later
-      match whose copy the run knows carries that label waits with no write. N's record
-      counts in `failed` only the failed writes whose copy every reader of the destination
-      reads. N-1 counts every undecided proposal of the rule under both names against one
-      bound of 25, and counts in `failed` every failed write of a memory that carries no
+      of that label and the copy replaces no undecided proposal every reader reads, which
+      the write judges once the copy's label is computed, and a later match whose copy the
+      run knows carries that label waits with no write. N's record leaves out of `failed`
+      the failed writes whose copy the run labelled for only some readers of the
+      destination. N-1 counts every undecided proposal of the rule under both names against
+      one bound of 25, and counts in `failed` every failed write of a memory that carries no
       removal entry. So N-1 defers a match, or records `waiting`, beside labelled proposals
       that a viewer of the destination does not read, where N proposes it and records
       `ran`, and the two can record another `failed` for one run. Runs of one rule take

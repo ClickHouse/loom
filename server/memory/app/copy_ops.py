@@ -307,17 +307,17 @@ def bound_of(namespace: str, label: LabelSet) -> LabelKey | None:
     return label_key(store, label.label_set_id, label.entries, label.reach_removed)
 
 
-def waits_for_label(read: MemoryRow, label_bound: LabelBound) -> LabelKey | None:
-    """The label whose bound a run's copy of the candidate `read` waits for with no write:
-    the label a write of the run computed for a source of `read`'s name and label columns
-    (`LabelBound.copy_of`), which holds its bound, unless it stores `read` apart as a
-    kind's or a decision's row, which the write refuses (`labels.kind_row_apart`). None
-    when the write decides."""
+def waits_for_label(read: MemoryRow, label_bound: LabelBound, replaces: str) -> LabelKey | None:
+    """The label whose bound a run's copy of the candidate `read`, judged beside the copy
+    `replaces`, waits for with no write: the label a write of the run computed for a source
+    of `read`'s name and label columns (`LabelBound.copy_of`), which holds its bound
+    (`LabelBound.waits`), unless it stores `read` apart as a kind's or a decision's row,
+    which the write refuses (`labels.kind_row_apart`). None when the write decides."""
     copy = label_bound.copy_of(read)
     if copy is None:
         return None
     key, label = copy
-    if key is None or not label_bound.full(key):
+    if key is None or not label_bound.waits(key, replaces):
         return None
     if labels.kind_row_apart(label, read.memory_type, read.tags):
         return None
@@ -333,6 +333,7 @@ async def copy_one(
     scope: ReadFilters,
     source_label: LabelScope,
     label_bound: LabelBound,
+    replaces: str,
     actor: str,
     audit_actor: str,
     trigger: str,
@@ -353,14 +354,16 @@ async def copy_one(
     The source is read again in that scope, under the request's label scope as every key
     read is (`memory_repo.get_by_key`): one that is gone, is another row than the one
     evaluated (another id, or the same id in another namespace), is a row `source_label`
-    leaves out, holds another text, is excluded or that `selects` no longer selects is
-    `refused: changed`. The copy's label is computed from the source as the owner's copy
-    (`labels.label_for_copy`): a copy that names a namespace is stored in the
-    destination's derived shadow, its label entries first. A copy some reader of the
-    destination would not read waits, `noop` with `deferred`, when the rule holds its
-    bound of undecided proposals of that label (`label_bound`), before the destination is
-    read; one it writes counts there. The heads at the copy's
-    identity under both names are read with sequential consistency and judged again
+    leaves out, holds another text or other label columns, is excluded or that `selects`
+    no longer selects is `refused: changed`. The copy's label is computed from the source
+    as the owner's copy (`labels.label_for_copy`), and the run keeps it by the source's
+    name and label columns: a copy that names a namespace is stored in the destination's
+    derived shadow, its label entries first. A copy some reader of the destination would
+    not read waits, `noop` with `deferred`, when the rule holds its bound of undecided
+    proposals of that label (`label_bound`) and `replaces`, the copy the evaluation judged
+    it beside, is no undecided proposal every reader reads, before the destination is
+    read; one it writes counts there before its insert. The heads at the copy's identity
+    under both names are read with sequential consistency and judged again
     (`copy_outcome.outcome_with`), the owner's run less the rows its caller is not
     served (`judged_as_served`), and the insert holds the key to the head under the name
     it is stored in, so two runs at once write one copy. A write replaces only the
@@ -405,6 +408,9 @@ async def copy_one(
     if (
         not label_scope.admits(src, source_label)
         or src.content_sha256 != read.content_sha256
+        # Another label: its copy's label is not the one the evaluation placed it by, nor
+        # the one the run keeps for the candidate's label (`LabelBound.copy_of`).
+        or label_rules.row_label(src) != label_rules.row_label(read)
         or source_exclusion(src, now=now) is not None
         or not selects(src)
     ):
@@ -414,8 +420,8 @@ async def copy_one(
     # A copy every reader reads took its place under the evaluation's bound.
     bounded = bound_of(namespace, label)
     everyone = bounded is None
-    label_bound.labelled(src, bounded, label)
-    if bounded is not None and label_bound.full(bounded):
+    label_bound.keep_label(src, bounded, label)
+    if bounded is not None and label_bound.waits(bounded, replaces):
         label_bound.defer(bounded)
         return Proposed(Outcome("noop", "deferred", ""))
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
@@ -489,14 +495,16 @@ async def copy_one(
         with labels.privately(True):
             (shadowed,) = await labels.landings_wider([(head, row)], ch=ch)
     wider = [row] if shadowed else []
+    # Counted before the insert: one that raises after its row landed still holds a place
+    # of the label, as a failed write keeps its place under the evaluation's bound.
+    if bounded is not None:
+        label_bound.took(bounded)
     async with labels.links_retired(wider, op="memory.copy_rule.run", ch=ch) as landing:
         # `exact`: the key is held to the head read, under the fences every memory insert
         # takes (a deleted value's refusal, an unfinished erasure, the review fence).
         await memory_repo.insert_versions_over_heads(
             [row], [head], ch=ch, exact=True, on_send=landing.send, on_commit=landing.confirm
         )
-    if bounded is not None:
-        label_bound.took(bounded)
     superseded = [] if beside else _superseded(label, other)
     if superseded and served(other):
         await labels.supersede_other_name(superseded, "memory.copy_rule.run")

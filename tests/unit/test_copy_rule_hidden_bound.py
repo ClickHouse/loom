@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from server.core import audit_label, label_scope, naming
+from server.core.errors import BackendUnavailableError, DerivationPendingError
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
 from server.memory.app import copy_ops, copy_rule_unattended, copy_rules, labels
 from server.memory.app.copy_ops import Proposed
@@ -31,6 +32,7 @@ from tests.unit.clickhouse_local import LocalCH
 from tests.unit.principals import ORG, acting_as
 from tests.unit.test_copy_rule_preview import (
     _COLUMNS,
+    H2,
     NOW,
     PERSON,
     SOURCE,
@@ -46,7 +48,7 @@ from tests.unit.test_copy_rule_preview import (
 )
 from tests.unit.test_copy_rule_preview import preview as preview
 from tests.unit.test_copy_rule_preview import stubbed as stubbed
-from tests.unit.test_copy_rule_run import ALICE
+from tests.unit.test_copy_rule_run import ALICE, _held_copy
 from tests.unit.test_copy_rule_run import one as one
 from tests.unit.test_copy_rule_run import writes as writes
 from tests.unit.test_copy_rule_unattended import _scheduled, _standing
@@ -212,24 +214,32 @@ def _key(label: LabelSet) -> Any:
 @pytest.fixture
 def proposing(writes: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """`copy_ops.copy_one` writing each proposal, over the evaluation `writes` stubs: the
-    source read answers the candidate, the copy's label is what `proposing.label_of`
-    names for the source's removal (none: `EVERYONE`), the destination holds no row at
-    the copy's identity, and each insert is kept in `proposing.inserted`. Every store
-    call a write makes is counted in `proposing.sent`, the evaluation's reads in
-    `writes.calls`."""
+    source read answers the candidate or raises what `proposing.source_fails` holds for
+    its key, the copy's label is what `proposing.label_of` names for the source's removal
+    (none: `EVERYONE`), a kind's row that label stores apart refused, or the label read
+    raises what `proposing.label_fails` holds, the destination holds no row at the copy's
+    identity, and each insert is kept in `proposing.inserted`. Every store call a write
+    makes is counted in `proposing.sent`, the evaluation's reads in `writes.calls`."""
     import server.memory.store as memory_repo
 
     writes.label_of, writes.inserted, writes.sent = {}, [], Counter()
-    writes.rows = {}
+    writes.rows, writes.source_fails, writes.label_fails = {}, {}, {}
 
     async def get_by_key(identity: Any, key: str, **named: Any) -> Any:
         writes.sent["source"] += 1
+        failure = writes.source_fails.get(key)
+        if failure is not None:
+            raise failure
         return writes.rows[key]
 
     async def label_for_copy(org: str, src: Any, target: str, writer: Any) -> LabelSet:
         writes.sent["label"] += 1
+        failure = writes.label_fails.get(src.memory_key)
+        if failure is not None:
+            raise failure
         removed = tuple(src.reach_removed or ())
-        return writes.label_of.get(removed, EVERYONE)
+        # As the server refuses a kind's row its copy's label stores apart.
+        return labels._copied_kind_row(src, writes.label_of.get(removed, EVERYONE))
 
     async def heads(keys: list[Any], **named: Any) -> dict[Any, Any]:
         writes.sent["heads"] += 1
@@ -343,7 +353,7 @@ async def test_a_full_label_of_every_plain_copy_costs_one_write_and_changes_no_r
         assert (out.applied, out.reasons) == (MAX_PENDING, {"deferred": 10})
 
 
-async def test_a_failed_write_is_recorded_only_of_a_copy_every_reader_reads(
+async def test_a_failed_write_is_recorded_unless_its_copy_is_labelled_apart(
     proposing: Any,
 ) -> None:
     """A write that fails after its copy's label is computed is recorded as failed when
@@ -367,6 +377,106 @@ async def test_a_failed_write_is_recorded_only_of_a_copy_every_reader_reads(
         assert [(r.status, r.reason) for r in out.rows] == [("failed", "internal_error")]
         (row,) = proposing.run_rows
         assert _recorded(row) == ("ran", "", 0, recorded, 0)
+
+
+async def test_writes_that_fail_before_any_label_is_computed_are_recorded_as_failed(
+    proposing: Any,
+) -> None:
+    """Every write of the run fails before its copy's label is computed: two source reads
+    fail and one label state cannot be read. No label's bound was consulted, so the
+    record counts all three as failed, as the run's answer does. Fails when a run whose
+    every write failed is recorded as one that matched nothing new."""
+    proposing.source(_memory("a"), _memory("b"), _memory("c"))
+    proposing.source_fails.update(
+        a=BackendUnavailableError("the source read did not answer"),
+        b=RuntimeError("the source read failed"),
+    )
+    proposing.label_fails["c"] = DerivationPendingError("the label state is unknown")
+    out = await run(ALICE, dry_run=False, revision=3)
+    assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
+        "a": ("failed", "backend_unavailable"),
+        "b": ("failed", "internal_error"),
+        "c": ("failed", "backend_unavailable"),
+    }
+    assert (proposing.sent, proposing.inserted) == (Counter(source=3, label=1), [])
+    (row,) = proposing.run_rows
+    assert _recorded(row) == ("ran", "", 0, 3, 0)
+
+
+async def test_a_kind_row_reaches_its_write_after_its_label_is_full(proposing: Any) -> None:
+    """The copies of the plain matches carry the label `ENTRY`, which holds its bound and
+    stores a row in the destination's shadow. `p0`'s write finds it full and waits. `k0`
+    is a kind's row of the same name and label columns: its copy's label is known to be
+    full, but it still reaches its write, which refuses it as a kind's row stored apart,
+    as with no label known. `p1` waits with no write. Fails when a kind's row waits for a
+    label its write would refuse."""
+    proposing.source(_memory("p0"), _memory("k0", memory_type="decision"), _memory("p1"))
+    proposing.label_of = {(): ENTRY}
+    proposing.copies.update(labelled={_key(ENTRY): MAX_PENDING})
+    out = await run(ALICE, dry_run=False, revision=3)
+    assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
+        "p0": ("noop", "deferred"),
+        "k0": ("refused", "kind_row_apart"),
+        "p1": ("noop", "deferred"),
+    }
+    assert (proposing.sent, proposing.inserted) == (Counter(source=2, label=2), [])
+
+
+@pytest.mark.parametrize("held", [0, MAX_PENDING], ids=["room", "full"])
+async def test_a_place_handed_on_goes_to_no_write_that_replaces_a_shared_proposal(
+    proposing: Any, monkeypatch: pytest.MonkeyPatch, held: int
+) -> None:
+    """The rule has room for one proposal. `d`'s copy carries the removal r1. With room
+    under r1's label its write is refused at the copy's identity, where another memory
+    is, and would hand its place on; with r1's label full it waits and keeps its place.
+    `r`, deferred, would replace an undecided proposal every reader reads: it takes no
+    place handed on, so it is deferred either way and the record is the same. Fails when
+    whether the record counts a replaced proposal turns on a label's bound."""
+    import server.memory.store as memory_repo
+
+    shared = str(uuid.uuid5(uuid.NAMESPACE_URL, "shared-copy-of-r"))
+    proposing.source(
+        _memory("d", reach_removed=["r1#0:everyone"]),
+        _memory("r", reach_removed=["r3#0:everyone"], content_sha256=H2),
+    )
+    # The rule's undecided proposal of `r`'s earlier text, under the destination's name.
+    proposing.held = [_held_copy("r", memory_id=shared, status="proposed", tombstoned_at=None)]
+    proposing.label_of = {("r1#0:everyone",): OF_R1, ("r3#0:everyone",): OF_R3}
+    proposing.copies.update(
+        pending=MAX_PENDING - 1,
+        shared=MAX_PENDING - 1,
+        shared_ids=frozenset({shared}),
+        labelled={_key(OF_R1): held},
+    )
+
+    async def another_memory(keys: list[Any], **named: Any) -> dict[Any, Any]:
+        proposing.sent["heads"] += 1
+        row = _memory("d", namespace=TEAM, agent="-", memory_id=str(uuid.uuid4()))
+        return {keys[0]: row}
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", another_memory)
+    out = await run(ALICE, dry_run=False, revision=3)
+    told = ("noop", "deferred") if held else ("refused", "collision")
+    assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
+        "d": told,
+        "r": ("noop", "deferred"),
+    }
+    assert proposing.sent["source"] == 1
+    (row,) = proposing.run_rows
+    assert _recorded(row) == ("ran", "", 0, 0, MAX_PENDING - 1)
+
+
+async def test_a_source_of_other_label_columns_is_refused_as_changed(one: Any) -> None:
+    """The source read again carries a removal the evaluated row did not: its copy's label
+    is not the one the evaluation placed it by, nor the one the run keeps for the
+    evaluated row's label columns, so the write refuses it as changed and keeps no label.
+    Fails when the run keeps a label under a key the copy's source does not have."""
+    one.source = _memory("a", reach_removed=["r9#0:everyone"])
+    bound = LabelBound({})
+    one.write["label_bound"] = bound
+    out = await one.copy()
+    assert (out.status, out.reason, one.inserts) == ("refused", "changed", [])
+    assert bound.copy_of(_memory("a")) is None
 
 
 def _inserted(rows: list[dict[str, Any]]) -> str:
@@ -477,6 +587,91 @@ async def test_two_runs_fill_a_label_and_then_defer_it_over_stored_rows(
     assert [_recorded(row) for row in runs.run_rows] == [("ran", "", 0, 0, 0)] * 2
 
 
+@needs_clickhouse
+@pytest.mark.parametrize("held", [MAX_PENDING - 1, MAX_PENDING], ids=["below", "at"])
+async def test_a_copy_that_replaces_a_shared_proposal_is_written_whatever_its_label_holds(
+    runs: Any, monkeypatch: pytest.MonkeyPatch, held: int
+) -> None:
+    """The destination holds the rule's undecided proposal of `a/edited` under its own
+    name, which every reader reads, and proposals of the label `ENTRY`, which the caller
+    does not read, below or at their bound. The source's default label changed, so the
+    copy of its edited text now carries `ENTRY`: the owner's run writes it in the shadow
+    over the proposal every reader reads, whatever the label holds, and the record's
+    `pending` counts that proposal replaced. Fails when the label's bound, which counts
+    proposals the caller does not read, decides the record's `pending`."""
+    import server.memory.store as memory_repo
+
+    key = "a/edited"
+    runs.ch = LocalCH(
+        *_setup(_source(key, content_sha256=H2)),
+        _proposal(key),
+        _inserted([_seeded(f"s/{n:02d}") for n in range(held)]),
+    )
+    shared = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{key}"))
+    old = _memory(
+        key,
+        namespace=TEAM,
+        agent="-",
+        memory_id=shared,
+        status="proposed",
+        cross_promoted_from_memory_id=mid(key),
+        cross_promoted_from_namespace=SOURCE,
+        source_trace=TRACE,
+    )
+    inserted: list[dict[str, Any]] = []
+    superseded: list[Any] = []
+
+    async def get_by_key(identity: Any, at: str, **named: Any) -> Any:
+        return _memory(at, content_sha256=H2)
+
+    async def label_for_copy(*_: Any) -> LabelSet:
+        return ENTRY
+
+    async def heads(keys: list[Any], **named: Any) -> dict[Any, Any]:
+        # The proposal every reader reads, under the destination's own name.
+        return {keys[1]: old}
+
+    async def narrower(pairs: list[Any], **named: Any) -> list[bool]:
+        return [False for _ in pairs]
+
+    async def insert(rows: list[Any], read: list[Any], **named: Any) -> int:
+        inserted.extend(rows)
+        named["on_send"]()
+        named["on_commit"]()
+        return 0
+
+    async def supersede(rows: list[Any], op: str) -> None:
+        superseded.extend(rows)
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(labels, "label_for_copy", label_for_copy)
+    monkeypatch.setattr(labels, "landings_wider", narrower)
+    monkeypatch.setattr(labels, "record_write", nothing)
+    monkeypatch.setattr(labels, "supersede_other_name", supersede)
+    monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", nothing)
+    monkeypatch.setattr("server.memory.app.embed_queue.queue_written", nothing)
+    monkeypatch.setattr(copy_rules, "copy_one", copy_ops.copy_one)
+
+    out = await run(ALICE, dry_run=False, revision=3)
+    assert [(r.memory_key, r.status, r.target_memory_id) for r in out.rows] == [
+        (key, "applied", shared)
+    ]
+    [row] = inserted
+    assert (row["namespace"], row["memory_id"], row["label_set_id"]) == (
+        naming.shadow_of(TEAM),
+        shared,
+        ENTRY.label_set_id,
+    )
+    assert [r.memory_id for r in superseded] == [shared]
+    (record,) = runs.run_rows
+    assert _recorded(record) == ("ran", "", 0, 0, 0)
+
+
 @pytest.mark.parametrize("held", [MAX_PENDING - 1, MAX_PENDING], ids=["room", "full"])
 async def test_a_copys_label_holds_its_bound_before_the_destination_is_read(
     one: Any, monkeypatch: pytest.MonkeyPatch, held: int
@@ -502,7 +697,7 @@ async def test_a_copys_label_holds_its_bound_before_the_destination_is_read(
         assert out.status == "applied"
         assert [row["reach_removed"] for row, _, _ in one.inserts] == [["n#0:everyone"]]
         # The proposal written fills the label's bound, and no match waited for it.
-        assert (bound.full(REMOVED), bound.entries()) == (True, [])
+        assert (bound.waits(REMOVED, ""), bound.entries()) == (True, [])
     else:
         assert (out.status, out.reason, one.head_reads, one.inserts) == (
             "noop",

@@ -162,6 +162,7 @@ async def test_a_copy_a_rule_proposed_audits_the_rule_and_no_text(
         scope=WHOLE_NAMESPACE,
         source_label=LabelScope(targets=("A",)),
         label_bound=LabelBound({}),
+        replaces="",
         actor="human:alice",
         audit_actor="sa:scheduler",
         trigger="request",

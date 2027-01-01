@@ -47,8 +47,9 @@ class CopyRuleLastRun(BaseModel):
     # one.
     applied: int
     # Memories that carry no removal entry whose write failed, which every reader of the
-    # source reads; 0 for a caller who does not read the source. The run's answer and its
-    # audit row count every failed write for a reader of the source.
+    # source reads, less those whose copy the run labelled as one some reader of the
+    # destination does not read; 0 for a caller who does not read the source. The run's
+    # answer and its audit row count every failed write for a reader of the source.
     failed: int
     # The rule's undecided proposals every reader of the destination reads: those the run
     # found, plus those it wrote.
