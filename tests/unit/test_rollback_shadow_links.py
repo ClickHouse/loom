@@ -221,10 +221,11 @@ def _hit() -> _MemorySearchHit:
 
 async def _served(monkeypatch: pytest.MonkeyPatch, ch: KeptCH) -> dict[str, Any]:
     """What each reader of the fact's links serves of its turns: the turns `memory.evidence`
-    reads its links to (by evidence id) for the row its head read resolves, alice's fact in
-    the shadow, under a read scope of the whole namespace, the deep pass's turns and the
-    source passage."""
-    asked = MemoryEvidenceInput(org="o", namespace=NS, agent="a", memory_key="fact")
+    reads its links to for alice's fact in the shadow under the whole-namespace read scope,
+    the deep pass's turns and the source passage."""
+    asked = MemoryEvidenceInput(
+        org="o", namespace=NS, agent="a", user_id="alice", memory_key="fact"
+    )
     row = RowKey(SHADOW, "a", "alice", "-", "fact")
     links = await evidence_reads._belief_links(ch, asked, FACT, row, WHOLE_NAMESPACE)
     with degradations.scoped():

@@ -367,7 +367,7 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.knowledge_source_presenters" in out
     # what the user's account listed for them, and the presenter sets that name the user
     assert {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"} <= set(out)
-    # the newest rows of the documents the user wrote, with their address and label columns
+    # the rows the user wrote of each document's newest row: address and label columns
     assert "loom.document_label_heads" in out
     assert len(out) == 150
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
