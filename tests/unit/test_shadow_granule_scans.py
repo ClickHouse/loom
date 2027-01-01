@@ -134,7 +134,7 @@ async def _undo(ch: Any) -> Any:
 # Each read of NS by its names, with no key to locate, that the request's label scope then
 # narrows: those that take the scope.
 SCOPED: dict[str, Read] = {
-    # documents: knowledge.list, knowledge.add's duplicate checks, the counts beside them
+    # documents: the terms and counts beside a list, knowledge.add's duplicate checks
     "documents._current_where": lambda ch: _built(lambda p: documents._current_where(ORG, NS, p)),
     "documents.own_document_counts": lambda ch: documents.own_document_counts(ORG, NS, ch=ch),
     "documents.shared_document_exists": lambda ch: documents.shared_document_exists(ORG, NS, ch=ch),
@@ -156,12 +156,6 @@ SCOPED: dict[str, Read] = {
         exclude_replaced=False,
         exclude=None,
     ),
-    "documents.list_with_chunk_counts": lambda ch: documents.list_with_chunk_counts(
-        ORG, [NS], ch=ch
-    ),
-    "documents.directory_entries": lambda ch: documents.directory_entries(
-        ORG, [NS], prefix="", limit=5, ch=ch
-    ),
     "chunks.find_doc_duplicate_clusters": lambda ch: chunks.find_doc_duplicate_clusters(
         ORG, NS, ch=ch
     ),
@@ -174,15 +168,9 @@ SCOPED: dict[str, Read] = {
     "chunks.count_matching_chunk_hashes": lambda ch: chunks.count_matching_chunk_hashes(
         ORG, NS, ["0" * 64], ch=ch
     ),
-    "document_parses.repos_of_namespaces": lambda ch: document_parses.repos_of_namespaces(
-        ORG, [NS], ch=ch
-    ),
     "document_parses._scoped": lambda ch: _built(lambda p: document_parses._scoped(p, ORG, NS)),
     "document_links.gone_sources": lambda ch: document_links.gone_sources(
         ORG, NS, after=None, limit=5, ch=ch
-    ),
-    "document_marks.stale_page": lambda ch: document_marks.stale_page(
-        ORG, [NS], repo_id="r1", after=(False, AT, "", ""), limit=5, ch=ch
     ),
     "item_links.witness_candidates": lambda ch: item_links.witness_candidates(
         ORG, item_links.CandidateFilter(namespaces=(NS,)), after=("", ""), n=5, ch=ch

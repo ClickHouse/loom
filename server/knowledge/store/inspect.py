@@ -74,8 +74,8 @@ _HELD = "startsWith(embed_last_error, {held:String})"
 async def _docs(params: dict[str, Any], org: str, namespace: str) -> str:
     """The FROM and WHERE of a read of the namespace's documents, its namespace condition
     bound in `params`. Each such read scans the namespace by its names, so the request's
-    store figures are held back by its scope (`request_work.decided_scope`)
-    before it is built, as `_live_chunks` and `_retired_chunks` hold them."""
+    store figures are held back by its scope (`request_work.decided_scope`) before it is
+    built, as `_live_chunks` and `_retired_chunks` hold them."""
     label = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(label, params, prefix="ld")
     return f"FROM loom.documents FINAL WHERE org = {{org:String}} AND {names}"

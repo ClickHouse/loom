@@ -63,9 +63,8 @@ async def handle_namespace_taxonomy(
     other readers only under the plain label condition (`LabelScope.plain`): a reader the
     condition narrows is served what it may read, and no community of a graph withheld
     from it (`graph_support.withheld`). Its reads scan the namespace's rows by its names,
-    so the request's store figures are held back by its scope
-    (`request_work.decided_scope`) before the first, whether or not the
-    answer is kept."""
+    so the request's store figures are held back by its scope (`request_work.decided_scope`)
+    before the first, whether or not the answer is kept."""
 
     ch = get_client()
     label = await request_work.decided_scope(input.org, [input.namespace])

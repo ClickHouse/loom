@@ -20,8 +20,7 @@ from server.knowledge.store.inspect import FORMAT_SQL
 async def _live(params: dict[str, Any], org: str, namespace: str) -> str:
     """The namespace's live documents the request reads, as a FROM and WHERE. Each read
     that takes it scans the namespace by its names, so the request's store figures are
-    held back by its scope (`request_work.decided_scope`) before it is
-    built."""
+    held back by its scope (`request_work.decided_scope`) before it is built."""
     label = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(label, params)
     return (
