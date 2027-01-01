@@ -38795,7 +38795,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       users read N's view. `tests/unit/test_sql_history_anonymized_key.py` checks the
       view; the mixed-version gate does not check this rule.
 
-1443. **`knowledge.source.consolidate` answers its counts, and the outcomes and refusals
+1444. **`knowledge.source.consolidate` answers its counts, and the outcomes and refusals
       they decide, only to a caller whose labels hide no copy in the namespaces it
       counts** (no migration, no setting, no stored form; on the wire the answer gains
       `counts_withheld`, and each retiring registration's counts, its two truncation flags
