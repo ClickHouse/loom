@@ -40,10 +40,12 @@ and a stopped pass starts no further group.
 
 `purge_keys` runs `purge_decisions`' steps over the keys of another identity, with no
 lineage and under the namespace's name alone: the shared proven-query records a user erasure
-removes by their writer. `purge_other_name` runs them under the keys' other name alone, with
-no lineage: what a privacy removal's version plan takes there beside a decision that stays.
-Where that name holds a row the cascade does not judge, `redact_other_name` redacts there
-only the memory versions that state a text such a plan purges or strips.
+removes by their writer. `purge_other_name` runs them under the keys' other name alone,
+with no lineage: what a privacy removal's version plan takes there beside a decision that
+stays, once the org's cached answers and precedents citing a key with rows there are
+deleted (`_drop_cited`). Where that name holds a row the plan does not purge whole,
+`redact_other_name` redacts there only the memory versions that state a text such a plan
+purges, strips or scrubs (`stating_under_other_name`).
 
 `settle_versions` and `purge_versions` apply a removal's plan for one decision that keeps
 some of its versions (`decision_removal.decide_versions`): the first settles the versions
@@ -124,6 +126,7 @@ from server.memory.store import (
     pg_records,
     pg_shared,
     purge_kind_records,
+    redaction,
     refusals,
 )
 from server.memory.store.lifecycle import downgrade_consolidated_dependents
@@ -275,9 +278,10 @@ async def purge_other_name(
     in groups of at most `GROUP_KEYS` keys: what a privacy removal's version plan takes
     there, the row the cascade found beside a key's row under the namespace's name and the
     memory versions of any row there. The rows, records, edges and lineage links under the
-    namespace's name stay the decision's, and no label is recorded: no edge is written.
-    Answers the keys with nothing left there, a key with nothing there at once; the caller
-    calls again with the rest."""
+    namespace's name stay the decision's, and no label is recorded: no edge is written. The
+    org's cached answers and precedents that cite a key with rows there go first
+    (`_drop_cited`). Answers the keys with nothing left there, a key with nothing there at
+    once; the caller calls again with the rest."""
     confirmed: list[MemoryKey] = []
     for namespace, names in _groups(keys, store.EXTRACTOR).items():
         for start in range(0, len(names), store.GROUP_KEYS):
@@ -292,9 +296,29 @@ async def purge_other_name(
                     due_by=due_by,
                     saga="",
                     tag="",
+                    cited=True,
                 )
             confirmed += [(namespace, *store.EXTRACTOR, k) for k in done]
     return confirmed
+
+
+async def stating_under_other_name(
+    org: str,
+    key: MemoryKey,
+    texts: Collection[str],
+    *,
+    scrubbed: Collection[int] = (),
+    keeping: Collection[str] = (),
+) -> dict[int, str]:
+    """The memory versions of the extractor's decision `key` under the key's other name
+    (`proposal_review.other_name`: the derived shadow), not redacted, whose text is one of
+    `texts` (content hashes) or that of one of the memory versions `scrubbed` of `key`,
+    and none of `keeping`, each with its content hash (`store.versions_stating`): what a
+    privacy removal's version plan takes there, in one read."""
+    other = other_name((org, *key))[1:]
+    return await store.versions_stating(
+        org, other, texts, scrubbed=scrubbed, scrubbed_in=key[0], keeping=keeping
+    )
 
 
 async def redact_other_name(
@@ -302,33 +326,32 @@ async def redact_other_name(
     key: MemoryKey,
     texts: Collection[str],
     *,
-    held: Collection[int] = (),
+    scrubbed: Collection[int] = (),
     keeping: Collection[str] = (),
+    found: Mapping[int, str] | None = None,
 ) -> Redaction:
     """The memory versions of the extractor's decision `key` under the key's other name
-    (`proposal_review.other_name`: the derived shadow) whose text is one of `texts`
-    (content hashes) or that of one of the memory versions `held` of `key`, and none of
-    `keeping`, redacted as `purge_versions` redacts a version under the namespace's name
-    (`redact_decision_versions`), every other row and version there left: what a privacy
-    removal's version plan takes there while that name holds a row the cascade does not
-    judge (a move back's tombstone, another hand's, a row in a status it does not judge).
-    The read runs again after the redaction, whose mutations finish before it returns,
-    so a key whose redaction landed is clean in the same call."""
-    other = other_name((org, *key))[1:]
-
-    async def stating() -> list[int]:
-        return await store.versions_stating(
-            org, other, texts, held=held, held_in=key[0], keeping=keeping
-        )
-
-    versions = await stating()
-    if not versions:
+    that `stating_under_other_name` answers for `texts`, `scrubbed` and `keeping` (`found`,
+    the caller's read of it, or a read here) redacted as `purge_versions` redacts a version
+    under the namespace's name (`redact_decision_versions`), every other row and version
+    there left: what a privacy removal's version plan takes there while that name holds a
+    row the plan does not purge whole. The read runs again after the redaction, whose
+    mutations finish before it returns, so a key whose redaction landed is clean in the
+    same call."""
+    if found is None:
+        found = await stating_under_other_name(org, key, texts, scrubbed=scrubbed, keeping=keeping)
+    if not found:
         return Redaction(left=False, refused=0)
     with pipeline_actor(CASCADE_ACTOR):
         refused = await redact_decision_versions(
-            org, other, versions, reason=SOURCE_REMOVAL_SCRUB_REASON, redacted_by=CASCADE_ACTOR
+            org,
+            other_name((org, *key))[1:],
+            found,
+            reason=SOURCE_REMOVAL_SCRUB_REASON,
+            redacted_by=CASCADE_ACTOR,
         )
-    return Redaction(left=bool(await stating()), refused=refused)
+    left = await stating_under_other_name(org, key, texts, scrubbed=scrubbed, keeping=keeping)
+    return Redaction(left=bool(left), refused=refused)
 
 
 async def mutations_running() -> bool:
@@ -940,6 +963,7 @@ async def _purge_other_name(
     due_by: datetime | None,
     saga: str,
     tag: str,
+    cited: bool = False,
 ) -> list[str]:
     """Of `keys`, whose rows under `namespace` read clean, those with nothing left under the
     key's other name either (`proposal_review.other_name`: the derived shadow, where a
@@ -949,7 +973,9 @@ async def _purge_other_name(
     fence under `namespace` recorded each key's label before any delete, reading the head
     under the other name where the namespace held none, so the label outlives the rows it
     was read from. A key whose rows there are not all gone yet is the caller's next
-    call's."""
+    call's. `cited`: before the group's steps there, the org's cached answers and
+    precedents that cite a key with rows there go (`_drop_cited`), for a caller whose
+    purge under `namespace` deletes none of them."""
     others = [other_name((org, namespace, *identity, k)) for k in keys]
     other = others[0][1]
     parts = list(ch_params.chunks_multi(keys, widths=_widths({}, {})))
@@ -957,12 +983,26 @@ async def _purge_other_name(
     held = [k for k in keys if k not in clean]
     if not held:
         return keys
+    if cited:
+        await _drop_cited(org, namespace, held)
     gone = set(
         await _purge_group(
             org, other, identity, held, vectors=vectors, due_by=due_by, saga=saga, tag=tag
         )
     )
     return [k for k in keys if k in clean or k in gone]
+
+
+async def _drop_cited(org: str, namespace: str, keys: Sequence[str]) -> None:
+    """The org's cached code answers and ask precedents that cite any of `keys`, as
+    `memory.redact` deletes them (`redaction.delete_code_answers_by_key`,
+    `redaction.delete_ask_precedents_by_key`): an ask of `namespace` is served the row
+    under a key's other name, and its answer may quote it. A delete that fails leaves the
+    rows there for the caller's next call, which deletes these again."""
+    with decision_reads():
+        for key in keys:
+            await redaction.delete_code_answers_by_key(org, key, namespace=namespace)
+            await redaction.delete_ask_precedents_by_key(org, key, namespace=namespace)
 
 
 async def _group_mutations(

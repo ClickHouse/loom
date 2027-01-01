@@ -2833,8 +2833,8 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         "acme",
         ("team~derived", "agent-x", "u1", "s1", "k"),
         ["sha-a"],
-        held=[2],
-        held_in="team",
+        scrubbed=[2],
+        scrubbed_in="team",
         keeping=["sha-b"],
         ch=c,
     )

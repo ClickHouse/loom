@@ -27,7 +27,7 @@ from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import ERASURE_CAUSE, EXTRACTOR_AGENT, MOVED_CAUSE
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import decision_purge as store
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, redaction
 from tests.unit.ch_fake import RecordingCH
 
 ORG = "acme"
@@ -128,6 +128,9 @@ class _World:
         self.after_graph_ids: list[dict[str, Any]] = []
         self.by_id_left: set[str] = set()
         self.by_id: list[bool] = []
+        # Each delete of the org's cached answers or precedents citing a key: (table, key,
+        # namespace reported).
+        self.cited: list[tuple[str, str, str]] = []
 
 
 @pytest.fixture
@@ -446,6 +449,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return len(keys)
 
     monkeypatch.setattr(resting_documents, "focus_resting", focus_resting)
+
+    def deletes_cited(table: str) -> Callable[..., Any]:
+        async def delete(org: str, key: str, *, namespace: str) -> int:
+            note(f"cited:{table}")
+            w.cited.append((table, key, namespace))
+            return 1
+
+        return delete
+
+    monkeypatch.setattr(redaction, "delete_code_answers_by_key", deletes_cited("answers"))
+    monkeypatch.setattr(redaction, "delete_ask_precedents_by_key", deletes_cited("precedents"))
     return w
 
 
@@ -1050,6 +1064,30 @@ async def test_a_purge_under_the_other_name_alone_leaves_the_namespace_s_name_as
     assert world.shadow_left == set() and world.versions_left == {"decision:a"}
     assert all(ns == shadow for _, ns in world.deleted_under)
     assert world.labels == [] and world.edge_writes == [] and erased == []
+
+
+async def test_a_purge_under_the_other_name_alone_deletes_the_answers_citing_a_key_there(
+    world: _World,
+) -> None:
+    """An ask of `team` is served the decision's row under the derived shadow, and the
+    answer it caches or the precedent it stores cites the key under `team`, where a purge
+    under the other name alone (`purge_other_name`) deletes nothing. Fails when that purge
+    leaves the org's cached answers and precedents citing a key with rows there, deletes
+    them after the rows there (a delete that failed then would be left for good: no later
+    pass finds the key there), or deletes them for a key with nothing there. A purge under
+    both names leaves them to its group under `team` (`store.delete_after_graph`)."""
+    a = _stored_apart(world)
+    b = _key("ops", "decision:b")  # nothing under its shadow
+    world.instant = True
+    assert sorted(await app.purge_other_name(ORG, [a, b], vectors="now")) == sorted([a, b])
+    key = "decision:a"
+    assert world.cited == [("answers", key, "team"), ("precedents", key, "team")]
+    assert world.log.index("cited:precedents") < world.log.index("rows@fence")
+
+    world.cited, world.log = [], []
+    _stored_apart(world)
+    assert await app.purge_decisions(ORG, [a], cause="retention", pass_id="p", vectors="now") == 1
+    assert world.cited == [] and world.log.count("after_graph@fence") == 2
 
 
 async def _a_decision_move(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:

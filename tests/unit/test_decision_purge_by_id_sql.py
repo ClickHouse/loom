@@ -1,7 +1,8 @@
 """The decision purge's reads by memory id (real SQL on clickhouse-local): the ids of a
 purge a row of the namespace at another key holds (`ids_at_other_keys`), which every step
 by id then skips, and the residue check's count of the rows each table a delete by id
-takes (`residue` with `by_id`)."""
+takes (`residue` with `by_id`); and the read of the versions of a decision under its
+other name that a version plan redacts (`versions_stating`)."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.core.naming import shadow_of
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import decision_purge as store
 from tests.unit import clickhouse_local
@@ -109,3 +111,67 @@ async def test_the_residue_by_id_counts_every_table_a_delete_by_id_takes(tmp_pat
     got = await store.residue(ORG, NS, [KEY], ids, by_id=True, ch=ch)  # type: ignore[arg-type]
     assert got == {KEY: len(store.BY_ID_TABLES)}
     assert await store.residue(ORG, NS, [KEY], ids, ch=ch) == {}  # type: ignore[arg-type]
+
+
+@needs_clickhouse
+async def test_the_versions_under_the_other_name_a_plan_redacts_are_read_by_text(
+    tmp_path: Path,
+) -> None:
+    """The versions of a decision under the shadow's name that state a text the plan takes
+    or that of one of the memory versions it scrubs under the namespace's name, each with
+    its hash: not those that state a text the plan keeps, those already redacted, those
+    holding no real hash (a row written before hashes, beside a scrubbed version with
+    none), those of another key or writer, or those stating the text of a version number
+    the plan scrubs at another key. Fails when the scrubbed versions are read under the
+    wrong name, key or writer, when a kept text or a redacted version is answered, or when
+    a missing hash matches another."""
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_versions"))
+    taken, scrubbed, kept, unscrubbed, elsewhere = (
+        "ab" * 32,
+        "cd" * 32,
+        "ef" * 32,
+        "01" * 32,
+        "23" * 32,
+    )
+    shadow = shadow_of(NS)
+
+    def version(namespace: str, n: int, sha: str, **over: Any) -> dict[str, Any]:
+        return _row(
+            KEY, str(uuid.uuid4()), namespace=namespace, version=n, content_sha256=sha, **over
+        )
+
+    await ch.insert(
+        "loom.memory_versions",
+        [
+            # The namespace's versions: 1 and 3 scrubbed, 3 with no hash, 2 not scrubbed,
+            # and 4 scrubbed by number at another key.
+            version(NS, 1, scrubbed),
+            version(NS, 2, unscrubbed),
+            version(NS, 3, ""),
+            {**version(NS, 4, elsewhere), "memory_key": OTHER_KEY},
+            # The shadow's versions.
+            version(shadow, 10, scrubbed),
+            version(shadow, 11, taken),
+            version(shadow, 12, kept),
+            version(shadow, 13, scrubbed, redacted_at="2026-06-02 00:00:00"),
+            version(shadow, 14, ""),
+            version(shadow, 15, unscrubbed),
+            version(shadow, 16, elsewhere),
+            {**version(shadow, 17, scrubbed), "memory_key": OTHER_KEY},
+            {**version(shadow, 18, taken), "agent": "agent-z"},
+        ],
+    )
+    key = (shadow, EXTRACTOR_AGENT, "-", "-", KEY)
+    got = await store.versions_stating(
+        ORG,
+        key,
+        [taken, kept],
+        scrubbed=[1, 3, 4],
+        scrubbed_in=NS,
+        keeping=[kept],
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert got == {10: scrubbed, 11: taken}
+    # With nothing scrubbed the texts alone are read, and with neither nothing is.
+    assert await store.versions_stating(ORG, key, [kept], ch=ch) == {12: kept}  # type: ignore[arg-type]
+    assert await store.versions_stating(ORG, key, [], ch=ch) == {}  # type: ignore[arg-type]

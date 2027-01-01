@@ -1698,38 +1698,40 @@ async def versions_stating(
     key: MemoryKey,
     texts: Collection[str],
     *,
-    held: Collection[int] = (),
-    held_in: str = "",
+    scrubbed: Collection[int] = (),
+    scrubbed_in: str = "",
     keeping: Collection[str] = (),
     ch: _CHClient | None = None,
-) -> list[int]:
+) -> dict[int, str]:
     """The versions of the decision `key` in `loom.memory_versions`, of every incarnation,
     that are not redacted and whose stored content hash is one of `texts`, or that of one
-    of the memory versions `held` of the same writer and key under the name `held_in`
-    (a real hash; a redaction keeps it), and none of `keeping`, ascending: the memory
-    versions a purge of those texts redacts, which the redaction's mutation leaves out of
-    this read once it finishes. A decision read, sequential."""
-    if not texts and not held:
-        return []
+    of the memory versions `scrubbed` of the same writer and key under the name
+    `scrubbed_in` (a real hash; a redaction keeps it), and none of `keeping`, each with
+    that hash, ascending: the memory versions a purge of those texts redacts, which the
+    redaction's mutation leaves out of this read once it finishes. A decision read,
+    sequential."""
+    if not texts and not scrubbed:
+        return {}
     namespace, agent, user_id, session_id, memory_key = key
     with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
-            "SELECT DISTINCT version FROM loom.memory_versions"
-            f" WHERE {_MINE} AND redacted_at IS NULL"
-            " AND toStringCutToZero(content_sha256) NOT IN {keeping:Array(String)}"
-            " AND (toStringCutToZero(content_sha256) IN {texts:Array(String)}"
+            "SELECT DISTINCT version, toStringCutToZero(content_sha256) AS sha"
+            f" FROM loom.memory_versions WHERE {_MINE} AND redacted_at IS NULL"
+            " AND sha NOT IN {keeping:Array(String)}"
+            " AND (sha IN {texts:Array(String)}"
             " OR content_sha256 IN (SELECT content_sha256 FROM loom.memory_versions"
-            " WHERE org = {org:String} AND namespace = {held_in:String}"
+            " WHERE org = {org:String} AND namespace = {scrubbed_in:String}"
             " AND agent = {agent:String} AND user_id = {user:String}"
-            f" AND session_id = {{session:String}}{_KEYS} AND version IN {{held:Array(UInt64)}}"
+            f" AND session_id = {{session:String}}{_KEYS}"
+            " AND version IN {scrubbed:Array(UInt64)}"
             " AND match(toStringCutToZero(content_sha256), '^[0-9a-f]{64}$')))"
             " ORDER BY version",
             {
                 **_scope(org, namespace, [memory_key], (agent, user_id, session_id)),
                 "texts": sorted(set(texts)),
-                "held": sorted(set(held)),
-                "held_in": held_in,
+                "scrubbed": sorted(set(scrubbed)),
+                "scrubbed_in": scrubbed_in,
                 "keeping": sorted(set(keeping)),
             },
         )
-    return [int(r["version"]) for r in rows]
+    return {int(r["version"]): str(r["sha"]) for r in rows}
