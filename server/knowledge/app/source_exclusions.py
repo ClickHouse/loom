@@ -48,13 +48,20 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceExcludeInput,
     KnowledgeSourceExcludeOutput,
 )
-from server.knowledge.app import legal_holds, mirrors, source_retirements, source_rules
+from server.knowledge.app import (
+    legal_holds,
+    mirrors,
+    served_counts,
+    source_retirements,
+    source_rules,
+)
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_hmac, audit_requester
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix, assigned_uri
 from server.knowledge.domain.removal_request import requester_of
+from server.knowledge.domain.served_counts import LABELS_FIELD
 from server.knowledge.domain.source_exclusions import Exclusion, ExclusionsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import source_exclusions as store
@@ -266,6 +273,11 @@ async def handle_knowledge_source_exclude(
             if src.access == domain.NAMESPACE_ACCESS
             else None
         )
+        if scope is not None:
+            # The label state the copies it retires are counted under: the audit row names
+            # its lapsed removal entries, so that a reader is served `retired` only where
+            # its labels hide none of those copies (`served_counts.audit_subject`).
+            await served_counts.counts_whole(src.org, src.namespace, op="knowledge.source.exclude")
         try:
             before: tuple[Exclusion, ...] | None = await held(src)
         except ExclusionsUnreadable:
@@ -328,7 +340,15 @@ def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> 
     the requester sent (`audit_requester`), and the keyed hash (`address_hmac`) of each
     address excluded and of each the handler noted it let back in from the list (what a
     document check matches), never an address, an unkeyed hash of one, an upstream id or
-    a title. The caller is the row's actor."""
+    a title. The caller is the row's actor.
+
+    The list's entries are shown to every reader of the namespace, and so are the counts
+    and hashes of them. `retired` counts the copies the call retired, an email thread's
+    other parts among them, which are those the caller's label scope keeps: the row names
+    the lapsed removal entries of the namespace they were counted under (`LABELS_FIELD`,
+    `served_counts.labels`; null for a mirrored source's, whose copies no label scope
+    judges), and a reader is served the count only where its labels hide none of those
+    copies (`served_counts.audit_subject`)."""
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -339,6 +359,7 @@ def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> 
         "remove": len(set(input.remove)),
         "excluded": response["excluded"],
         "retired": len(response["retired"]),
+        LABELS_FIELD: served_counts.labels(),
         "address_hmacs": sorted(
             address_hmac(input.org, input.namespace, a) for a in set(input.add)
         ),

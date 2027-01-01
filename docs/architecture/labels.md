@@ -5951,9 +5951,8 @@ entry is not served, is listed by its address alone, with no title and no upstre
 a mirrored copy is. A claim names no upstream id for such an entry, so an assigned
 source's worker fetches and uploads that document each turn and is answered `unchanged`
 ([document sources](document-sources.md#a-sources-exclusion-list)). The call's audit row
-names and counts the copies its caller's scope keeps, so it goes only to a reader whose
-scope leaves no row of the namespace out
-([audit rows of labelled rows](#audit-rows-of-labelled-rows)).
+counts the copies it retired in `retired`, which a reader is served only where its labels
+hide none of them ([counts over every document](#counts-over-every-document)).
 
 A `document` rule of a source whose copies live in its namespace
 (`knowledge.source.set_rules`) resolves its address under the caller's label scope, its
@@ -6736,11 +6735,7 @@ The rows Loom writes one per document it removes, defers, purges or rewrites
 (`knowledge.document.removed`, `.deferred`, `.purged`, `.rewritten`), or whose waiting
 erasure it finishes once a legal hold is released (`erasure.hold_wait.finished`), name the
 document by `address_hmac` alone and store no `row_labels`: their writers read no label of
-the copy, which can be a source's copy stored under its upload's label with a removal. A
-source's exclusion row (`knowledge.source.exclude`) is judged as one of them: it stores no
-`row_labels`, names each address excluded in `address_hmacs`, and counts in `retired` the
-copies the call retired, an email thread's other parts among them, as its caller's scope
-keeps them, so it can name and count a copy another reader's labels leave out. The
+the copy, which can be a source's copy stored under its upload's label with a removal. The
 audit readers serve such a row only to a caller whose label scope leaves no row of the
 namespace it is filed under out (`LabelScope.leaves_out`, `audit_label.whole_namespaces`),
 one scope a namespace, of the namespace it derives from. So no row of one document filed
@@ -7041,6 +7036,16 @@ caller counts every row. Where the caller's label scope cannot be read,
   read, and past 1,000 entries (`LABELS_RECORDED_MAX`). The hashes are computed when the
   op builds its audit row (`served_counts.labels`), so a source read, which asks
   `counts_whole` too, computes none.
+- A source's exclusion (`knowledge.source.exclude`) counts in `retired` the copies it
+  retired, an email thread's other parts among them. Those are the copies its caller's
+  label scope keeps, so a copy another reader is not served can be among them. Its other
+  fields are the list's entries, their counts and their keyed hashes, which every reader
+  of the namespace is shown (`knowledge.source.inspect`), so the row goes to every reader
+  and a document check keeps its verdict. For a source whose copies live in the
+  namespace, the op takes `counts_whole` once its scope is taken, and the row names the
+  lapsed removal entries of the namespace the count was taken under (`label_hmacs`); a
+  mirrored source's row names none (`label_hmacs` null). The readers cut `retired` as
+  they cut the counts above.
 - Every reader of the namespace's audit lists the row, so `audit.list` and
   `erasure.export` cut its counts for each reader when the row is read
   (`served_counts.audit_counts_shown`, `served_counts.audit_subject`). A reader is served

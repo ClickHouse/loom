@@ -116,23 +116,19 @@ DOCUMENT_EVENTS = (
     "knowledge.document.rewritten",
     "erasure.hold_wait.finished",
 )
-# The rows of one document: those Loom writes one per document it removed, deferred,
-# purged or rewritten, or whose erasure it finished once the hold that kept the document
-# was released; and a source exclusion's row, judged as one of them, which names each
-# address its caller excluded (`address_hmacs`) and counts the copies the call retired
-# (`retired`), an email thread's other parts among them. Each names its documents by keyed
-# hash alone and carries no label (`audit_label.FIELD`), though a document may be a copy
-# the reader's label scope leaves out: a source's copy is stored in its namespace under its
-# upload's label, which can carry a removal entry, and an exclusion names and counts every
-# copy its caller's scope keeps. So a reader is served them only where its scope of their
-# namespace leaves no row out (`audit_label.whole_namespaces`).
+# The rows Loom writes one per document it removed, deferred, purged or rewritten, or
+# whose erasure it finished once the hold that kept the document was released. Each names
+# its document by `address_hmac` alone and carries no label (`audit_label.FIELD`), though
+# the document may be a copy the reader's label scope leaves out: a source's copy is
+# stored in its namespace under its upload's label, which can carry a removal entry. So a
+# reader is served them only where its scope of their namespace leaves no row out
+# (`audit_label.whole_namespaces`).
 PER_DOCUMENT_EVENTS = (
     "knowledge.document.removed",
     "knowledge.document.deferred",
     "knowledge.document.purged",
     "knowledge.document.rewritten",
     "erasure.hold_wait.finished",
-    "knowledge.source.exclude",
 )
 _DOCUMENT_MATCH = (
     " AND event_type IN {doc_events:Array(String)}"

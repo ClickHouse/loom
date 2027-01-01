@@ -19,7 +19,9 @@ from server.erasure.app import hold_waits
 from server.knowledge.api.models_sources import KnowledgeSourceExcludeInput
 from server.knowledge.app import hold_release, removal_audit, speaker_documents
 from server.knowledge.app.source_exclusions import exclude_audit_subject
+from server.knowledge.domain import served_counts
 from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.served_counts import NO_COUNTS
 from server.knowledge.store.document_purge import PurgeResult
 
 FIXTURES = json.loads(
@@ -38,10 +40,12 @@ def _rows() -> Iterator[dict[str, Any]]:
     yield from FIXTURES["day_earlier"]["rows"]
 
 
-def _key_sets(event_type: str, **matching: Any) -> set[frozenset[str]]:
+def _key_sets(event_type: str, *, withheld: bool = False, **matching: Any) -> set[frozenset[str]]:
     """The key sets of every fixture row of `event_type` whose subject holds `matching`, a
     key matched to None being absent (a preview row aside: no writer of these types emits
-    one yet; nor a row of an earlier server, `EARLIER_KEYS`)."""
+    one yet; nor a row of an earlier server, `EARLIER_KEYS`). With `withheld`, only the
+    rows as a reader not served their counts is answered them (`counts_withheld`), which
+    are left out otherwise."""
     return {
         frozenset(r["subject"])
         for r in _rows()
@@ -50,6 +54,7 @@ def _key_sets(event_type: str, **matching: Any) -> set[frozenset[str]]:
         and r["subject"].get("dry_run") is not True
         and r["subject"].get("action") != "preview"
         and not EARLIER_KEYS & r["subject"].keys()
+        and (r["subject"].get("counts_withheld") is True) == withheld
     }
 
 
@@ -157,6 +162,10 @@ def test_exclusion_rows_carry_the_fixture_keys() -> None:
     input = KnowledgeSourceExcludeInput(org="acme", namespace="legal", name="a", add=[link])
     subject = exclude_audit_subject(input, {"name": "a", "excluded": 1, "retired": [link]})
     assert _key_sets("knowledge.source.exclude") == {frozenset(subject)}
+    # As a reader whose labels may hide a copy it retired is answered it: `retired` null.
+    cut = served_counts.audit_subject("knowledge.source.exclude", subject, NO_COUNTS)
+    assert cut["retired"] is None
+    assert _key_sets("knowledge.source.exclude", withheld=True) == {frozenset(cut)}
 
 
 async def test_release_leg_rows_carry_the_fixture_keys(

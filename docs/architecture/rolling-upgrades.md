@@ -38046,24 +38046,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step, and no operator step is needed. `tests/unit/test_document_rows_labels.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1424. **A source's exclusion row goes only to a reader whose label scope leaves no row of
-      its namespace out** (no migration, no setting, no stored form, no wire field;
-      `PER_DOCUMENT_EVENTS` in `server/insights/store/audit.py`). A
-      `knowledge.source.exclude` row names each address excluded by its keyed hash and
-      counts the copies the call retired as its caller's scope keeps them, and carries no
-      label. On N, `audit.list` with or without `namespace`, the audit tail of
-      `namespace.snapshot` and the audit section of `erasure.export` serve such a row only
-      to a caller whose label scope of the namespace the row is filed under leaves no row
-      out, as they serve a row of one document's removal. A read of one namespace leaves
-      those rows out in its statement and, when its filters admit one, answers
-      `documents_withheld: true`, a document check by address matches none of them for
-      such a caller, and the compliance pack estimate counts none of them for any caller.
-      N-1 serves them to every reader of the namespace, counts them in the estimate, and
-      never answers `documents_withheld` for a listing of `knowledge.source.exclude`
-      alone. While both serve, one listing can answer an exclusion row or not by the
-      replica that serves it. Both builds write the same rows, so a rollback needs no
-      step, and no operator step is needed. `tests/unit/test_document_rows_labels.py`
-      checks N's side; the mixed-version gate does not check this rule.
+1424. **A source exclusion row's `retired` goes only to a reader whose labels hide none of
+      the copies it counts** (no migration, no setting, no wire field; a stored form: the
+      subject key `label_hmacs` of the `knowledge.source.exclude` audit subject;
+      `served_counts.COUNT_FIELDS`, `source_exclusions.exclude_audit_subject`,
+      `failure_reason.CUT_EVENTS`). `retired` counts the copies the call retired, an email
+      thread's other parts among them, which are those the caller's label scope keeps. The
+      row's other fields are the list's entries, their counts and their keyed hashes,
+      which every reader of the namespace is shown, so both builds serve the row itself to
+      every reader of the namespace. On N, the row of a source whose copies live in the
+      namespace names the lapsed removal entries of the namespace its count was taken
+      under (`label_hmacs`), and a mirrored source's row has `label_hmacs` null; N-1
+      writes no `label_hmacs`. N's `audit.list` and `erasure.export` serve `retired` to a
+      reader whose label scope keeps every row of the namespace and of its shadow and that
+      holds every entry the row names, and to a request with no caller; any other reader
+      reads `retired` null beside `counts_withheld: true` and without `label_hmacs`, and
+      `audit.list` answers the row with `row_hash` `''`. A row whose `label_hmacs` is
+      null, or that has none because N-1 wrote it, serves its `retired` on N to such a
+      reader only in an org that may hold no labelled row. N writes a snapshot's audit
+      tail without `retired` for every caller, and its evidence pack estimate adds no
+      stored length of these rows' subjects. N-1 serves `retired` to every reader of the
+      namespace, and serves a row N wrote as stored, `label_hmacs` included, whose keyed
+      hashes tell a reader nothing it can confirm. While both serve, one listing can
+      answer `retired` or null by the replica that serves it. The `knowledge.delete` row
+      the call's retirement writes for each page of retired copies is not judged by this
+      rule. A rollback needs no step, and no operator step is needed.
+      `tests/unit/test_source_exclusions.py` and `tests/unit/test_source_audit_counts.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

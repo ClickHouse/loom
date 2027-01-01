@@ -1,17 +1,20 @@
 """The counts of a label-counted op's audit row as a reader is served them: a legal hold
 op's (docs/architecture/legal-holds.md) and a source removal's, a retention change's and an
-exclusion rule's (docs/architecture/labels.md#counts-over-every-document).
+exclusion rule's (docs/architecture/labels.md#counts-over-every-document), and the copies a
+source's exclusion retired.
 
 Each op counts every document it reaches, those some reader is not served included, and
-its audit row records those counts whole, whoever sent the op. A reader is served them
-where `AuditCounts` says so (`served_counts.audit_counts_shown`): its label scope keeps
-every row of the namespace and of its derived shadow now. A source op counts the source's
-copies in their home alone, never in a derived shadow, so a counted copy carries no label
-set, and one is hidden from a reader only by a removal entry whose rule lapsed. Its row
-records a keyed hash of each removal entry of the namespace whose rule had lapsed when its
-counts were decided (`LABELS_FIELD`), and a reader is served them only where it holds
-every entry the row names. An entry the namespace no longer lists as lapsed serves the
-counts to no reader with a caller.
+its audit row records those counts whole, whoever sent the op; an exclusion counts the
+copies it retired, which are those its caller's label scope keeps, and some reader may not
+be served one of them. A reader is served them where `AuditCounts` says so
+(`served_counts.audit_counts_shown`): its label scope keeps every row of the namespace and
+of its derived shadow now. A source op counts the source's copies in their home alone,
+never in a derived shadow, so a counted copy carries no label set, and one is hidden from
+a reader only by a removal entry whose rule lapsed. Its row records a keyed hash of each
+removal entry of the namespace whose rule had lapsed when its counts were decided
+(`LABELS_FIELD`), and a reader is served them only where it holds every entry the row
+names. An entry the namespace no longer lists as lapsed serves the counts to no reader
+with a caller.
 
 Pure and I/O-free.
 """
@@ -44,11 +47,15 @@ NO_COUNTS: Final = AuditCounts()
 REMOVE_EVENT: Final = "knowledge.source.remove"
 RETENTION_EVENT: Final = "knowledge.source.set_retention"
 RULES_EVENT: Final = "knowledge.source.set_rules"
-# The subject keys each source event records its counts under.
+EXCLUDE_EVENT: Final = "knowledge.source.exclude"
+# The subject keys each source event records its counts under. An exclusion's other fields
+# are its list's entries, which every reader of the namespace is shown
+# (`knowledge.source.inspect`).
 COUNT_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
     REMOVE_EVENT: ("documents_pending", "documents_on_hold"),
     RETENTION_EVENT: ("documents", "by_type"),
     RULES_EVENT: ("matches", "documents"),
+    EXCLUDE_EVENT: ("retired",),
 }
 AUDIT_EVENTS: Final = frozenset(COUNT_FIELDS)
 # The subject key that holds, sorted, the keyed hash of each lapsed removal entry of the

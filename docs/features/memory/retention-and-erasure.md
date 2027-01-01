@@ -2802,9 +2802,7 @@ A removal, deferral, purge or rewrite row (`knowledge.document.removed`, `.defer
 `.purged`, `.rewritten`), and the row of a waiting erasure finished once its legal hold was
 released (`erasure.hold_wait.finished`), carries no label, though its document can be one
 a reader's labels leave out: a source's copy is stored in its namespace under its upload's
-label, which can carry a removal. A source's exclusion row (`knowledge.source.exclude`)
-carries none either: it names the addresses excluded and counts the copies retired as the
-person who excluded them reads them. So these rows go only to a reader whose label scope
+label, which can carry a removal. So these rows go only to a reader whose label scope
 leaves no row of the namespace out. For any other reader, `audit.list` and its pages across
 the org, the audit tail of `namespace.snapshot` and the audit section of `erasure.export`
 leave them out, a check by `document` matches none of them, and a check by

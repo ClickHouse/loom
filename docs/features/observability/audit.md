@@ -424,6 +424,15 @@ reader is served its counts only in an org that may hold no labelled row
 ([labels](../../architecture/labels.md#counts-over-every-document)). A
 `namespace.snapshot`'s audit tail leaves these counts out for every caller.
 
+A source exclusion's `knowledge.source.exclude` row counts in `retired` the copies the
+call retired, an email thread's other parts among them, which are those its caller's
+labels let it read. Its other fields are the list's entries and their keyed hashes, which
+every reader of the namespace is shown, so the row goes to every reader of the namespace
+and a document check keeps its verdict. For a source whose copies live in the namespace,
+`label_hmacs` names the lapsed removal entries the count was taken under, and `retired`
+is served or read as null beside `counts_withheld: true` exactly as the counts above; a
+mirrored source's row has `label_hmacs` null.
+
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, an
 erasure's or a source purge's counts, a legal hold op's or a source op's counts, a
@@ -706,11 +715,8 @@ row names by a keyed hash of its address
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
 A row of one document's removal, deferral, purge or rewrite (`knowledge.document.*`), or
 of a waiting erasure finished once its hold was released (`erasure.hold_wait.finished`),
-carries no label, though the document can be a copy the caller's labels leave out, and
-neither does a source's exclusion row (`knowledge.source.exclude`), which names the
-addresses excluded and counts the copies retired as its writer reads them. So the same
-readers list such a row only to a caller whose label scope leaves no row of its namespace
-out
+carries no label, though the document can be a copy the caller's labels leave out, so the
+same readers list it only to a caller whose label scope leaves no row of its namespace out
 ([checking whether a document was deleted](../memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
 A read of one namespace leaves those rows out in its statement, decided from the scope
 before any row is read, so its pages read none of them past, and answers

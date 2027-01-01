@@ -1,5 +1,7 @@
-"""The counts of a source removal's, a retention change's and an exclusion rule's audit row
-as `audit.list` and `erasure.export` serve them.
+"""The counts of a source removal's, a retention change's and an exclusion rule's audit row,
+and the `retired` count of a source exclusion's, as `audit.list` and `erasure.export` serve
+them. The cases that write an exclusion's row through its op are in
+`test_source_exclusions.py`, whose fixtures that op needs.
 
 Each case writes the op's row in two worlds that differ only by one copy some reader is
 not served, a copy of the source with a removal entry that reader does not hold, then reads
@@ -55,19 +57,21 @@ from tests.unit.test_source_set_retention import World
 from tests.unit.test_source_set_retention import world as world  # the fixture
 from tests.unit.test_source_set_rules import w as w  # the fixture
 
-REMOVE, RETENTION, RULES = (
+REMOVE, RETENTION, RULES, EXCLUDE = (
     "knowledge.source.remove",
     "knowledge.source.set_retention",
     "knowledge.source.set_rules",
+    "knowledge.source.exclude",
 )
 # The namespace each op's row is filed under.
-NAMESPACES = {REMOVE: REMOVE_NS, RETENTION: retention.NS, RULES: "legal"}
+NAMESPACES = {REMOVE: REMOVE_NS, RETENTION: retention.NS, RULES: "legal", EXCLUDE: "fleet"}
 # The keys each op's row records its counts under, and their values in each world: without
 # the hidden copy, and with it.
 COUNTED: dict[str, tuple[str, ...]] = {
     REMOVE: ("documents_pending", "documents_on_hold"),
     RETENTION: ("documents", "by_type"),
     RULES: ("matches", "documents"),
+    EXCLUDE: ("retired",),
 }
 WHOLE: dict[str, tuple[tuple[Any, ...], tuple[Any, ...]]] = {
     REMOVE: ((2, 1), (3, 2)),
@@ -478,12 +482,13 @@ EARLIER = {
     REMOVE: {"name": "s", "delete_documents": True, "documents_pending": 3, "documents_on_hold": 2},
     RETENTION: {"name": "s", "action": "preview", "documents": 3, "by_type": {"other": 3}},
     RULES: {"name": "s", "action": "preview", "matches": 3, "documents": 3},
+    EXCLUDE: {"name": "s", "add": 1, "remove": 0, "excluded": 1, "retired": 3},
 }
 
 
 @pytest.mark.parametrize("names", ["no key", "null"])
 @pytest.mark.parametrize("labelled", [False, True])
-@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES, EXCLUDE])
 def test_a_row_that_names_no_entry_serves_its_counts_only_where_no_row_is_labelled(
     monkeypatch: pytest.MonkeyPatch, event: str, labelled: bool, names: str
 ) -> None:
@@ -562,7 +567,7 @@ def test_a_removal_that_keeps_its_documents_is_served_as_stored(
 
 
 @pytest.mark.parametrize("stored", ["not json", "[3, 2]", '"s"'])
-@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES, EXCLUDE])
 def test_a_source_row_whose_subject_is_no_object_is_withheld_whole(event: str, stored: str) -> None:
     """Fails when a source op's row whose subject is no JSON object, which no builder
     writes, is served as stored to any reader: its counts cannot be told from the rest of
@@ -663,7 +668,7 @@ def test_only_a_namespace_that_files_a_source_row_computes_the_entries_held(
     assert shown["b"].labels == {served_counts.label_hmac(ORG, "b", ENTRY)}
 
 
-@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES, EXCLUDE])
 async def test_the_snapshot_tail_withholds_a_source_rows_counts_from_every_caller(
     monkeypatch: pytest.MonkeyPatch, event: str
 ) -> None:
@@ -711,8 +716,8 @@ async def test_the_evidence_pack_estimate_adds_no_length_of_a_source_rows_subjec
     window = SimpleNamespace(since=datetime(2000, 1, 1), until=datetime(2000, 1, 2))
     await compliance.audit_estimate(ORG, "", {}, window, row_bytes=100, ch=ch)  # type: ignore[arg-type]
     [statement] = ch.statements("FROM loom.audit_log")
-    assert {REMOVE, RETENTION, RULES} <= set(statement.params["cut"])
-    assert {REMOVE, RETENTION, RULES} <= CUT_EVENTS
+    assert {REMOVE, RETENTION, RULES, EXCLUDE} <= set(statement.params["cut"])
+    assert {REMOVE, RETENTION, RULES, EXCLUDE} <= CUT_EVENTS
 
 
 def test_a_user_export_never_matches_a_user_id_against_the_keyed_hashes(
