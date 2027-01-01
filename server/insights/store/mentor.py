@@ -604,7 +604,7 @@ async def hints_shown(
             LIMIT {{cap:UInt32}}
             """,
             params={
-            **none_served(),
+                **none_served(),
                 "org": org,
                 "ns": namespace,
                 "agent": agent,
@@ -641,7 +641,7 @@ async def last_calls(
             GROUP BY session_id, operation
             """,
             params={
-            **none_served(),
+                **none_served(),
                 "org": org,
                 "ns": namespace,
                 "agent": agent,

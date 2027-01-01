@@ -229,7 +229,8 @@ async def _served_labels(org: str, namespace: str) -> tuple[str, ...]:
     times and the protected-history mark, so it reads a row filed there through a row the
     caller may not read only for a caller that row is served to. The gate's own verdict
     counts every row."""
-    from server.observability.store.event_reads import SERVED_PARAM, served_labels
+    from server.core.event_source import SERVED_PARAM
+    from server.observability.store.event_reads import served_labels
     from server.settings import settings
 
     found = await served_labels(

@@ -7016,8 +7016,9 @@ the current list of the item it governs from admits reads it
 without a time field, `memory.history`) and the `decision.review` row of its review are
 filed under the collection. So are the `namespace.restricted_access` and
 `namespace.platform_access` rows of a read or review of it by id, whose call reaches the
-collection only through the decision (`decision_mirror.note_admitted_item`). So each such
-row names the decision's key, and its
+collection only through the decision (`decision_mirror.note_admitted_item`), and so is
+the call's ledger row ([ledger rows of labelled calls](#ledger-rows-of-labelled-calls)).
+So each such row names the decision's key, and its
 `row_labels` carries, beside the decision's own label, the entry of that item
 (`audit_label.item_entry`): the collection's shadow, no label set, and under `items` the
 item's mirror and `address_hmac`, a keyed hash of its address there: the hex HMAC-SHA-256
@@ -7494,6 +7495,48 @@ token, with what outcome and at what cost. That leftover is accepted. The ledger
 namespace's record of the calls made in it: its spend, its budget caps, its rate checks
 and its history policies read the row, and a row filed elsewhere or dropped would hide the
 call from the administrators who pay for it and let a caller step around those limits.
+
+### Ledger rows of labelled calls
+
+A call by a row's org-wide id names no namespace: the transport files its ledger row under
+the namespace of the row it acts on (`request_work.row_namespace`), which the call reached
+through that row. When that row is held in the target's shadow, or is a per-item decision
+read through its collection ([per-item decisions](decision-lineage.md#per-item-decisions)),
+the row alone tells a reader of the target that someone acted on a row it may not read,
+who and when. So the ledger row carries the entry its access rows there carry
+(`audit_label.held_fields`), as the JSON of those fields, with sorted keys, in
+`args['row_labels']` (`event_source.ROW_LABELS`): a per-item decision's key and its item's
+entry once the item's list admits the caller; an entry no label scope admits before that,
+for a call that fails and for a repeat of a stored answer that served a mirrored item; or,
+under `row_labels`, the labels the request noted of the rows of the target. A marked row
+keeps the entry (`event_args.marked_request_args`). The `namespace.restricted_access` and
+`namespace.platform_access` rows of a read by id of a labelled row carry the same labels.
+
+A reader that serves the ledger's participation columns reads the rows through
+`event_reads.MASKED_EVENTS`, which leaves out each row that carries labels the request is
+not served. Before its statement, the reader reads the distinct labels of the rows under its
+own condition, at most 2,000, and judges them at once as `audit_label.served` judges audit
+rows (`event_reads.served_labels`); the statement binds the served ones
+(`ledger_labels`). Each stream is read twice: its rows that carry no labels, a test of the
+map's keys alone, and those whose labels are served, whose labels are read only where the
+keys hold them. A reader past 2,000 labels, and a request with no caller, is served none of
+them, and a row whose labels appear after the judgement is served to nobody until the next
+read. The readers that do not read through `MASKED_EVENTS` judge the rows the same way:
+`session.receipt` over the session's rows, `policy.check` over the window of the rule
+(`policy_rules.CallContext.served_labels`), and `policy.decisions`, whose decision rows
+carry the same labels in their detail (`policy_gate._record`) less a per-item decision's
+key, which a table with no erasure step does not keep, so the decision row of a per-item
+call is listed to nobody. The gate's own verdict still
+counts every row under the collection. `cost.summary` reads the daily roll-up only for a
+window whose rows carry no labels; a window that holds one is read from the events, judged
+row by row, and whether it held one shows in no store figure of the answer. The analyst
+views that `insights.query` reads, and the SQL surface's `sql_v1_agent_events` and
+`sql_v1_usage_daily`, leave out every row that carries labels, since a view cannot judge a
+caller's label scope or item lists. Workers, and the mentor's profile, which runs on past
+its caller, serve none of them.
+
+A call that names the target itself, a write or a search, carries no entry: its row is
+listed as the section above says.
 
 ### Recording the labelled rows a run read
 

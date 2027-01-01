@@ -51,8 +51,8 @@ from typing import Any
 
 from server.core import audit_label, request_work
 from server.core.background import TaskSet
-from server.core.event_source import ROW_LABELS
 from server.core.errors import LoomServerError, caller_text, unverified_class
+from server.core.event_source import ROW_LABELS
 from server.core.listed_names import quoted_scope
 from server.core.logging_config import request_id_var
 from server.identity.app import history_policy as _policy
@@ -200,9 +200,12 @@ def _record(
         # A call judged by the rules of the namespace of the row it acts on, which it
         # reached through that row, files its decision with the labels its other rows there
         # carry (`audit_label.held_fields`), first so no cut of the detail drops them:
-        # `policy.decisions` lists it only to a caller that row is served to.
+        # `policy.decisions` lists it only to a caller that row is served to. The table has
+        # no erasure step, so it keeps no per-item decision's key, and a row that names an
+        # item is listed to nobody, as a label entry with no key to judge it by is.
         held = audit_label.held_fields(org, namespace)
-        labels = {ROW_LABELS: json.dumps(held, sort_keys=True, default=str)} if held else {}
+        kept = {k: v for k, v in (held or {}).items() if k != "memory_key"}
+        labels = {ROW_LABELS: json.dumps(kept, sort_keys=True, default=str)} if kept else {}
         row = policy_repo.decision_row(
             org=org,
             namespace=namespace,

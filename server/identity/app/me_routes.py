@@ -16,12 +16,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from server.auth import namespace_labels
 from server.core import pg, pg_grants, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.event_source import SERVED_PARAM
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import WILDCARD_REFUSED, fits_rule, sent_name_refusal
 from server.identity.app import me_callers, me_service_accounts
 from server.identity.app.namespace_autoregister import NewNameRefused, refuse_new_name
 from server.memory.app import served_reads
-from server.observability.store.event_reads import MASKED_EVENTS, SERVED_PARAM, served_labels
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 from server.settings import settings
 
 me_router = APIRouter()

@@ -39258,7 +39258,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 writes the rows without an entry again. `tests/unit/test_per_item_access_rows.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1455. **The versions of a key a run's receipts are matched on count only those the caller
+1456. **The versions of a key a run's receipts are matched on count only those the caller
       may read toward the 512 they list of a writer under a name** (no migration, no
       setting, no wire field; `past_time.ladder`, `run_as_served`, `reliance.resolve`,
       `domain.past_time.decide`). Under a label scope whose condition reads label columns,
@@ -39297,6 +39297,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       nothing, so a rollback needs no step. `tests/unit/test_past_time_list_hidden_keys.py`
       and `tests/unit/test_run_reliance.py` check N's side; the mixed-version gate does not
       check this rule.
+1457. **The ledger row of a call by id filed under the namespace of a labelled row or a
+      per-item decision it reached carries that row's entry, and the readers of the
+      ledger's participation columns serve it only to a caller the entry serves** (migration
+      `561_sql_views_leave_out_labelled_calls.sql`, analyst entity version 17, no setting,
+      no wire field; `audit_label.held_fields`, `ledger.emit_agent_event`,
+      `event_reads.MASKED_EVENTS`). N writes `args['row_labels']` on such a request's row,
+      in `loom.agent_events` or, marked, in `agent_events_private`, and the JSON of the same
+      labels, less a per-item decision's key, first in the detail of its
+      `loom.policy_decisions` row; N's
+      `namespace.restricted_access` and `namespace.platform_access` rows of a read by id of
+      a labelled row carry the row's label in `row_labels`, which the audit readers of
+      either build judge as they judge any audit row's labels. N's readers
+      (`agents.connected`, `namespace.summary`, `memory.inspect`, `namespace.audit`,
+      `policy.check`, `policy.decisions`, `cost.summary`, `session.receipt` and the other
+      readers of `MASKED_EVENTS`) leave out a row whose entry the caller is not served, and
+      N's `cost.summary` reads a window that holds such a row from the events instead of
+      the daily roll-up. N-1's readers judge no ledger entry, so they list and count N's
+      rows to every reader of the namespace, as every earlier build did, and N-1's
+      `cost.summary` counts them in the roll-up. N-1 writes no entry, so both builds list
+      N-1's rows to every reader. The migration replaces `sql_v1_agent_events` and
+      `sql_v1_usage_daily` with the same columns and sources and leaves out each row that
+      carries an entry, for a user of either build, and the analyst event views N writes at
+      version 17 leave them out too; N-1 (version 16) never writes its views over them, and
+      its statements read the same view names. A rollback needs no step: N-1 writes no
+      entry again and ignores the ones stored, the views keep leaving out rows that carry
+      one, and the analyst entities stay at version 17, which N-1's probe leaves to the
+      newer build. `tests/unit/test_ledger_row_labels.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -23,6 +23,7 @@ from typing import Any, cast
 from server.core import pg
 from server.core.ch_params import none_of, one_of
 from server.core.datetimes import to_naive_utc
+from server.core.event_source import ROW_LABELS
 from server.core.key_range import after_key_params, after_key_sql, key_from_json
 from server.core.naming import MEMORY_FINAL_SKIPS_RESERVED, NOT_RESERVED_PG, not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX
@@ -39,7 +40,6 @@ from server.erasure.store.rows import (
 from server.knowledge.domain import turn_liveness, turn_saves
 from server.memory.domain.sealed_memory import key_sql, open_row
 from server.observability.store.erasure_audit import erasure_rows_shown
-from server.core.event_source import ROW_LABELS
 from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 
 # Export-side reads (data subject access request).
