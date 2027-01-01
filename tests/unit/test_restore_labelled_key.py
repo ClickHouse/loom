@@ -220,6 +220,7 @@ def _search_row(
         "memory_key_embedding_dim": 3,
         "content_sha256": sha256_value(text),
         "version": version,
+        "created_at": _WRITTEN,
         "last_reinforced_at": _WRITTEN,
         "label_set_id": READ_SET if labelled else 0,
     }
