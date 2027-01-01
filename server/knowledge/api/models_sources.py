@@ -579,7 +579,7 @@ class KnowledgeSourceBotThreads(ClosedModel):
         Field(
             default_factory=list,
             max_length=BOT_THREAD_KEEPS_MAX,
-            description="Channel name prefixes, such as `incident-` (1-80 characters, no "
+            description="Channel name prefixes, such as `alerts-` (1-80 characters, no "
             "space or `#`, taken in lowercase), whose channels' bot-only threads are kept "
             "while the channel's current name starts with one, a name the sync has not read "
             "matching none; none by default.",

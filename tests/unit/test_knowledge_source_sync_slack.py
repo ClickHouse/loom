@@ -836,12 +836,12 @@ def test_a_bot_thread_is_copied_while_its_channel_s_current_name_starts_with_a_k
     after a rename that no longer matches, a new thread must be left out and the copy
     removed when the sync reads its thread again."""
     src = _added(world)
-    _bot_rule(world, src, monkeypatch, prefixes=["incident-"])
+    _bot_rule(world, src, monkeypatch, prefixes=["alerts-"])
     first_ts = _alert_thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
     first = _turn(world, src, monkeypatch)
     assert first.kind_state["bot_threads_left_out"] == 1
     assert _thread_uri(DESIGN, first_ts) not in docs.written()
-    world.slack.channel(DESIGN, "incident-db-1")
+    world.slack.channel(DESIGN, "alerts-db-1")
     world.advance(900)
     renamed = _turn(world, src, monkeypatch)
     assert renamed.kind_state["bot_threads_left_out"] == 0

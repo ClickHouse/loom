@@ -68,7 +68,7 @@ def _row(**over: Any) -> dict[str, Any]:
         True,
         keep_channels=(CID,),
         keep_authors=(ALERTS_BOT, ANA),
-        keep_channel_prefixes=("incident-",),
+        keep_channel_prefixes=("alerts-",),
     )
     src = KnowledgeSource(org="o", namespace="n", name="chat", kind="slack", source_id=SID)
     row = store.controls_row(src, Controls(SID, bot_threads=rule), "", actor="ana", version=3)
@@ -115,13 +115,13 @@ def test_the_rule_keeps_a_thread_by_its_channel_or_an_author_named_as_exclude_au
 @pytest.mark.parametrize(
     ("name", "kept"),
     [
-        ("incident-db-1", True),
-        ("incident-", True),  # the prefix alone is a name that starts with it
-        ("Incident-DB-1", True),  # matched in lowercase
+        ("alerts-db-1", True),
+        ("alerts-", True),  # the prefix alone is a name that starts with it
+        ("Alerts-DB-1", True),  # matched in lowercase
         ("ops-db", True),  # any of the prefixes
-        ("incident", False),  # shorter than the prefix
-        ("db-incident-1", False),  # a prefix, not a part of the name
-        ("alerts", False),
+        ("alerts", False),  # shorter than the prefix
+        ("db-alerts-1", False),  # a prefix, not a part of the name
+        ("design", False),
         ("", False),  # a name the sync does not know matches none
     ],
 )
@@ -132,10 +132,10 @@ def test_the_rule_keeps_a_thread_of_a_channel_whose_name_starts_with_a_kept_pref
     when one of a channel whose name is unknown, or only holds the prefix past its start,
     is kept."""
     thread = [_alert(0), _alert(1)]
-    rule = BotThreads(True, keep_channel_prefixes=("incident-", "ops-"))
+    rule = BotThreads(True, keep_channel_prefixes=("alerts-", "ops-"))
     assert rule.keeps(OTHER, name, thread) is kept
     assert rule.keeps_channel(OTHER, name) is kept
-    assert BotThreads(keep_channel_prefixes=("incident-",)).keeps(OTHER, "", thread)  # rule off
+    assert BotThreads(keep_channel_prefixes=("alerts-",)).keeps(OTHER, "", thread)  # rule off
 
 
 # ---- the stored rule -------------------------------------------------------------------
@@ -150,7 +150,7 @@ def test_a_stored_rule_reads_back_as_written() -> None:
         True,
         keep_channels=(CID, "G0123PRIV"),
         keep_authors=(ALERTS_BOT, ANA),
-        keep_channel_prefixes=("incident-", "ops-"),
+        keep_channel_prefixes=("alerts-", "ops-"),
     )
     src = KnowledgeSource(org="o", namespace="n", name="chat", kind="slack", source_id=SID)
     row = store.controls_row(src, Controls(SID, bot_threads=rule), "", actor="ana", version=4)
@@ -159,7 +159,7 @@ def test_a_stored_rule_reads_back_as_written() -> None:
         row["bot_threads_keep_channels"],
         row["bot_threads_keep_authors"],
         row["bot_threads_keep_channel_prefixes"],
-    ) == (1, [CID, "G0123PRIV"], [ALERTS_BOT, ANA], ["incident-", "ops-"])
+    ) == (1, [CID, "G0123PRIV"], [ALERTS_BOT, ANA], ["alerts-", "ops-"])
     stored = sc.decode_controls({**row, "version": 4}, kind="slack", source_id=SID)
     assert stored.controls == Controls(SID, bot_threads=rule) and stored.version == 4
 
@@ -172,13 +172,13 @@ def test_a_stored_rule_reads_back_as_written() -> None:
         ({"bot_threads_keep_channels": "C0123ALRT"}, "slack"),
         ({"bot_threads_keep_authors": ["not valid!"]}, "slack"),
         ({"bot_threads_keep_authors": ["U1"] * 101}, "slack"),
-        ({"bot_threads_keep_channel_prefixes": ["Incident-"]}, "slack"),  # not lowercase
+        ({"bot_threads_keep_channel_prefixes": ["Alerts-"]}, "slack"),  # not lowercase
         ({"bot_threads_keep_channel_prefixes": [""]}, "slack"),
         ({"bot_threads_keep_channel_prefixes": ["on call"]}, "slack"),
-        ({"bot_threads_keep_channel_prefixes": ["#incident-"]}, "slack"),
+        ({"bot_threads_keep_channel_prefixes": ["#alerts-"]}, "slack"),
         ({"bot_threads_keep_channel_prefixes": ["x" * 81]}, "slack"),
         ({"bot_threads_keep_channel_prefixes": ["ops-"] * 101}, "slack"),
-        ({"bot_threads_keep_channel_prefixes": "incident-"}, "slack"),
+        ({"bot_threads_keep_channel_prefixes": "alerts-"}, "slack"),
         ({"bot_threads_keep_channels": [], "bot_threads_keep_authors": []}, "gdrive"),
         ({}, "gdrive"),  # a kind this build applies no rule to
         ({"bot_threads_exclude": 0}, "gdrive"),
@@ -272,7 +272,7 @@ def test_an_admin_sets_channel_prefixes_once_every_replica_stores_them(
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     _chat_source(fake)
-    sent = {"exclude": True, "keep_channel_prefixes": [" Incident-", "incident-", "OPS-"]}
+    sent = {"exclude": True, "keep_channel_prefixes": [" Alerts-", "alerts-", "OPS-"]}
     with pytest.raises(OverloadedError) as e:
         asyncio.run(app.handle_knowledge_source_update(_update(bot_threads=sent)))
     assert e.value.extra["reason"] == "rollout_incomplete" and controls == []
@@ -281,7 +281,7 @@ def test_an_admin_sets_channel_prefixes_once_every_replica_stores_them(
     assert controls[-1].bot_threads.keep_channel_prefixes == ()
     ready.add(sc.BOT_THREAD_PREFIXES_MIGRATION)
     asyncio.run(app.handle_knowledge_source_update(_update(bot_threads=sent)))
-    assert controls[-1].bot_threads == BotThreads(True, keep_channel_prefixes=("incident-", "ops-"))
+    assert controls[-1].bot_threads == BotThreads(True, keep_channel_prefixes=("alerts-", "ops-"))
 
 
 def test_another_kind_refuses_the_rule(
@@ -311,7 +311,7 @@ def test_the_rule_is_set_in_its_own_call(fake: _Store, controls: list[Controls])
         {"exclude": True, "keep_channel_prefixes": [""]},
         {"exclude": True, "keep_channel_prefixes": ["  "]},
         {"exclude": True, "keep_channel_prefixes": ["on call"]},
-        {"exclude": True, "keep_channel_prefixes": ["#incident-"]},
+        {"exclude": True, "keep_channel_prefixes": ["#alerts-"]},
         {"exclude": True, "keep_channel_prefixes": ["x" * 81]},
         {"exclude": True, "keep_channel_prefixes": ["ops-"] * 101},
         {"exclude": True, "keep_channel_prefixes": [7]},
@@ -325,13 +325,13 @@ def test_a_rule_past_its_bounds_is_refused_before_the_handler(rule: dict[str, An
 
 
 def test_channel_prefixes_are_taken_in_lowercase_without_surrounding_spaces() -> None:
-    sent = {"exclude": True, "keep_channel_prefixes": [" Incident-", "OPS-", "x" * 80]}
+    sent = {"exclude": True, "keep_channel_prefixes": [" Alerts-", "OPS-", "x" * 80]}
     rule = KnowledgeSourceBotThreads.model_validate(sent)
-    assert rule.keep_channel_prefixes == ["incident-", "ops-", "x" * 80]
+    assert rule.keep_channel_prefixes == ["alerts-", "ops-", "x" * 80]
 
 
 def test_the_audit_counts_the_stored_lists_and_names_no_id() -> None:
-    rule = {**RULE, "keep_channel_prefixes": ["incident-", "Incident-"]}
+    rule = {**RULE, "keep_channel_prefixes": ["alerts-", "Alerts-"]}
     assert app._screening_audit(_update(bot_threads=rule)) == {
         "bot_threads_exclude": True,
         "bot_threads_keep_channel_count": 1,  # the repeated channel is stored once
@@ -361,7 +361,7 @@ def test_an_agent_cannot_send_the_rule_over_mcp() -> None:
                 "exclude": True,
                 "keep_channels": [CID],
                 "keep_authors": [ALERTS_BOT],
-                "keep_channel_prefixes": ["incident-"],
+                "keep_channel_prefixes": ["alerts-"],
             },
         ),
         ("slack", False, None),
@@ -424,7 +424,7 @@ def test_a_turn_keeps_channels_by_prefix_only_once_every_process_stores_the_pref
         return ready or migration < sc.BOT_THREAD_PREFIXES_MIGRATION
 
     monkeypatch.setattr(sync, "fleet_at_cached", fleet)
-    rule = BotThreads(True, keep_channels=(CID,), keep_channel_prefixes=("incident-",))
+    rule = BotThreads(True, keep_channels=(CID,), keep_channel_prefixes=("alerts-",))
     gate: Any = SimpleNamespace(controls=Controls(SID, bot_threads=rule))
     applied = asyncio.run(sync._bot_threads(gate))
     assert applied == (rule if ready else BotThreads(True, keep_channels=(CID,)))
@@ -440,11 +440,11 @@ def test_a_turn_judges_a_channel_by_the_name_its_lookup_read_and_an_unknown_one_
 
     rendered = _rendered([_alert(0), _alert(1)])
     messages = [_alert(0), _alert(1)]
-    rule = BotThreads(True, keep_channel_prefixes=("incident-", "c0123"))
+    rule = BotThreads(True, keep_channel_prefixes=("alerts-", "c0123"))
     t: Any = SimpleNamespace(bot_threads=rule, entries={OTHER: {"name": "talk"}})
     t.channel_name = lambda cid: sync._Turn.channel_name(t, cid)
     assert sync._bot_only(t, OTHER, messages, rendered)
-    t.entries[OTHER]["name"] = "incident-db-1"  # renamed: the next lookup reads the name
+    t.entries[OTHER]["name"] = "alerts-db-1"  # renamed: the next lookup reads the name
     assert not sync._bot_only(t, OTHER, messages, rendered)
     t.entries[OTHER]["name"] = ""  # a lookup that read no name
     assert sync._bot_only(t, OTHER, messages, rendered)
@@ -459,7 +459,7 @@ def test_a_thread_left_out_is_read_again_once_its_channel_is_kept_by_its_name() 
     from server.knowledge.app import source_sync_slack as sync
 
     item = f"{OTHER}/{slack.ts_of(AT)}"
-    rule = BotThreads(True, keep_channel_prefixes=("incident-",))
+    rule = BotThreads(True, keep_channel_prefixes=("alerts-",))
     t: Any = SimpleNamespace(
         bot_threads=rule,
         entries={OTHER: {"name": "talk"}},
@@ -471,7 +471,7 @@ def test_a_thread_left_out_is_read_again_once_its_channel_is_kept_by_its_name() 
     t.channel_name = lambda cid: sync._Turn.channel_name(t, cid)
     f = {"id": item, "modifiedTime": "r1"}
     assert sync._left_out_unchanged(t, f, "uri", None, AT)
-    t.entries[OTHER]["name"] = "incident-db-1"
+    t.entries[OTHER]["name"] = "alerts-db-1"
     assert not sync._left_out_unchanged(t, f, "uri", None, AT)
     assert t.bot_left_out == {}
 
@@ -612,11 +612,11 @@ def test_a_released_hold_removes_a_bot_thread_while_the_rule_still_leaves_it_out
 @pytest.mark.parametrize(
     ("entries", "prefixes_live", "verdict"),
     [
-        ({CID: {"name": "incident-db-1"}}, True, "cancel"),  # its channel's name is kept
-        ({CID: {"name": "alerts"}}, True, "remove"),
+        ({CID: {"name": "alerts-db-1"}}, True, "cancel"),  # its channel's name is kept
+        ({CID: {"name": "design"}}, True, "remove"),
         ({CID: {"name": ""}}, True, "remove"),  # a name not known matches none
         ({}, True, "remove"),
-        ({CID: {"name": "incident-db-1"}}, False, "remove"),  # a build reads no prefixes
+        ({CID: {"name": "alerts-db-1"}}, False, "remove"),  # a build reads no prefixes
         (None, True, "keep"),  # the sync state could not be read
     ],
 )
@@ -632,7 +632,7 @@ def test_a_released_hold_judges_a_bot_thread_by_its_channel_s_current_name(
     from server.knowledge.app import slack_release, source_controls
     from server.knowledge.store import sources as sources_store
 
-    rule = BotThreads(True, keep_channel_prefixes=("incident-",))
+    rule = BotThreads(True, keep_channel_prefixes=("alerts-",))
 
     async def controls_of(src: Any) -> Controls:
         return Controls(SID, bot_threads=rule)
