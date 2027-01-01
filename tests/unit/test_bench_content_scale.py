@@ -57,7 +57,7 @@ from tests.unit.test_bench_content_scale_gates import (
 )
 
 
-def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys) -> None:
+def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys, monkeypatch) -> None:
     # Only the content tier serving searches is missing from this build.
     assert cli.main(["plan", "--rung", "H3"]) == 0
     out = capsys.readouterr().out
@@ -89,6 +89,13 @@ def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys) -> None:
         "  records as load, the generator is not evidence: "
         "end_to_end, cold, exhaustive, latency, lexical, cost"
     )
+
+    # A gate whose need the build lacks is named with what it waits for.
+    monkeypatch.setattr(gates.Need, "held", lambda self: self is not gates.MOVES)
+    assert cli.main(["plan", "--rung", "H3"]) == 0
+    out = capsys.readouterr().out
+    assert f"held back: moves, until the build has {gates.MOVES.label}\n" in out
+    assert f"held back: org_deletion, until the build has {gates.MOVES.label}\n" in out
 
 
 @pytest.mark.parametrize(

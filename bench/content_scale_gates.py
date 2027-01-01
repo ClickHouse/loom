@@ -2098,8 +2098,8 @@ def line_of(gate: str, rung: str) -> Line:
 # --- the rungs ----------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Need:
-    """A capability a rung or a gate needs from the build, and the module that holds it;
-    None for one no build has yet."""
+    """A capability a rung or a gate needs from the build, and the module whose presence
+    marks it; None for one no build has yet."""
 
     label: str
     module: str | None
@@ -2118,8 +2118,7 @@ TRAINING = Need("IVF lists trained on the shards", "server.knowledge.app.vector_
 MASKING = Need("the masking and compaction passes", "server.erasure.app.content_masking")
 BACKUPS = Need("content shards' backup and restore", "server.knowledge.app.content_restore")
 PERMISSION_FEEDS = Need("permission feeds with evidence", "server.knowledge.app.permission_feeds")
-# The compaction bound and org deletion on content shards, marked by org deletion's module:
-# the compaction pass itself is part of MASKING.
+# The compaction pass belongs to MASKING, so org deletion on content shards marks this one.
 ERASURE_AT_SCALE = Need("erasure at petabyte scale", "server.erasure.app.org_delete_content")
 CUTOVER_COPY = Need("the content tier's migration copy", "server.knowledge.app.content_cutover")
 # No op routes a search to the content shards yet; the change that routes them names its

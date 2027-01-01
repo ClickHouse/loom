@@ -2297,10 +2297,10 @@ verdict exits 1.
 Postgres authority, at 10^6 documents on a stack of its own (rung `L`), fits each figure's
 growth and judges every gate of a rung against its pass and fail line. The hosted rungs
 `H1`, `H2` and `H3` (10^8, 10^9 and 10^10 documents) refuse to start without their
-services' endpoints and `--approve-spend`, and create nothing. The harness holds the legs
-of rungs `H1` ([below](#rung-h1)) and `H2` ([below](#rung-h2)), and judges rung `H3`
-([below](#rung-h3)), whose legs are not in the harness yet and which waits for searches
-served from content shards.
+services' endpoints and `--approve-spend`, and create nothing. The harness runs rungs `H1`
+([below](#rung-h1)) and `H2` ([below](#rung-h2)), and judges rung `H3` ([below](#rung-h3)),
+whose legs are not in the harness yet and which waits for searches served from content
+shards. A gate whose section no leg or suite writes fails as not measured.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
@@ -2612,8 +2612,6 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   the loaded rung run on them; `drop` then stops and deletes them and adds the hours they
   were kept to the results' spend, and a service it leaves standing stays kept for the
   next `drop`.
-- No leg writes the `permissions`, `erasure_passes` or `migration` sections yet, so the
-  judge fails those gates as not measured.
 
 #### Rung H2
 
@@ -2677,8 +2675,6 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
   process of its own, over a share of the held-out queries no other neighbour searches, so
   the victim's searches alone run on the loop that times them.
-- The restore and backup gates have their lines; their legs are not in this harness yet, so
-  the judge fails them as not measured.
 
 #### Rung H3
 
@@ -2743,8 +2739,6 @@ The judge holds rung `H3` to these lines:
   beside the model's estimates (`control_cell_ms`).
 - The leakage suite and the fault gate, from their own suites, and the spend beside its
   line.
-- Until the rung's legs write the `moves` and `org_deletion` sections, the judge fails them
-  as not measured.
 
 ### Documents class run
 

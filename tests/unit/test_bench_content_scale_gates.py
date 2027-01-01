@@ -1722,12 +1722,12 @@ def test_gates_another_harness_reports_point_to_one_that_exists() -> None:
 
 
 def test_needs_are_held_by_importable_modules_only() -> None:
-    needs = [n for n in vars(gates).values() if isinstance(n, gates.Need)]
+    needs = {n for g in gates.GATES.values() for n in g.needs}
+    needs |= {n for r in gates.RUNGS.values() for n in r.needs}
 
     # A renamed module fails here rather than holding its gates back unseen.
     assert [n.label for n in needs if n.module and not n.held()] == []
     assert [n.label for n in needs if not n.module] == [gates.CUTOVER.label]
-    assert not gates.CUTOVER.held()
     assert not gates.Need("x", "server.no_such_package.module").held()
 
 
