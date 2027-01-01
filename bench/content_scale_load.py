@@ -1229,7 +1229,7 @@ def planning(found: dict[str, Planned]) -> Iterator[None]:
         *,
         cutoff: datetime,
     ) -> None:
-        params = content_passes.mask_params(run, states, cutoff)
+        params = content_passes.mask_params(states, cutoff, run=run)
         found[table] = await planned(c, table, run, states, params)
         await mask(c, table, run, states, dropping, cutoff=cutoff)
 
