@@ -184,27 +184,24 @@ async def holds_registry_rows(org: str) -> bool:
     return row is not None
 
 
-# A subject of ASCII alone is compared by its lower(), as the grant reads compare one
-# (`namespace_grants_by_subject`). One past ASCII may key as the address only once NFKC'd,
-# so it is read back (`namespace_grants_wide_subjects`) for the caller to fold, and only
-# when it holds an ASCII '@': the grant write and the reconcile post an invited row for no
-# other subject.
-_GRANTED_SUBJECT = (
-    "(lower(subject) = $2"
-    " OR (octet_length(subject) > length(subject) AND strpos(subject, '@') > 0))"
-)
-
-
 async def granted(org: str, email: str) -> bool:
     """Whether a live grant of `org` is stored under `email`, read past every write that
-    landed, and compared as the router keys an address (`_GRANTED_SUBJECT`). Private work
-    inside a request, as `named` is."""
+    landed, and compared as the router keys an address. Private work inside a request, as
+    `named` is."""
     from server.core import pg_grants
     from server.core.ch import uncounted_in_request
     from server.core.grant_sql import LIVE_GRANT
 
     key = index_email(email)
-    where = f"org = $1 AND {LIVE_GRANT} AND {_GRANTED_SUBJECT}"
+    # A subject of ASCII alone is compared by its lower(), as the grant reads compare one
+    # (`namespace_grants_by_subject`). One past ASCII may key as the address only once
+    # NFKC'd, so it is read back (`namespace_grants_wide_subjects`) to be compared here, and
+    # only when it holds an ASCII '@': the grant write and the reconcile post an invited row
+    # for no other subject.
+    where = (
+        f"org = $1 AND {LIVE_GRANT} AND (lower(subject) = $2"
+        " OR (octet_length(subject) > length(subject) AND strpos(subject, '@') > 0))"
+    )
     with uncounted_in_request():
         subjects = await pg_grants.subjects(where, org, key)
     return any(index_email(s) == key for s in subjects)

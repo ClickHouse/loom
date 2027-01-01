@@ -335,7 +335,8 @@ async def test_a_grant_is_found_as_the_router_keys_its_subject(
     where, args = asked[0]
     assert where.startswith("org = $1 AND ")
     assert LIVE_GRANT in where
-    assert where.endswith(f"AND {identity_index._GRANTED_SUBJECT}")
+    assert "lower(subject) = $2" in where
+    assert "strpos(subject, '@') > 0" in where
     assert args == ("acme", email)
 
 
