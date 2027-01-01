@@ -37561,7 +37561,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1408. **`knowledge.bulk_delete` removes at each address what `knowledge.delete` removes
       there** (no migration, no setting, no wire field; no stored row changes shape;
-      `writes._bulk_delete_served`, `writes._remove_hidden_many`, `writes._remove_rest`).
+      `writes._bulk_delete_served`, `writes._rest_of`, `writes._remove_rests`,
+      `writes._remove_rest`).
       N deletes the served document and, once the call's passes went, an older document
       under the other name of the address that the caller reads, judged with the served
       one, then the live documents the caller is not served at the named addresses, beside
@@ -37575,11 +37576,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       each removal N makes after the passes files a governance removal of its own, as a
       `knowledge.delete` does. N reads every named address under the derived shadow,
       whatever the caller's scope reads there, uncounted in the request, where N-1 reads it
-      only for a scope that reads a shadow set, so `Server-Timing` and the ledger row carry
-      the same figures on both builds and N's removals add only time. N's
-      `knowledge.delete` also removes the other name's documents when its tombstone commits
-      with its publication owed (503 `PUBLICATION_PENDING`), where N-1 leaves them for the
-      address's next write or delete. A rollback needs no step: what N removed stays
+      only for a scope that reads a shadow set, and removes the documents the caller is not
+      served as private work: over those, `Server-Timing` and the ledger row carry the same
+      figures on both builds, and N's removals add only time. N's removal of an older copy
+      the caller reads runs on the request and counts in it, as a `knowledge.delete`'s
+      does, and once the served document went it can answer 409 (a head moved since its
+      read, or one ClickHouse does not hold) or 423 (a hold placed since the check), where
+      N-1 answers the call. N's `knowledge.delete` also removes the other name's documents
+      when its tombstone commits with its publication owed (503 `PUBLICATION_PENDING`),
+      where N-1 leaves them for the address's next write or delete. A rollback needs no step: what N removed stays
       removed, as a `knowledge.delete` on N-1 removes it.
       `tests/unit/test_bulk_document_writes_labelled.py` and
       `tests/unit/test_label_one_document.py` check N's side; the mixed-version gate does

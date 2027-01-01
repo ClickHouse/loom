@@ -14,15 +14,17 @@ then the older one under the other name it reads, judged with it, and answers a 
 its caller is not served, live or the target's deleted head, as a missing one, judging and
 counting none of it and sending the statements a missing one sends, its store figures held
 back where the org may hold a labelled row; a live one goes after the call's passes as
-private work, as `knowledge.delete` removes it. The internal callers that delete whatever a
-reader may see still delete it. The documents live in memory (`document_store_fake` for the
-writes, a namespace-keyed shelf for the deletes) under a label scope that hides a removal
-entry or serves the shadow's label set."""
+private work, as `knowledge.delete` removes it, a pass committed with its publication owed
+included, and one a hold keeps or whose removal fails stays, the answer unchanged. The
+internal callers that delete whatever a reader may see still delete it. The documents live
+in memory (`document_store_fake` for the writes, a namespace-keyed shelf for the deletes)
+under a label scope that hides a removal entry or serves the shadow's label set."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -880,7 +882,12 @@ class Shelf:
     # (`labels.unserved_apart`), whose chunk counts, retirements, dataset sweeps and
     # effects the lists above leave out too.
     apart: list[str] = field(default_factory=list)
-    held: set[str] = field(default_factory=set)  # the addresses a hold of the target covers
+    # The addresses and source names a hold of the target covers, or that its holds cannot
+    # be read; a namespace an unfinished erasure may reach, whose commits the store refuses
+    # (ErasureUnfinished) before it writes anything.
+    held: set[str] = field(default_factory=set)
+    holds_unread: bool = False
+    erasing_in: str = ""
 
     def put(self, doc: DocumentRow, chunks: int = 0) -> None:
         self.rows[(doc.namespace, doc.source_uri)] = doc
@@ -917,6 +924,8 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
         namespace = rows[0]["namespace"]
         if namespace == s.refuse_in:
             raise HeadMoved(rows[0]["source_uri"])
+        if namespace == s.erasing_in:
+            raise ErasureUnfinished("A document delete waits", whole_namespace=True)
         # As the store: a removal's record goes once the refusals passed, in the heads'
         # commit under the Postgres authority (the namespace stands for its connection),
         # right before the first write under the ClickHouse one.
@@ -949,7 +958,9 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
 
     async def held_set(org: str, namespace: str) -> Any:
         assert namespace == NS, "the target's holds cover both names"
-        return SimpleNamespace(covers=lambda names, uri: uri in s.held)
+        if s.holds_unread:
+            raise HoldsUnreadable("the read was cut off")
+        return SimpleNamespace(covers=lambda names, uri: bool(s.held & {uri, *names}))
 
     async def forget_published(org: str, namespace: str, retired: dict[str, int]) -> None:
         if not diagnostics.codes_only():
@@ -1127,6 +1138,102 @@ def test_a_bulk_delete_removes_a_hidden_copy_under_the_other_name_apart_from_its
     assert call() == empty
     assert not shelf.live(NS, URI) and not shelf.live(SHADOW, URI)
     assert shelf.apart == [hidden.namespace] and shelf.chunks[(hidden.namespace, URI)] == 0
+
+
+def _sent_over(shelf: Shelf) -> Callable[[], dict[str, Any]]:
+    """A run of `_answered(URI, OTHER)` over a document its caller is served under the
+    target at each address, beside what the shelf holds: the answer and what the call sent,
+    the chunk counts, the head and hold checks and the commits on the request."""
+    sent: dict[str, list[Any]] = {
+        "counted": shelf.counted,
+        "heads_read": shelf.heads_read,
+        "checked": shelf.checked,
+        "inserted": shelf.inserted,
+    }
+
+    def call() -> dict[str, Any]:
+        shelf.put(_doc(NS, URI), chunks=2)
+        shelf.put(_doc(NS, OTHER), chunks=3)
+        seen: dict[str, Any] = {"answer": _answered(URI, OTHER).model_dump()}
+        for name, log in sent.items():
+            seen[name] = list(log)
+            log.clear()
+        return seen
+
+    return call
+
+
+@pytest.mark.parametrize("why", ["held by its source", "holds unread", "erasure unfinished"])
+def test_a_bulk_delete_leaves_a_hidden_copy_no_removal_may_take_out_of_its_answer(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, why: str
+) -> None:
+    """The address holds a document its caller is served under the target and, in the
+    shadow, one it is not served that no removal may take: a hold of the target covers its
+    own source tag, the target's holds cannot be read, or an unfinished erasure may reach
+    the shadow. Fails when the hidden one goes, or when it changes the answer or anything
+    the call sends over the same call with no hidden document there. A failure is logged
+    from no request, naming the one document still to go; a hold that keeps it is no
+    failure and logs nothing."""
+    caplog.set_level(logging.WARNING)
+    if why == "held by its source":
+        shelf.held.add("wiki")
+    shelf.holds_unread = why == "holds unread"
+    shelf.erasing_in = SHADOW if why == "erasure unfinished" else ""
+    _lacks_the_removal(monkeypatch, shadow_served=True)
+    call = _sent_over(shelf)
+    empty = call()
+    shelf.put(_doc(SHADOW, URI, label_set=UNREAD), chunks=4)
+    assert call() == empty
+    assert not shelf.live(NS, URI) and shelf.live(SHADOW, URI)
+    assert (shelf.apart, shelf.chunks[(SHADOW, URI)]) == ([], 4)
+    stays = [r.getMessage() for r in caplog.records if "not served stay" in r.getMessage()]
+    error = {
+        "holds unread": "HoldsUnreadable",
+        "erasure unfinished": "ErasureUnfinished status 503",
+    }
+    line = "knowledge.bulk_delete: 1 document(s) the request is not served stay: "
+    assert stays == ([line + error[why]] if why in error else [])
+
+
+@pytest.mark.parametrize("copy", ["hidden", "older"])
+def test_a_bulk_delete_whose_publication_is_owed_still_removes_the_other_names_copy(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """The namespace pass commits with its publication owed (503 `PUBLICATION_PENDING`) at
+    an address that holds, in the shadow, a copy its caller is not served or an older one
+    it reads. Fails when that copy stays, which reads serve at the address once the
+    tombstone publishes, where `knowledge.delete` removes it: the pass committed, so the
+    removals after the passes run before the call answers PublicationPending."""
+    shelf.pending_in = NS
+    shelf.put(_doc(NS, URI).model_copy(update={"version": 6}), chunks=2)
+    shelf.put(_doc(SHADOW, URI, label_set=UNREAD if copy == "hidden" else LABELLED), chunks=3)
+    _lacks_the_removal(monkeypatch, shadow_served=True)
+    with pytest.raises(PublicationPending):
+        _answered(URI)
+    assert not shelf.live(NS, URI) and not shelf.live(SHADOW, URI)
+    assert shelf.chunks == {(NS, URI): 0, (SHADOW, URI): 0}
+    went = ([NS], [SHADOW]) if copy == "hidden" else ([NS, SHADOW], [])
+    assert (shelf.inserted, shelf.apart) == went
+
+
+@pytest.mark.parametrize("copy", ["hidden", "older"])
+def test_a_bulk_delete_whose_pass_is_refused_removes_nothing_after_it(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """The store refuses the namespace pass (409, a head moved since its read) at an
+    address that holds, in the shadow, a copy its caller is not served or an older one it
+    reads. Fails when that copy goes, or anything else: the call removed nothing, so what
+    follows its passes does not run, as `knowledge.delete`'s conflict leaves the address
+    whole."""
+    shelf.refuse_in = NS
+    shelf.put(_doc(NS, URI).model_copy(update={"version": 6}), chunks=2)
+    shelf.put(_doc(SHADOW, URI, label_set=UNREAD if copy == "hidden" else LABELLED), chunks=3)
+    _lacks_the_removal(monkeypatch, shadow_served=True)
+    with pytest.raises(HeadMoved):
+        _answered(URI)
+    assert shelf.live(NS, URI) and shelf.live(SHADOW, URI)
+    assert shelf.chunks == {(NS, URI): 2, (SHADOW, URI): 3}
+    assert (shelf.inserted, shelf.apart, shelf.effects) == ([], [], [])
 
 
 @pytest.mark.parametrize("served_in", [SHADOW, NS], ids=["served the shadow's", "the target's"])
