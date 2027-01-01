@@ -309,3 +309,4 @@ async def test_an_accepted_fact_at_another_sessions_key_leaves_the_failed_sessio
     other = _row_at_key(session_id="-", status="active", key=f"{so.REFLECTION_KEY_PREFIX}{GOOD}")
     left = await _pass(monkeypatch, other)
     assert (left["written"], left["counts"], left["model_calls"]) == ([BAD], (1, 1, 0, 0), 1)
+    assert not await _guard(other)
