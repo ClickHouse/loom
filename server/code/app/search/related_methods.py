@@ -218,8 +218,12 @@ async def place_related(
     if ranked[0].path.endswith(".rs"):
         if not (rust := select_rust(ranked, query, duplicates)):
             return ranked
-        placed = _place(st, rust.ranked, query, rust.duplicates, rust.selected)
-        return ranked if placed is rust.ranked else placed
+        placed = _place(st, rust.ranked, rust.query or query, rust.duplicates, rust.selected)
+        if placed is rust.ranked:
+            return ranked
+        if rust.query:
+            st.group_question = rust.query
+        return placed
     if ranked[0].path.endswith(".py") and st.definition_rows:
         defined = {str(row["chunk_id"]) for row in st.definition_rows}
         if branch := select_python_branch(ranked, query, duplicates, defined):

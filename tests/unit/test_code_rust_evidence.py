@@ -551,3 +551,395 @@ async def test_a_local_binding_cannot_supply_the_shared_validator() -> None:
     st = _state()
     await _order(st, rows, _READ)
     assert st.body_group == ("lib.1", "reader.6")
+
+
+def _delegates() -> list[CodeUnit]:
+    return [
+        _unit("publish", 1, "pub fn publish(item: &'static str) -> bool { enqueue(|| item) }"),
+        _unit("pending", 2, "pub fn pending() -> usize { QUEUE.len() }"),
+        _other(3),
+        _other(4),
+        _other(5),
+        _unit(
+            "enqueue",
+            6,
+            """fn enqueue<F>(item: F) -> bool
+where
+    F: FnOnce() -> &'static str,
+{
+    QUEUE.try_push(item()).is_ok()
+}""",
+        ),
+    ]
+
+
+_PUBLISH = "I call channel::publish with a full queue. What does it return? What does channel::pending() report?"
+
+
+async def test_a_qualified_function_keeps_its_delegate_after_the_other_named_call() -> None:
+    rows = _delegates()
+    for k in (1, 2, 5, 10):
+        st = _state()
+        order = await _order(st, rows, _PUBLISH, k=k)
+        assert [u.unit_id for u in order[:3]] == ["lib.1", "lib.2", "lib.6"]
+        assert st.body_group == ("lib.1", "lib.2", "lib.6")
+        assert [u.score for u in order] == [u.score for u in rows]
+        assert st.result.pool == order
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Does channel::publish(value) block?",
+        "What happens if I call channel::publish twice?",
+    ],
+)
+async def test_a_single_module_function_can_forward_to_a_generic_helper(query: str) -> None:
+    rows = _delegates()
+    st = _state()
+    order = await _order(st, rows, query)
+    assert order[1].unit_id == rows[-1].unit_id
+    assert st.body_group == ("lib.1", "lib.6")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where is channel::publish defined?",
+        "Who calls channel::publish?",
+        "What does channel::publish(x).unwrap() return?",
+        "What does channel::publish(get_item()) return?",
+        "What does channel::publish(x) return after other::pending()?",
+        "I call channel::publish. What does channel::send() return?",
+        "I call channel::publish. What does client.send() return?",
+        "I call channel::publish. What does send!(item) return?",
+        "I call channel::publish. What does send::<Queue>(item) return?",
+        "What does crate::legacy::publish(x) return?",
+        "What does 'channel::publish(x)' print?",
+    ],
+)
+async def test_a_qualified_setup_does_not_choose_for_another_call(query: str) -> None:
+    rows = _delegates()
+    st = _state()
+    assert await _order(st, rows, query) == rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "fn publish(enqueue: Work) -> bool { enqueue() }",
+        "fn publish() -> bool { other::enqueue() }",
+        "fn publish() -> bool { queue.enqueue() }",
+        "fn publish() -> bool { enqueue!(item) }",
+        "fn publish() -> bool { let enqueue = local; enqueue() }",
+        "fn publish() -> bool { enqueue(); true }",
+        "fn publish() -> bool { true /* enqueue() */ }",
+        'fn publish() -> bool { check("enqueue()") }',
+    ],
+)
+async def test_a_delegate_needs_a_single_unshadowed_local_call(source: str) -> None:
+    rows = _delegates()
+    rows[0].body = source
+    st = _state()
+    assert await _order(st, rows, _PUBLISH) == rows
+    assert not st.body_group
+
+
+async def test_setup_and_result_of_a_call_are_distinct_from_a_caller_request() -> None:
+    rows = _delegates()
+    setup = "Two writers call channel::publish. Which succeeds?"
+    result = "What does a later call to channel::pending() return?"
+    st = _state()
+    order = await _order(st, rows, f"{setup} {result}")
+    assert order[2].unit_id == rows[-1].unit_id
+    assert st.body_group == ("lib.1", "lib.2", "lib.6")
+    for request in ("Which workers call channel::pending()?", "When is channel::publish called?"):
+        assert await _order(_state(), rows, f"{setup} {request}") == rows
+
+
+def _composer() -> list[CodeUnit]:
+    return [
+        _unit("Composer", 1, "pub struct Composer<'a> { text: Line<'a> }", kind="class_skeleton"),
+        _unit("notes", 2, "macro_rules! notes {}", mod="macros", kind="class_skeleton"),
+        _unit(
+            "Composer::title",
+            4,
+            "pub fn title(&mut self, s: &'a str) -> &mut Composer<'a> { self.text.title = s; self }",
+        ),
+        _unit(
+            "Composer::style",
+            5,
+            "pub fn style(&mut self, s: Style) -> &mut Self { self.text.style = s; self }",
+        ),
+        _other(6),
+        _unit("Composer::render", 7, "pub fn render(&self) -> Line<'a> { self.text.clone() }"),
+        _unit(
+            "Composer::body",
+            8,
+            "pub fn body(&mut self, b: Line<'a>) -> &mut Self { self.text = b; self }",
+        ),
+        _unit(
+            "Composer::impl",
+            3,
+            """impl<'a> Composer<'a> {
+    pub fn title(&mut self, s: &'a str) -> &mut Composer<'a> {
+    pub fn style(&mut self, s: Style) -> &mut Self {
+    pub fn render(&self) -> Line<'a> {
+    pub fn body(&mut self, b: Line<'a>) -> &mut Self {
+    // …
+}""",
+            kind="class_skeleton",
+        ),
+    ]
+
+
+_COMPOSE = "I have a notes::Composer. I set title and body, then call style(Style::Bold) and render. Which title appears in the output?"
+
+
+async def test_struct_keeps_setters_and_reader_ahead_of_a_crate_namesake() -> None:
+    rows = _composer()
+    for k in (1, 3, 5, 8):
+        st = _state()
+        order = await _order(st, rows, _COMPOSE, k=k)
+        assert [u.unit_id for u in order[:5]] == ["lib.1", "lib.4", "lib.5", "lib.7", "lib.8"]
+        assert st.body_group == ("lib.4", "lib.5", "lib.7", "lib.8")
+        assert st.result.pool == order
+        assert [u.score for u in order] == [u.score for u in rows]
+        assert order[5].unit_id == "macros.2"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _COMPOSE.replace("style(Style::Bold)", "other.style(Style::Bold)"),
+        _COMPOSE.replace("style(Style::Bold)", "style(choose())"),
+        _COMPOSE.replace("style(Style::Bold)", "style"),
+        _COMPOSE.replace("and render", "and send"),
+        _COMPOSE.replace("notes::Composer", "crate::other::Composer"),
+        _COMPOSE.replace("notes::Composer", "notes::Composer and old::Composer"),
+        _COMPOSE.replace("and render", "and render in notes"),
+        _COMPOSE.replace("and render", "and render with notes!()"),
+        _COMPOSE.replace("style(Style::Bold)", "other::style(Style::Bold)"),
+        _COMPOSE.replace("and render", "and render for other::Printer"),
+        _COMPOSE.replace("I set", "List workers that call style(Style::Bold). I set"),
+    ],
+)
+async def test_a_struct_cannot_hide_another_receiver_or_named_hit(query: str) -> None:
+    rows = _composer()
+    st = _state()
+    assert await _order(st, rows, query) == rows
+    assert not st.body_group
+
+
+async def test_a_resolved_definition_stays_in_place_even_when_it_names_the_crate() -> None:
+    rows, st = _composer(), _state()
+    st.definition_rows = [{"chunk_id": rows[1].unit_id, "symbol_ids": ["m"], "kind": rows[1].kind}]
+    st.work["named_definitions"] = 1
+    assert await _order(st, rows, _COMPOSE) == rows
+    assert not st.body_group
+
+
+def _measures(receiver: str) -> list[CodeUnit]:
+    parameters = {"[T]": "<T>", "[T; N]": "<T, const N: usize>"}.get(receiver, "")
+    return [
+        _unit(
+            "Measure",
+            1,
+            """pub trait Measure {
+    fn samples(&self) -> usize;
+    fn size(&self) -> usize {
+    // … body elided …
+}""",
+            kind="class_skeleton",
+        ),
+        _unit("Measure::size", 3, "fn size(&self) -> usize { estimate(self) }"),
+        _unit("Graph::samples", 8, "fn samples(&self) -> usize { self.nodes }"),
+        _unit("Grid::samples", 9, "fn samples(&self) -> usize { self.rows }"),
+        _unit("Series::size", 10, "fn size(&self) -> usize { self.len() }"),
+        _unit(f"{receiver}::size", 14, "fn size(&self) -> usize { self.len() }"),
+        _unit(
+            f"{receiver}::impl Measure",
+            12,
+            f"""impl{parameters} Measure for {receiver} {{
+    fn samples(&self) -> usize {{
+    fn size(&self) -> usize {{
+    // … body elided …
+}}""",
+            kind="class_skeleton",
+        ),
+        _unit(f"{receiver}::samples", 13, "fn samples(&self) -> usize { self.len() }"),
+        _unit(
+            "estimate",
+            20,
+            """fn estimate<'a>(m: &'a (impl Measure + ?Sized)) -> usize {
+    struct Summary(usize);
+    impl Summary {
+        fn count(&self) -> usize { self.0 * 2 }
+    }
+    Summary(m.samples()).count()
+}""",
+        ),
+    ]
+
+
+_MEASURE = "My Measure provides samples for the points (1, 2) and (4, 5). What does Measure::size return? Does a slice give the same result?"
+
+
+@pytest.mark.parametrize(
+    ("word", "receiver"), [("slice", "[T]"), ("array", "[T; N]"), ("Batch", "Batch")]
+)
+async def test_trait_default_and_named_override_share_the_page(word: str, receiver: str) -> None:
+    rows = _measures(receiver)
+    entry = rows[1]
+    for k in (2, 5, 8):
+        st = _state()
+        st.definition_rows = [
+            {
+                "chunk_id": entry.unit_id,
+                "symbol_ids": ["s"],
+                "kind": entry.kind,
+                "scope": entry.symbol,
+                "path": entry.path,
+                "content": entry.body,
+                "start_line": 3,
+                "end_line": 3,
+            }
+        ]
+        st.work["named_definitions"] = 1
+        order = await _order(st, rows, _MEASURE.replace("slice", word), k=k)
+        assert [u.unit_id for u in order[:4]] == ["lib.1", "lib.3", "lib.20", "lib.14"]
+        assert st.body_group == ("lib.3", "lib.20", "lib.14")
+        assert st.result.pool == order
+        assert [u.score for u in order] == [u.score for u in rows]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _MEASURE.replace("slice", "list"),
+        _MEASURE.replace("slice", "slice or Series"),
+        _MEASURE.replace("Measure::size", "crate::other::Measure::size"),
+        _MEASURE.replace("samples", "g.samples()"),
+        _MEASURE.replace("samples", "Graph::samples"),
+        _MEASURE.replace("samples", "Graph samples"),
+        _MEASURE.replace("samples", "samples()"),
+        _MEASURE.replace("samples", "samples ()"),
+        _MEASURE.replace("Does a slice", "Does print!(data) on a slice"),
+        _MEASURE.replace("What does Measure::size return", "Which workers call Measure::size"),
+        _MEASURE.replace("What does Measure::size return", "What wraps Measure::size"),
+        _MEASURE.replace("Does a slice", "Does a slice with samples"),
+        _MEASURE.replace("Does a slice", "Does a slice with Grid::samples()"),
+    ],
+)
+async def test_a_trait_question_can_name_another_receiver_or_member(query: str) -> None:
+    rows, st = _measures("[T]"), _state()
+    assert await _order(st, rows, query) == rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("case", ["competing", "mismatch", "elided", "outside", "wrong_trait"])
+async def test_a_trait_override_needs_a_unique_enclosing_impl(case: str) -> None:
+    rows = _measures("[T]")
+    if case == "competing":
+        rows.append(_unit("[U]::size", 40, "fn size(&self) -> usize { 0 }"))
+    elif case == "mismatch":
+        rows[6].body = rows[6].body.replace("fn size", "fn width")
+    elif case == "elided":
+        rows[6].elided = True
+    elif case == "outside":
+        rows[6].end_line = rows[5].start_line
+    else:
+        rows[6].body = rows[6].body.replace("Measure for", "Count for")
+    st = _state()
+    assert await _order(st, rows, _MEASURE) == rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("case", ["duplicate", "partial", "overlap", "split", "extra", "foreign"])
+async def test_a_delegated_body_has_to_be_complete_and_local(case: str) -> None:
+    rows = _delegates()
+    helper = rows[-1]
+    if case == "duplicate":
+        rows.append(_unit("enqueue", 30, helper.body))
+    elif case == "partial":
+        helper.body = helper.body.removesuffix("}\n")
+    elif case == "overlap":
+        helper.start_line = 1
+    elif case == "split":
+        helper.granularity = "file"
+    elif case == "extra":
+        helper.body += "fn more() {}\n"
+        helper.end_line += 1
+    else:
+        helper.path = "src/extra.rs"
+        helper.symbol = "crate::extra::enqueue"
+    st = _state()
+    order = await _order(st, rows, _PUBLISH)
+    assert order[:5] == rows[:5]
+    assert not st.body_group
+
+
+async def test_the_requested_trait_member_cannot_be_treated_as_setup() -> None:
+    rows = _measures("[T]")
+    del rows[2:4]
+    question = _MEASURE.replace("Does a slice", "Does a slice with samples")
+    st = _state()
+    assert await _order(st, rows, question) == rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("case", ["conflict", "namesake", "missing", "other_type", "weak"])
+async def test_named_methods_must_belong_to_one_fluent_impl(case: str) -> None:
+    rows = _composer()
+    if case == "conflict":
+        rows.append(
+            _unit(
+                "Composer::impl Queue",
+                20,
+                "impl Queue for Composer { fn style(&self) {} }",
+                kind="class_skeleton",
+            )
+        )
+    elif case == "namesake":
+        rows.append(_unit("Composer", 40, "struct Composer;", kind="class_skeleton", mod="second"))
+    elif case == "missing":
+        del rows[2]
+    elif case == "other_type":
+        rows[2].body = rows[2].body.replace("-> &mut Composer", "-> &mut Options")
+    else:
+        rows[3].via = "vector"
+    st = _state()
+    assert await _order(st, rows, _COMPOSE) == rows
+    assert not st.body_group
+
+
+async def test_delegate_fits_beside_a_named_hit_on_a_small_budget() -> None:
+    rows, st = _delegates(), _state()
+    rows[2] = _unit(
+        "channel",
+        3,
+        "/// A long example.\n" * 60 + "macro_rules! channel {}",
+        mod="messages",
+        kind="class_skeleton",
+    )
+    query = "Two writers call channel::publish. What does a call to channel::pending() return?"
+    order = await _order(st, rows, query)
+    assert [u.unit_id for u in order[:4]] == ["lib.1", "lib.2", "messages.3", "lib.6"]
+    cards, _ = budget_units(order[:4], 0, bodies="none")
+    cap = sum(estimate_unit_tokens(cards[i] if i == 2 else u) for i, u in enumerate(order[:4]))
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=4,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert [u.elided for u in st.result.units] == [False, False, True, False]
+    assert st.result.tokens_returned <= cap
