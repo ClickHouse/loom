@@ -467,7 +467,7 @@ async def mask_handed(
     `cutoff`; returned once every replica has applied its mask."""
     states = DAILY_MASKED[table]
     sql = mask_sql(table, states, dropping=False, marker="postings_mask", of_run=RUNS)
-    params = mask_params(states, cutoff, runs=list(runs))
+    params = mask_params(states, cutoff, runs=runs)
     with governance_journal.not_journalled("content.masking"):
         await c.execute(sql, params, settings=mask_settings(table))
 

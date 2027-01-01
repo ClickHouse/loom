@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from annotated_types import Le
 
 from server.core import (
     ch,
@@ -57,6 +58,7 @@ from server.knowledge.domain.org_lists import SummedVersion
 from server.knowledge.store import access_groups, pg_legal_holds, vector_codes
 from server.knowledge.store import org_lists as org_lists_store
 from server.settings import settings
+from server.settings.catalog import KnowledgeSettings
 from server.workers import pass_context
 from server.workers.registry import pass_deadline_seconds, worker_spec
 
@@ -819,6 +821,19 @@ async def test_a_daily_step_with_no_handed_run_sends_no_delete(shard: _Shard) ->
     assert [c[0] for c in shard.calls] == ["handed_runs", "write_marks"]
 
 
+def test_the_longest_interval_leaves_the_daily_step_two_days_before_the_keys_ttl() -> None:
+    """Fails when `content_compaction_interval_hours` may come within two days of the TTL of
+    `pass_sets`: the runs handed just after one daily step would lose their keys before
+    the next step, due an interval later, reads them."""
+    text = (ROOT / "schemas" / "content_schema.sql").read_text()
+    table = text[text.index("CREATE TABLE pass_sets") :]
+    ttl = re.search(r"TTL toDateTime\(ins_time\) \+ toIntervalDay\((\d+)\)", table)
+    assert ttl is not None
+    field = KnowledgeSettings.model_fields["content_compaction_interval_hours"]
+    longest = next(m.le for m in field.metadata if isinstance(m, Le))
+    assert longest + 48 <= int(ttl[1]) * 24
+
+
 @pytest.mark.parametrize("reclaim", [False, True])
 async def test_with_reclaim_off_the_masking_pass_runs_the_daily_step_once_an_interval(
     shard: _Shard, monkeypatch: pytest.MonkeyPatch, reclaim: bool
@@ -1250,10 +1265,12 @@ async def test_a_look_runs_the_daily_step_of_a_failed_shard_whose_pass_did_not(
     started = NOW - timedelta(minutes=30)
     _shard_marks(shard, rewrite=_DUE, space=NOW, postings=started - timedelta(hours=24))
     reachable = content_directory.writer_client
-    down = [True]
+    calls = 0
 
     async def writer_client(shard_id: int) -> Any:
-        if down.pop() if down else False:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
             raise ConnectionError("shard unreachable")
         return await reachable(shard_id)
 

@@ -38091,29 +38091,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_marks_read_repo_namespaces.py` and
       `tests/unit/test_knowledge_inspect_postings.py` check N's side; the mixed-version
       gate does not check this rule.
-1425. **Content postings and pairs of ended versions leave in a daily step, not in the
-      hourly masking run** (Postgres authority; no migration, no setting, no wire field;
-      `census.CONTENT_DAILY_MASKS`, `content_passes.hand_over`,
-      `content_masking.mask_postings`). N's hourly masking run sends `postings` and
-      `pair_postings` no delete for a superseded, deleted, erased or withdrawn version: a
-      run that staged one keeps its `pass_sets` partition with a `handed` row of org and
-      namespace 0, and the daily step, which N's compaction pass runs first on each shard
-      (the masking pass does with `erasure_reclaim_enabled` off), deletes the handed runs'
-      keys from both tables and drops their partitions. N-1's run deletes those versions'
-      postings within the hour and drops its partition, as before; it reads no other run's
-      partition, no `handed` row and no `postings` mark, and its compaction pass runs no
-      daily step. So the postings of a version an N-1 leader's run staged leave within the
-      hour, and those of one an N leader's run staged within a compaction interval. A run
-      cut at the lease's handover advanced no watermark, and the next leader's run stages
-      its versions again. A restore writes its postings and pairs again on both builds, and
-      one that lands before the version's own are deleted leaves them beside the new ones
-      until the version ends again: within the settle time and the hour on N-1, within a
-      compaction interval on N. A rollback needs no step: the handed runs' partitions leave
-      with the table's 30-day TTL, and the postings and pairs of the versions they staged
-      stay, refused by every read's head check, since N-1's masking watermarks are past
-      those versions; an N build that leads again within the TTL deletes them.
-      `tests/unit/test_content_passes.py` checks N's side; the mixed-version gate does not
-      check this rule.
 
 1425. **Under the Postgres authority a `memory.search` waits for its caller's own labelled
       writes, and its validation judges a key across its target and derived shadow** (no
@@ -38650,6 +38627,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       shell the same way, and no stored row is rewritten. A rollback needs no step.
       `tests/unit/test_memory_expiry.py` checks N's side; the mixed-version gate does not
       check this rule.
+
+1439. **Content postings and pairs of ended versions leave in a daily step, not in the
+      hourly masking run** (Postgres authority; no migration, no wire field;
+      `census.CONTENT_DAILY_MASKS`, `content_passes.hand_over`,
+      `content_masking.mask_postings`). N's hourly masking run sends `postings` and
+      `pair_postings` no delete for a superseded, deleted, erased or withdrawn version: a
+      run that staged one keeps its `pass_sets` partition with a `handed` row of org and
+      namespace 0, and the daily step, which N's compaction pass runs first on each shard
+      (the masking pass does with `erasure_reclaim_enabled` off), deletes the handed runs'
+      keys from both tables and drops their partitions. N takes
+      `content_compaction_interval_hours` up to 672, down from 720, so that the step reads a
+      handed run's keys before the table's 30-day TTL drops them: a deployment that sets
+      more lowers it before N starts, since N refuses the higher value. Neither a mixed
+      fleet nor a rollback needs a step, because no N-1 process meets a posting N handed
+      over: a content shard holds documents only from the content tier's cutover on ([the
+      cutover copy](content-shards.md#the-cutover-copy)), before which no op, worker or CLI
+      command writes a document batch, v1.5.0's included, and the cutover ships in a later
+      release than this change. Every build that masks content-shard documents so runs the
+      daily step. `tests/unit/test_content_passes.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

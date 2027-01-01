@@ -171,8 +171,9 @@ partitioned by `list % 64` instead, so an org list lives in one partition and a 
 opens that partition's parts alone, whichever namespaces hold its rows. `pass_sets` is
 partitioned by run, so a finished run's keys leave by `DROP PARTITION`, which is not a
 mutation; its 30-day TTL removes an abandoned run's. A masking run that handed its keys to
-the daily step keeps its partition, with its `handed` row, until that step drops it ([the
-daily step](#the-daily-step)). Its partition 0 holds the restores' markers, which neither a
+the daily step keeps its partition, with its `handed` row, until that step drops it, or the
+TTL does on a shard whose step failed for longer than it allows ([the daily
+step](#the-daily-step)). Its partition 0 holds the restores' markers, which neither a
 `DROP PARTITION` nor the TTL removes: they leave with their namespace's drop ([the masking
 pass](#the-masking-pass)). `term_changes` is partitioned by hour, so an hour the term
 statistics refresh has copied leaves by `DROP PARTITION` too. Every other table is
@@ -2216,7 +2217,12 @@ deleted version a restore made live again or can still make live, as a run's del
 counting the restore markers inserted after the settle time and the orphan lag before the
 shard's clock. Once both deletes have returned it drops each run's partition, its `handed`
 row with it, and writes the shard's `postings` mark in `pass_marks` (org and namespace 0). A
-failed delete drops nothing: the next step names the same runs.
+failed delete drops nothing: the next step names the same runs. A handed run's keys stay for
+the table's 30-day TTL, and the runs handed just after a step wait for the next, due one
+`content_compaction_interval_hours` later, so the setting takes at most 672 hours, which
+leaves that step two days to go through. On a shard whose step fails for longer, the TTL
+takes the keys of the runs handed before then, and the postings and pairs of their versions
+stay, refused by the head check, until their namespace is dropped.
 
 The compaction pass runs the step first on each shard, so the same run's rewrite takes what
 it deleted once the shard's bound is due ([the compaction pass](#the-compaction-pass)). It
@@ -2245,12 +2251,12 @@ The compaction pass (`server/erasure/app/content_compaction.py`, the `content_co
 worker) runs under the Postgres authority alone, with `erasure_reclaim_enabled`, once a
 `content_compaction_interval_hours` (24 by default; `erasure_compaction_interval_hours`
 keeps governing the cell's tables): the worker looks every 10 minutes and keeps the last
-pass's start in its cursor, with the shards whose run failed, which each look runs again
-whole, and those whose rewrite waits for a writer replica, whose rewrite each look runs
-again alone, until it goes through ([with a writer replica
-down](#with-a-writer-replica-down)). A pass runs within `content_compaction_pass_seconds`. A
-run of a shard first runs the masking pass's [daily step](#the-daily-step), then works on
-the namespaces the masking pass does:
+pass's start in its cursor, with the shards whose run failed, which each look runs again,
+its daily step only if none went through since the pass started, and those whose rewrite
+waits for a writer replica, whose rewrite each look runs again alone, until it goes through
+([with a writer replica down](#with-a-writer-replica-down)). A pass runs within
+`content_compaction_pass_seconds`. A run of a shard first runs the masking pass's [daily
+step](#the-daily-step), then works on the namespaces the masking pass does:
 
 1. Each slice with a version erased after its `compaction` watermark and up to the earliest
    head time a masking run can still stage from (its `masking` watermark, or a training's
