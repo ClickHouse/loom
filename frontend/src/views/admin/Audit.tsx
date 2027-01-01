@@ -31,7 +31,7 @@ import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { sharedHealth } from "../../lib/sharedReads";
 import { canSeeReads, readsOrgWhole } from "../../lib/namespaceUpdate";
-import { hasOrgAdminClaim } from "../../lib/role";
+import { administersOrgOf } from "../../lib/role";
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason, roleReason } from "../../lib/callReason";
 import { parseChTime } from "../../lib/chTime";
@@ -524,9 +524,8 @@ export function Audit() {
   // Reads is an admin's, of any namespace of the org: the server answers each admin the
   // receipts of what it administers.
   const seesReads = canSeeReads(whoami, mine);
-  // The evidence pack is an org admin's: a namespace admin's claim is no org authority, nor
-  // is the operations role (`compliance.export` needs ORG_ADMIN).
-  const seesEvidence = hasOrgAdminClaim(whoami);
+  // compliance.export and the pack route take ORG_ADMIN on a token of this org.
+  const seesEvidence = administersOrgOf(whoami, identity.org);
   const shownTab: ActivityTab =
     (tab === "reads" && !seesReads) || (tab === "evidence" && !seesEvidence) ? "events" : tab;
   const [rows, setRows] = useState<AuditEntry[] | null>(null);

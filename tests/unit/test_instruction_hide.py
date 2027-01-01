@@ -794,7 +794,15 @@ async def test_tier_rows_leave_out_a_stated_memory(
     store.refs = [_ref()]
     _from()
     inp = SimpleNamespace(
-        recent_first=2, top_k=3, run_id="", org=ORG, namespace=NS, agent="*", user_id=None
+        recent_first=2,
+        top_k=3,
+        run_id="",
+        org=ORG,
+        namespace=NS,
+        agent="*",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
     )
     work: dict[str, Any] = {}
     out, _stale = await tiers._prepend_recent([], inp, {}, work=work)

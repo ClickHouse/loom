@@ -99,7 +99,9 @@ _CALLERS = {
     "server/memory/workers/record_relabel.py": "Postgres's clock stamps the relabel's start "
     "and dates a beat it compares; sends nothing",
     "server/memory/workers/redacted_operands.py": "Postgres's clock stamps the sweep's start "
-    "and dates a beat it compares; the heads its delete is judged by are read through "
+    "and dates a beat it compares; whether a redacted version still owes ClickHouse its row "
+    "only holds the walk's start back, and a delivery read as no longer owing its memory row "
+    "sent that row before it was cleared; the heads its delete is judged by are read through "
     "`reads.live_heads_of_key`, strong, as `memory.redact` reads them",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
     "queue, and the versions knowledge.inspect reads (sends nothing); a job reaches "

@@ -9,11 +9,13 @@ stamped, of a key with no stamp, of a folded profile version's key and of a key 
 stamped version is stored under its label's name, and so does an operand another writer
 stored at a stamped key. No lock on a key's head holds the delete. The walk writes no
 other table, deletes on the redaction's removal path, waits while such a process may
-still write, starts again when one beats after it began, goes on from the cursor a pass
-left, which names no user, session or key, and a second walk deletes nothing. It holds at
-a shut cell gate and at an org whose move between cells has not ended, passes by an org
-that moved away, and sends once more a read or a delete the store could not answer. The
-cases run the statements on clickhouse-local and skip without the binary.
+still write, and under the Postgres memory authority while a version such a process
+could have redacted still owes ClickHouse its row, starts again when such a process
+beats after it began, goes on from the cursor a pass left, which names no user, session
+or key, and a second walk deletes nothing. It holds at a shut cell gate and at an org
+whose move between cells has not ended, passes by an org that moved away, and sends once
+more a read or a delete the store could not answer. The cases run the statements on
+clickhouse-local and skip without the binary.
 """
 
 from __future__ import annotations
@@ -35,13 +37,15 @@ from server.core import governance_journal, instances, org_move, org_registry, p
 from server.core.ch import decision_reads_var, statement_timeout_var
 from server.core.ch_params import FIELD_BYTES
 from server.core.hashing import sha256_value
+from server.core.naming import key_names
+from server.core.past_time import CLOCK_MARGIN_S
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app.triple_projections import write_derived_facts
 from server.memory.domain import redaction_lineage
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.store import reads, records_copy, redaction
+from server.memory.store import pg_memory, reads, records_copy, redaction
 from server.memory.workers import redacted_operands
 from server.memory.workers.redacted_operands import Cursor
 from server.workers import pass_context
@@ -260,6 +264,51 @@ def store(
     return held
 
 
+class _Authority:
+    """The Postgres memory authority beside a `_Store`: whether a version redacted at
+    least as long ago as a pass asks with still owes ClickHouse its row, answered as the
+    org and namespace of one, and the seconds each pass asked with."""
+
+    def __init__(self) -> None:
+        self.owed = False
+        self.asked: list[float] = []
+
+    async def redacted_owed(self, ago_s: float) -> tuple[str, str] | None:
+        self.asked.append(ago_s)
+        return ("acme", "held") if self.owed else None
+
+
+@pytest.fixture
+def authority(store: _Store, monkeypatch: pytest.MonkeyPatch) -> _Authority:
+    """The Postgres memory authority over `store`: its read of the redacted versions that
+    still owe ClickHouse their row, and the live heads of a key, which are the rows the
+    store's `loom.memory` holds under the key's names."""
+    held = _Authority()
+
+    async def live_heads_of_key(key: tuple[str, ...], **how: Any) -> list[dict[str, Any]]:
+        org, namespace, agent, user, session, memory_key = key
+        assert how["scope"] is WHOLE_NAMESPACE
+        return await store.ch.query_all(
+            "SELECT * FROM loom.memory FINAL WHERE org = {org:String} "
+            "AND namespace IN {names:Array(String)} AND agent = {a:String} "
+            "AND user_id = {u:String} AND session_id = {s:String} "
+            "AND memory_key = {k:String} AND tombstoned_at IS NULL",
+            {
+                "org": org,
+                "names": key_names(namespace),
+                "a": agent,
+                "u": user,
+                "s": session,
+                "k": memory_key,
+            },
+        )
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "redacted_owed", held.redacted_owed)
+    monkeypatch.setattr(pg_memory, "live_heads_of_key", live_heads_of_key)
+    return held
+
+
 async def _erased_key(store: _Store) -> None:
     """`spend`, whose first version a redaction stamped below a head with other text,
     holding an operand stored with no hash and one the head stated; `gear`, with no stamp,
@@ -471,6 +520,121 @@ async def test_a_beat_after_the_walk_began_starts_a_passed_walk_again(store: _St
 
     assert await store.run_pass() == {"passed": 1}
     assert store.cursor == again.text()
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_under_postgres_the_walk_waits_while_a_redacted_version_owes_clickhouse_its_row(
+    store: _Store, authority: _Authority, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Under the Postgres memory authority no process below the migration can still
+    write, and a version one could have redacted still owes ClickHouse its row. The pass
+    answers `waiting`, with another text than the wait for such a process, reads no
+    ClickHouse table, writes nothing and leaves no cursor: the table holds every operand.
+    Its log names the org and namespace of the revision it waits for; the outcome names
+    neither. Once no such version is owed, the next pass walks and the stamped key loses
+    its operand stored with no hash. Fails when the walk starts while such a version is
+    owed."""
+    caplog.set_level(logging.INFO, logger=redacted_operands.__name__)
+    await _erased_key(store)
+    everything = await store.operands()
+    authority.owed = True
+
+    outcome = await store.run_pass()
+
+    assert list(outcome) == ["waiting"] and outcome["waiting"] != redacted_operands._WAITING
+    assert "acme" not in outcome["waiting"] and "held" not in outcome["waiting"]
+    [logged] = [r.getMessage() for r in caplog.records if "waits for a delivery" in r.getMessage()]
+    assert "acme/held" in logged
+    assert (store.cursor, store.written, store.read) == ("", [], [])
+    assert await store.operands() == everything
+
+    authority.owed = False
+    assert (await store.run_pass())["passed"] == 1
+    assert await store.operands() == _LEFT
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_under_postgres_a_walk_dropped_for_a_later_beat_asks_again_before_it_starts(
+    store: _Store, authority: _Authority
+) -> None:
+    """The walk passed under the Postgres memory authority; then a process below the
+    migration beats. The next pass drops the cursor, and the first pass past that beat's
+    margin asks the authority again, with the new beat's age, before it walks: while a
+    version is owed it waits and leaves no walk. Fails when a walk that starts again
+    starts unasked."""
+    margin_s = instances.older_build_margin_s()
+    margin_ms = int(margin_s * 1000)
+    await _erased_key(store)
+    assert (await store.run_pass())["passed"] == 1
+    first = list(authority.asked)
+    assert len(first) == 1
+
+    store.now_ms, store.below = 20_000_000, (5_000, False)
+    assert await store.run_pass() == {"restarted": 1}
+    assert authority.asked == first
+
+    store.now_ms, store.below = 20_000_000 + margin_ms, (5_000 + margin_ms + 1, False)
+    authority.owed = True
+    assert list(await store.run_pass()) == ["waiting"]
+    assert authority.asked == [*first, (5_000 + margin_ms + 1) / 1000 - margin_s - CLOCK_MARGIN_S]
+    assert Cursor.parse(store.cursor) is None
+
+    authority.owed = False
+    assert (await store.run_pass())["passed"] == 1
+    assert len(authority.asked) == 3
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_pass_asks_for_the_owed_redacted_versions_only_where_a_walk_may_start(
+    store: _Store, authority: _Authority, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass asks the Postgres authority whether a redacted version still owes ClickHouse
+    its row only once no process below the migration can still write: a pass inside the
+    margin of such a process's beat does not ask. It asks with how long ago such a process
+    could last stamp a row: the age of its newest beat less the margin it may still write
+    in and the clock margin between servers, so a version redacted later holds no walk. A
+    beat one second past its margin asks with less than none: a time still ahead. Each
+    pass that may start a walk reads the beat again and asks with its age then. A pass
+    that holds a cursor does not ask, a walk under way or one that has passed, and under
+    the ClickHouse authority no pass asks. Fails when the walk starts unasked, and when
+    it asks with another age than the beat's less the margin and the clock margin."""
+    margin_s = instances.older_build_margin_s()
+    margin_ms = int(margin_s * 1000)
+    await _erased_key(store)
+
+    def ago_s(age_ms: int) -> float:
+        return age_ms / 1000 - margin_s - CLOCK_MARGIN_S
+
+    store.below = (margin_ms, False)
+    assert list(await store.run_pass()) == ["waiting"]
+    assert authority.asked == []
+
+    store.below, authority.owed = (margin_ms + 1_000, False), True
+    assert list(await store.run_pass()) == ["waiting"]
+    assert authority.asked == [ago_s(margin_ms + 1_000)]
+    assert -CLOCK_MARGIN_S < authority.asked[0] < 0
+
+    # The walk begins with no room for a page: the pass leaves its cursor at the start.
+    store.below, store.now_ms, authority.owed = (_NEVER, False), 10_060_123, False
+    left = [redacted_operands._PAGE_ROOM_S]
+    monkeypatch.setattr(pass_context, "time_left", lambda: left.pop(0) if left else math.inf)
+    assert await store.run_pass() == {}
+    asked = [ago_s(margin_ms + 1_000), ago_s(_NEVER)]
+    assert authority.asked == asked
+    assert Cursor.parse(store.cursor) == Cursor(10_060_123)
+
+    authority.owed = True
+    assert (await store.run_pass())["passed"] == 1
+    assert await store.run_pass() == {"passed": 1}
+    assert authority.asked == asked
+    assert await store.operands() == _LEFT
+
+    # Under the ClickHouse authority a walk with no cursor starts unasked.
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(redacted_operands, "_reached", None)
+    store.cursor = ""
+    assert (await store.run_pass())["passed"] == 1
+    assert authority.asked == asked
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
