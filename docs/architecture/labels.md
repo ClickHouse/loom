@@ -6989,7 +6989,8 @@ A per-item decision is stored in its collection's mirror with no label, and only
 the current list of the item it governs from admits reads it
 ([per-item decisions](decision-lineage.md#per-item-decisions)), while the
 `memory.sensitive_read` row of its read (`memory.get` by key, `memory.get_by_id` with or
-without a time field, `memory.history`) is filed under the collection. So that row's
+without a time field, `memory.history`) and the `decision.review` row of its review are
+filed under the collection. So each such row names the decision's key, and its
 `row_labels` carries, beside the decision's own label, the entry of that item
 (`audit_label.item_entry`): the collection's shadow, no label set, and under `items` the
 item's mirror and `address_hmac`, a keyed hash of its address there: the hex HMAC-SHA-256
@@ -7012,7 +7013,12 @@ item as served, so the reader's run records no read of the item. A decision purg
 out of the mirror, one that governs from another item now, a mirror the collection's reads
 no longer fold in, a check that fails, and a row written before a rotation of the root
 secret, which gives every item another value, or brought by an absorb from a deployment
-under another root secret, serve the row to nobody.
+under another root secret, serve the row to nobody. So does a `decision.review` row that
+names its `review_rule` (`audit_label.PER_ITEM_REVIEW`), which only the review of a
+per-item decision sets, and carries no item entry, as a build that wrote none stored it:
+it cannot be judged against the item's list, so `served` serves it to no caller,
+`LABELS_SQL` reads its labels as `null`, which no count counts, and the evidence pack's
+estimate leaves out every row whose subject names `review_rule`.
 
 Every other audit row of a request or a worker pass, the transport's row of an audited op
 among them, takes the entries of the rows the request noted that its subject names. The

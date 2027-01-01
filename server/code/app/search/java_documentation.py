@@ -18,7 +18,7 @@ from server.code.app.search.java_context import (
     _receiver,
 )
 from server.code.app.search.java_members import _INERT, _LITERAL, _outcome, _owners, _request
-from server.code.app.search.java_wrapper import _assignment_types
+from server.code.app.search.java_wrapper import _ACTION, _assignment_types
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import asks_for_implementation
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
@@ -537,6 +537,139 @@ def _receiver_pair(
     return tuple(selected)
 
 
+def _subclasses(pool: list[CodeUnit], owner: str) -> set[str]:
+    # An intermediate superclass can declare no methods of its own.
+    children: dict[str, set[str]] = {}
+    extends = re.compile(r"\bclass\s+(\w+)(?:\s*<[^{}]+>)?\s+extends\s+(?:\w+\s*\.\s*)*(\w+)\b")
+    for unit in pool:
+        if (
+            unit.kind == "class_skeleton"
+            and unit.path.endswith(".java")
+            and len(unit.body) <= MAX_BODY_CHARS
+            and "extends" in unit.body
+        ):
+            code = _INERT.sub(" ", unit.body.removeprefix(continuation_prefix("//")))
+            for name, parent in extends.findall(code):
+                children.setdefault(parent, set()).add(name)
+    seen: set[str] = set()
+    todo = [owner]
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo.extend(children.get(name, ()))
+    return seen
+
+
+def _return_contract(pool: list[CodeUnit], unit: CodeUnit, owner: str, method: str) -> bool:
+    # A namesake can return the same type. Account for overloads in the
+    # duplicate pool too, even if their outline missed the first page.
+    opening = re.compile(rf"\b{method}\s*\(")
+    returns = re.compile(rf"\b{owner}\s+{method}\s*\(")
+    subclasses = _subclasses(pool, owner)
+    override = re.compile(rf"\bpublic\b[^;{{}}]*\b{method}\s*\(\s*\)")
+    annotation = re.compile(r"@[\w.]+\s*\([^()]*\)")
+    for u in pool:
+        if (
+            u.kind == "function"
+            and unnumbered(u.symbol).endswith("." + method)
+            and _production(u.path)
+        ):
+            return False
+        if u.kind != "class_skeleton" or not u.path.endswith(".java"):
+            continue
+        if len(u.body) > MAX_BODY_CHARS:
+            return False
+        if u.path != unit.path and method not in u.body:
+            continue
+        if (
+            u.elided
+            or u.granularity != "unit"
+            or not 0 < u.start_line <= u.end_line
+            or r"\u" in u.body
+            or '"""' in u.body
+        ):
+            return False
+        code = _INERT.sub(" ", u.body.removeprefix(continuation_prefix("//")))
+        if u.path != unit.path:
+            # A return-type annotation can contain arguments, including an array.
+            code = annotation.sub(" ", code)
+            if returns.search(code) or (
+                (u.path == pool[0].path or unnumbered(u.symbol).rpartition("::")[2] in subclasses)
+                and override.search(code)
+            ):
+                return False
+        elif len(opening.findall(code)) != int(u is unit) or re.search(
+            r"""["']|/\*|\*/|\b(?:class|interface|enum|record)\s+\w+|\bnew\s+[^;{}]+\)\s*{""",
+            code.partition("\n")[2],
+        ):
+            return False
+    # An outline can start mid-class. Require a complete comment followed by
+    # the declaration itself, not a link, an example or a nearby method.
+    body = unit.body.removeprefix(continuation_prefix("//"))
+    header, _, source = body.partition("\n")
+    if not re.fullmatch(rf"(?:public )?(?:abstract |final )?class {owner}\b[^{{}}]*{{\s*", header):
+        return False
+    declaration = re.compile(
+        rf"\s*public\s+(?:final\s+)?(?:@\w+\s+)*{owner}\s+{method}\s*\(\s*\)\s*{{"
+    )
+    return any(
+        doc[0].startswith("/**")
+        and declaration.match(source, doc.end())
+        and re.search(r"(?m)^[ \t]*\*?[ \t]*@return[ \t]+\S", doc[0][3:-2])
+        for doc in _INERT.finditer(source)
+    )
+
+
+def _result_outline(pool: list[CodeUnit], text: str, request: str) -> tuple[int, ...]:
+    """Prefer a documented no-argument call when the question observes its assigned value."""
+    binding = re.search(
+        r"(?<![\w$.])(?<!\. )([A-Z]\w*) ([a-z]\w*) *= *([a-z]\w*)\.([a-z]\w*) *\( *\)"
+        r"(?=`?(?:[.;,] | [a-z]))",
+        text,
+    )
+    if (
+        not binding
+        or len(re.findall(r"(?<![=!<>])=(?!=)", text)) != 1
+        or _ACTION.search(text)
+        or any(token in text for token in ("//", "/*", "->", "::", r"\u"))
+    ):
+        return ()
+    owner, value, receiver, method = binding.groups()
+    questions = request.replace(binding[0], "").rstrip("?").split("?")
+    if (
+        value == receiver
+        or not re.search(rf"(?<![\w$.]){value}\b", questions[0])
+        or "(" in questions[0]
+        or not _variable_type(text, receiver, implied=owner)
+        or any(
+            not re.search(r"\b(?:after|following) (?:the|this|that) call\b", part, re.I)
+            for part in questions[1:]
+        )
+        or text.count("(") != 1 + sum(part.count("(") for part in questions[1:])
+        or text.count("(") > 2
+        or len(re.findall(rf"\b{method} *\(", text)) != 1
+    ):
+        return ()
+    target = _owners(pool, text).get(owner)
+    if (
+        not target
+        or target is pool[0]
+        or target.via != "both"
+        or not target.unit_id
+        or len({u.unit_id for u in pool}) != len(pool)
+        or not _production(target.path)
+        or target.symbol != f"{module_scope(target.path)}::{owner}"
+    ):
+        return ()
+    index = pool.index(target)
+    # The first hit for a file keeps its place under file decay. A later hit
+    # could leave the page, blocking a group that would otherwise fit.
+    if any(u.path == target.path for u in pool[:index]):
+        return ()
+    return (index,) if _return_contract(pool, target, owner, method) else ()
+
+
 def select_documentation(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit], reserved: tuple[int, ...]
 ) -> tuple[tuple[int, ...], str]:
@@ -568,7 +701,8 @@ def select_documentation(
             request,
         )
     calls = called_names(request)
-    if not calls or len(calls) > 3:
+    result = page[0].kind == "class_skeleton" and not reserved and "=" in text
+    if not request or (not calls and not result) or len(calls) > 3:
         return (), ""
     paths = {u.path.rsplit("/", 1)[-1]: u.path for u in page}
     for u in chain(ranked, duplicates):
@@ -581,6 +715,9 @@ def select_documentation(
         if page[0].kind == "function"
         else _group(ranked, duplicates, reserved, text, request, calls)
     )
+    if not selected and result:
+        selected = _result_outline(ranked + duplicates, text, request)
+        request = query
     if not selected:
         return (), ""
     ids = tuple(ranked[i].unit_id for i in selected)
