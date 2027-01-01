@@ -26,6 +26,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.memory.domain.read_receipts import CODE_CATCH_UP, DOCUMENT, MEMORY, SKILL
 from server.tasks.api.models_run import RunRelianceInput
 from server.tasks.store import runs as runs_store
@@ -47,6 +48,7 @@ from tests.unit.test_run_stored_keys import (
     _reads_with_keys,
     _report_row,
 )
+from tests.unit.withheld_copies import SOURCE_ID, withhold
 
 
 @pytest.fixture
@@ -528,6 +530,45 @@ def test_run_reliance_lists_a_deleted_document_and_no_item_no_row_holds(
         ("n", "deploy", "returned"),
         ("n", "dir:src", "returned"),
     ]
+
+
+# A copy of another assigned source of `n`, which holds no stamp past the bound.
+VERIFIED = assigned_uri("7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e", "doc-2")
+
+
+@pytest.mark.parametrize("stamps", ["read", "unread"])
+def test_run_reliance_lists_no_copy_a_read_withholds(ledger, monkeypatch, caplog, stamps) -> None:
+    """Fails when run.reliance lists a copy of an assigned source nobody verified within the
+    bound, which every read withholds (`copy_freshness.served`), or leaves out a copy of a
+    source verified within it; or when the run that read the withheld copy answers, counts
+    statements, logs or notes otherwise than the run had it never read it. Where the
+    stamps cannot be read, no copy is listed and `degraded` says so, as a read of either
+    answers it missing."""
+    from server.knowledge.app import copy_freshness
+
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    if stamps == "read":
+        withheld = withhold("o", "n")
+    else:
+        withheld = assigned_uri(SOURCE_ID, "doc-1")
+
+        async def unread(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("the stamps are not read")
+
+        monkeypatch.setattr(copy_freshness.store, "assigned_in", unread)
+    _items_stored(monkeypatch)
+    _counted_reads(fake)
+    rest = [_item(VERIFIED, 5, kind=DOCUMENT), CATCH_UP]
+    answers = []
+    for items in ([_item(withheld, 6, kind=DOCUMENT), *rest], rest):
+        _stored(fake, _report_row([], [], [], []), items)
+        answers.append(_answered(h, caplog, run_id="r1"))
+    assert answers[0] == answers[1]
+    out, _, _, notes = answers[0]
+    served = [("n", VERIFIED, "returned")] if stamps == "read" else []
+    assert _listed(out) == [*served, ("n", "dir:src", "returned")]
+    assert notes == ([] if stamps == "read" else ["knowledge: copy_stamps_unread"])
 
 
 @pytest.mark.parametrize("case", ["below-writer", "fenced"])

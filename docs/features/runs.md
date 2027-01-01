@@ -1776,9 +1776,11 @@ answers without the session's reads while a rolling upgrade lasts
   while you read its newest row, under the namespace or a derived shadow you read, a
   deleted one included; one whose newest row your labels leave out, and one no row holds
   now, are not. A deleted document stays listed, though `knowledge.get` serves no deleted
-  head: the run read it. A copy of a source whose connection nobody verified within the
-  bound stays listed too, though reads withhold it until its worker's next clean turn: its
-  address tells of no row your labels hide. A skill is listed by the rule of a read of its
+  head: the run read it. A document reads withhold is not listed while they withhold it: a
+  copy of a source whose connection nobody verified within the bound
+  ([withheld copies](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
+  and a document of a source past its deletion bound. Where that state cannot be read, no
+  such document is listed and `degraded` says so. A skill is listed by the rule of a read of its
   revisions: while one of its acts is stored, your labels hide none of them and, below
   writer, a revision is served now. A skill whose every revision was deleted stays listed
   to a writer, as a deleted document does. No skill of a namespace is listed while an

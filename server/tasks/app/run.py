@@ -53,7 +53,7 @@ from server.core.errors import (
 from server.core.naming import SENTINEL, WILDCARD_REFUSED, named, names_session, shadow_of
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
-from server.knowledge.app import source_claims
+from server.knowledge.app import copy_freshness, source_claims
 from server.knowledge.app.readable import readable_namespaces
 from server.memory.app import (
     key_holders,
@@ -771,17 +771,23 @@ async def _served_hits(org: str, namespace: str, hits: Collection[TraceHit]) -> 
 
 
 async def _documents_read(org: str, namespace: str, uris: Collection[str]) -> set[str]:
-    """Of `uris`, the documents of `namespace` a read of one serves the caller: each with a
-    head, a deleted one included, that the request's label scope admits under the
-    namespace or a derived shadow it reads (`source_claims.served_heads`), the head a
-    read of its passages at a past time takes. A document whose newest row the label
-    condition leaves out answers as missing, and so does one no row holds now: nothing
-    tells whether the rows removed were labelled. No head is noted (`audit_label.unnoted`):
-    a receipt names a document and the answer serves none of its rows, so the request's
-    ledger row keeps its arguments, as for a memory item or a skill. Private work: which
-    reads run, and what they read, follow the addresses named and the rows hidden."""
+    """Of `uris`, the documents of `namespace` a read of one serves the caller, by the rule
+    of a read of its passages at a past time (`past_time.passages_as_served`): each address
+    the read of the namespace does not withhold under the request's label scope of it
+    (`copy_freshness.served`), so not a copy of an assigned source nobody verified within
+    the bound, with a head, a deleted one included, that the scope admits under the
+    namespace or a derived shadow it reads (`source_claims.served_heads`). A document whose
+    newest row the label condition leaves out answers as missing, and so does one no row
+    holds now: nothing tells whether the rows removed were labelled. The bound fails
+    closed: an address whose withhold state cannot be read is left out, and `degraded` says
+    so. No head is noted (`audit_label.unnoted`): a receipt names a document and the answer
+    serves none of its rows, so the request's ledger row keeps its arguments, as for a
+    memory item or a skill. Private work: which reads run, and what they read, follow the
+    addresses named and the rows hidden."""
     with private_work(logs_after=True), op_named(), audit_label.unnoted():
-        heads = await source_claims.served_heads(org, namespace, sorted(uris), own_write=False)
+        scope = await label_scope.scope(org, [namespace])
+        served = await copy_freshness.served(org, namespace, sorted(uris), scope=scope)
+        heads = await source_claims.served_heads(org, namespace, served, own_write=False)
     return set(heads)
 
 

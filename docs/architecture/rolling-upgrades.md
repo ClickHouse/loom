@@ -36982,9 +36982,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1391. **`run.reliance` lists a document or a skill only while a read of it finds it for the
       caller** (no migration, no setting, no wire field). N judges each document and skill a
-      run's receipts name by the rule a read of it takes: a document while a head, a deleted
-      one included, under the namespace or a derived shadow the caller reads is one its
-      label scope admits (`source_claims.served_heads`), and a skill by the rule of a read
+      run's receipts name by the rule a read of it takes: a document while the read of the
+      namespace does not withhold its address (`copy_freshness.served`) and a head, a
+      deleted one included, under the namespace or a derived shadow the caller reads is one
+      its label scope admits (`source_claims.served_heads`), and a skill by the rule of a read
       of its revisions (`skills.stored_names`): an act stored, none hidden by the scope, for
       a caller below writer a revision served now, and no erasure that may be removing the
       namespace's rows unfinished or finished since 60 seconds before the oldest act of a

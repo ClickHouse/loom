@@ -5857,9 +5857,11 @@ leaves out, such as one that carries a removal entry the caller does not hold, a
 missing, as every document read answers it (`documents.label_hidden`), and so does one no
 row holds now, since nothing tells whether the rows removed were labelled. A deleted
 document stays listed, though `knowledge.get` of the present serves no deleted head: the run
-read it. The withholding of the copies of a source whose connection nobody verified within
-the bound (`copy_freshness`) is not applied: an address of a withheld copy tells of no row
-the scope hides. A skill is listed by the rule of a read of its revisions
+read it. An address the read of the namespace withholds under the same scope is left out
+before its heads are read (`copy_freshness.served`): a copy of a source whose connection
+nobody verified within the bound, and a document of a native source past its deletion bound.
+Where that state cannot be read, the addresses it decides are left out and `degraded` says
+so. A skill is listed by the rule of a read of its revisions
 (`skills.stored_names`, as `skills.revisions_as_served` reads them): while an act is stored
 for it, the scope hides none of its acts (`skills.acts_of`) and, for a caller below writer,
 a revision is served now. A skill whose every revision was deleted stays listed to a writer,
