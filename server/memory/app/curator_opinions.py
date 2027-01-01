@@ -301,11 +301,12 @@ async def _chosen(
     """The proposals a request names that are still to ask about, in the request's
     order: each `(id, hash prefix)` of `chosen` whose row is a pending proposal a model
     may be sent, holds the content the prefix was taken of, and has no stored opinion
-    on it at this revision of the guide. The rows are read by id in the namespace, so
-    an id of another namespace or of a row no model may be sent names nothing. The
-    bound is the step's own, whatever the row names: the first `OPINIONS_A_PASS`
-    distinct ids, as many as a pass takes up, each with the prefix it is first named
-    with."""
+    on it at this revision of the guide. The rows are read by id in the namespace, the
+    newest row of each id that a model may be sent (`store.opinion_rows`), so an id of
+    another namespace or of a row no model may be sent names nothing, and an older copy
+    of an id is never read in the newest one's place. The bound is the step's own,
+    whatever the row names: the first `OPINIONS_A_PASS` distinct ids, as many as a pass
+    takes up, each with the prefix it is first named with."""
     first: dict[str, str] = {}
     for memory_id, prefix in chosen:
         first.setdefault(memory_id, prefix)

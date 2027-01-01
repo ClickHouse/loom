@@ -842,10 +842,7 @@ _EVERY_REVISION = {
     ("server/memory/app/team_promotion.py", "_groups"): (
         "every supporting copy decides the publication, whoever reads it"
     ),
-    ("server/memory/app/past_time_records.py", "_history_start"): (
-        "a record is judged by its writer's row, which hides the record only once published"
-    ),
-    ("server/memory/app/records.py", "handle_memory_record_conflicts"): (
+    ("server/memory/app/record_admission.py", "_writers_published"): (
         "a record is judged by its writer's row, which hides the record only once published"
     ),
 }
