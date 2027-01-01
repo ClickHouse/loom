@@ -37559,6 +37559,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1408. **An erasure's hold counts go to a caller with a principal only in an org that may
+      hold no labelled row** (no migration, no setting, no stored form; wire field
+      `hold_counts_withheld` on `erasure.request`, `erasure.status` and each `erasure.list`
+      row; `hold_waits.hold_counts_withheld`). In an org that may hold a labelled row, or
+      whose label state cannot be read (`label_scope.may_hold_labelled_rows`), N answers a
+      caller with a principal no `held_skipped` and no `waiting_on_holds`, with
+      `hold_counts_withheld: true`, and reads no wait row for them. There N-1 answers both
+      over every namespace the erasure reached whose holds the caller reads, shadow
+      documents the caller cannot read included: with their counts for every scope, or,
+      in a build with the receipt rule (`counts_withheld`), as that rule leaves them, a
+      person erasure's counted. For a request with no caller
+      (auth off), and for every request in an org that may hold no labelled row, this rule
+      changes nothing: both builds answer `held_skipped` and `waiting_on_holds` without
+      `hold_counts_withheld`, N with the counts its receipt rule (`counts_withheld`) leaves.
+      Both builds keep and record the same held documents. N-1's dashboard, given N's
+      withheld answer, shows a completed erasure's "Left behind" as "Nothing" and no hold
+      badge; N's says "any held documents not counted". An older `loom erasure status`
+      prints no "Left behind" line for it; N's prints that any held documents are not
+      counted. SDK clients of N-1 read the fields as absent. A rollback needs no step.
+      `tests/unit/test_erasure_hold_counts_served.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 1408. **`reflection_distill` writes its contrast reflections under the run
       `process:session_contrast`, which no caller's run takes, and skips a session whose
       key holds a pinned row its write's pin guard reads** (no migration, no setting, no
