@@ -100,9 +100,14 @@ async def test_an_allow_is_one_upsert_under_the_namespaces_refusal_locks(store: 
     sql = store.sql()
     assert sql[0] == "BEGIN" and sql[-1] == "COMMIT"
     (try_args,) = [a for s, a in store.statements if s == refusals._TRY_SHARED]
-    # The namespace's lock, and the erasure lock of no user, which no user erasure takes.
+    # The namespace's lock under both names its keys are held under, and the erasure lock
+    # of no user, which no user erasure takes.
     assert try_args == (
-        [refusals._scope("namespace", "o", "n"), refusals._scope("user_erasure", "o", "-")],
+        [
+            refusals._scope("namespace", "o", "n"),
+            refusals._scope("namespace", "o", "n~derived"),
+            refusals._scope("user_erasure", "o", "-"),
+        ],
     )
     (upsert,) = [(s, a) for s, a in store.statements if s.startswith("INSERT")]
     statement, args = upsert

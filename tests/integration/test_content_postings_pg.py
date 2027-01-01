@@ -17,6 +17,7 @@ any server profile."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import math
@@ -796,7 +797,7 @@ class _Leg:
         held = stats.terms[_TERM][self.ns.ns_id]
         crossings = tuple((lv, before * stale, n * stale) for lv, before, n in held.crossings)
         terms = {_TERM: {self.ns.ns_id: postings.TermStats(held.chunks, crossings)}}
-        scope = postings.ScopeStats(stats.chunks, stats.length, terms, stats.namespaces)
+        scope = dataclasses.replace(stats, terms=terms)
         plan = content_bm25.lexical_plan(scope, [_TERM], {self.ns.ns_id: share})
         # The candidate statement's lexical arm, the reader's bitmap holding `groups`.
         params: dict[str, Any] = {"org_id": self.ns.org_id, "rg": groups}

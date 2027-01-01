@@ -227,6 +227,7 @@ def test_a_replay_runs_each_step_over_the_mirrors_too(
         return None
 
     monkeypatch.setattr(replay, "_promote_mark", promote)
+    monkeypatch.setattr(replay, "every_replica_done", no_mark)  # every replica caught up
     monkeypatch.setattr("server.core.namespace_write_marks.bump", no_mark)
     row: Any = {"requested_at": datetime(2026, 3, 4, 5, 6, 7)}
     asyncio.run(replay._run_steps(body, "e1", [("memory.tombstone", step)], row))

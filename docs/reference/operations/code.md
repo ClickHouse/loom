@@ -2529,7 +2529,7 @@ Report the progress of a SCIP upload batch: parts received and apply status.
 
 ## `code.search`
 
-Find implementations with `query`.
+Find implementations and source with the full behavior question as `query`, `bodies: 'auto'` and `token_budget: 2400`.
 
 `POST /v1/code.search` · MCP `loom_code_search` · role `viewer` · read · stable
 
