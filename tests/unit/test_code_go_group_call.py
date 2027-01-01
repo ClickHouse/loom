@@ -298,3 +298,38 @@ async def test_a_rebound_receiver_can_store_a_value_on_a_different_queue(rebind:
     order = await _order(repo, st, rows, _QUERY, 5)
     assert [u.unit_id for u in order] == [u.unit_id for u in rows]
     assert not st.supporting_ids and "called_helpers" not in st.work
+
+
+@pytest.mark.parametrize(
+    ("index", "text"),
+    [
+        (0, "func (q *Queue) First() func() int { return func() int { return q.items[0] } }\n"),
+        (
+            1,
+            "func (q *Queue) Push(i int) func() *Queue {\n"
+            "    return func() *Queue { return q.store(i) }\n"
+            "}\n",
+        ),
+        (
+            2,
+            "func (q *Queue) store(i int) *Queue {\n"
+            "    later := func () { q.items = append(q.items, i) }\n"
+            "    schedule(later)\n"
+            "    return q\n"
+            "}\n",
+        ),
+    ],
+)
+async def test_an_inner_function_can_run_after_the_observation(index: int, text: str) -> None:
+    repo, st, rows = _case()
+    method = repo.defs[index]
+    end = method["start_line"] + len(text.splitlines()) - 1
+    method.update(content=text, end_line=end)
+    if index < 2:
+        rows[index].body = text
+        rows[index].end_line = end
+    if index == 1:
+        repo.calls = [(1, 2, 7)]
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    assert not st.supporting_ids and "called_helpers" not in st.work

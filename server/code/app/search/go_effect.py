@@ -33,9 +33,12 @@ def _method(unit: CodeUnit, *, writes: bool = False) -> tuple[str, str] | None:
         return None
     if not (method := receiver_body(decl)):
         return None
+    receiver, body = method
+    # A call inside a returned closure can execute after the observation.
+    if re.search(r"\bfunc\(", body):
+        return None
     # A multiple assignment can rebind the receiver alongside an indexed
     # target. Accept only selectors and a direct return of the receiver.
-    receiver, body = method
     uses = re.sub(rf"\breturn {receiver}(?= ?[;}}])", "return", body)
     return None if re.search(rf"(?<![\w.]){receiver}\b(?!\.)", uses) else method
 
