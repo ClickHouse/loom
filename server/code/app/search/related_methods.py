@@ -14,6 +14,7 @@ from server.code.app.search.go_method_path import select_go_path
 from server.code.app.search.java_members import select_java_members
 from server.code.app.search.priors import query_names_file
 from server.code.app.search.receiver_methods import select_receiver
+from server.code.app.search.rust_evidence import select_rust
 from server.code.app.search.script_evidence import select_script
 from server.code.app.search.script_factories import select_factory
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
@@ -86,7 +87,7 @@ def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed:
         if bare_name(unnumbered(unit.symbol)) in mentioned
     }
     pinned = set(range(fixed))
-    if ranked[0].kind == "function" or ranked[0].path.endswith(".java"):
+    if ranked[0].kind == "function" or ranked[0].path.endswith((".java", ".rs")):
         pinned.update(named.difference(selected))
     moved = [i for i in selected if i not in pinned]
     free = iter(moved + [i for i in range(len(ranked)) if i not in pinned and i not in selected])
@@ -165,7 +166,7 @@ async def place_related(
     verify_factory: VerifyFactory | None = None,
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
-    if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", *_SCRIPT)):
+    if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", ".rs", *_SCRIPT)):
         return ranked
     query = " ".join(query.split())
     if ranked[0].path.endswith(".go"):
@@ -185,6 +186,11 @@ async def place_related(
     if java:
         selected = select_java_members(ranked, query, duplicates)
         return _place(st, ranked, query, duplicates, selected, fixed=3) if selected else ranked
+    if ranked[0].path.endswith(".rs"):
+        if not (rust := select_rust(ranked, query, duplicates)):
+            return ranked
+        placed = _place(st, rust.ranked, query, rust.duplicates, rust.selected)
+        return ranked if placed is rust.ranked else placed
     if ranked[0].path.endswith(".py") and (hook := select_emitted_hook(ranked, query, duplicates)):
         generator, documentation = hook
         return _place(st, ranked, query, duplicates, (generator,), entry=documentation)
