@@ -1246,6 +1246,52 @@ around it included, stops the server, `loom migrate` and the CLI at settings loa
 anyone can administer. Before upgrading, set it to a real org name, or leave it blank or
 unset to take the default, `dev`.
 
+A deployment that ran with `*` keeps what it wrote there under org `*`: the accounts
+self-signup made, with their namespaces, and with sign-in off every row a call without a
+token wrote. Once the new release runs, a call that names no org acts in the new org, no org
+admin administers `*`, and `loom instance export`, `import` and `merge` refuse it, since `*`
+is also the org of the deployment's own rows. Move its memories with these commands of the
+new release, where `loom export` and `loom import` run without a token against a server with
+sign-in off:
+
+1. `loom export --org '*' --out DIR` writes a folder for each memory namespace registered
+   under `*`.
+2. It leaves out a namespace with no registry row, such as one a write without a token
+   started there. `loom namespaces-adopt --org '*' --owner NAME` lists those: it prints the
+   first 30, `--show N` prints more, and it writes nothing without `--apply`. It is a store
+   command and takes no server address: it reads the stores the deployment's settings name,
+   so run it where those settings are, such as inside the server container. On Loom Lite,
+   which holds its data directory while it runs, stop Lite and, with that directory as
+   `<dir>`, run the command with `LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH=<dir>`,
+   `LOOM_ENV_FILE=<dir>/loom.env` and Lite's sealing root set, as for [`loom revoke-token`
+   on a stopped Lite directory](deployment-moves.md#adding-postgres), and start Lite again.
+3. `loom export --org '*' --namespace NS --out DIR/NS` writes the folder of each. A
+   namespace named outside the naming rule, such as `my_project`, goes to a folder outside
+   DIR instead, whether step 2 listed it (a write without a token could start one) or step 1
+   named it, skipped it and exited 1 (a registered one). The new org takes no new namespace
+   by such a name, so import that folder under a new one,
+   `loom import <folder> --namespace <new-name> --org <new org>` ([a name outside the
+   rule](../features/integrations/okf.md#keep-memory-in-a-git-repository)).
+4. `loom import DIR --org <new org>` writes each folder into the namespace of its name in
+   the new org. Where sign-in is on, read the accounts below before this step.
+
+Where sign-in is on, run steps 1 and 3 against one process of the new release with sign-in
+off, bound to 127.0.0.1, and stop it after. A setting that needs sign-in, such as
+`LOOM_ORG_HOST_SUFFIX` or `LOOM_SCIM_TOKEN`, refuses to start that process, so leave it
+unset there only. A cell runs no process with sign-in off, so this way is closed on a cell.
+
+The accounts do not move. A self-signup account is named for its namespace, an import's
+first write to a namespace registers it, and self-signup refuses a name in use. So before
+step 4, each person whose account was under `*` signs up again in the new org under the same
+name. Move each of their folders out of DIR and hand it to its owner, who imports it with
+their own token, `loom import <folder> --namespace NAME`. Then run step 4 with a token of
+the new org that writes the namespaces left in DIR, and grant each person the namespaces
+they held.
+
+What the export does not carry, documents among them, stays under `*`: sync or ingest it
+into the new org again. Rows written under `-` are out of every call's reach, since a call's
+`-` names the org it acts in.
+
 On a cell with `LOOM_SELF_SIGNUP=open`, the self-signup org is one of the cell's
 configured orgs, so the configuration fingerprint changes when a blank value, which now
 names `dev`, is kept (a value of spaces always, an empty one only where no other setting

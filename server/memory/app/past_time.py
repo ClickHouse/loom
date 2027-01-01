@@ -1698,9 +1698,10 @@ async def version_ladder(
     org: str, namespace: str, memory_keys: Sequence[str]
 ) -> tuple[dict[str, list[LadderVersion]], dict[str, int]]:
     """The versions the history holds of each key inside the caller's scope, newest
-    first, each with its identity, version stamp, content hash, name, status, whether
-    the caller may read it and whether it is a delete, with no text (`store.ladder`),
-    and the lowest version listed of each key whose list is cut. Under the Postgres
+    first, each with its identity, version stamp, content hash (empty for one the caller
+    may not read), name, status, whether the caller may read it and whether it is a
+    delete, with no text (`store.ladder`), and the lowest version listed of each key
+    whose list of the versions the caller may read is cut. Under the Postgres
     authority the read first waits at the barrier a read by key waits at, or answers 503
     PROJECTION_BEHIND; `read_versions` in the same request then passes `admitted=True`."""
     await _admit(org, namespace)

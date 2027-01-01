@@ -67,6 +67,11 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# The leases this module takes (the fault gate's census reads it): the writer leases of a
+# namespace its key step holds (`_stop`, through `content_writer.operation_leases`). A
+# dedicated shard's backup lease is `content_backups`' own take.
+LEASE_KINDS: tuple[str, ...] = ("content-writer",)
+
 _PROBE_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 

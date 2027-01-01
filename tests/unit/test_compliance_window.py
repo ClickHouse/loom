@@ -91,9 +91,10 @@ def test_an_empty_window_is_refused(since: datetime, until: datetime) -> None:
 async def test_the_audit_estimate_depends_on_no_labelled_row(tmp_path: Path) -> None:
     """The audit file's estimate counts only the rows whose subject carries no labels, each
     of which every reader of its namespace is served, so labelled rows the caller may not be
-    served, however many or large, move it by nothing. An estimate that counted them would
-    tell an org admin who polls it how many such rows a window holds and how large they
-    are."""
+    served, however many or large, move it by nothing, nor do the rows of reviews of
+    per-item decisions stored with no item entry, which no caller is served. An estimate
+    that counted them would tell an org admin who polls it how many such rows a window
+    holds and how large they are."""
     import json
 
     from server.insights.domain.compliance import Window
@@ -120,6 +121,10 @@ async def test_the_audit_estimate_depends_on_no_labelled_row(tmp_path: Path) -> 
     label = {"namespace": "team~derived", "input_namespaces": ["r1#0"], "label_set_id": 7}
     labelled = {"memory_key": "hidden", "pad": "x" * 900, "row_labels": [label]}
     await ch.insert("loom.audit_log", [row(m, labelled) for m in (2, 3, 7)])
+    assert await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch) == plain
+    # The review of a per-item decision stored with no item entry: served to nobody.
+    reviewed = {"memory_id": "m1", "review_rule": "participant", "pad": "x" * 900}
+    await ch.insert("loom.audit_log", [row(m, reviewed) for m in (4, 6)])
     assert await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch) == plain
 
 
