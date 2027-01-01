@@ -96,7 +96,13 @@ def named_detail_of(detail: object) -> tuple[str, int, str]:
 
 
 def moved_detail(
-    batch_id: str, digest: str, past: str = "", *, base: str = "", past_base: str = ""
+    batch_id: str,
+    digest: str,
+    past: str = "",
+    *,
+    base: str = "",
+    past_base: str = "",
+    since: int = 0,
 ) -> str:
     """The detail a move writes beside its commit in its tier's watermark. A native pass's
     names the apply its claim named (`PASS_APPLY` and the commit) as `batch_id`, with no
@@ -111,8 +117,12 @@ def moved_detail(
     a Go batch, one module's (`scip_apply._listed_base`), and for a late batch `past_base`,
     the one the replaced detail held for the build of `past`, each where it is a full commit
     id (`moved_bases_of`): a build from a late batch's commit to the later one covered
-    exactly the window between (`scip_delta.later_build_base`)."""
-    held = {"batch": batch_id, "digest": digest}
+    exactly the window between (`scip_delta.later_build_base`). `since`, 0 for none, is the
+    version the attempt's rows are read from, by which its files are found where an upload
+    replaces its parts once it moved (`moved_since_of`, `entry_lock.mark_reopened_rows`)."""
+    held: dict[str, object] = {"batch": batch_id, "digest": digest}
+    if since:
+        held["since"] = since
     if past:
         held["past"] = past
     for key, value in (("base", base), ("past_base", past_base)):
@@ -136,6 +146,12 @@ def moved_bases_of(detail: object) -> tuple[str, str]:
     native pass's move and an earlier release's batch write none."""
     held = _json_object(detail)
     return str(held.get("base") or ""), str(held.get("past_base") or "")
+
+
+def moved_since_of(detail: object) -> int:
+    """The version the rows of the attempt `moved_detail` names are read from; 0 for a
+    detail that holds none, as a native pass's move and an earlier release's batch."""
+    return int(_json_object(detail).get("since") or 0)
 
 
 def pass_moved(detail: object) -> bool:

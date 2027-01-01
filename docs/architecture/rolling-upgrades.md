@@ -39655,14 +39655,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       where N-1 applies them as that record's, and leaves a batch whose order it cannot
       read pending, where N-1 applies it as not late. An N apply under the ClickHouse
       authority leaves pending a batch whose record, read after its parts, names another
-      commit, another part count or another tier's producer, or whose stored parts are not
-      those it read, before it applies them, before it moves the watermark and once it
-      has: it then puts the watermark back. N-1 applies and records the parts it read. It
-      reads only the parts the record counts, where N-1 reads every part stored under the
-      ID, and holds a batch whose parts are no delta of the record's commit for two
-      minutes after its newest part before it fails it, named by the tier's `_applying`
-      key (rule 1457) or not, where N-1 fails one it cannot read at once. Its applied or
-      failed record takes one version past the record it read, so a record an upload wrote
+      commit, base, part count or tier's producer, or whose stored parts are not those it
+      read, before it applies them, before it moves the watermark and once it has: it then
+      puts the watermark back. N-1 applies and records the parts it read. An N move keeps
+      the version its rows are read from (`since`) in the watermark's detail, and the
+      tier's next N batch or native pass marks stale the files it wrote where its batch is
+      pending again, a part replaced since; N-1 neither writes `since` nor marks, so such
+      a file of a batch either applied reads current past an N-1 move. An N apply reads
+      only the parts the record counts, where N-1 reads every part stored under the ID,
+      and holds a batch whose parts are no delta of the record's commit for two minutes
+      after its newest part before it fails it, named by the tier's `_applying` key (rule 1457) or not, where N-1 fails one it cannot read at once. Its applied or failed
+      record takes one version past the record it read, so a record an upload wrote
       meanwhile stays the newest, where N-1's, at its host's clock, hides it. An N part
       that replaces one stored of an applied or failed batch makes the batch pending
       again, where N-1 stores it and leaves the batch as it is. An N part that changes

@@ -248,7 +248,7 @@ async def record_part(
     *,
     put_id: UUID | None,
     cap: int,
-) -> tuple[int, int] | None:
+) -> int | None:
     """Record a part whose bytes have landed, under the job's row lock: its hash row with
     the put that stored it in the bucket (None for ClickHouse), and the job's counts: a
     ready job falls due once complete. An ended job is ready again for a part that replaces
@@ -256,9 +256,9 @@ async def record_part(
     part of a job no run has ended starts its runs again: those the apply's cap counts read
     other bytes. One that repeats the part recorded does neither, except that a job that
     failed for parts no longer stored (`gone`) is ready again with the last of them. Returns
-    the parts received and the batch's part count; None when the job is gone or cancelled.
-    `OtherUpload` where a pod of the release before gave the job to another upload as the
-    part landed, and OverCap when the part would take the batch past `cap` bytes."""
+    the parts received; None when the job is gone or cancelled. `OtherUpload` where a pod of
+    the release before gave the job to another upload as the part landed, and OverCap when
+    the part would take the batch past `cap` bytes."""
     job = _id(batch.batch_id, namespace)
     async with pg.transaction() as conn:
         found = await conn.fetchrow(_LOCK, org, job, KIND, namespace)
@@ -291,7 +291,7 @@ async def record_part(
             payload["received"] += 1
         complete = int(payload["received"]) >= batch.total_parts
         await conn.execute(_SAVE, org, job, payload, complete)
-    return int(payload["received"]), batch.total_parts
+    return int(payload["received"])
 
 
 async def status(org: str, namespace: str, batch_id: str) -> Status | None:

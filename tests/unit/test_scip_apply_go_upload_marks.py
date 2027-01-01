@@ -1762,12 +1762,13 @@ async def test_a_go_batch_whose_last_writes_the_fence_cuts_stays_pending(
     """The fence's deadline cuts the watermark's write, or refuses it for starting past
     the fence's send deadline, or cuts the record of the batch applied after the
     watermark moved. The batch never reads applied with its watermark unmoved: it stays
-    pending, and the next pass applies it again."""
+    pending, and the next pass applies it again. The write that was cut may have landed, so
+    the row the move found is written back."""
     repo = _Uploads([_module_b()], rows={"a/x.go"})
     set_state, upsert = repo.set_state, repo.upsert_scip_batch
 
     async def cut_watermark(org: str, ns: str, key: str, *a: Any, **kw: Any) -> None:
-        if cut == "watermark" and key == "scip_commit_go":
+        if cut == "watermark" and key == "scip_commit_go" and repo.fenced:
             raise error
         await set_state(org, ns, key, *a, **kw)
 
@@ -1781,7 +1782,36 @@ async def test_a_go_batch_whose_last_writes_the_fence_cuts_stays_pending(
     result = await _run(monkeypatch, repo)
     assert (result.batches_held, result.batches_failed) == (1, 0)
     assert repo.statuses == []
-    assert (("scip_commit_go", C) in repo.writes) == moved
+    assert (repo.stamps == [FOUND_AT]) != moved and len(repo.stamps) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [_OVERRUN, BackendUnavailableError("ClickHouse is unavailable")])
+async def test_a_go_batch_whose_parts_are_not_read_once_it_moved_is_taken_back(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """The fence's deadline cuts the read of the stored parts after the move, or the read
+    raises: nothing says the parts are still the ones applied, so the watermark's row is
+    put back once the fence is given up, in whose block a write past its deadline is
+    refused."""
+    repo = _Uploads([_module_b()], rows={"a/x.go"})
+    stored_as_read, set_state, fenced = scip_apply._stored_as_read, repo.set_state, []
+
+    async def reads(*args: Any) -> bool:
+        if repo.stamps:
+            raise error
+        return await stored_as_read(*args)
+
+    async def writes(org: str, ns: str, key: str, *a: Any, **kw: Any) -> None:
+        if key == "scip_commit_go":
+            fenced.append(repo.fenced)
+        await set_state(org, ns, key, *a, **kw)
+
+    monkeypatch.setattr(scip_apply, "_stored_as_read", reads)
+    repo.set_state = writes  # type: ignore[method-assign]
+    result = await _run(monkeypatch, repo)
+    assert result.batches_applied == 0 and repo.stamps[-1] == FOUND_AT
+    assert (fenced, repo.statuses.count("b0 applied")) == ([True, False], 0)
 
 
 @pytest.mark.asyncio

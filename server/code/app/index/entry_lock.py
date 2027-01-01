@@ -74,7 +74,7 @@ import contextvars
 import logging
 import os
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import quote
@@ -473,7 +473,9 @@ async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
     not follow (`name_pass_apply`) is marked the same way, and the key given up, but the
     pass goes on: its own apply ends the marks of the files its window applies, and the
     rest read stale until a delta of the tier applies them. A key that names a batch
-    recorded applied, or a native pass's apply whose move landed, is given up alone."""
+    recorded applied, or a native pass's apply whose move landed, is given up alone. The
+    files of a batch that moved the watermark and is pending again, its parts replaced
+    since, are marked too (`mark_reopened_rows`), and the pass goes on."""
     from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key
 
     watermark, org, namespace = claim.key
@@ -482,6 +484,8 @@ async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
         raise BatchPending(
             f"{watermark} waits for the move of batch {named.batch_id}, whose apply began"
         )
+    check_held()
+    await mark_reopened_rows(repo, org, namespace, watermark)
     if named.batch_id and not named.owed:
         # recorded applied, or a native pass's whose move landed, its key not given up
         # (`scip_apply._give_key_up`, `give_pass_apply_up`): given up here, or its record's
@@ -712,6 +716,44 @@ async def mark_unmoved_rows(
             if len(page) < MARKS_PAGE:
                 break
             after = page[-1]
+
+
+async def mark_reopened_rows(
+    repo: CodeRepo,
+    org: str,
+    namespace: str,
+    watermark: str,
+    *,
+    but: Collection[tuple[str, str]] = (),
+) -> None:
+    """Mark stale the files of the attempt whose move the tier's watermark records
+    (`moved_detail`), as an unmoved one's (`mark_unmoved_rows`), where its batch is pending
+    again: an upload replaced a part once it moved, which may leave out a file the attempt
+    wrote, and the move of the batch or the native pass that calls this, holding the tier's
+    rows, takes the only record of the attempt. Nothing where the attempt is one of `but`, a
+    batch ID and a digest each: the caller's own, or one it marked. A batch whose run
+    stopped after its move, before it was recorded applied, is pending too: its next run
+    applies the same parts and ends the marks."""
+    from server.code.domain.index.compiler_tiers import (
+        PASS_APPLY,
+        moved_detail_of,
+        moved_since_of,
+        watermark_key_for,
+    )
+    from server.core.ch import own_write_reads
+
+    with own_write_reads():
+        moved = await repo.get_state_entry(org, namespace, watermark) or {}
+        batch_id, digest, _ = moved_detail_of(moved.get("detail"))
+        since, commit = moved_since_of(moved.get("detail")), str(moved.get("value") or "")
+        if not (batch_id and since and commit) or batch_id.startswith(PASS_APPLY):
+            return
+        if (batch_id, digest) in but:
+            return
+        status, _, _, producer = await _batch_status(repo, org, namespace, batch_id)
+    if status == "pending" and watermark_key_for(producer) == watermark:
+        named = NamedBatch(batch_id, commit, "pending", since, digest)
+        await mark_unmoved_rows(repo, org, namespace, watermark, named)
 
 
 async def check_unmoved(repo: CodeRepo, org: str, namespace: str) -> None:

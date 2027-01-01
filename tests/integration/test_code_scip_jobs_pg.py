@@ -127,7 +127,8 @@ class _ClickHouse:
         updated_at: Any = None,
         past: int | None = None,
     ) -> None:
-        self.rows[(ns, key)] = {"value": value, "detail": detail, "updated_at": updated_at}
+        row = {"value": value, "detail": detail, "updated_at": updated_at, "version": 10**18}
+        self.rows[(ns, key)] = row
         if key.endswith("_applying"):  # the batch's name for its apply (`_apply_held`)
             self.applying.append((ns, key, value))
             return
@@ -934,6 +935,39 @@ async def test_a_part_replaced_while_its_batch_applies_is_applied_by_the_next_ru
     assert (await _status(batch)).status == "applied"
 
 
+@pytest.mark.parametrize("replaced", [True, False])
+async def test_a_run_postgres_does_not_answer_once_it_moved_takes_its_watermark_back(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    """Postgres does not answer the read of the parts after the move, as an upload may have
+    replaced one: the watermark goes back, the file the run wrote is marked, and the run
+    counts toward the cap as any a store did not answer. The next one applies the parts
+    recorded then and moves the watermark."""
+    batch, file = _batch(), scip_delta.ScipFile(path="a.cpp")
+    first = scip_delta.ScipDelta(commit=SHA, files=[file]).model_dump_json()
+    sent = first[:-1] + " }"
+    await _upload(batch, 0, total=1, payload=first)
+    recorded_parts = pg_scip_jobs.recorded_parts
+
+    async def reads(job: jobs.Job) -> Any:
+        if ("scip_commit", SHA) in [(key, value) for _, key, value in ch.states]:
+            if replaced:
+                await _upload(batch, 0, total=1, payload=sent)
+            raise pg.PostgresUnavailableError("no answer")
+        return await recorded_parts(job)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pg_scip_jobs, "recorded_parts", reads)
+        result = await _apply_pass()
+    assert (result.batches_applied, result.batches_failed) == (0, 0)
+    assert [value for _, key, value in ch.states if key == "scip_commit"] == [SHA, ""]
+    assert ch.marks == {"scip_stale:clang:a.cpp": SHA}
+    assert (await _status(batch)).status == "pending"
+    await _lease_passed(batch)
+    assert (await _apply_pass()).batches_applied == 1
+    assert await ch.get_state(ORG, NS, "scip_commit") == SHA
+
+
 @pytest.mark.parametrize("when", ["read", "failing", "by-the-previous-build"])
 async def test_a_part_replaced_while_the_old_one_fails_its_batch_is_applied_by_the_next_run(
     ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
@@ -982,11 +1016,12 @@ async def test_a_part_replaced_while_the_old_one_fails_its_batch_is_applied_by_t
 async def test_a_part_replaced_in_the_last_run_starts_the_batch_s_runs_again(
     ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
 ) -> None:
-    """Every run the cap allows stopped before it ended, and an upload replaced the batch's
-    part during the last one, which its pass's end may hand back, or as the next claim
-    fails the job for them: no run has read the new part, so the job is not failed for the runs of the old one. Nor is it where the
-    last one claimed the job before the upload, read the new part's hash after it and then
-    got no answer from ClickHouse: that run was the new part's first."""
+    """Every run the cap allows stopped before it ended, and an upload replaced the batch's part
+    during the last one, which its pass's end may hand back, or as the next claim fails the
+    job for them: no run has read the new part, so the job is not failed for the runs of the
+    old one. Nor is it where the last one claimed the job before the upload, read the new
+    part's hash after it and then got no answer from ClickHouse: that run was the new part's
+    first."""
     batch, sent = _batch(), DELTA[:-1] + " }"
     await _upload(batch, 0, total=1, payload=DELTA)
     fail, recorded_parts = pg_scip_jobs.fail, pg_scip_jobs.recorded_parts

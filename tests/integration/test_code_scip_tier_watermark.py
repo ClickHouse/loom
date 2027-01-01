@@ -3674,6 +3674,62 @@ async def test_a_replacement_of_another_file_as_the_move_lands_leaves_both_files
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("next_", ["itself", "a-later-batch", "a-native-pass"])
+async def test_a_file_a_replacement_leaves_out_once_its_batch_moved_reads_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, next_: str
+) -> None:
+    """A batch of `C2` lists `web/app.ts` alone, and an upload replaces its parts with a
+    delta that lists only `web/b.ts` once the move is checked, as the batch is recorded
+    applied. The watermark stands, and the batch is pending again. The next to move it, be it
+    the batch itself, a later batch of the same pass or a native pass's claim, marks
+    `web/app.ts`, whose rows no stored part holds, before its move takes the record of the
+    attempt that wrote them. A file another build wrote before that attempt is not marked."""
+    from server.code.app.index.entry_lock import claim_tier_rows, tier_rows
+
+    org, ns, other, old = unique_org("scip-ts-reopened"), "code-ts-reopened", "web/b.ts", "web/o.ts"
+    repo, files = await _repo(), [TS, other, old, "web/c.ts"]
+    _fast_tier_writes(ch_client, org, ns, files, _ago(300))
+    built = ScipDelta(commit=C1, files=[_symbol_file(f, f"{f}.c1") for f in files])
+    await _stage(repo, org, ns, built, producer="scip-typescript")
+    at = int(_ago(240).replace(tzinfo=UTC).timestamp()) * 1_000_000_000
+    with monkeypatch.context() as clock:  # its rows were written well before the batch
+        clock.setattr(rows_module, "version_now", lambda: at)
+        await _apply_uploads(org, monkeypatch, _ago(240))
+    _fast_tier_writes(ch_client, org, ns, [TS, other], _ago(180))
+    first = ScipDelta(commit=C2, base=C1, files=[_symbol_file(TS, "app.c2")])
+    with monkeypatch.context() as clock:  # before the later batch, in the poll's order
+        clock.setattr(scip_staging, "_now", lambda: _ago(150))
+        batch = await _stage(repo, org, ns, first, producer="scip-typescript")
+    if next_ == "a-later-batch":
+        later = ScipDelta(commit="e" * 40, base=C2, files=[_symbol_file("web/c.ts", "c.c3")])
+        await _stage(repo, org, ns, later, producer="scip-typescript")
+    second = ScipDelta(commit=C2, base=C1, files=[_symbol_file(other, "b.c2")])
+    upsert, replaced = CodeRepo.upsert_scip_batch, [False]
+
+    async def records(self: CodeRepo, *args: Any, **kw: Any) -> None:
+        if (kw.get("status"), kw["commit_sha"], replaced[0]) == ("applied", C2, False):
+            replaced[0] = True
+            await _stage(repo, org, ns, second, producer="scip-typescript", batch=batch)
+        await upsert(self, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "upsert_scip_batch", records)
+        await _apply_uploads(org, monkeypatch, _ago(120))
+    assert replaced == [True]
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "pending"
+    if next_ == "a-native-pass":
+        assert await repo.scip_stale_marks(org, ns, "typescript") == set()
+        async with tier_rows("scip_commit_ts", org, ns):  # as `run_tier` runs each entry
+            await claim_tier_rows(repo, org, ns)
+    if next_ != "itself":
+        assert await repo.scip_stale_marks(org, ns, "typescript") == {TS}
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await _names(repo, org, ns, other) == {"b.c2"}
+    assert await repo.scip_stale_paths(org, ns, files) == {TS}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("recorded", ["recorded", "record-failed"])
 @pytest.mark.parametrize("late", ["applies", "deletes"])
 async def test_a_late_batch_leaves_the_files_a_later_build_wrote(
@@ -3894,11 +3950,11 @@ async def test_a_batch_s_id_taken_by_another_tier_leaves_the_first_tier_s_files_
 ) -> None:
     """A TypeScript batch applies `web/app.ts` and is held before its move. The uploader
     then sends a Python index under the same ID, as the release before's
-    `code.scip_ingest` takes one, which applies and moves the Python
-    watermark, and the batch's record is applied, the Python producer's. The TypeScript
-    key still names the ID: that record is not its attempt's, whose parts are gone, so the
-    next TypeScript batch, of `web/b.ts`, marks `web/app.ts` stale before it moves the
-    TypeScript watermark past its rows."""
+    `code.scip_ingest` takes one, which applies and moves the Python watermark, and the
+    batch's record is applied, the Python producer's. The TypeScript key still names the
+    ID: that record is not its attempt's, whose parts are gone, so the next TypeScript
+    batch, of `web/b.ts`, marks `web/app.ts` stale before it moves the TypeScript
+    watermark past its rows."""
     org, ns = unique_org("scip-ts-retiered"), "code-ts-retiered"
     other = "web/b.ts"
     repo = await _repo()
@@ -6011,12 +6067,12 @@ async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_p
 ) -> None:
     """The pass's poll names the batch at `C2`, and before it reads the parts an upload
     sends a delta of `C1` under the same ID, as the release before's `code.scip_ingest`
-    takes one. The parts are bound to the polled commit: none of `C1`'s files
-    is written as `C2`'s and the watermark does not move. Where the upload's record of
-    `C1` has landed too, the batch stays pending, and the next pass applies `C1`'s delta at
-    `C1`. Where the record still names `C2`, or cannot be read again, the batch stays
-    pending while the upload's own record may follow its part, and a pass after that
-    records it failed."""
+    takes one. The parts are bound to the polled commit: none of `C1`'s files is written
+    as `C2`'s and the watermark does not move. Where the upload's record of `C1` has
+    landed too, the batch stays pending, and the next pass applies `C1`'s delta at `C1`.
+    Where the record still names `C2`, or cannot be read again, the batch stays pending
+    while the upload's own record may follow its part, and a pass after that records it
+    failed."""
     org, ns = unique_org("scip-ts-rebound"), "code-ts-rebound"
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [TS], _ago(180))
@@ -6155,8 +6211,9 @@ async def test_a_replacement_of_fewer_parts_applies_without_the_parts_it_left_be
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A batch of two parts is held at its move, and the upload sends its delta again as one
-    part under the same ID, as the release before's `code.scip_ingest` takes it. The second part of the first upload is still stored: the
-    replacement is the one part its record declares."""
+    part under the same ID, as the release before's `code.scip_ingest` takes it. The
+    second part of the first upload is still stored: the replacement is the one part its
+    record declares."""
     org, ns = unique_org("scip-ts-fewer"), "code-ts-fewer"
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [TS], _ago(180))
@@ -6184,8 +6241,9 @@ async def test_a_part_past_a_batch_s_count_stands_in_for_none_of_its_parts(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An upload of three parts stored its first and its last, and one of two parts under
-    the same ID, as the release before's `code.scip_ingest` takes it, stored its first: the batch waits for its second part, which the last of
-    the three is not, and applies once it is in."""
+    the same ID, as the release before's `code.scip_ingest` takes it, stored its first:
+    the batch waits for its second part, which the last of the three is not, and applies
+    once it is in."""
     org, ns = unique_org("scip-ts-past"), "code-ts-past"
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [TS], _ago(180))

@@ -541,21 +541,20 @@ async def _ingest_job(
                 org, ns, input.batch_id, input.seq, input.payload, payload_hash
             )
     try:
-        recorded = await pg_scip_jobs.record_part(
+        received = await pg_scip_jobs.record_part(
             org, ns, batch, input.seq, payload_hash, size, put_id=put_id, cap=cap
         )
     except pg_scip_jobs.OverCap:
         raise _over_cap(cap) from None
     except pg_scip_jobs.OtherUpload as e:
         raise _other_upload(input, e.payload) from None
-    if recorded is None:
+    if received is None:
         raise _batch_gone(input.batch_id)
-    received, total = recorded
     return CodeScipIngestOutput(
         batch_id=input.batch_id,
         parts_received=received,
-        total_parts=total,
-        complete=received >= total,
+        total_parts=input.total_parts,
+        complete=received >= input.total_parts,
     )
 
 

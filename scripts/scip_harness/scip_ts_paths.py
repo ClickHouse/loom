@@ -991,10 +991,7 @@ def _restore(tsconfig: Path) -> bool:
     which could be the project's."""
     if (backup := _original(tsconfig)) is None:
         if (record := _record(tsconfig)) is not None and not _as_patched(tsconfig, record):
-            print(
-                f"skip {tsconfig}: changed since it was patched from {record.get('name')}",
-                file=sys.stderr,
-            )
+            print(f"skip {tsconfig}: changed since it was patched", file=sys.stderr)
         return False
     backup.replace(tsconfig)
     return True

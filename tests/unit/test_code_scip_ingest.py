@@ -2,8 +2,8 @@
 sequence bounds refuse before any write; a part lands with its sha256; the batch
 row is created pending, and written again only for a part that replaces one
 stored, once applied or failed too; a part of another upload than the batch's is
-refused; completion counts distinct parts received. Where MCP serves the upload ops, a part is accepted
-only for a namespace with a repository entry."""
+refused; completion counts distinct parts received. Where MCP serves the upload
+ops, a part is accepted only for a namespace with a repository entry."""
 
 from __future__ import annotations
 

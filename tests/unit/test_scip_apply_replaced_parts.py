@@ -1,8 +1,9 @@
 """An upload may send a pending batch's parts again under its ID while the apply worker has
 it. The worker moves no watermark and records nothing for parts replaced since it read
-them, a watermark it moved before it saw them goes back, its own record takes the version past the one it read, so an upload's record written
-since stays the newest, and a batch whose parts no apply takes fails even when its tier's
-`applying_key` names it, or the tier's later batches would wait for it until it expires."""
+them, and a watermark it moved before it saw them goes back. Its own record takes the
+version past the one it read, so an upload's record written since stays the newest. A batch
+whose parts no apply takes fails even when its tier's `applying_key` names it, or the
+tier's later batches would wait for it until it expires."""
 
 from __future__ import annotations
 

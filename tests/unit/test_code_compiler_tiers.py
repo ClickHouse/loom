@@ -21,6 +21,7 @@ from server.code.domain.index.compiler_tiers import (
     moved_bases_of,
     moved_detail,
     moved_detail_of,
+    moved_since_of,
     normalize_producer,
     owned_suffixes,
     owns_path,
@@ -260,6 +261,7 @@ def test_a_move_s_detail_records_each_base_that_is_a_full_commit_id() -> None:
     assert moved_detail_of(late) == ("b1", "d1", "c" * 40)
     assert moved_bases_of(late) == ("a" * 40, "b" * 40)
     assert moved_bases_of(moved_detail("b1", "d1", base="a" * 7)) == ("", "")
+    assert [moved_since_of(d) for d in (moved_detail("b1", "d1", since=5), late, "b1")] == [5, 0, 0]
     for detail in ("b1", "", '{"batch": "b1", "digest": "d1"}', None):
         assert moved_bases_of(detail) == ("", "")
 
