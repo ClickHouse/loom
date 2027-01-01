@@ -37581,7 +37581,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_hold_counts_served.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1408. **`reflection_distill` writes its contrast reflections under the run
+1409. **`reflection_distill` writes its contrast reflections under the run
       `process:session_contrast`, which no caller's run takes, and skips a session whose
       key holds a pinned row its write's pin guard reads** (no migration, no setting, no
       wire field; `session_outcomes.CONTRAST_PROCESS`, `session_outcomes._key_holds_fact`,
