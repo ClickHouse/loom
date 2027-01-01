@@ -38148,7 +38148,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_tombstone_reads.py` and `tests/unit/test_label_reach_turns.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1425. **`namespace.findings_history` serves the stored finding counts only to a caller
+1428. **`namespace.findings_history` serves the stored finding counts only to a caller
       whose label scope keeps every row of the namespace and of its shadow** (no
       migration, no setting, no stored form; one wire field added, `counts_withheld`;
       `namespace_findings_history.handle_namespace_findings_history`). N decides by the
