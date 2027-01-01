@@ -37163,7 +37163,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_code_links_pg.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1394. **A read of memory at a past time judges a key's history under each name by the
+1396. **A read of memory at a past time judges a key's history under each name by the
       versions its caller may read** (no migration, no setting, no wire field;
       `past_time.bounds_and_heads`, `past_time.heads_behind`, `past_time.keys_at`,
       `past_time.judge`, `past_time.history_guard`, `domain.past_time.decide`, the change
