@@ -1289,12 +1289,14 @@ def source_read(monkeypatch: pytest.MonkeyPatch) -> list[BaseException]:
     return failure
 
 
-async def test_a_set_back_of_a_renumbered_namespace_writes_nothing(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("ended", [True, False], ids=["ended", "left_open"])
+async def test_a_set_back_of_a_renumbered_namespace_only_ends_its_move(
+    monkeypatch: pytest.MonkeyPatch, ended: bool
 ) -> None:
     """An erasure that gave the namespace a fresh id after the flip ended the move in that
-    transaction: a set-back that read the move before it commits finds the fresh id and
-    writes nothing, neither an end of the move nor anything on either copy."""
+    transaction: a set-back that read the move before it commits finds the fresh id and the
+    move ended. One an older build's erasure left open it ends `dropped`. Either way it
+    writes nothing on either copy."""
     calls: list[str] = []
 
     async def org_entries(_org: str, _namespaces: Any) -> list[Entry]:
@@ -1302,6 +1304,8 @@ async def test_a_set_back_of_a_renumbered_namespace_writes_nothing(
 
     async def finish(move: content_moves.Move, step: str, **_kw: Any) -> content_moves.Move:
         calls.append(f"finish:{step}")
+        if ended:
+            raise content_moves.MoveEnded("the move ended meanwhile")
         return move
 
     async def writer_client(shard_id: int) -> str:
@@ -1312,7 +1316,7 @@ async def test_a_set_back_of_a_renumbered_namespace_writes_nothing(
     monkeypatch.setattr(content_moves, "finish", finish)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     assert not await restore._set_back(_move())
-    assert calls == []
+    assert calls == ["finish:dropped"]
 
 
 async def test_a_set_back_whose_move_ended_meanwhile_still_counts_the_namespace(

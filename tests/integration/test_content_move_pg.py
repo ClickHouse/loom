@@ -11,10 +11,11 @@ step; a flip cut short before its commit leaves the namespace serving from the s
 one cut short after it is finished by the next run while erasures wait for it; queue rows
 parked at the epoch or stamped ahead of the source's clock reach the target; a namespace
 erasure before the flip aborts the move and drops what the target holds, whenever it read
-the namespace's row, and one after the flip drops both copies; a held erasure and the hold's
-release after the flip end versions on both copies, the hold's kept key on both, and one in
-a split's window reads each document's missing kept keys on its bucket's shard; an org
-deletion's key step aborts an unflipped move, its shard step waits for the target copy's
+the namespace's row, and one after the flip drops both copies and ends the move, which a run
+or a set-back ends where an older build's erasure left it open; a held erasure and the
+hold's release after the flip end versions on both copies, the hold's kept key on both, and
+one in a split's window reads each document's missing kept keys on its bucket's shard; an
+org deletion's key step aborts an unflipped move, its shard step waits for the target copy's
 drop, and the abort of the namespace that leads a pass is cut at the pass's time left; a
 move does not start under an erasure's key step; a restore of the target before the drop
 sets the namespace back on its source copy with what it took since, whether or not the
@@ -607,13 +608,15 @@ async def test_an_erasure_after_the_flip_runs_on_both_copies_until_the_drop(
         await restore_store.finish(run, "done")
 
 
+@pytest.mark.parametrize("older", [False, True], ids=["ended", "left_open"])
 async def test_an_erasure_while_the_drop_waits_for_a_backup_ends_the_move_unclaimed(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, older: bool
 ) -> None:
     """An erasure gives the namespace a fresh id while the run waits for the target's
     backup, and ends the move `dropped` unclaimed in that transaction, as it drops both
     copies of the moved id: the run's claim finds the move ended, and a restore of the
-    target may start from a backup older than the flip."""
+    target may start from a backup older than the flip. The claim ends `dropped` a move an
+    older build's erasure left open."""
     org = unique_org("cm-erase-wait")
     source, target = shards.pooled
     entry = await directory_cases.place(org, "docs", source)
@@ -622,7 +625,10 @@ async def test_an_erasure_while_the_drop_waits_for_a_backup_ends_the_move_unclai
     claim_drop = content_moves.claim_drop
 
     async def erased_meanwhile(_run: Any, _backup: str) -> str:
-        assert await content_erasure.drop_namespaces(org, ["docs"], mark=_mark) == 1
+        if older:
+            await _erased_on_an_older_build(org, "docs")
+        else:
+            assert await content_erasure.drop_namespaces(org, ["docs"], mark=_mark) == 1
         return ""
 
     async def claims(conn: Any, move: content_moves.Move) -> content_moves.Move:
@@ -631,8 +637,12 @@ async def test_an_erasure_while_the_drop_waits_for_a_backup_ends_the_move_unclai
 
     monkeypatch.setattr(content_move, "_backed_up", erased_meanwhile)
     monkeypatch.setattr(content_moves, "claim_drop", claims)
-    with pytest.raises(content_moves.MoveEnded):
-        await content_move.move(org, "docs", target)
+    if older:
+        report = await content_move.move(org, "docs", target)
+        assert (report.step, report.waiting) == ("dropped", "")
+    else:
+        with pytest.raises(content_moves.MoveEnded):
+            await content_move.move(org, "docs", target)
     assert claimed == []
     assert await _move_row(org) == {"step": "dropped", "target": target, "ended": True}
     assert (await _now(org, "docs")).ns_id != entry.ns_id
@@ -677,6 +687,50 @@ async def test_an_erasure_after_the_claim_ends_the_move_and_frees_the_namespace(
     assert await content_moves.open_move(org, "docs") is None
     assert (await cw.change_buckets(org, "docs", 2)).writer_buckets == 2
     assert (await content_move.plan(org, "docs"))["goes_on_after"] == ""
+
+
+@pytest.mark.parametrize("ends", ["run", "set_back"])
+async def test_a_move_an_older_builds_erasure_left_open_ends_at_its_next_run_or_set_back(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """An older build's erasure gives the namespace a fresh id after the flip and leaves the
+    move open (docs/architecture/rolling-upgrades.md, rule 1429). The move's next run ends
+    it `dropped`, and so does a set-back of its target, which sets nothing back; the fresh
+    namespace then takes a change of its writer buckets."""
+    org = unique_org("cm-erase-older")
+    source, target = shards.pooled
+    entry = await directory_cases.place(org, "docs", source)
+    assert await cw.submit(entry, [_write(entry, FIRST, "first notes")]) == [None]
+
+    async def waits(_run: Any, _backup: str) -> str:
+        return "a complete backup of the target shard that started after the flip"
+
+    monkeypatch.setattr(content_move, "_backed_up", waits)
+    assert (await content_move.move(org, "docs", target)).step == "flipped"
+    await _erased_on_an_older_build(org, "docs")
+    assert await _move_row(org) == {"step": "flipped", "target": target, "ended": False}
+
+    if ends == "run":
+        assert (await content_move.move(org, "docs")).step == "dropped"
+    else:
+        assert await content_restore.set_back(target) == 0
+    assert await _move_row(org) == {"step": "dropped", "target": target, "ended": True}
+    assert (await cw.change_buckets(org, "docs", 2)).writer_buckets == 2
+    for shard in (target, source):
+        found = await _placed(shard, entry)
+        assert found is not None and found.state == "dropping", shard
+
+
+async def _erased_on_an_older_build(org: str, namespace: str) -> None:
+    """A namespace erasure as a build without `content_moves.end_renumbered` runs it: the
+    fresh id, with the old id's flipped move left open."""
+
+    async def leaves_open(*_args: Any) -> None:
+        return None
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_moves, "end_renumbered", leaves_open)
+        assert await content_erasure.drop_namespaces(org, [namespace], mark=_mark) == 1
 
 
 async def _held_keys(shard: int, entry: content_directory.Entry, uri: str) -> list[int]:

@@ -179,7 +179,7 @@ async def finish(
     else:
         row = await conn.fetchrow(_FINISH, *args)
     if row is None:
-        raise ended(move)
+        raise _ended(move)
     return _move(row)
 
 
@@ -188,7 +188,7 @@ class MoveEnded(ShardRefused):
     namespace a fresh id after the flip."""
 
 
-def ended(move: Move) -> MoveEnded:
+def _ended(move: Move) -> MoveEnded:
     return MoveEnded(f"the move of {move.quoted()} ended meanwhile")
 
 
@@ -203,7 +203,7 @@ async def sending(move: Move, until: datetime) -> None:
         until,
     )
     if row is None:
-        raise ended(move)
+        raise _ended(move)
 
 
 async def sent(move: Move) -> None:
@@ -237,7 +237,7 @@ async def check_open(move: Move) -> None:
         )
         is not True
     ):
-        raise ended(move)
+        raise _ended(move)
 
 
 async def abort(conn: Any, org: str, namespace: str, ns_id: int) -> None:
@@ -296,7 +296,7 @@ async def claim_drop(conn: Any, move: Move) -> Move:
         move.move_id,
     )
     if row is None:
-        raise ended(move)
+        raise _ended(move)
     return _move(row)
 
 
@@ -403,15 +403,25 @@ async def flipped_onto(shard: int) -> list[Move]:
     return [_move(r) for r in rows]
 
 
+# The namespace of move `m` still has the id the move started with. A namespace erasure
+# gives it a fresh one, drops both copies of the old one and ends the move; an older
+# build's erasure leaves the move open (docs/architecture/rolling-upgrades.md, rule 1429).
+_SAME_ID = (
+    "EXISTS (SELECT 1 FROM loom.content_namespaces n WHERE n.org = m.org "
+    "AND n.namespace = m.namespace AND n.ns_id = m.ns_id)"
+)
+
+
 async def claimed_onto(shard: int) -> list[Move]:
-    """The open moves onto `shard` whose drop a run claimed (`claim_drop`). A whole restore
-    names those it points at the shard it restores into (`retarget`), read on the lost shard
-    until then and on the new one after. No worker runs a move, so each one's source copy
-    stays, and every erasure batch of its namespace writes it (`draining`), until
-    `loom content move` runs it again."""
+    """The open moves onto `shard` whose drop a run claimed (`claim_drop`) and whose
+    namespace keeps the id it moved with. A whole restore names those it points at the
+    shard it restores into (`retarget`), read on the lost shard until then and on the new
+    one after. No worker runs a move, so each one's source copy stays, and every erasure
+    batch of its namespace writes it (`draining`), until `loom content move` runs it
+    again."""
     rows = await pg.fetch(
-        f"SELECT {_COLUMNS} FROM loom.content_moves WHERE target = $1 "
-        "AND ended_at IS NULL AND step = 'dropping' ORDER BY org, namespace",
+        f"SELECT {_COLUMNS} FROM loom.content_moves m WHERE target = $1 "
+        f"AND ended_at IS NULL AND step = 'dropping' AND {_SAME_ID} ORDER BY org, namespace",
         shard,
     )
     return [_move(r) for r in rows]
@@ -472,7 +482,15 @@ async def retarget(conn: Any, lost: int, into: int) -> None:
     """Point every move onto `lost` whose drop a run claimed at `into`, in the transaction
     of `conn` that sets `lost` `replaced`: the whole restore of `lost` brought what such a
     move copied back on `into` from the backup the claim waited for, and its run goes on
-    with the drop from there."""
+    with the drop from there. One whose namespace an older build's erasure renumbered since
+    the claim, and left open, ends `dropped` instead, as its next run would end it
+    (`content_move.move`): the erasure drops both copies of the old id, and the restore
+    deletes the rows its backup holds of that id."""
+    await conn.execute(
+        "UPDATE loom.content_moves m SET step = 'dropped', ended_at = now() "
+        f"WHERE ended_at IS NULL AND step = 'dropping' AND target = $1 AND NOT {_SAME_ID}",
+        lost,
+    )
     await conn.execute(
         "UPDATE loom.content_moves SET target = $2 "
         "WHERE ended_at IS NULL AND step = 'dropping' AND target = $1",
@@ -1064,7 +1082,6 @@ __all__ = [
     "end_aborted",
     "end_from",
     "end_renumbered",
-    "ended",
     "finish",
     "flipped_onto",
     "insert",

@@ -1242,13 +1242,15 @@ async def test_a_move_whose_drop_was_claimed_ends_after_a_whole_restore_of_its_t
         await _drop(report.target)
 
 
-async def test_a_claimed_move_an_erasure_renumbered_is_ended_before_a_whole_restore(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("older", [False, True], ids=["ended", "left_open"])
+async def test_a_claimed_move_an_erasure_renumbered_ends_by_a_whole_restore(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, older: bool
 ) -> None:
     """A move flipped onto the lost shard and claimed its drop, then stopped, and an erasure
-    gave its namespace a fresh id, ending the move `dropped` in that transaction. It holds
-    the namespace no longer, and neither a whole restore's dry run nor its report names
-    it."""
+    gave its namespace a fresh id, ending the move `dropped` in that transaction. An older
+    build's erasure leaves the move open, and the transaction that sets the lost shard
+    `replaced` ends it `dropped`, as its next run would. Either way it holds the namespace
+    no longer, and neither a whole restore's dry run nor its report names it."""
     monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.2)
     monkeypatch.setattr(org_lists, "start_check", lambda _entry: None)
     org = unique_org("cr-renumbered")
@@ -1276,9 +1278,15 @@ async def test_a_claimed_move_an_erasure_renumbered_is_ended_before_a_whole_rest
     async def mark(_conn: Any) -> None:
         return None
 
-    assert await content_erasure.drop_namespaces(org, ["moved"], mark=mark) == 1
+    async def leaves_open(*_args: Any) -> None:
+        return None
+
+    with pytest.MonkeyPatch.context() as mp:
+        if older:
+            mp.setattr(content_moves, "end_renumbered", leaves_open)
+        assert await content_erasure.drop_namespaces(org, ["moved"], mark=mark) == 1
     assert (await content_directory.read_for_write(org, "moved")).ns_id != entry.ns_id
-    assert await _moves(org) == {"moved": ("dropped", True)}
+    assert await _moves(org) == {"moved": ("dropping", False) if older else ("dropped", True)}
     assert (await content_restore.plan(lost))["moves_to_finish"] == []
 
     report = await content_restore.restore_shard(lost)
