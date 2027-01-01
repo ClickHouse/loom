@@ -53,15 +53,19 @@ def test_another_orgs_activity_leaves_every_file_the_same(
     )
     namespaces = [f"col-busy-{i}-{uuid.uuid4().hex[:6]}" for i in range(5)]
     for namespace in namespaces:
-        for op, sent in (
-            ("collection.create", {"namespace": namespace}),
-            (
-                "grants.create",
-                {"namespace": namespace, "subject": "busy@example.com", "role": "viewer"},
-            ),
-        ):
-            made = _post(control_plane_url, owner, f"/v1/{op}", {"org": other, **sent})
-            assert made.status_code == 200, (op, made.text)
+        sent = {"org": other, "namespace": namespace}
+        made = _post(control_plane_url, owner, "/v1/collection.create", sent)
+        assert made.status_code == 200, made.text
+    acl_change_adopted()  # the owner's grant on each collection reaches every server process
+    for namespace in namespaces:
+        sent = {
+            "org": other,
+            "namespace": namespace,
+            "subject": "busy@example.com",
+            "role": "viewer",
+        }
+        made = _post(control_plane_url, owner, "/v1/grants.create", sent)
+        assert made.status_code == 200, made.text
     # A bot with a key: `credentials.list` lists its key, and `bots.list` the bot.
     operator = mint_test_token(
         org="*",

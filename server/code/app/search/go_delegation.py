@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from server.code.app.search.priors import _noise_path
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
@@ -62,7 +63,9 @@ def _source(unit: CodeUnit) -> str:
     return "".join(lines or ())
 
 
-def place_forwarded(st: _SearchState, ranked: list[CodeUnit], query: str) -> list[CodeUnit]:
+def place_forwarded(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: Sequence[CodeUnit] = ()
+) -> list[CodeUnit]:
     """Give a helper a spare method slot before the page and its continuation split."""
     if (
         len(ranked) <= _FIRST_PAGE
@@ -93,6 +96,8 @@ def place_forwarded(st: _SearchState, ranked: list[CodeUnit], query: str) -> lis
     body = _source(impl)
     if (
         impl.path != first.path
+        # A deeper retry can restore a second copy of either method.
+        or any(u.namespace or u.symbol in (first.symbol, impl.symbol) for u in duplicates)
         or (impl.start_line <= first.end_line and impl.end_line >= first.start_line)
         or not declares_method(impl.symbol, body)
         or named_function(symbols, query) != 0

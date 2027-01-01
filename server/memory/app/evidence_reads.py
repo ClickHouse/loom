@@ -12,6 +12,7 @@ from typing import Any, Final
 
 from server.core import audit_label, label_scope, pg, request_work
 from server.core.ch import decision_reads, sequential_reads
+from server.core.hashing import hash_text
 from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import reads_named_namespace
@@ -41,7 +42,7 @@ from server.memory.app.search.named_memories import (
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace, fenced_class
 from server.memory.domain.search_types import RowKey, record_row_key, row_key_of
-from server.memory.store import operator_edges
+from server.memory.store import operator_edges, pg_memory
 from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -207,8 +208,27 @@ async def _key_head(
     memories carry the extraction's session_id, which a caller auditing a namespace does
     not know. Still inside the read scope and the namespace's label scope. Several
     identities may hold the key: the row a key read with an open axis serves answers
-    (`WILDCARD_KEY_ORDER`)."""
+    (`WILDCARD_KEY_ORDER`). Not `memory_repo.get_many_by_keys`: its non-strong read leaves
+    out a `high` row past its retention window, which memory.evidence serves until the
+    sweep as its exact read does, and its strong read marks a read that feeds a write and
+    on ClickHouse costs a sequentially consistent locate and a second fetch.
+
+    Under the Postgres authority the head is the authority's, as the exact read takes it
+    there, read with the same axes open and no requested version
+    (`pg_memory.heads_for_identity`): ClickHouse may not hold a write committed there yet,
+    and would answer with the version before it, a deleted memory included, and serve a
+    caller that a revision's label leaves out the older version and the turns its id
+    links. A failed read fails the call, as a failed exact read does."""
+    if pg.enabled():
+        heads = await pg_memory.heads_for_identity(
+            (input.org, input.namespace, input.agent, input.user_id, input.session_id),
+            [input.memory_key],
+            scope=scope,
+            requested=False,
+        )
+        return heads.get(input.memory_key)
     params: dict[str, Any] = {"o": input.org, "k": input.memory_key}
+    # On `loom.memory`'s rules, with no requested version, as the authority's read takes them.
     in_label = await label_scope.where(
         params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
     )
@@ -222,7 +242,7 @@ async def _key_head(
             axes += f" AND {column} = {{{column}:String}}"
             params[column] = value
     hit = await ch.query_all(
-        "SELECT toString(memory_id) AS mid, namespace AS stored_in, value, sensitivity, "
+        "SELECT memory_id, namespace, value, sensitivity, content_sha256, "
         "memory_type, agent, user_id, session_id, source_resource_id, source_class, "
         "input_namespaces, label_set_id, reach_removed FROM loom.memory FINAL "
         f"WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}} "
@@ -234,12 +254,13 @@ async def _key_head(
     )
     if not hit:
         return None
-    # The row's own name, a derived shadow's included: its trust fields are read from its
-    # key there (`apply_page_trust`), as for a row a key read finds.
+    # Its org, key and content hash identify it to the audit rows that name it
+    # (`audit_label.note`).
     return {
         **hit[0],
-        "memory_id": str(hit[0].get("mid") or ""),
-        "namespace": str(hit[0].get("stored_in") or input.namespace),
+        "memory_id": str(hit[0]["memory_id"]),
+        "content_sha256": hash_text(hit[0]["content_sha256"]),
+        "org": input.org,
         "memory_key": input.memory_key,
     }
 
@@ -310,6 +331,8 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     if row is None and input.agent != "*" and "*" in (input.session_id, input.user_id):
         hit = await _key_head(ch, input, scope)
         if hit is not None:
+            # Noted for the call's audit rows, as a key read notes the head it serves.
+            audit_label.note(hit)
             memory_id, value, trust_row = hit["memory_id"], hit.get("value"), hit
             served = row_key_of(input.namespace, hit)
             sensitivity = str(hit.get("sensitivity") or "")
