@@ -259,7 +259,7 @@ async def _status(input: CuratorStatusInput, *, served: _Served) -> CuratorStatu
             _pinned(org, ns, input.limit, primer="primer" in wanted, unpin="unpin" in wanted),
         ),
         # One read serves the section and the counts the queue's section shows of it.
-        _judged(org, ns, overridden="proposals" in wanted)
+        _judged(org, ns, overridden="proposals" in wanted, pass_figures=served.pass_figures)
         if wanted & {"proposals", codes.OPINIONS}
         else _not_asked(),
         _budget(org, ns) if codes.BUDGET in wanted else _not_asked(),
@@ -322,17 +322,19 @@ async def _not_asked() -> None:
 
 
 async def _judged(
-    org: str, ns: str, *, overridden: bool
+    org: str, ns: str, *, overridden: bool, pass_figures: bool
 ) -> tuple[CuratorOpinions, curator_opinions.Overridden | None]:
     """The model's opinions of the pending proposals and, with `overridden`, the count
     of the decisions people made against a stored opinion. Both read the namespace's
     stored opinions: one read of them a call serves the two. The count is read after
-    the opinions, so the two hold no more connections than the opinions alone."""
+    the opinions, so the two hold no more connections than the opinions alone. A caller
+    not served the pass's figures (`pass_figures`) is listed no `proposal_changed`
+    entry (`curator_opinions.current_opinions`)."""
     if not overridden:
-        return await curator_opinions.current_opinions(org, ns), None
+        return await curator_opinions.current_opinions(org, ns, pass_figures=pass_figures), None
     # The count reads the stored opinions in every mode: read first, they serve both.
     read = await curator_opinions.read_lookback(org, ns)
-    opinions = await curator_opinions.current_opinions(org, ns, read)
+    opinions = await curator_opinions.current_opinions(org, ns, read, pass_figures=pass_figures)
     return opinions, await curator_opinions.overridden(org, ns, read)
 
 

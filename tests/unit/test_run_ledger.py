@@ -107,6 +107,14 @@ def _every_row(keys: Any, hidden: AbstractSet[str] = frozenset()) -> dict[tuple[
     return {("n", k): k not in hidden for k in keys}
 
 
+async def _none_hidden(org: str, namespace: str, keys: Any, **_: Any) -> Any:
+    """`hidden_keys` for a caller whose labels read every row at every key."""
+    from server.memory import store as memory_repo
+
+    read = {k: [{"memory_key": k}] for k in keys}
+    return memory_repo.HiddenKeys(set(), set(keys), read, _every_row(keys))
+
+
 def _traced(*keys: str) -> list[dict[str, str]]:
     """A run's trace page that lists `keys`, each a hit no row is named for, as an older
     build logs it."""
@@ -134,14 +142,10 @@ def env(monkeypatch):
     async def no_questions(*_: Any, **__: Any) -> list[Any]:
         return []
 
-    async def none_hidden(org: str, namespace: str, keys: Any, **_: Any) -> Any:
-        read = {k: [{"memory_key": k}] for k in keys}
-        return memory_repo.HiddenKeys(set(), set(keys), read, _every_row(keys))
-
     monkeypatch.setattr(memory_repo, "record_usage_event", record)
     # The caller's labels read every row at every key a run's searches served, unless a
     # case says otherwise.
-    monkeypatch.setattr(memory_repo, "hidden_keys", none_hidden)
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
     # run.get's decisions come from the memory plane's own client, its commits from the
     # code plane's.
     monkeypatch.setattr(run_progress, "decisions_for_runs", no_decisions)
@@ -653,9 +657,9 @@ def test_a_client_close_whose_wait_for_postgres_fails_stores_and_counts_no_recal
     assert answers[3][:2] == (0, closed)
 
 
-@pytest.mark.parametrize("hidden", [1, 9_600], ids=["one-hidden", "a-page-of-hidden"])
+@pytest.mark.parametrize("paged", [False, True], ids=["one-hidden", "a-page-of-hidden"])
 def test_run_reads_cut_the_traced_keys_after_they_leave_out_hidden_ones(
-    env, monkeypatch, hidden
+    env, monkeypatch, paged
 ) -> None:
     """Fails when the run's trace keys are cut, to `DERIVED_LIMIT` or to a read bound,
     before the hidden ones are left out: hidden keys that sort first take the places of
@@ -666,6 +670,9 @@ def test_run_reads_cut_the_traced_keys_after_they_leave_out_hidden_ones(
     from server.settings import settings
 
     fake, _, h = env
+    # A page of hidden keys but 400: the first page serves 400 keys, short of the cut of
+    # 500, so the next page is read.
+    hidden = key_holders.TRACE_KEYS_PAGE - 400 if paged else 1
     secret = [f"a{i:05d}" for i in range(hidden)]
     shown = [f"b{i:04d}" for i in range(600)]
     _labels_hide(monkeypatch, set(secret))

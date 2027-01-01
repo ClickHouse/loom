@@ -2334,10 +2334,19 @@ async def handle_memory_record_history(
     no version served or counted, as memory.history drops a fenced key. That covers the
     erased user's records, the decision extractor's under a speaker erasure whose
     decisions reach the namespace, and every record under an erasure of the namespace
-    (`past_time.Fence.drops_writer`). A ledger that fails fails the request."""
+    (`past_time.Fence.drops_writer`). A ledger that fails fails the request. The store
+    figures are decided by the request's label scope and the org before the first
+    statement (`request_work.scope_and_withhold`): the versions are read by the
+    namespace's name and the record's id, whose granule can hold versions of the derived
+    shadow beside them, and a scope that leaves out rows first reads the record and its
+    writer's row, where an unknown id finds neither and reads the versions. For an
+    audience the gate holds them back (`gates.read_scope`). No read waits at a delivery
+    barrier: under the Postgres authority the record is judged by its head there
+    (`pg_records.hidden_heads`)."""
     started_s = int(time.time())
     ids = [input.record_id]
     if not reach.narrowed():
+        await request_work.scope_and_withhold(input.org, [input.namespace])
         rows, states = await _record_rows(input.org, input.namespace, ids, history=True)
         fence = await past_time._fence(input.org, input.namespace, started_s)
         served = [_record_out(r, states) for r in _unfenced_versions(rows, fence)]

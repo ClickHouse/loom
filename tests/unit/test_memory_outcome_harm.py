@@ -406,9 +406,9 @@ def _paged_trace(
     return reads
 
 
-@pytest.mark.parametrize("hidden", [1, 9_600], ids=["one-hidden", "a-page-of-hidden"])
+@pytest.mark.parametrize("paged", [False, True], ids=["one-hidden", "a-page-of-hidden"])
 def test_an_outcome_of_a_runs_keys_cuts_them_after_it_leaves_out_hidden_ones(
-    env, monkeypatch, hidden
+    env, monkeypatch, paged
 ) -> None:
     """Fails when memory.outcome_run cuts the run's trace keys, to `max_keys` or to a read
     bound, before it leaves out the hidden ones: hidden keys that sort first take the
@@ -424,6 +424,9 @@ def test_an_outcome_of_a_runs_keys_cuts_them_after_it_leaves_out_hidden_ones(
 
     monkeypatch.setattr(memory_repo, "rows_read", rows_read)
     fake, events = env
+    # A page of hidden keys but 400: the first page serves 400 keys, short of the cut of
+    # 500, so the next page is read.
+    hidden = key_holders.TRACE_KEYS_PAGE - 400 if paged else 1
     secret = [f"a{i:05d}" for i in range(hidden)]
     shown = [f"b{i:04d}" for i in range(600)]
     reads = _paged_trace(fake, monkeypatch, secret + shown)
