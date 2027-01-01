@@ -338,7 +338,16 @@ async def test_the_ask_bridge_hop_never_answers_from_a_high_row(monkeypatch) -> 
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     hits = await completion.bridge_rows_by_key(
-        SimpleNamespace(org="o", namespace="n", agent="*", user_id="-", session_id=None),
+        SimpleNamespace(
+            org="o",
+            namespace="n",
+            scope="private",
+            agent="*",
+            user_id="-",
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+        ),
         "Acme Corp",
     )
     assert [h.memory_key for h in hits] == ["acme_corp_founded"]
@@ -386,7 +395,16 @@ async def test_ask_never_masks_with_a_high_rows_value(monkeypatch) -> None:
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     rows = await supersession.superseded_rows_for_pool(
-        SimpleNamespace(org="o", namespace="n", agent="*", user_id="-", session_id=None),
+        SimpleNamespace(
+            org="o",
+            namespace="n",
+            scope="private",
+            agent="*",
+            user_id="-",
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+        ),
         [
             SimpleNamespace(memory_key="door", source="fact"),
             SimpleNamespace(memory_key="tea", source="fact"),

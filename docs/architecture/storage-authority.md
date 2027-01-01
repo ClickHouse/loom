@@ -2271,8 +2271,8 @@ ClickHouse retrieves and ranks; Postgres says what is current
   digest takes the newest dates over the live heads of its parent's key inside the read's
   agent, user, session and run bounds
   ([`memory.search`](memory-architecture.md#memorysearch)). `include_usage` reads the served
-  keys' live heads by namespace and key, inside the reader's user, session and set of
-  sessions, the evidence count the greater of the head's and its
+  keys' live heads by namespace and key, inside the read's agent, user, session, set of
+  sessions and run, the evidence count the greater of the head's and its
   `loom.memory_usage_counters` row's. A set chunk is matched against its row's head; a head
   read for set chunks that fails beside the chunk leg's stage 2 is made again after the
   legs. Any other failed head read leaves out the chunk rows, the counters or the set chunks
@@ -2310,20 +2310,20 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_by_key`: the live head with the newest `updated_at`, the later commit on
-  a tie. A served row is picked inside the reader's scope, and the recall, cited-used and
-  contradicted credits namespace-wide; for a request with a caller, each pick takes only
-  the heads its label condition admits. The usage fold's acted credit is picked
-  namespace-wide with no label condition. A pick reads every head of the key, so its cost
-  grows with the key's copies. A failed pick raises as any Postgres
-  read does, and the request's credit is not written. The pick can name a head whose
-  delivery is still owed. The usage fold raises the counters in
-  `loom.memory_usage_counters` at once, since they need only the live head the pick named.
-  Its ClickHouse writes, the counters in `loom.memory` and the boost in
-  `loom.memory_folds`, need the row in `loom.memory`, so a fold pass that runs
-  before the delivery skips them. Each pass starts from the earliest total whose recall,
-  evidence or last recall is ahead of its ClickHouse row, so a skipped recall or evidence
-  credit lands there on the first pass after the delivery. A skipped `used`, `used_cited`
-  or `harm` credit, which moves only the boost, lands the next time the row's totals move.
+  a tie. A served row is picked inside the reader's scope, and a recall, cited-used or
+  contradicted credit inside it and the agent, user, session, set of sessions and run its
+  search or ask was bounded to; for a request with a caller, each pick takes only the heads
+  its label condition admits. The usage fold's acted credit is picked namespace-wide with
+  no label condition. A pick reads every head of the key, so its cost grows with the key's
+  copies. A failed pick raises as any Postgres read does, and the request's credit is not
+  written. The pick can name a head whose delivery is still owed. The usage fold raises the
+  counters in `loom.memory_usage_counters` at once, since they need only the live head the
+  pick named. Its ClickHouse writes, the counters in `loom.memory` and the boost in
+  `loom.memory_folds`, need the row in `loom.memory`, so a fold pass that runs before the
+  delivery skips them. Each pass starts from the earliest total whose recall, evidence or
+  last recall is ahead of its ClickHouse row, so a skipped recall or evidence credit lands
+  there on the first pass after the delivery. A skipped `used`, `used_cited` or `harm`
+  credit, which moves only the boost, lands the next time the row's totals move.
 - **Code state.** The code state of the hits a search annotates, a session start lists and
   `memory.ask` grounds is judged on the authority's heads: the ids of the memories served at
   the hits' identities (`pg_memory.served_ids_at`), under the request's label scope, and the

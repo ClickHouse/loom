@@ -274,7 +274,10 @@ async def test_the_neighbour_statement_dates_only_its_windows_parents_and_sessio
         " AND agent = {agent:String} GROUP BY memory_key "
     )
     digests = flat[flat.index("FROM loom.session_summaries FINAL") : flat.index(") AS ss ON")]
-    assert digests.endswith("AND session_id IN {all_sess:Array(String)} GROUP BY session_id ")
+    # and the digests those written under it, keyed by the statement's sessions
+    assert digests.endswith(
+        "AND session_id IN {all_sess:Array(String)} AND agent = {agent:String} GROUP BY session_id "
+    )
     # the windows the keys are read over are the statement's own
     assert flat.endswith(
         "AND ((c.session_id = {ns0:String} AND c.chunk_index BETWEEN {lo0:UInt32} AND {hi0:UInt32})"

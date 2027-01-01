@@ -163,8 +163,9 @@ def _run(ch: Any, **kw: Any) -> list[dict[str, Any]]:
             agent="bot",
             session_id=None,
             session_ids=[],
+            run_id=None,
             ch=ch,
-            **kw,
+            **{"user_id": None, **kw},
         )
 
     return asyncio.run(go())
@@ -220,7 +221,15 @@ def test_reads_without_a_vector_keep_one_plain_statement() -> None:
     ch = _CH()
     asyncio.run(
         memory_repo.find_by_identifier(
-            org="o", namespace="n", identifiers=["117947"], ch=ch, session_id=None, session_ids=[]
+            org="o",
+            namespace="n",
+            identifiers=["117947"],
+            ch=ch,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     )
     asyncio.run(
@@ -233,6 +242,9 @@ def test_reads_without_a_vector_keep_one_plain_statement() -> None:
             order="recency",
             session_id=None,
             session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     )
     assert len(ch.calls) == 2
@@ -265,8 +277,9 @@ def _chunks(**kw: Any) -> str:
             agent="bot",
             session_id=None,
             session_ids=[],
+            run_id=None,
             ch=ch,
-            **kw,
+            **{"user_id": None, **kw},
         )
     )
     return ch.calls[0][0]
@@ -353,6 +366,9 @@ def test_a_chunk_read_selects_each_chunk_s_trace_class_and_parent_key_alone() ->
             ch=ch,
             session_id=None,
             session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     )
     _one_chunk_read(ch)
@@ -370,6 +386,9 @@ def test_a_session_date_read_selects_each_chunk_s_trace_class_and_parent_key_alo
             ch=ch,
             session_id=None,
             session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     )
     chunk_sql = _one_chunk_read(ch)
@@ -389,7 +408,15 @@ def test_the_parent_read_names_each_chunk_s_parent_classes() -> None:
     )
     rows = asyncio.run(
         memory_repo.with_parent_classes(
-            _CHUNK_ROWS, org="o", namespace="n", ch=ch, session_id=None, session_ids=[]
+            _CHUNK_ROWS,
+            org="o",
+            namespace="n",
+            ch=ch,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     )
     ((sql, params),) = ch.calls
@@ -449,7 +476,15 @@ def test_the_parent_read_names_the_classes_of_the_key_s_live_rows_on_clickhouse(
     ]
     rows = asyncio.run(
         memory_repo.with_parent_classes(
-            chunks, org="o", namespace="n", ch=ch, session_id=None, session_ids=[]
+            chunks,
+            org="o",
+            namespace="n",
+            ch=ch,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     )
     assert {
@@ -469,7 +504,15 @@ def test_a_parent_read_of_chunks_with_no_parent_key_reads_nothing() -> None:
     ch = _ChunksThenParents([], {})
     rows = asyncio.run(
         memory_repo.with_parent_classes(
-            [_CHUNK_ROWS[3]], org="o", namespace="n", ch=ch, session_id=None, session_ids=[]
+            [_CHUNK_ROWS[3]],
+            org="o",
+            namespace="n",
+            ch=ch,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     )
     assert ch.calls == [] and rows == [
@@ -500,7 +543,15 @@ def test_under_the_postgres_authority_the_parent_read_is_of_the_heads(monkeypatc
     ch = _ChunksThenParents([], {"refunds": ["asserted"], "gone": ["asserted"]})
     rows = asyncio.run(
         memory_repo.with_parent_classes(
-            _CHUNK_ROWS, org="o", namespace="n", ch=ch, session_id=None, session_ids=[]
+            _CHUNK_ROWS,
+            org="o",
+            namespace="n",
+            ch=ch,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     )
     assert ch.calls == [] and reads == [("o", "n", [], ["gone", "refunds"])]
@@ -630,7 +681,15 @@ def test_a_chunk_whose_row_stores_no_class_is_held_by_the_turns_it_copies(
     with probation.holding_out(held):
         rows = asyncio.run(
             memory_repo.with_parent_classes(
-                chunks, org="o", namespace="n", ch=ch, session_id=None, session_ids=[]
+                chunks,
+                org="o",
+                namespace="n",
+                ch=ch,
+                session_id=None,
+                session_ids=[],
+                run_id=None,
+                agent="*",
+                user_id=None,
             )
         )
     assert [r["parent_classes"] for r in rows] == [
@@ -672,7 +731,15 @@ def test_a_key_that_ends_in_no_chunk_index_is_left_out_of_the_copied_turn_read()
     with probation.holding_out(True):
         rows = asyncio.run(
             memory_repo.with_parent_classes(
-                chunks, org="o", namespace="n", ch=ch, session_id=None, session_ids=[]
+                chunks,
+                org="o",
+                namespace="n",
+                ch=ch,
+                session_id=None,
+                session_ids=[],
+                run_id=None,
+                agent="*",
+                user_id=None,
             )
         )
     assert [r["parent_unattested_external"] for r in rows] == [True, False, False]
@@ -755,6 +822,7 @@ def test_memory_ask_reads_the_parents_of_every_injected_chunk_once(monkeypatch: 
         user_id=None,
         session_id=None,
         session_ids=[],
+        run_id=None,
     )
     for fail in (False, True):
         reads.clear()
@@ -910,7 +978,15 @@ def test_the_chunk_identities_are_found_by_the_names_alone_before_the_merge(
     ch = _SQLCH()
     asyncio.run(
         memory_repo.find_chunks_by_identifier(
-            org="o", namespace="n", identifiers=["k1"], ch=ch, session_id=None, session_ids=[]
+            org="o",
+            namespace="n",
+            identifiers=["k1"],
+            ch=ch,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     )
     asyncio.run(
@@ -922,6 +998,9 @@ def test_the_chunk_identities_are_found_by_the_names_alone_before_the_merge(
             ch=ch,
             session_id=None,
             session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     )
     for sql, _ in ch.calls:
