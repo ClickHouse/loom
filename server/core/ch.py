@@ -1659,11 +1659,12 @@ def _cluster_ddl_settings(sql: str, extra: dict[str, Any] | None) -> dict[str, A
     output mode 'none' unless its caller names one, and its answer is read whole."""
     if not _ON_CLUSTER.search(sql):
         return extra
-    # 'none' fails as 'throw' does for a server that did not finish, whatever a profile
-    # sets, but sends no status rows first. An error after rows comes mid-body over HTTP,
-    # which the client takes for a dropped connection (`is_transient_network_error`) and
-    # sends the statement again. Read whole, a mode that sends rows fails with its error as
-    # the response status. ClickHouse ignores the mode outside distributed DDL.
+    # 'none' so that a profile's null-status or never-throw mode cannot turn a replica that
+    # did not finish into a success, since `execute` drops the rows; `wait_end_of_query` so
+    # that a mode that sends rows, a caller's own, gets its error as the response status
+    # rather than mid-body, which the client takes for a dropped connection
+    # (`is_transient_network_error`) and sends again. ClickHouse ignores the mode outside
+    # distributed DDL.
     return {"distributed_ddl_output_mode": "none", **(extra or {}), "wait_end_of_query": 1}
 
 

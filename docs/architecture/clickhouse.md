@@ -5070,11 +5070,15 @@ process).
 An `ON CLUSTER` statement sent through `execute` runs under `distributed_ddl_output_mode`
 'none' unless its caller names a mode, and its answer is read whole (`wait_end_of_query`),
 so it fails once, with the DDL's error: code 159 for a replica that did not finish within
-`distributed_ddl_task_timeout`. Read as it streams, a mode that sends status rows, such as
-the server's default 'throw', would send that error after the other replicas' rows,
-mid-body, and the client would take it for a dropped connection and send the statement
-again. A caller that reads the rows names its mode, such as
-`null_status_on_timeout_only_active` for the part log's flush.
+`distributed_ddl_task_timeout`. 'none' keeps a profile's `null_status_on_timeout` or
+`never_throw` from turning such a replica into a success that `execute` cannot see, since it
+drops the status rows. Reading the answer whole makes a mode that sends status rows, such as
+the server's default 'throw', fail with its error as the response status: read as it
+streams, that error would come after the other replicas' rows, mid-body, and the client
+would take it for a dropped connection and send the statement again. A caller that must not
+fail on a replica that is down or slow names its own mode, such as
+`null_status_on_timeout_only_active` for the part log's flush; an error it still gets comes
+once.
 
 A caller's own bound can end the wait for a statement before its deadline does: the bound
 of a claim (`leases.holding`, `leases.holding_all`) or of a grant change. The client cannot

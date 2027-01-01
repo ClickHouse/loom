@@ -4,8 +4,8 @@ rows, with the error `server/core/ch.py` reads as a move's refusal, and passes e
 org's; every server shows it before the fence counts as up; an unfinished mutation naming
 the org is found; a drop removes every run's constraint of the move, after which the org's
 inserts pass again; and a sync with a replica of the cluster down fails once within its
-bound, as does any ON CLUSTER statement `execute` sends, whether it names an output mode or
-not.
+bound, as does an ON CLUSTER statement `execute` sends that names no output mode or names
+one that fails, such as 'throw'.
 
 Needs LOOM_CH_HOST."""
 
