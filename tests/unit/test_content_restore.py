@@ -3,16 +3,16 @@ server/knowledge/store/content_restores.py) without stores: the replay's pages a
 across writer buckets, the flip it reads from once a move was set back after the backup, the
 erasures a batch of unknown outcome is read against, failed ones among them, the ledger read
 on clickhouse-local, the waits a held document of such a batch gets in place of its heads,
-the queue rows the drain has nothing to send for, deleted a page at a time, the leases of
-buckets a change of count added, the name a refusal gives a namespace a move or a drop runs
-on, the target a whole shard's run restores into and what it drops there, the moves onto the
-lost shard whose drop was claimed it points at the new one, the lost shard's database it
-drops, told from every serving shard's by its UUID, clears of this cell's rows where another
-cell's namespaces serve from it, or keeps whole where its `placement` does not read, a run
-on a replaced shard that does that step again, a per-org run's scratch database, the tables
-it leaves and the namespaces it hands the org lists, its refusal of an org with no namespace
-on the shard, the backups a run refuses, what the runs mean for the backups, and a restore
-whose status row is gone.
+the run's failure where its holds cannot be read, the queue rows the drain has nothing to
+send for, deleted a page at a time, the leases of buckets a change of count added, the name
+a refusal gives a namespace a move or a drop runs on, the target a whole shard's run
+restores into and what it drops there, the moves onto the lost shard whose drop was claimed
+it points at the new one, the lost shard's database it drops, told from every serving
+shard's by its UUID, clears of this cell's rows where another cell's namespaces serve from
+it, or keeps whole where its `placement` does not read, a run on a replaced shard that does
+that step again, a per-org run's scratch database, the tables it leaves and the namespaces
+it hands the org lists, its refusal of an org with no namespace on the shard, the backups a
+run refuses, what the runs mean for the backups, and a restore whose status row is gone.
 tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -36,11 +36,12 @@ from server.core import ch, content_backups, content_directory, content_placemen
 from server.core.cell import ORG_MAX_BYTES
 from server.core.content_backups import Backup
 from server.core.content_directory import Entry, Shard, ShardRange, ShardRefused, Warehouse
-from server.core.errors import BackendTimeoutError, BackendUnavailableError
+from server.core.errors import BackendTimeoutError, BackendUnavailableError, HoldsUnreadableError
 from server.erasure.app import content_masking, saga_steps
 from server.knowledge.app import content_holds, content_writer, org_lists
 from server.knowledge.app import content_restore as restore
 from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain.content_holds import NO_HOLDS, ShardHolds
 from server.knowledge.domain.content_replay import Batch
 from server.knowledge.store import batch_logs, content_moves, shard_holds, shard_writes
 from server.knowledge.store import content_backups as backup_store
@@ -140,8 +141,8 @@ class _Replay:
         self.pages: list[tuple[int, int, int, int]] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
         self.erasures_since: list[datetime] = []
-        # The numbers of the active holds that name each document.
-        self.named: dict[bytes, tuple[int, ...]] = {}
+        # The namespace's active holds, as a read of them answers.
+        self.holds = NO_HOLDS
 
 
 @pytest.fixture
@@ -204,12 +205,18 @@ def replayed(monkeypatch: pytest.MonkeyPatch) -> _Replay:
         return [(BOBS_ERASURE, "bob")]
 
     async def read_holds(entry: Entry) -> content_holds.Holds:
-        return content_holds.Holds(entry.namespace)
+        return content_holds.Holds(entry.namespace, shard=seen.holds)
 
     async def named(
-        _c: Any, _org_id: int, _ns_id: int, _holds: Any, doc_keys: Iterable[bytes]
+        _c: Any, _org_id: int, _ns_id: int, holds: ShardHolds, doc_keys: Iterable[bytes]
     ) -> dict[bytes, tuple[int, ...]]:
-        return {k: seen.named[k] for k in doc_keys if k in seen.named}
+        # From the holds it is given, as the statement binds them.
+        wanted = set(doc_keys)
+        found: dict[bytes, tuple[int, ...]] = {}
+        for doc, hold in holds.docs:
+            if doc in wanted:
+                found[doc] = (*found.get(doc, ()), hold)
+        return found
 
     async def folded_spellings(_org: str, _user: str) -> list[str]:
         return []
@@ -361,7 +368,7 @@ async def test_a_held_document_of_an_unknown_batch_waits_for_its_holds(
     release leg runs once no hold names the document. Fails when the run ends a held
     version, or leaves no wait for the release leg."""
     doc = b"d" * 16
-    replayed.named = {doc: (3, 4)}
+    replayed.holds = ShardHolds(docs=((doc, 3), (doc, 4)))
     out = await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
     table, waits = replayed.inserted[-1]
     assert table == "hold_waits"
@@ -372,6 +379,24 @@ async def test_a_held_document_of_an_unknown_batch_waits_for_its_holds(
     heads = [r for t, rows in replayed.inserted if t == "heads" for r in rows]
     assert [r["state"] for r in heads] == ["live"]
     assert out.rows == 6
+
+
+async def test_a_run_whose_holds_cannot_be_read_fails_before_it_ends_an_unknown_batch(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holds of bob's namespace cannot be read: the run fails before it ends his version
+    or writes a wait, and runs again. Fails when the run erases a version a hold it could
+    not read may name."""
+
+    async def unreadable(_entry: Entry) -> content_holds.Holds:
+        raise content_holds.unreadable("docs")
+
+    monkeypatch.setattr(content_holds, "read", unreadable)
+    with pytest.raises(HoldsUnreadableError):
+        await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
+    assert not [t for t, _ in replayed.inserted if t == "hold_waits"]
+    heads = [r for t, rows in replayed.inserted if t == "heads" for r in rows]
+    assert [r["state"] for r in heads] == ["live"]
 
 
 # The ledger read itself, kept before the `replayed` fixture replaces it.

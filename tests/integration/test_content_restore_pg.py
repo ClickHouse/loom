@@ -53,6 +53,7 @@ from server.core.content_directory import Shard, ShardRefused
 from server.erasure.app import content_masking
 from server.knowledge.app import (
     content_erasure,
+    content_holds,
     content_move,
     content_recount,
     content_restore,
@@ -760,22 +761,29 @@ async def test_a_batch_of_unknown_outcome_ends_again_under_a_later_user_erasure(
         back = await content_directory.read_for_write(org, "docs")
         new = await content_directory.writer_client(report.target)
         keys = {"org_id": entry.org_id, "ns_id": entry.ns_id, "doc": doc_address(BOB)}
-        row = await new.query_one(
+        head_sql = (
             "SELECT * FROM heads FINAL WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
-            " AND doc_key = {doc:FixedString(16)}",
-            keys,
+            " AND doc_key = {doc:FixedString(16)}"
         )
-        assert row is not None
-        waits = await new.query_all(
+        waits_sql = (
             "SELECT hold, erasure, user_id, done FROM hold_waits FINAL WHERE org_id = "
-            "{org_id:UInt64} AND ns_id = {ns_id:UInt64} AND doc_key = {doc:FixedString(16)}",
-            keys,
+            "{org_id:UInt64} AND ns_id = {ns_id:UInt64} AND doc_key = {doc:FixedString(16)}"
         )
+        row = await new.query_one(head_sql, keys)
+        assert row is not None
+        waits = await new.query_all(waits_sql, keys)
         if held:
             assert (row["state"], row["head_version"]) == ("live", version)
             assert [(w["hold"], w["erasure"], w["user_id"], w["done"]) for w in waits] == [
                 (1, erasure, "bob", 0)
             ]
+            # Once the hold is let go, the release leg runs the wait the restore wrote.
+            await pg.execute("UPDATE loom.legal_holds SET state = 'released' WHERE org = $1", org)
+            content_directory.clear()
+            await content_erasure.finish_waits(content_holds.Released(), float("inf"))
+            row = await new.query_one(head_sql, keys)
+            assert row is not None and row["state"] == "erased"
+            assert [w["done"] for w in await new.query_all(waits_sql, keys)] == [1]
             return
         assert waits == []
         # Above the unknown batch, at the epoch the restore gave the bucket.
