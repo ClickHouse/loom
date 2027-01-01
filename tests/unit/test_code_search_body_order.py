@@ -113,6 +113,10 @@ def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> Non
         "Find the definition of ops.compose(x) and explain how it works.",
         "Which files call ops.compose(x)?",
         "How does ops.compose(x) interact with ops.build(x)?",
+        "How does ops.compose(x) compare to other.compose(y)?",
+        "How does other.compose handle ops.compose(x)?",
+        "How does ops.compose(x) compare to compose(y)?",
+        "What does ops.compose(ops.compose(x)) return?",
         "What does ops.compose(x) do? Show me its tests.",
         "How does this work in src/flow.ts with ops.compose(x)?",
         "How does the Runner constructor use ops.compose(x)?",
@@ -232,3 +236,10 @@ async def test_an_explicit_order_or_scope_keeps_body_order(
     budget = estimate_unit_tokens(page[0]) + estimate_unit_tokens(cards[1])
     after, _, _ = await _find(query, token_budget=budget, **overrides)
     assert after == budget_units(page, budget)[0]
+
+
+@pytest.mark.parametrize("owner", ["Runner", "Workflow", "Suite", "Guide"])
+def test_the_method_owner_does_not_turn_a_behavior_question_into_a_test_request(owner: str) -> None:
+    rows = [_body(f"ops::{owner}", kind="class_skeleton"), _body(f"ops::{owner}::compile")]
+    assert called_body(f"What does {owner}.compile(x) return?", rows) == 1
+    assert called_body(f"How do I test {owner}.compile(x)?", rows) is None

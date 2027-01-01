@@ -196,6 +196,10 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
 
 
 def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool:
+    # Runner.compile() names the subject. Only the surrounding words
+    # can turn that question into a request for tests or documentation.
+    if qualified:
+        query = _QUALIFIED_CALL.sub("(", query, 1)
     if asks_for_implementation(query):
         return True
     # A pipeline can be the program under discussion. Preserve actual test
@@ -210,7 +214,7 @@ def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool
         and setup != query
         and all(u.kind == "class_skeleton" for u in extra)
         and bool(re.search(r"\b(?:my|our|I|we)\b", query, re.I))
-        and asks_for_implementation(_QUALIFIED_CALL.sub("(", setup, 1))
+        and asks_for_implementation(setup)
     )
 
 
@@ -245,6 +249,8 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         unit.kind != "function"
         or not unit.body
         or called_names(query) != {name}
+        # The call set folds two owners of the same name into one.
+        or len(re.findall(rf"\b{re.escape(name)}\b", query)) != 1
         or unit.body.startswith(continuation_prefixes())
         or unit.elided
         or unit.granularity != "unit"
