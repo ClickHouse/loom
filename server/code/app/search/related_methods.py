@@ -74,13 +74,13 @@ def place_related(
     if not ranked or not ranked[0].path.endswith(".go") or not _eligible(st, ranked, query):
         return ranked
     # Resolve the shared question parser here because it imports search.
-    from server.code.app.search.function_question import _OTHER_SUBJECT
+    from server.code.app.search.function_question import _OTHER_SUBJECT, asks_for_wrapper
 
     query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
         return ranked
     selected = select_go(ranked, query)
-    if not selected:
+    if not selected or any(asks_for_wrapper(query, bare_name(ranked[i].symbol)) for i in selected):
         return ranked
     keys = {(ranked[i].path, ranked[i].symbol) for i in selected}
     if (
