@@ -1676,6 +1676,8 @@ async def test_kept_services_are_dropped_later_with_the_hours_they_were_kept(
         ["svc-w", "svc-s"],
         9.0,
     )
+    # The suites on the kept services reach its shard by these.
+    assert (kept["writer"], kept["search"], kept["database"]) == ("w:1", "s:1", "content_ladder")
     assert "drop them with `content_scale.py drop`" in capsys.readouterr().err
 
     # Two hours on, the drop leaves the search service: it stays kept from then.
@@ -1688,7 +1690,13 @@ async def test_kept_services_are_dropped_later_with_the_hours_they_were_kept(
         "hours": 2.0,
         "dollars": 18.0,
     }
-    assert results["kept"] == {**kept, "services": ["svc-s"], "at": now}
+    # No suite runs on what is left: its endpoints are gone from the record.
+    assert results["kept"] == {
+        "cloud_org": "org-1",
+        "services": ["svc-s"],
+        "hourly_usd": 9.0,
+        "at": now,
+    }
 
     async def all_dropped(org: str, services: list[str]) -> list[str]:
         stubbed_stack.append((org, list(services)))

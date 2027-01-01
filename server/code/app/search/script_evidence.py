@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from server.code.app.search.called_helpers import _SCRIPT
 from server.code.app.search.priors import _noise_path, query_names_file
 from server.code.domain.deadline import Budget
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.extract.lang_typescript import IMPORT_EXTS
 from server.code.domain.extract.lang_typescript_nodes import _grammar_for, _parser
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
@@ -86,11 +87,16 @@ def _target(ranked: list[CodeUnit], query: str) -> int | None:
 
 
 def _production(u: CodeUnit) -> bool:
+    return u.kind == "function" and u.path.endswith(_SCRIPT) and _production_path(u.path)
+
+
+def _production_path(path: str) -> bool:
+    # An imported component can compete for the binding even when its
+    # source requires a different parser.
     return (
-        u.kind == "function"
-        and u.path.endswith(_SCRIPT)
-        and not _noise_path(u.path, prose=True)
-        and not is_test_unit_path(u.path)
+        path.endswith(IMPORT_EXTS)
+        and not _noise_path(path, prose=True)
+        and not is_test_unit_path(path)
     )
 
 
@@ -279,10 +285,8 @@ def _first_line(code: str, site: _Call, guard: bool) -> int | None:
     return code.count("\n", 0, start)
 
 
-def _last_line(path: str, lines: list[str], first: int, guard: bool) -> int | None:
-    """Let the grammar distinguish division, line comments and regular expressions."""
-    prefix = "class Context {\n" if guard else ""
-    data = (prefix + "".join(lines) + ("\n}" if guard else "")).encode()
+def parse_script(path: str, data: bytes) -> Any:
+    """Give up on optional source when the grammar is busy or unavailable."""
     try:
         parser = _parser(_grammar_for(path))
         wait = bounded_parse.LockWait(0.025)
@@ -290,7 +294,7 @@ def _last_line(path: str, lines: list[str], first: int, guard: bool) -> int | No
             wait.deadline = min(parent.deadline, wait.deadline)
         token = bounded_parse.LOCK_WAIT.set(wait)
         try:
-            tree = bounded_parse.parse(parser, data)
+            return bounded_parse.parse(parser, data)
         finally:
             bounded_parse.LOCK_WAIT.reset(token)
     except (
@@ -301,6 +305,15 @@ def _last_line(path: str, lines: list[str], first: int, guard: bool) -> int | No
         ValueError,
         bounded_parse.ParseTimeout,
     ):
+        return None
+
+
+def _last_line(path: str, lines: list[str], first: int, guard: bool) -> int | None:
+    """Let the grammar distinguish division, line comments and regular expressions."""
+    prefix = "class Context {\n" if guard else ""
+    data = (prefix + "".join(lines) + ("\n}" if guard else "")).encode()
+    tree = parse_script(path, data)
+    if tree is None:
         return None
     # Parse from the start of the chunk. An isolated suffix can turn a
     # comment or a template string into a valid-looking method assignment.

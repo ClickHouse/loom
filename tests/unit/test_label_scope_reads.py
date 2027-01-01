@@ -524,6 +524,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
             "server.memory.app.search.evidence_support:_key_support_sql",
+            "server.memory.app.search.evidence_support:_links_first_sql",
             "server.memory.app.search.evidence_support:_served_sql",
             "server.memory.app.search.evidence_support:_support_sql",
             "server.memory.app.search.named_memories:memories_sql",
@@ -1435,6 +1436,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "a narrowing's read of what every memory version of an extractor's decision key at "
         "the mirror cites, whatever its labels, which tells a mining's review records from a "
         "copy's: it serves no row"
+    ),
+    "server.memory.store.decision_purge:versions_stating": (
+        "the decision cascade's read of the memory versions of an extractor's decision key "
+        "under the namespace's derived shadow that state a text a privacy removal takes, "
+        "whatever their labels: a worker's read with no caller, whose versions the cascade "
+        "redacts and whose content hashes it compares with the row there; it returns version "
+        "numbers and hashes, never text, and a version it left out would keep a removed text "
+        "in that history"
     ),
     **dict.fromkeys(
         (

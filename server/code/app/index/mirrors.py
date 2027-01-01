@@ -50,7 +50,14 @@ from server.code.app.index.bootstrap import (
     network_refusal,
     restrict_if_restricted,
 )
-from server.code.app.index.mirror_locks import fetch_lock_path, partial_mirror, try_lock
+from server.code.app.index.mirror_locks import (
+    fetch_lock_path,
+    fetching,
+    gc_lock_path,
+    hold_fds,
+    partial_mirror,
+    try_lock,
+)
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import repos
 from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
@@ -362,7 +369,10 @@ async def warm_up() -> None:
 async def host_round() -> None:
     """One round of the host loop: clone what was added (within the concurrency),
     fetch and gc each present mirror whose turn it is, then sweep the mirrors and
-    checkouts, then the tiers' cache directories."""
+    checkouts, then the tiers' cache directories. A mirror another process of the host
+    fetches or gcs is skipped for that step, and each step's git job holds the step's
+    lock. The fetch step first removes the git locks a stopped fetch or gc left there
+    (`mirror_locks.fetching`)."""
     room = max(1, int(settings.code_mirror_warmup_concurrency))
     with repos.derived_once():  # each entry is asked whether it is restricted
         entries = repos.configured_repos()
@@ -376,12 +386,13 @@ async def host_round() -> None:
                 continue
             for cfg in cfgs:
                 await restrict_if_restricted(cfg)
-            async with _host_lock(fetch_lock_path(git_dir)) as held:
-                if held:
-                    await _fetch_round(git_dir, cfgs)
-            async with _host_lock(f"{git_dir}.gc-lock") as held:
-                if held:
-                    await gc_if_due(git_dir)
+            async with _host_lock(fetch_lock_path(git_dir)) as fd:
+                if fd is not None:
+                    async with fetching(git_dir, fd):
+                        await _fetch_round(git_dir, cfgs)
+            async with _host_lock(gc_lock_path(git_dir)) as fd:
+                if fd is not None:
+                    await gc_if_due(git_dir, hold=hold_fds(fd))
     # Each sweep derives the entries itself: it reads the errors of that derivation.
     await sweep()
     await sweep_caches()
@@ -389,11 +400,11 @@ async def host_round() -> None:
 
 
 @contextlib.asynccontextmanager
-async def _host_lock(path: str) -> AsyncIterator[bool]:
-    """A non-blocking whole-file lock: True when this process holds it."""
+async def _host_lock(path: str) -> AsyncIterator[int | None]:
+    """A non-blocking whole-file lock: its descriptor when this process holds it."""
     fd = await asyncio.to_thread(try_lock, path)
     try:
-        yield fd is not None
+        yield fd
     finally:
         if fd is not None:
             os.close(fd)
@@ -511,9 +522,9 @@ async def gc_if_due(git_dir: str, *, hold: Sequence[int] = ()) -> None:
     interval. Nothing unreachable is pruned, and a kept pack (a checkout's packs shared
     with its mirror) is never rewritten. Between gcs, more than `code_mirror_gc_pack_limit`
     packs get a geometric repack, which merges the small ones and leaves the large one,
-    under the same room check. The git job inherits the descriptors in `hold` (the lock
-    of the checkout it runs in, `git_locks`). First, with the gc on or off, it deletes
-    the stale partial pack files a killed gc, repack or fetch left
+    under the same room check. The git job inherits the descriptors in `hold`: the lock
+    of the checkout it runs in (`git_locks`), or the mirror's gc lock. First, with the gc
+    on or off, it deletes the stale partial pack files a killed gc, repack or fetch left
     (`_remove_stale_pack_temps`)."""
     await asyncio.to_thread(_remove_stale_pack_temps, git_dir)
     hours = float(settings.code_mirror_gc_interval_h)
@@ -713,8 +724,8 @@ async def sweep() -> list[str]:
     root = settings.code_repos_root
     if not await asyncio.to_thread(os.path.isdir, root):
         return []
-    async with _host_lock(f"{root.rstrip('/')}/.sweep-lock") as held:
-        if not held:
+    async with _host_lock(f"{root.rstrip('/')}/.sweep-lock") as fd:
+        if fd is None:
             return []
         named = await _named_paths()
         if named is None:
