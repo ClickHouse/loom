@@ -2349,7 +2349,7 @@ bound.
 
 ### With a writer replica down
 
-The content directory records how many replicas each warehouse's writer service runs
+The content directory records the least replicas each warehouse's writer service keeps
 (`writer_replicas`: 1 when the warehouse is registered, which waits for none, and `loom
 content warehouse set` changes it), so each warehouse, a single-service one too, is judged
 by its own count. While one of a warehouse's writer replicas is down, the one left carries
