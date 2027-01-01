@@ -153,6 +153,18 @@ async def test_setup_method_keeps_the_outline_for_questions_about_the_type(
     assert await _reply(st, page, cap, query) == budget_units(page, cap)[0]
 
 
+@pytest.mark.parametrize("second", ["q.peek()", "q.peek", "peek()", "self.peek()"])
+async def test_a_second_operation_in_the_setup_keeps_the_outline(second: str) -> None:
+    st, page, cap = _example(True)
+    page[0].body = page[0].body.replace(
+        "# An unrelated entry in the outline.", "def peek(self) -> int | None: ...", 1
+    )
+    query = f"I used Queue.take_one previously. Now I call {second}. What does it return?"
+    previous, _ = budget_units(page, cap)
+    assert "def peek" in previous[0].body and previous[1].elided
+    assert await _reply(st, page, cap, query) == previous
+
+
 async def test_a_method_that_cannot_fit_does_not_trade_away_other_bodies() -> None:
     st, page, cap = _example()
     page[1].body = "    // source\n" * 200 + page[1].body

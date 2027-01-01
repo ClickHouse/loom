@@ -23,8 +23,8 @@ def _qualified(method: CodeUnit, query: str) -> bool:
     name = bare_name(method.symbol)
     if len(parts) > _MAX_NAMES or not name.isidentifier():
         return False
-    paths = [p for p in parts if len(p) > 1 and p[-1] == name]
-    if not paths:
+    paths = [p for p in parts if len(p) > 1]
+    if not paths or any(p[-1] != name for p in paths):
         return False
     owner = method.symbol.rpartition("::")[0]
     for path in paths:
@@ -69,7 +69,7 @@ def _subject(query: str, page: list[CodeUnit]) -> bool:
     )
     return (
         all(p[-1] == target for p in parts)
-        and called_names(request) <= {target}
+        and called_names(query) <= {target}
         and group_subject(subject, page, (method.unit_id,))
     )
 
