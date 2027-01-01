@@ -285,9 +285,9 @@ async def test_a_corrections_passage_reads_a_word_as_written_in_the_stored_words
     it was cut from. Fails when a passage that is not its own stored words, with a
     combining mark after a value, does not read `masked` in place of the value and its
     mark, when its quote's span does not select the quote, or when it is not counted
-    once; or when a passage that writes letters after such a mark, where its stored
-    words end the word with a sign the compared form spells as those letters, does not
-    read `masked` whole, counted once under the value's class."""
+    once; or when a passage that writes letters after such a mark or a soft hyphen,
+    where its stored words end the word with a sign the compared form spells as those
+    letters, does not read `masked` whole, counted once under the value's class."""
     world.value("t/1", "ACME Corp")
     marked = "ACME Corp\u0323"
     # A full-width letter outside the word: the passage is not its own stored words.
@@ -312,6 +312,15 @@ async def test_a_corrections_passage_reads_a_word_as_written_in_the_stored_words
 
     assert (shown.passage, shown.quote_spans) == (MASKED, [[0, len(MASKED)]])
     assert world.counted == [("customer_id", "corrections", 1)] * 2
+    # Stored words that end the word with such a sign after a soft hyphen.
+    words, text = "about ACME Corp\u00ad\u338f now", "about ACME Corp\u00adkg now"
+    assert compared_text(words) == text
+    cut = _passage("t/1", text, [[0, 5]], source=words)
+
+    ((shown,),) = await citation_passage.masked(ORG, [[cut]], written=False)
+
+    assert (shown.passage, shown.quote_spans) == (MASKED, [[0, len(MASKED)]])
+    assert world.counted == [("customer_id", "corrections", 1)] * 3
 
 
 async def test_a_corrections_passage_whose_stored_words_are_not_known_reads_masked_whole(

@@ -1185,6 +1185,15 @@ _WRITTEN_WORDS = [
     ("ACME Corp", "ACME Corp\u034foration now", False, Cut.NONE, "masked now"),
     (_M1, f"{_M1}\u180b{_M2} now", False, Cut.NONE, "masked now"),
     (_M2, f"Plans > {_M1}\u180e{_M2}", True, Cut.NONE, "Plans > masked"),
+    # Two of them in a row, and one of them after a combining mark.
+    (
+        "ACME Corp",
+        "Renewal of ACME Corp\u00ad\u200doration now",
+        False,
+        Cut.NONE,
+        "Renewal of masked now",
+    ),
+    ("ACME Corp", "Renewal of ACME Corp\u0301\u00ad now", False, Cut.NONE, "Renewal of masked now"),
     # Neither a mark nor such a character: a variation selector, a keycap, a zero width
     # space, a word joiner, a directional mark, a mark of a script written without spaces,
     # a tone mark written on an ideograph, an ideograph.
