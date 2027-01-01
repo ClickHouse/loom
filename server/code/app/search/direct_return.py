@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from server.code.app.search.called_helpers import _SCRIPT, _source, _target
+from server.code.app.search.called_helpers import _SCRIPT, _script_definition, _source, _target
 from server.code.app.search.connectivity import _leaf
 from server.code.app.search.priors import _noise_path
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
@@ -50,7 +50,9 @@ def returned_helper(
         or (root.path.endswith(".rs") and owner != module_scope_rust(root.path))
         or (not root.path.endswith(".rs") and "::" in owner)
         or helper.via != "both"
-        or not _source(helper)
+        or not (definition := _source(helper))
+        # An exported property does not introduce a binding for a bare call.
+        or (root.path.endswith(_SCRIPT) and not _script_definition(helper, definition))
         or (root.start_line <= helper.end_line and helper.start_line <= root.end_line)
         or re.search(rf"\b{re.escape(name)}\b", query)
     ):

@@ -10,7 +10,9 @@ import pytest
 from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
+from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.extract.lang_rust import parse_rust
+from server.code.domain.extract.lang_typescript import parse_typescript
 from server.code.domain.units import CodeUnit, budget_units, unit_from_chunk
 from tests.unit.test_code_ranked_calls import _order
 from tests.unit.test_code_related_methods import _state
@@ -109,6 +111,34 @@ impl View {
         for s in symbols
     ]
     repo.calls = [(0, 1, 5)]
+    for i, row in zip((0, -1), repo.defs, strict=True):
+        rows[i] = unit_from_chunk(row, score=rows[i].score).model_copy(update={"via": "both"})
+    st.ranked_symbols = {u.unit_id: [u.symbol] for u in rows}
+    st.definition_rows = [repo.defs[0]]
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert order == rows
+    assert not st.body_group and not st.work.get("called_helpers_reads")
+
+
+@pytest.mark.parametrize("prop", ["module.exports.render", "exports.render"])
+async def test_a_bare_call_does_not_use_a_property_of_the_module(prop: str) -> None:
+    repo, st, rows = _case("ts")
+    path = "lib/view.js"
+    source = (
+        "const { render } = require('./layout');\n"
+        "function openView(data) {\n"
+        "  if (!data) data = '';\n"
+        "  return render(data);\n"
+        "}\n"
+        f"{prop} = function(data) {{\n"
+        "  return data || 'empty';\n"
+        "};\n"
+    )
+    parsed = parse_typescript(path, source.encode())
+    chunks = [c for c in chunk_file(parsed) if c.kind == "function"]
+    assert [c.scope for c in chunks] == ["lib.view::openView", "lib.view::render"]
+    repo.defs = [_row(c.scope, c.start_line, c.content, path) for c in chunks]
+    repo.calls = [(0, 1, 4)]
     for i, row in zip((0, -1), repo.defs, strict=True):
         rows[i] = unit_from_chunk(row, score=rows[i].score).model_copy(update={"via": "both"})
     st.ranked_symbols = {u.unit_id: [u.symbol] for u in rows}
