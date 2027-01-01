@@ -1171,7 +1171,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   left, and no gc merges a kept pack. The pack stays, as a later fetch may already point a
   ref into it, and the next gc merges it. The pass removes nothing it reaches through a
   link, and nothing outside the checkout's `.git`; a pass that lost its entry's lease
-  removes nothing.
+  removes nothing. A checkout gc that finds the checkout held (the entry was current, so the
+  pass had not taken the lock) leaves the gc to a later pass. `loom code scip-full` holds
+  the checkout's lock from before it prepares the checkout, and when another process holds
+  it, exits 1 with "checkout held" before writing anything there.
 - **C/C++ entry locks.** The `code_scip_full` and `code_scip_delta` workers never work
   on the same entry at once: each takes the entry's lock file in `LOOM_CODE_SCIP_LOCK_DIR`
   (`var/cron/locks`), `scip.<org>.<namespace>.lock` with both names percent-encoded

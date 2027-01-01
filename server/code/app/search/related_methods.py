@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from server.code.app.search.called_helpers import _SCRIPT
+from server.code.app.search.called_helpers import _place as _insert
 from server.code.app.search.emitted_hook import select_emitted_hook
 from server.code.app.search.factory_member import VerifyFactory, select_decorator
 from server.code.app.search.failure_source import select_failure
@@ -128,6 +129,30 @@ def _order(
     if any(previous in named and position > previous for position, previous in enumerate(order)):
         return []
     return order
+
+
+def place_support(
+    ranked: list[CodeUnit], helpers: list[CodeUnit], query: str, *, fixed: int
+) -> list[CodeUnit]:
+    """Keep named slots fixed when a graph read adds definitions to a group."""
+    order = _insert(ranked, fixed - 1, helpers)
+    if order is ranked:
+        return ranked
+    known = {u.unit_id for u in ranked}
+    end = fixed + len(helpers)
+    pool = [*ranked, *(u for u in order[fixed:end] if u.unit_id not in known)]
+    position = {u.unit_id: i for i, u in enumerate(pool)}
+    selected = tuple(position[u.unit_id] for u in helpers)
+    slots = _order(pool, selected, query, fixed=fixed)
+    if tuple(slots[fixed:end]) != selected:
+        return ranked
+    # Added definitions have no retrieval rank and inherit their slot's score.
+    return [
+        pool[j].model_copy(update={"score": ranked[min(i, len(ranked) - 1)].score})
+        if j != i
+        else pool[j]
+        for i, j in enumerate(slots)
+    ]
 
 
 def _one_definition(unit: CodeUnit, duplicates: list[CodeUnit], *, python_parts: bool) -> bool:

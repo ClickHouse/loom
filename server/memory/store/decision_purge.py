@@ -1717,8 +1717,8 @@ async def versions_stating(
         rows = await (ch or _default_client()).query_all(
             "SELECT DISTINCT version, toStringCutToZero(content_sha256) AS sha"
             f" FROM loom.memory_versions WHERE {_MINE} AND redacted_at IS NULL"
-            " AND sha NOT IN {keeping:Array(String)}"
-            " AND (sha IN {texts:Array(String)}"
+            " AND toStringCutToZero(content_sha256) NOT IN {keeping:Array(String)}"
+            " AND (toStringCutToZero(content_sha256) IN {texts:Array(String)}"
             " OR content_sha256 IN (SELECT content_sha256 FROM loom.memory_versions"
             " WHERE org = {org:String} AND namespace = {scrubbed_in:String}"
             " AND agent = {agent:String} AND user_id = {user:String}"

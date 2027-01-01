@@ -2,7 +2,7 @@
 (docs/architecture/content-shards.md#the-cutover-copy): the source a document is sealed
 under, the version its head serves and the state of each version main keeps, its segments
 from its chunks, its vectors of record from the provider's vectors, its head's plain
-columns and sealed metadata, and the checksum the verify compares.
+columns, sealed metadata and access group, and the checksum the verify compares.
 
 The copy reads the head's text whole, and every retained version's chunks. A head serves
 the chunks of the last commit that wrote any (`served`): a delete, a metadata edit or a
@@ -27,6 +27,8 @@ from uuid import UUID
 from server.core.hashing import sha256_document_text
 from server.core.vectors.prefix import project
 from server.knowledge.domain import segments as seg
+from server.knowledge.domain.access_groups import Group, list_group, namespace_group
+from server.knowledge.domain.access_list import from_json
 from server.knowledge.domain.content_seal import DIRECT
 from server.knowledge.domain.content_vectors import Int8Vector, int8_of
 from server.knowledge.domain.document_heads import TEXT_KEYS
@@ -111,6 +113,22 @@ def source_of(tags: Iterable[object], source_uri: str, sources: Sources) -> tupl
             if found := sources.by_name.get(tag.removeprefix(SOURCE_TAG_PREFIX)):
                 return found
     return DIRECT, False
+
+
+def document_group(ns_id: int, source_id: UUID, row: Mapping[str, Any], classified: bool) -> Group:
+    """The access group of a document whose main row is `row`: its source's list's for a
+    mirrored copy, else its source's namespace-wide group. `classified`: the source's writer
+    classes its lists."""
+    access = str(row.get("access_json") or "")
+    if not access:
+        return namespace_group(ns_id, source_id)
+    return list_group(ns_id, source_id, from_json(access), classified=classified)
+
+
+def checked_at(group: Group, row: Mapping[str, Any]) -> str:
+    """When the list of `group`, the access group of a document whose main row is `row`, was
+    read, which its head keeps beside the group: '' for a namespace-wide group."""
+    return from_json(str(row.get("access_json") or "")).checked_at if group.access_json else ""
 
 
 @dataclass(frozen=True)
