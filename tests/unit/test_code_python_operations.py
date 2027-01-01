@@ -201,14 +201,23 @@ async def test_the_assignment_must_belong_to_the_named_mapping(prefix: str) -> N
     assert not st.body_group
 
 
-@pytest.mark.parametrize("base", [True, False])
-async def test_construction_can_replace_an_instance_method(base: bool) -> None:
+@pytest.mark.parametrize("parent", ["Base", "Base, Mixin", "Base[int]", "other.Base", ""])
+async def test_construction_can_replace_an_instance_method(parent: str) -> None:
     rows = _pair()
-    if base:
+    if parent:
         for u in (rows[0], rows[1], rows[-1]):
             u.start_line += 10
             u.end_line += 10
-        rows[1].body = rows[1].body.replace("Reader:", "Reader(Base):")
+        rows[1].body = rows[1].body.replace("Reader:", f"Reader({parent}):")
+        if parent != "Base":
+            cls, init = _type(
+                "Reader",
+                rows[1].end_line,
+                ("__init__", "(self, stream):\n        super().__init__(stream)"),
+            )
+            rows[1].body += cls.body.partition("\n")[2]
+            rows[1].end_line = init.end_line
+            rows.append(init)
         rows.extend(
             _type("Base", 1, ("__init__", "(self, stream):\n        self.seek = stream.seek"))
         )
@@ -225,6 +234,15 @@ async def test_construction_can_replace_an_instance_method(base: bool) -> None:
     st = _state()
     await _order(st, rows, _PAIR)
     assert not st.body_group
+
+
+@pytest.mark.parametrize("parent", ["()", "(object)", "(collections.abc.Sequence)"])
+async def test_an_ordinary_base_can_keep_two_direct_methods_together(parent: str) -> None:
+    rows = _pair()
+    rows[1].body = rows[1].body.replace("Reader:", f"Reader{parent}:")
+    st = _state()
+    await _order(st, rows, _PAIR)
+    assert st.body_group == ("Reader.tell", "Reader.seek")
 
 
 async def test_a_slice_deletion_keeps_the_deleter_on_the_first_page() -> None:

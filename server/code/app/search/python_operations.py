@@ -220,15 +220,18 @@ def _consistent(
             return False
         header = _outline_source(outlines[0]).partition("\n")[0]
         module, _, name = scope.rpartition("::")
-        base = re.fullmatch(rf"class\s+{name}\s*\(\s*(\w+)\s*\)\s*:\s*", header)
+        plain = re.fullmatch(
+            rf"class\s+{name}\s*(?:\(\s*(?:object|collections\.abc\.\w+)?\s*\))?\s*:\s*",
+            header,
+        )
         # A separate constructor in a parent we did not check can replace
         # the selected method even if the subclass declares it directly.
-        if base and f"{module}::{base[1]}" not in scopes:
-            return False
+        if not plain:
+            base = re.fullmatch(rf"class\s+{name}\s*\(\s*(\w+)\s*\)\s*:\s*", header)
+            if not base or base[1] == name or f"{module}::{base[1]}" not in scopes:
+                return False
         if "__init__" in methods:
             checked.append(methods["__init__"])
-        elif not base and not re.fullmatch(rf"class\s+{name}\s*:\s*", header):
-            return False
         slots = {key: [i] for key, i in methods.items()}
         if not _unchanged(ranked, slots, functions, hidden):
             return False
