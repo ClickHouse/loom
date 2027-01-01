@@ -155,9 +155,9 @@ function readOtherwise(remoteUrl) {
 
 /** Whether the lookup reads no host from a git remote and takes it as no
  *  candidate: one with a square bracket anywhere but around its host
- *  (`bracketOutsideHost`), one whose text before its host holds a `/` or a
- *  square bracket, written or percent-encoded (`hostInLogin`), and one git
- *  reads otherwise than the lookup would (`readOtherwise`). */
+ *  (`bracketOutsideHost`), one git reads the host of from the text before
+ *  the host it names (`hostInLogin`), and one git reads otherwise than the
+ *  lookup would (`readOtherwise`). */
 function namesNoHost(remoteUrl) {
   return bracketOutsideHost(remoteUrl) || hostInLogin(remoteUrl) || readOtherwise(remoteUrl);
 }
@@ -177,9 +177,9 @@ function namesNoHost(remoteUrl) {
  *  `[2001:0db8::1]/owner/name`. "" for
  *  a local path, for anything that names no host, for a remote longer than a
  *  reference may be, for one the lookup reads no host from (`namesNoHost`: a
- *  square bracket anywhere but around its host, a `/` or a square bracket in
- *  the text before its host, or a value git reads otherwise), and for a path
- *  that holds an `@`: a remote that is a candidate has none in its path
+ *  square bracket anywhere but around its host, a host git reads from the
+ *  text before the host it names, or a value git reads otherwise), and for a
+ *  path that holds an `@`: a remote that is a candidate has none in its path
  *  (`identityParts`), so the text before the `:` is no host. */
 export function remoteAt(remoteUrl) {
   if (namesNoHost(remoteUrl)) return "";
@@ -546,8 +546,8 @@ export const LOOKUP_ENTRY_CHARS_MAX = 256;
  * the machine, or an `@`, a `?` or a `#`, written or percent-encoded, or a
  * `\` in a part of its reduction. Nor is a remote the lookup reads no host
  * from (`namesNoHost`): one that holds a square bracket anywhere but around
- * its host, one whose text before its host holds a `/` or a square bracket,
- * written or percent-encoded, and one git reads otherwise than the lookup
+ * its host, one git reads the host of from the text before the host it
+ * names (`hostInLogin`), and one git reads otherwise than the lookup
  * would (its URL, as the lookup reads it from git's line, is a word
  * `stripped` changes, or holds a `://` after a start with no scheme, or a
  * `:` before the last `@` of a host written with no scheme and no

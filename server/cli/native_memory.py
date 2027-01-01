@@ -87,8 +87,8 @@ def checkout_remote(project: Path, env: Mapping[str, str]) -> str:
     its index cache: `LOOM_REPO_REMOTE`, the `upstream` remote, `origin`, else the first
     remote with a URL; "" outside a repository or without a remote. It is returned
     without the user info of a URL with a scheme, as the plugins read it, and as "" for
-    a value whose text before its host holds a `/` or a square bracket, written or
-    percent-encoded (`checkout_reference`): such a remote names no repository, and no
+    a value git reads the host of from the text before the host it names
+    (`checkout_reference`): such a remote names no repository, and no
     other remote is read in its place. The id an
     import tags from it (`reference_tag`) is the one the plugins stamp from the same
     remote: both reduce it by the server's rule for a reference. The plugins name no

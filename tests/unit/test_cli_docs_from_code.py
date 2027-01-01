@@ -263,15 +263,32 @@ def test_a_refusal_prints_the_servers_sentence(
     )
 
 
+# Two of the references above, written with no scheme and a `:` in the login: the origin
+# of such a checkout names no repository, so the cases that read an origin leave them out.
+COLON_LOGIN = ["ci:made-up@git.example/acme/api", "ci:made-up@git.example/api"]
+
+
+def _read_as(references: list[str]) -> list[tuple[str, str]]:
+    """Each of `references` as a `--repo`, and as the origin of a checkout where such an
+    origin names a repository."""
+    return [
+        (reference, named)
+        for reference in references
+        for named in ("origin", "--repo")
+        if named == "--repo" or reference not in COLON_LOGIN
+    ]
+
+
 @pytest.mark.parametrize(
-    "typed",
-    [
-        "https://ci:made-up@git.example/acme/api.git",
-        "ci:made-up@git.example/acme/api",
-        "ci@git.example:acme/api.git",
-    ],
+    ("typed", "named"),
+    _read_as(
+        [
+            "https://ci:made-up@git.example/acme/api.git",
+            "ci:made-up@git.example/acme/api",
+            "ci@git.example:acme/api.git",
+        ]
+    ),
 )
-@pytest.mark.parametrize("named", ["origin", "--repo"])
 def test_a_repository_with_a_login_is_sent_and_printed_as_its_host_owner_and_name(
     wired: Wire,
     capsys: pytest.CaptureFixture[str],
@@ -369,16 +386,42 @@ def test_a_repository_whose_path_has_more_than_two_parts_is_sent_and_printed_by_
     assert not holds_user_info(server, out, err)
 
 
+@pytest.mark.parametrize("origin", COLON_LOGIN)
+@pytest.mark.parametrize("option", [(), ("--json",), ("--tree",)], ids=("text", "json", "tree"))
+def test_a_checkout_whose_origin_names_no_repository_is_asked_for_repo(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    origin: str,
+    option: tuple[str, ...],
+) -> None:
+    """Fails when `loom docs from-code`, with no `--repo` in a checkout whose origin has
+    no scheme and a `:` in its login, sends a request, prints a part of the origin, or
+    ends otherwise than with exit 2 and the line that asks for `--repo`."""
+    server = wired(ScriptedServer(code_draft_doc=[_answer([])]))
+    checkout(tmp_path / "api", origin, {"services/a.py": "x = 1\n"})
+    monkeypatch.chdir(tmp_path / "api")
+    assert docs(capsys, "from-code", "services", *option) == (
+        2,
+        "",
+        "loom docs from-code: name the repository with --repo; this directory is not a "
+        "checkout of one\n",
+    )
+    assert server.bodies == {}
+
+
 @pytest.mark.parametrize(
-    "reference",
-    [
-        "https://made/up@git.example/acme/api.git",
-        "ci:made-up@git.example/api",
-        "https://git.example/acme/api.git?name=made-up",
-        "git.example/acme/api#made-up",
-    ],
+    ("reference", "named"),
+    _read_as(
+        [
+            "https://made/up@git.example/acme/api.git",
+            "ci:made-up@git.example/api",
+            "https://git.example/acme/api.git?name=made-up",
+            "git.example/acme/api#made-up",
+        ]
+    ),
 )
-@pytest.mark.parametrize("named", ["origin", "--repo"])
 @pytest.mark.parametrize("option", [(), ("--json",), ("--tree",)], ids=("text", "json", "tree"))
 def test_a_reference_that_names_no_host_owner_and_name_is_not_sent_or_printed(
     wired: Wire,

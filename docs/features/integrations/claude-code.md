@@ -85,7 +85,10 @@ end of this section are the exceptions. The plugin sends:
   `?` or a `#`, written or percent-encoded, or a `\` in a part of its reduction to host
   and path), or one whose text before its host holds a `/` or a square bracket, written
   or percent-encoded, in a URL whose scheme is not `http` or `https` or in a remote with
-  no scheme: no part of such a
+  no scheme, one with no scheme where a `:` stands before the last `@` of the text
+  before its first `/` and no host in square brackets follows that `@`, or a URL whose
+  scheme is `http`, `https`, `ftp` or `ftps` where the login the reduction drops before
+  its host holds a `?` or a `#`: no part of such a
   remote is sent, stored or shown, and
   the checkout carries no `repo:` tag. At most
   eight repositories of a checkout go to `code.repos`: `origin`, `upstream` and the
@@ -1567,7 +1570,12 @@ host and path (`https://host/owner/name@v2`, `https://host/owner/name.git?ref=ma
 no repository, and neither does a remote whose text before its host holds a `/` or a
 square bracket, written or percent-encoded, in a URL whose scheme is not `http` or
 `https` or in a remote with no scheme (`ssh://ci%2Fteam@git.example/acme/api.git`,
-`[2001:db8::1]@git.example:acme/api.git`): the rows of its checkout carry no `repo:` tag, its requests carry
+`[2001:db8::1]@git.example:acme/api.git`), a remote with no scheme where a `:` stands
+before the last `@` of the text before its first `/` and no host in square brackets
+follows that `@` (`ci:made-up@git.example:acme/api.git`), or a URL whose scheme is
+`http`, `https`, `ftp` or `ftps` where the login the reduction drops before its host
+holds a `?` or a `#`
+(`https://ci?git@git.example/acme/api.git`): the rows of its checkout carry no `repo:` tag, its requests carry
 no `X-Loom-Repo`, its run begins with an empty `repo` and states its intent with none, and
 neither that remote nor a configured repository
 (`code_repo`) with no identity is asked about in the code index. Nor is a configured
@@ -2475,7 +2483,9 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
     `http` or `https`, its user info and any login the reduction drops after it; in a
     remote with no scheme, the text up to the last `@` before its first `/`), so a host
     with a login inside its brackets
-    (`[git@git.example]:acme/api.git`) is not read. git reads a remote as written, so a
+    (`[git@git.example]:acme/api.git`) is not read. Nor is a URL whose scheme is `http`,
+    `https`, `ftp` or `ftps` where the login the reduction drops before its host holds a
+    `?` or a `#`. git reads a remote as written, so a
     remote is no candidate either when its URL, as the lookup reads it from the line
     `git remote -v` prints, holds a character that renders as nothing or white space at
     an end (a URL stored with U+FEFF or a space at an end is read without it and stays a

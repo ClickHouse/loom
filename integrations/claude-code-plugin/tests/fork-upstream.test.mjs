@@ -889,7 +889,7 @@ const REMOTES = JSON.parse(
   fs.readFileSync(new URL("../../../tests/fixtures/repo_reference_rows.json", import.meta.url), "utf8"),
 ).remotes;
 
-test("a remote whose text before its host holds a `/` or a square bracket names no host and is no candidate", async () => {
+test("a remote of the shared section that names no repository names no host and is no candidate", async () => {
   const unnamed = REMOTES.filter(([, named]) => named === "").map(([remote]) => remote);
   assert.ok(unnamed.length >= 17);
   const row = { repo: "git.example/acme/api", org: "o", namespace: "code-api", branch: "main" };
@@ -904,16 +904,20 @@ test("a remote whose text before its host holds a `/` or a square bracket names 
     const { entry, remotes } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp, cache: false });
     return [remotes.map((r) => r.at), calls.filter(([op]) => op === "code.repos").length, entry.indexed];
   };
-  for (const url of unnamed) {
+  // The lookup takes no candidate from a remote that starts with no scheme as
+  // it reads one and holds a `://`.
+  const unread = REMOTES.filter(([url, named]) => named && /^[0-9+]/.test(url)).map(([remote]) => remote);
+  assert.equal(unread.length, 1);
+  for (const url of [...unnamed, ...unread]) {
     assert.equal(remoteAt(url), "", url);
     assert.deepEqual(checkoutRemotes(checkout([["origin", url]]), NO_OVERRIDE), [], url);
     assert.deepEqual(await lookup(url), [[], 0, false], url);
   }
   // Every other row finds the entry of the host it names. `remoteAt` reads that
-  // host but behind a remote-helper prefix and after a login that holds a `?`,
-  // where the candidate takes it from the reduction.
-  const reduced = /^helper::|\?/;
-  const read = REMOTES.filter(([, named]) => named && !named.includes("[team]"));
+  // host but behind a remote-helper prefix before `https:` and after a login
+  // that holds a `?`, where the candidate takes it from the reduction.
+  const reduced = /^helper::https:|\?/;
+  const read = REMOTES.filter(([url, named]) => named && !named.includes("[team]") && !unread.includes(url));
   assert.equal(read.filter(([url]) => reduced.test(url)).length, 2);
   for (const [url, named] of read) {
     assert.equal(remoteAt(url), reduced.test(url) ? "" : named, url);

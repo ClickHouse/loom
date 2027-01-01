@@ -1534,14 +1534,17 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
         "/srv/git/acme/api.git",
         "ssh://ci%2Fteam@git.example/acme/api.git",
         "[2001:db8::1]@git.example:acme/api.git",
+        "ci:made-up@git.example:acme/api.git",
+        "1x-proto://ci%2Fteam@git.example/acme/api.git",
+        "https://ci?git@git.example/acme/api.git",
     ],
 )
 def test_a_window_from_a_checkout_whose_remote_names_no_repository_carries_its_project_tag_alone(
     home: Path, srv: Server, tmp_path: Path, remote: str
 ) -> None:
     """Fails when an imported window carries a `repo:<id>` for a checkout whose remote
-    reduces with an `@` in a part, is a path on the machine, or holds a `/` or a square
-    bracket in the text before its host: such a remote names no host/owner/name, so the
+    reduces with an `@` in a part, is a path on the machine, or names no repository by
+    the rule of a checkout's remote: such a remote names no host/owner/name, so the
     window is tagged as one from a checkout with no remote."""
     checkout = tmp_path / "api"
     checkout.mkdir()

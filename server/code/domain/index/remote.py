@@ -489,6 +489,11 @@ def _user_info_end(value: str, scheme: re.Match[str]) -> int:
 # The prefixes `_SCHEME` skips, alone: the pattern matches at the start of every value,
 # the empty text where the value starts with none.
 _HELPERS = re.compile(_HELPER_PREFIX, re.IGNORECASE)
+# The scheme the reduction drops (`_parts`), after any remote-helper prefixes: its name
+# may start with a digit or a `+`, where the reader (`_SCHEME`) cuts no user info.
+_DROPPED_SCHEME = re.compile(_HELPER_PREFIX + r"[a-z0-9+][a-z0-9+.-]*://", re.IGNORECASE)
+# The schemes git hands its HTTP library, where a `?` or a `#` ends the host part of a URL.
+_HTTP_LIBRARY = frozenset({"http", "https", "ftp", "ftps"})
 # What git reads the host of a remote by: a `/` ends it and square brackets hold it.
 # git percent-decodes a URL once first, so each is matched written or percent-encoded.
 _HOST_MARK = re.compile(r"[/\[\]]|%(?:2[fF]|5[bBdD])")
@@ -500,27 +505,41 @@ _DROPPED_LOGIN = re.compile(r"((?:[^@/]+@)?)/*((?:[^/]*@)?)")
 
 
 def host_in_login(remote: str) -> bool:
-    """Whether the text before the host of the git remote `remote` holds a `/` or a
-    square bracket, written or percent-encoded (`_HOST_MARK`). In a URL whose scheme,
-    after its remote-helper prefixes, is not `http` or `https` in any letter case, that
-    text is the user info `without_user_info` cuts and the login the reduction drops
-    after it (`_DROPPED_LOGIN`); in a value with no scheme, the text up to the last `@`
-    that stands before its first `/`. The Python SDK (`host_in_login` in
-    loom/_checkout.py) and the coding-agent plugins (`hostInLogin` in
-    lib/code-shunt.mjs) hold the same rule, and tests/fixtures/repo_reference_rows.json
-    holds the three to one section of remotes."""
+    """Whether git reads the host of the git remote `remote` from the text before the
+    host the reduction names. A scheme is the one the reduction drops, after any
+    remote-helper prefixes (`_DROPPED_SCHEME`). In a value with no scheme, the login is
+    the text up to the last `@` that stands before its first `/`, read after the
+    prefixes: it holds a `/` or a square bracket, written or percent-encoded
+    (`_HOST_MARK`), or it holds a `:` and no host in square brackets follows its `@`
+    (`_BRACKETED`). In a URL whose scheme is `http`, `https`, `ftp` or `ftps` in any
+    letter case, the login the reduction drops after the user info `without_user_info`
+    cuts (`_DROPPED_LOGIN`) holds a `?` or a `#`. In a URL whose scheme is not `http`
+    or `https`, that user info or that login holds a `/` or a square bracket. The
+    Python SDK (`host_in_login` in loom/_checkout.py) and the coding-agent plugins
+    (`hostInLogin` in lib/code-shunt.mjs) hold the same rule, and
+    tests/fixtures/repo_reference_rows.json holds the three to one section of remotes."""
     value = strip_invisible(remote or "").strip()
-    scheme = _SCHEME.match(value)
+    scheme = _DROPPED_SCHEME.match(value)
     if scheme is None:
-        return _HOST_MARK.search(value.partition("/")[0].rpartition("@")[0]) is not None
-    if scheme.group()[:-3].rpartition("::")[2].lower() in {"http", "https"}:
-        return False
-    end = _user_info_end(value, scheme)
+        head = _HELPERS.sub("", value, count=1).partition("/")[0]
+        login, _, host = head.rpartition("@")
+        # git reads the host of such a remote before its first `:`, and a host in
+        # brackets that follows an `@` whole.
+        return _HOST_MARK.search(login) is not None or (
+            ":" in login and _BRACKETED.match(host) is None
+        )
+    # The reader cuts a user info only after a scheme whose name starts with a letter.
+    end = _user_info_end(value, scheme) if _SCHEME.match(value) else scheme.end()
     dropped = _DROPPED_LOGIN.match(value, end)
     assert dropped is not None  # every part of `_DROPPED_LOGIN` may be empty
+    login = dropped.group(1) + dropped.group(2)
+    name = scheme.group()[:-3].rpartition("::")[2].lower()
+    if name in _HTTP_LIBRARY and ("?" in login or "#" in login):
+        return True
+    if name in {"http", "https"}:
+        return False
     # Each text ends with its `@`, so joined they hold no mark that none of them holds.
-    before = value[scheme.end() : end] + dropped.group(1) + dropped.group(2)
-    return _HOST_MARK.search(before) is not None
+    return _HOST_MARK.search(value[scheme.end() : end] + login) is not None
 
 
 def checkout_reference(remote: str) -> str:

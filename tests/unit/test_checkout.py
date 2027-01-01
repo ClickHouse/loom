@@ -695,14 +695,16 @@ def test_the_remote_of_a_checkout_names_one_host_owner_name_on_the_server_and_in
     remote: str, named: str
 ) -> None:
     """Fails when the server package or the SDK names a checkout by another
-    host/owner/name than its remote's row: none for a remote whose text before its host
-    holds a `/` or a square bracket, written or percent-encoded, in the user info of a
-    URL whose scheme is not `http` or `https`, in the login the reduction drops after
-    that user info, or before the last `@` of a value with no scheme, and the one its
-    reduction names for every other: a URL under `http` or `https` in any letter case
-    and behind a remote-helper prefix, and a login that holds a `?`. The predicate holds
-    exactly for the rows that name none, and the reduction of a reference still names a
-    host, an owner and a name for every remote of the section."""
+    host/owner/name than its remote's row: none for a remote the rule of a checkout's
+    remote holds for (`host_in_login`), and the one its reduction names for every
+    other. The rule reads a scheme as the reduction does. A value with no scheme names
+    none where the login before its host holds a `/` or a square bracket, written or
+    percent-encoded, or holds a `:` with no host in square brackets after its `@`; a
+    URL under `http`, `https`, `ftp` or `ftps` where the login the reduction drops holds
+    a `?` or a `#`; and a URL under a scheme other than `http` and `https` where its
+    user info or that login holds a `/` or a square bracket. The predicate holds exactly
+    for the rows that name none, and the reduction of a reference still names a host,
+    an owner and a name for every remote of the section."""
     assert _server_reduction(server_remote.checkout_reference(remote)) == named
     assert _checkout.canonical_remote(_checkout.checkout_reference(remote)) == named
     assert server_remote.host_in_login(remote) is (named == "")
@@ -717,16 +719,19 @@ def test_the_remote_of_a_checkout_names_one_host_owner_name_on_the_server_and_in
         "ssh://ci%2Fteam@git.example/acme/api.git",
         "ssh://[2001:db8::1]@git.example:2222/acme/api.git",
         "[2001:db8::1]@git.example:acme/api.git",
+        "ci:made-up@git.example:acme/api.git",
+        "1x-proto://ci%2Fteam@git.example/acme/api.git",
+        "https://ci?git@git.example/acme/api.git",
     ],
 )
-def test_a_checkout_whose_origin_holds_a_slash_or_a_bracket_before_its_host_names_no_repository(
+def test_a_checkout_whose_origin_names_no_repository_sends_none(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, origin: str
 ) -> None:
     """Fails when a command reads a repository from a checkout whose origin, or whose
-    push URL, holds a `/` or a square bracket in the text before its host: the origin
-    read, the remote of the checkout, what a command sends for it and the remote a
-    branch is pushed to are empty, and the checkout is one with no origin that names a
-    repository. An origin with none there keeps its answers."""
+    push URL, names no repository by the rule of a checkout's remote: the origin read,
+    the remote of the checkout, what a command sends for it and the remote a branch is
+    pushed to are empty, and the checkout is one with no origin that names a
+    repository. An origin that names a repository keeps its answers."""
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     work = _repo(tmp_path)

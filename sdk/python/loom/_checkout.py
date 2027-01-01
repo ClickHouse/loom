@@ -38,6 +38,11 @@ HELPERS = re.compile(HELPER_PREFIX, re.IGNORECASE)
 # A URL's scheme, after any remote-helper prefixes. `user@host:path` has no scheme and
 # holds an SSH login name alone.
 SCHEME = re.compile(HELPER_PREFIX + r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+# The scheme the reduction drops (`_identity_parts`), after any remote-helper prefixes:
+# its name may start with a digit or a `+`, where the reader (`SCHEME`) cuts no user info.
+DROPPED_SCHEME = re.compile(HELPER_PREFIX + r"[a-z0-9+][a-z0-9+.-]*://", re.IGNORECASE)
+# The schemes git hands its HTTP library, where a `?` or a `#` ends the host part of a URL.
+HTTP_LIBRARY = frozenset({"http", "https", "ftp", "ftps"})
 # The user info of the authority that follows: all of it up to its last `@`.
 USER = re.compile(r"[^/?#]*@")
 # A host and a `:` followed by anything but a port (a run of digits, an empty one too,
@@ -159,25 +164,39 @@ def _user_info_end(value: str, scheme: re.Match[str]) -> int:
 
 
 def host_in_login(remote: str) -> bool:
-    """Whether the text before the host of the git remote `remote` holds a `/` or a
-    square bracket, written or percent-encoded (`HOST_MARK`). In a URL whose scheme,
-    after its remote-helper prefixes, is not `http` or `https` in any letter case, that
-    text is the user info `without_user_info` cuts and the login the reduction drops
-    after it (`DROPPED_LOGIN`); in a value with no scheme, the text up to the last `@`
-    that stands before its first `/`. The server holds the same rule (`host_in_login`
-    in server/code/domain/index/remote.py)."""
+    """Whether git reads the host of the git remote `remote` from the text before the
+    host the reduction names. A scheme is the one the reduction drops, after any
+    remote-helper prefixes (`DROPPED_SCHEME`). In a value with no scheme, the login is
+    the text up to the last `@` that stands before its first `/`, read after the
+    prefixes: it holds a `/` or a square bracket, written or percent-encoded
+    (`HOST_MARK`), or it holds a `:` and no host in square brackets follows its `@`
+    (`BRACKETED`). In a URL whose scheme is `http`, `https`, `ftp` or `ftps` in any
+    letter case, the login the reduction drops after the user info `without_user_info`
+    cuts (`DROPPED_LOGIN`) holds a `?` or a `#`. In a URL whose scheme is not `http` or
+    `https`, that user info or that login holds a `/` or a square bracket. The server
+    holds the same rule (`host_in_login` in server/code/domain/index/remote.py)."""
     value = _invisible.strip(remote or "").strip()
-    scheme = SCHEME.match(value)
+    scheme = DROPPED_SCHEME.match(value)
     if scheme is None:
-        return HOST_MARK.search(value.partition("/")[0].rpartition("@")[0]) is not None
-    if scheme.group()[:-3].rpartition("::")[2].lower() in {"http", "https"}:
-        return False
-    end = _user_info_end(value, scheme)
+        head = HELPERS.sub("", value, count=1).partition("/")[0]
+        login, _, host = head.rpartition("@")
+        # git reads the host of such a remote before its first `:`, and a host in
+        # brackets that follows an `@` whole.
+        return HOST_MARK.search(login) is not None or (
+            ":" in login and BRACKETED.match(host) is None
+        )
+    # The reader cuts a user info only after a scheme whose name starts with a letter.
+    end = _user_info_end(value, scheme) if SCHEME.match(value) else scheme.end()
     dropped = DROPPED_LOGIN.match(value, end)
     assert dropped is not None  # every part of `DROPPED_LOGIN` may be empty
+    login = dropped.group(1) + dropped.group(2)
+    name = scheme.group()[:-3].rpartition("::")[2].lower()
+    if name in HTTP_LIBRARY and ("?" in login or "#" in login):
+        return True
+    if name in {"http", "https"}:
+        return False
     # Each text ends with its `@`, so joined they hold no mark that none of them holds.
-    before = value[scheme.end() : end] + dropped.group(1) + dropped.group(2)
-    return HOST_MARK.search(before) is not None
+    return HOST_MARK.search(value[scheme.end() : end] + login) is not None
 
 
 def checkout_reference(remote: str) -> str:
@@ -189,10 +208,10 @@ def checkout_reference(remote: str) -> str:
 
 def origin_repo(cwd: str | None = None) -> str:
     """The URL of the checkout's `origin` remote as `checkout_reference` reads it; ''
-    outside a checkout, without that remote, or for an origin whose text before its host
-    holds a `/` or a square bracket, written or percent-encoded, which names no
-    repository. A command sends and prints what `repo_sent` gives for it, or the host
-    and path or the `owner_name` a lookup asks by."""
+    outside a checkout, without that remote, or for an origin git reads the host of from
+    the text before the host it names (`checkout_reference`), which names no repository.
+    A command sends and prints what `repo_sent` gives for it, or the host and path or
+    the `owner_name` a lookup asks by."""
     return checkout_reference(git(["config", "--get", "remote.origin.url"], cwd) or "")
 
 
@@ -201,7 +220,7 @@ def push_remote(root: str, branch: str) -> str:
     git resolves for a push (`branch.<name>.pushRemote`, `remote.pushDefault`, then the
     `branch.<name>.remote` that `git push -u` sets), a remote's name or a URL; '' when git
     names none, or that remote names no repository: one with no repository identity, or
-    one whose text before its host holds a `/` or a square bracket
+    one git reads the host of from the text before the host it names
     (`checkout_reference`)."""
     name = git(["for-each-ref", "--format=%(push:remotename)", f"refs/heads/{branch}"], root)
     url = git(["remote", "get-url", "--push", "--", name], root) if name else None

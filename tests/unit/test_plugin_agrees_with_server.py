@@ -887,10 +887,12 @@ def test_the_plugin_tests_read_the_shared_tables() -> None:
 def test_the_plugin_identity_test_reads_the_shared_identities() -> None:
     """Fails when the text of the plugin's test of a repository's identity no longer
     reads the `identities` section of the shared table under a name, no longer walks its
-    rows as [reference, host/owner/name] pairs, or no longer compares the
-    `host/owner/name` the plugin derives from a row's reference with the row's. The
-    server's and the Python SDK's reductions are held to the same section
-    (tests/unit/test_checkout.py), so without that comparison the plugins could derive
+    rows as [reference, host/owner/name] pairs, no longer compares the `host/owner/name`
+    the plugin's reduction derives from a row's reference with the row's, or no longer
+    compares the identity the plugin reads from the reference as the remote of a
+    checkout with the row's, and with none where the rule of a checkout's remote holds
+    for it. The server's and the Python SDK's reductions are held to the same section
+    (tests/unit/test_checkout.py), so without those comparisons the plugins could derive
     another `host/owner/name` from a reference than the server, and tag a checkout with
     another `repo:<id>`. This case reads the test's text and runs no plugin code: the
     Node case is what holds the reduction to the rows."""
@@ -903,12 +905,22 @@ def test_the_plugin_identity_test_reads_the_shared_identities() -> None:
     walk = re.search(rf"for \(const \[(\w+), (\w+)\] of {read.group(1)}\) \{{", text)
     assert walk, "no case walks the identities rows as pairs"
     # After the walk's opening line, in the rest of the file (the search does not stop
-    # at the walk's end), the plugin's host/owner/name of the reference is held to the row's.
+    # at the walk's end), the plugin's reduction of the reference is held to the row's.
     reference, named = walk.groups()
     body = text[walk.end() :]
+    parts = re.search(rf"const (\w+) = identityParts\({reference}\);", body)
+    assert parts, "the walk no longer reduces a row's reference"
+    joined = rf'{parts.group(1)}\.length >= 3 \? {parts.group(1)}\.slice\(0, 3\)\.join\("/"\) : ""'
+    reduced = rf"assert\.equal\({joined}, {named}\b"
+    assert re.search(reduced, body), "the walk no longer compares the reduction with the row's"
+    # The identity of the reference read as the remote of a checkout is the row's too,
+    # and none where the predicate holds.
     derived = re.search(rf"const (\w+) = repoIdentity\({reference}\);", body)
     assert derived, "the walk no longer derives the identity of a row's reference"
-    compared = rf'assert\.equal\({derived.group(1)}\?\.canonical \?\? "", {named}\b'
+    compared = (
+        rf'assert\.equal\({derived.group(1)}\?\.canonical \?\? "", '
+        rf'hostInLogin\({reference}\) \? "" : {named}\b'
+    )
     assert re.search(compared, body), "the walk no longer compares the identity with the row's"
 
 
@@ -916,8 +928,8 @@ def test_the_plugin_identity_test_reads_the_shared_remotes() -> None:
     """Fails when the text of the plugin's test of a repository's identity no longer
     reads the `remotes` section of the shared table under a name, no longer walks its
     rows as [remote, host/owner/name] pairs, or no longer compares the `host/owner/name`
-    the plugin names a checkout of a row's remote by, and whether the text before the
-    remote's host holds a `/` or a square bracket, with the row's. The server package
+    the plugin names a checkout of a row's remote by, and whether the rule of a
+    checkout's remote holds for it, with the row's. The server package
     and the Python SDK are held to the same section (tests/unit/test_checkout.py), so
     without that comparison the plugins could tag a checkout with a `repo:<id>` where
     a `loom` command names no repository for it. This case reads the test's text and
