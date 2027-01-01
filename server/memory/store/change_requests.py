@@ -61,9 +61,10 @@ _CUT_SAMPLE: Final = 65_536
 _KEPT: Final = "(SELECT memory_id, fingerprint FROM kept)"
 _ONE_THREAD: Final = "\n    SETTINGS max_threads = 1"
 # not a setting: the memory one statement of an open read may hold, past which it is
-# refused, not served (`_ceiling`). A statement holds what its slice holds, far less
-# (`OPEN_READ_SLICE`), so the ceiling catches a fault, or a memory with more change rows
-# than fit under it, whose rows no cut splits.
+# refused, not served (`_ceiling`). A statement holds what its slice holds, at most 69 MiB,
+# where one statement of the whole namespace held up to 847 MiB under FINAL and 233 MiB
+# with its groups spilled to disk (`OPEN_READ_SLICE`). So the ceiling only catches a
+# fault, or a memory with more change rows than fit under it, whose rows no cut splits.
 OPEN_READ_MEMORY: Final = 256 << 20
 # The reason of the 503 an open read past `OPEN_READ_MEMORY` answers.
 OPEN_READ_REFUSED: Final = "open_changes_past_ceiling"
@@ -179,7 +180,11 @@ def _open_sql(kept: str, asked: str) -> str:
     """The changes whose (memory id, fingerprint) is in `kept`, each counted, dated and
     shown by the asks `asked` keeps and every decision on it, with the label of every ask
     of it, each row at its newest version (`_newest_rows`). It holds the rows of those
-    changes alone, at most `OPEN_READ_MAX` of them."""
+    changes alone, at most `OPEN_READ_MAX` of them. It and each slice's statement held at
+    most 69 MiB from 20,000 to 1,000,000 open changes with long texts, where one statement
+    that judged the whole namespace and read its kept changes whole held up to 847 MiB
+    under FINAL, and 233 MiB with no FINAL and its groups spilled to disk
+    (`OPEN_READ_SLICE`), so the ceiling only catches a fault (`OPEN_READ_MEMORY`)."""
     shown = ", ".join(f"last.{i} AS last_{name}" for i, name in enumerate(_SHOWN, start=1))
     return f"""
     WITH argMaxIf(({", ".join(_SHOWN)}), (asked_at, version), {asked}) AS last
