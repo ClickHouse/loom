@@ -606,6 +606,7 @@ def asks_for_coding_source(query: str) -> bool:
         _LOOKUP.search(prose)
         or _EVIDENCE.search(prose)
         or _TEST_REQUEST.search(prose)
+        or any(_EXTRA_REQUEST.search(p) for p in re.split(r"(?<=[.?!;])\s+|\n+", prose))
         or not _implementation_request(prose)
     ):
         return False
