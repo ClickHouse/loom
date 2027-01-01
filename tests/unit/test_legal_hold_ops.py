@@ -2509,7 +2509,7 @@ def test_a_moved_target_stays_held_for_a_reader_of_its_set_and_a_scope_that_cann
 
 
 class _AnswerReads:
-    """The document store as a hold's answer reads it (`legal_holds.documents_repo`), its
+    """The document store as a hold's answer reads it (`legal_holds.documents_store`), its
     label read of the targets failing while `failing`; the reads that take a document
     value go through `sources` and are not touched."""
 
@@ -2537,7 +2537,7 @@ async def test_a_failed_answer_label_read_refuses_a_read_and_degrades_a_stored_c
     corpus.doc(_TYPED.hidden, "a", title="Payroll")
     corpus.seed(7, ("source", "b"), ("document", _TYPED.hidden))
     reads = _AnswerReads()
-    monkeypatch.setattr(legal_holds, "documents_repo", reads)
+    monkeypatch.setattr(legal_holds, "documents_store", reads)
     body = KnowledgeLegalHoldPlaceInput(
         org=ORG, namespace=NS, reason="Matter 2026-14", targets=[_doc(_TYPED.value)]
     )

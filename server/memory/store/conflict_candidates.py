@@ -333,7 +333,8 @@ class WrittenLabel(NamedTuple):
     """The label a write's row is stored with, as its pin guard judges it
     (`pinned_key_holders`): the id of its set (0: unlabelled), the entries it names (the
     row's `input_namespaces`), and whether the write has no caller (`unattended`: a
-    worker's, or one with auth off), whose request scope reads no shadow. `items_read`
+    worker's, or one with auth off), whose request scope reads no shadow and which is told
+    of every pinned row but where it is judged as no principal. `items_read`
     says whether every item of a set that carries items admits the caller, as the request
     that computed or shared the label checked them (`Resolved.names_items`; a caller's
     revision's joined label, by the writer's check of its reads); None where no check of
@@ -387,10 +388,13 @@ async def pinned_key_holders(
     Each is read whatever the caller's label scope admits of it: a row that scope leaves
     out holds the key too, marked `hidden`, so a write the request's per-item mode or a
     capped shadow keeps from its own set's rows is refused beside one rather than let
-    stand beside it, and no refusal names it. A write with no caller hides no row. Where
-    the request's label sets could not be read whole (`shadows_unread`) and its scope does
-    not read a labelled write's set, or a write keeps its row's set that carries items whose
-    check could not be verified, or the gate could not answer for an entry of the set
+    stand beside it, and no refusal names it. A write with no caller hides no row, but for
+    one judged as no principal (`label_scope.judging`): the rows that scope leaves out are
+    hidden from it, as from a request that cannot read them, so it is refused beside a
+    hidden row's own text too and learns nothing of it. Where the request's label sets
+    could not be read whole (`shadows_unread`) and its scope does not read a labelled
+    write's set, or a write keeps its row's set that carries items whose check could not
+    be verified, or the gate could not answer for an entry of the set
     (`_reads_unseen`), whether the caller reads that set is unknown: the write is refused,
     `BackendUnavailableError` 503 `label_state_unavailable`, before any row is read, so the
     refusal is the same whatever pins the set holds. `held_now` judges, at the gate, an
@@ -432,6 +436,7 @@ async def pinned_key_holders(
     if not rows:
         return {}
     label = await label_scope.scope(writer.org, [target])
+    hides = not written.unattended or label_scope.judging()
     holders: dict[tuple[str, str], PinnedHolder] = {}
     for r in rows:  # ranked, one per name: the first of a key and scope holds it
         held = PinnedHolder(
@@ -441,7 +446,7 @@ async def pinned_key_holders(
             session_id=str(r["session_id"]),
             content_sha256=hash_text(r["content_sha256"]),
             own=bool(r["own"]),
-            hidden=not written.unattended and not label_scope.admits(r, label),
+            hidden=hides and not label_scope.admits(r, label),
             held_by=protection.held_by(r),
             version=int(r["version"]),
             high=r["sensitivity"] == HIGH,

@@ -1056,8 +1056,10 @@ def principal_loader(principals: Sequence[AuthorizationClaims]) -> label_scope.L
 
 def unattended_loader() -> label_scope.Loader | None:
     """The loader a write that runs in no request binds (`label_scope.judged_as`): the
-    queue's replay of a deferred `memory.set_from_messages` and the observe worker's
-    distillation of a session, its facts, events, hint and procedure. It is the scope of no
+    queue's replay of a deferred `memory.set_from_messages`, the observe worker's
+    distillation of a session, its facts, events, hint and procedure, the curator's dry run
+    of a drafted answer, `reflection_distill`'s contrast reflection and an instance
+    transfer's `memory.bulk_set` calls. It is the scope of no
     principal (`principal_loader`), whoever asked for the write: the rows every reader of
     the namespace reads, so such a write is judged beside, and supersedes, no row whose
     removal lapsed, and while the removals are unread no row that carries one. No stored

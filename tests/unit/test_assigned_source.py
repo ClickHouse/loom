@@ -1027,6 +1027,33 @@ def test_a_preview_the_rollout_holds_back_is_answered_retryable(registry: _Regis
     assert registry.written == [] and registry.leases == []
 
 
+@pytest.mark.parametrize("read", ["get_source", "active_count"])
+def test_a_preview_beside_the_assignment_that_makes_the_source_describes_the_source(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """Fails when a preview that read no source, and then finds the name taken, or the
+    namespace full, by the assignment that landed in between, is refused as if another
+    source held the name or the last place."""
+    _assign()
+    (row,) = registry.written
+    del registry.rows[row.name]
+
+    # The assignment takes the namespace's last place: after the preview's first read of the
+    # name, or between the name check and the count.
+    monkeypatch.setattr(settings, "knowledge_sources_max_per_namespace", 1)
+    real = getattr(registry, read)
+
+    async def landed(*args: Any, **kw: Any) -> Any:
+        answer = await real(*args, **kw)
+        registry.rows[row.name] = row
+        return 1 if read == "active_count" else answer
+
+    monkeypatch.setattr(source_ops.store, read, landed)
+    out = _preview()
+    assert (out.source_id, out.created, out.changed) == (row.source_id, False, False)
+    assert registry.written == [row]
+
+
 def test_an_assignment_holds_no_more_documents_than_its_own_bound(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
