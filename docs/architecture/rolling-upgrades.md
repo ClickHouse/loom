@@ -39243,9 +39243,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       their caller's label scope admits** (no migration, no setting, no stored form, no
       wire field; `ops._label_scope`, `ops_store.embedding_stub_count`,
       `procedure_plane_health.procedure_plane`). N counts a stub and a procedure only
-      where the condition admits its row, and a run only where the caller is served a
-      live procedural row of its key, so in any org a run of a key with no live
-      procedural row counts for no caller; with no namespace it counts no derived
+      where the condition admits its row, and a run only where the caller is served a live
+      `active` or `conflicted` procedural row of its key, so in any org a run of a deleted
+      or superseded procedure counts for no caller; with no namespace it counts no derived
       shadow's row, and with one it counts the rows of the shadow's label sets the caller
       reads. N-1 counts every row of the namespace's own name, or of every name of the
       org, and every run. Where such rows exist the builds answer differently: N's counts

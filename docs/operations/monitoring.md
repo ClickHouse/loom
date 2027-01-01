@@ -352,13 +352,13 @@ caller's own reach is no health problem, and counts an `unread` one, a read that
 as a warning.
 
 `embedding_stubs` and `procedure_plane` count only the rows the caller's labels let it
-read: a memory row or stub under a removal entry the caller does not hold counts for
-none. A named namespace's counts include the rows of its derived shadow under the label
-sets the caller reads; the org's include no derived shadow's rows. A procedure run counts
-where the caller reads a live procedural row of its key, so a run of a key whose rows are
-all hidden or deleted counts for none, and `procedures_run` counts each namespace's key
-once. Where the caller's label scope cannot be read, both checks
-answer `warn` with `data.read` `unread` and nothing counted
+read: a memory row or stub under a removal entry the caller does not hold counts for none.
+A named namespace's counts include the rows of its derived shadow under the label sets the
+caller reads; the org's include no derived shadow's rows. A procedure run counts where the
+caller reads a live `active` or `conflicted` procedural row of its key, so a run of a key
+whose rows are all hidden, deleted or superseded counts for none, and `procedures_run`
+counts each namespace's key once. Where the caller's label scope cannot be read, both
+checks answer `warn` with `data.read` `unread` and nothing counted
 ([health counts](../architecture/labels.md#health-counts)).
 
 ### Capacity class

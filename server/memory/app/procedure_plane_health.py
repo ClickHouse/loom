@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from server.core import label_scope, naming
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.observability.store.event_reads import MASKED_EVENTS
 
 Status = Literal["ok", "warn", "fail"]
@@ -93,8 +94,9 @@ def fold(row: dict[str, Any] | None, *, window_days: int) -> ProcedurePlane:
     return p
 
 
-# Each key of a target with a live procedural row the caller's label condition admits
-# (`/*served*/`, after `FINAL`), with the active rows and the quarantined ones among them.
+# Each key of a target with a live procedural row of a served status that the caller's
+# label condition admits (`/*served*/`, after `FINAL`), the keys a receipt counts for
+# (`receipt_reads._SERVED_KEYS`), with the active rows and the quarantined ones among them.
 _PROCEDURES = """
 procedures AS (
     SELECT {target} AS target, memory_key,
@@ -102,7 +104,7 @@ procedures AS (
            countIf(status = 'active' AND JSONHas(value, 'quarantined')) AS quarantined_rows
     FROM loom.memory FINAL
     WHERE org = {org:String} AND memory_type = 'procedural' AND tombstoned_at IS NULL
-      AND /*served*/
+      AND status IN {statuses:Array(String)} AND /*served*/
     GROUP BY target, memory_key
 )"""
 
@@ -170,10 +172,16 @@ async def procedure_plane(
     or with None of the whole org, under `scope`, the caller's label scope over the same:
     a procedural row counts only where the scope admits it. A run row carries no label and
     names only its key, under the target's name whichever version ran, so a run counts
-    where the caller is served a live procedural row of its key, as a receipt of a key
-    counts (`receipt_reads._SERVED_KEYS`), and a run of a key with no such row counts for
-    no caller. The packs are calls, counted from their ledger rows."""
-    params: dict[str, Any] = {"org": org, "days": int(window_days), "ns": namespace or "*"}
+    where the caller is served a live procedural row of its key, one of a served status
+    (`SERVED_STATUSES`), as a receipt of a key counts (`receipt_reads._SERVED_KEYS`), and a
+    run of a key with no such row, a deleted or superseded procedure's, counts for no
+    caller. The packs are calls, counted from their ledger rows."""
+    params: dict[str, Any] = {
+        "org": org,
+        "days": int(window_days),
+        "ns": namespace or "*",
+        "statuses": list(SERVED_STATUSES),
+    }
     sql = _PLANE.replace("{masked_events}", MASKED_EVENTS).replace(
         "/*procedures*/", _served_procedures(scope, params)
     )

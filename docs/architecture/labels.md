@@ -7327,11 +7327,12 @@ whose condition reads no derived shadow, so no shadow row counts there.
   `procedure_plane_health.procedure_plane`).
 - A run row carries no label, and a run of a kept version or of a labelled copy is
   recorded under the target's name and the key. So a run counts, with its success and its
-  retention pair, where the caller is served a live procedural row of its key, whichever
-  version ran, as a receipt counts for a key the caller is served
-  (`receipt_reads._SERVED_KEYS`): the procedure read applies the condition in its own
-  `WHERE`, and the runs join the keys it admits by target and key. A key whose every row
-  is hidden counts its runs as a key with no live procedural row does: for no caller.
+  retention pair, where the caller is served a live procedural row of its key, one
+  `active` or `conflicted` (`SERVED_STATUSES`), whichever version ran, as a receipt counts
+  for a key the caller is served (`receipt_reads._SERVED_KEYS`): the procedure read applies
+  the condition in its own `WHERE`, and the runs join the keys it admits by target and
+  key. A key whose every row is hidden counts its runs as a key with no such row does, a
+  deleted or superseded procedure's: for no caller.
 - The packs are calls, counted from their ledger rows. A pack that touched a labelled row
   keeps no arguments (`args_withheld`), as every reader of the ledger sees it, so it counts
   among the packs and shows no procedure.

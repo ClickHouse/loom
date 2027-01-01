@@ -46,7 +46,7 @@ _STUB = (
 _RUN = "org, namespace, memory_key, ok, ts"
 
 _HELD = '{"quarantined": {"at": "x"}}'
-# Each procedural row: (name, writer, key, value, removed, label set, deleted).
+# Each procedural row: (name, writer, key, value, removed, label set, deleted[, status]).
 _PROCEDURES = (
     (NS, "a", "p_shown", "{}", False, 0, False),
     (NS, "a", "p_held", _HELD, False, 0, False),
@@ -58,9 +58,13 @@ _PROCEDURES = (
     # A row the caller reads, beside another writer's deleted row under the removal entry.
     (NS, "a", "p_deleted", "{}", False, 0, False),
     (NS, "b", "p_deleted", "{}", True, 0, True),
+    # A deleted procedure every caller could read, and one a later write replaced.
+    (NS, "a", "p_gone", "{}", False, 0, True),
+    (NS, "a", "p_superseded", "{}", False, 0, False, "superseded"),
 )
 # The runs of each key, all under the namespace they were recorded in, a power of two each
-# so a sum names the keys it counted. `p_none` has no procedural row.
+# so a sum names the keys it counted. `p_none` has no procedural row, `p_gone` a deleted
+# one and `p_superseded` one of a status no read serves by default.
 _RUNS = {
     "p_shown": 1,
     "p_removed": 2,
@@ -68,6 +72,8 @@ _RUNS = {
     "p_both": 8,
     "p_deleted": 16,
     "p_none": 32,
+    "p_gone": 64,
+    "p_superseded": 128,
 }
 # Each stub: (name, key, removed, label set).
 _STUBS = (
@@ -102,9 +108,10 @@ async def _world(tmp_path: Path) -> KeptCH:
         ddl("agent_events_private"),
     )
     rows = ", ".join(
-        f"('{ORG}', '{ns}', '{agent}', '-', '-', '{key}', 'procedural', '{value}', 'active', "
-        f"1, {_reach(removed)}, {label_set}, {'now()' if deleted else 'NULL'})"
-        for ns, agent, key, value, removed, label_set, deleted in _PROCEDURES
+        f"('{ORG}', '{ns}', '{agent}', '-', '-', '{key}', 'procedural', '{value}', "
+        f"'{status[0] if status else 'active'}', 1, {_reach(removed)}, {label_set}, "
+        f"{'now()' if deleted else 'NULL'})"
+        for ns, agent, key, value, removed, label_set, deleted, *status in _PROCEDURES
     )
     await ch.execute(f"INSERT INTO loom.memory ({_MEMORY}) VALUES {rows}")
     stubs = ", ".join(
@@ -171,11 +178,12 @@ def test_an_org_wide_count_leaves_out_every_row_the_callers_labels_hide(
 ) -> None:
     """Fails when the org's counts take the rows of the removal entry the caller does not
     hold and of the derived shadow: 3 stubs, 7 procedures, 3 of them quarantined, and all
-    63 runs over 6 keys. The caller is served 1 stub and 4 procedures, 1 quarantined, and
+    255 runs over 8 keys. The caller is served 1 stub and 4 procedures, 1 quarantined, and
     the runs of the keys it reads a live row of: `p_shown`, `p_both` beside its hidden kept
     version, and `p_deleted` beside another writer's deleted hidden row (1 + 8 + 16). The
     runs of `p_removed` and `p_labelled`, whose every row is hidden, count as those of
-    `p_none`, which has no procedural row: for none."""
+    `p_none`, which has no procedural row, of the deleted `p_gone` and of the superseded
+    `p_superseded`: for none."""
     ch = asyncio.run(_world(tmp_path))
     _health(monkeypatch, ch, ORG_WIDE)
     counted = _counts()
@@ -190,10 +198,10 @@ def test_a_namespace_count_takes_the_label_sets_its_caller_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a namespace's counts read its own name alone, rows of the removal entry the
-    caller does not hold included: 2 stubs, 5 procedures, 2 quarantined, 63 runs. The
+    caller does not hold included: 2 stubs, 5 procedures, 2 quarantined, 255 runs. The
     caller reads the shadow's label set, so its stub, its procedures and their runs count:
-    2 stubs, 6 procedures, 2 quarantined, and the runs of every key but `p_removed` and
-    `p_none` (1 + 4 + 8 + 16)."""
+    2 stubs, 6 procedures, 2 quarantined, and the runs of every key but `p_removed`,
+    `p_none`, `p_gone` and `p_superseded` (1 + 4 + 8 + 16)."""
     ch = asyncio.run(_world(tmp_path))
     _health(monkeypatch, ch, NAMESPACE)
     counted = _counts(NS)
@@ -207,7 +215,8 @@ def test_a_caller_served_every_row_counts_every_row_of_the_namespace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A caller that holds the entry and reads the shadow's set is served every live row of
-    the namespace, and every one counts; the runs of `p_none` still count for none."""
+    the namespace, and every one counts; the runs of `p_none`, `p_gone` and `p_superseded`
+    still count for none."""
     ch = asyncio.run(_world(tmp_path))
     _health(monkeypatch, ch, LabelScope(targets=(NS,), shadows=NAMESPACE.shadows))
     counted = _counts(NS)
