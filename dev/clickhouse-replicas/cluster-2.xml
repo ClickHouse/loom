@@ -1,6 +1,7 @@
 <clickhouse>
     <!-- `default`, the cluster Loom reads every replica through (LOOM_CH_CLUSTER), holds
-         the one shard's replicas. -->
+         the one shard's replicas. A replica runs a read another sends it as the cluster
+         login the compose file sets (CLUSTER_USER). -->
     <remote_servers replace="replace">
         <default>
             <shard>
@@ -8,14 +9,14 @@
                 <replica>
                     <host>ch-1</host>
                     <port>9000</port>
-                    <user>loom</user>
-                    <password>loomdev</password>
+                    <user from_env="CLUSTER_USER"/>
+                    <password from_env="CLUSTER_PASSWORD"/>
                 </replica>
                 <replica>
                     <host>ch-2</host>
                     <port>9000</port>
-                    <user>loom</user>
-                    <password>loomdev</password>
+                    <user from_env="CLUSTER_USER"/>
+                    <password from_env="CLUSTER_PASSWORD"/>
                 </replica>
             </shard>
         </default>

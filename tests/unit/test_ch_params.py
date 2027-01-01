@@ -19,6 +19,7 @@ from server.core.ch import driver_params
 from server.core.ch_params import (
     FIELD_BYTES,
     any_one_of,
+    array_unfolded,
     chunks,
     encodes,
     fits,
@@ -280,6 +281,20 @@ def test_the_unfolded_form_tests_one_list_over_the_parameters_of_the_positive_fo
     assert one_of_unfolded("c", [], "p")[1] == {"p": []}
     sql, params = one_of_unfolded("c", _LONG, "hidden")
     assert sql == "has(arrayConcat({hidden:Array(String)}, {hidden_1:Array(String)}), c)"
+    assert params == one_of("x", _LONG, "hidden")[1]
+
+
+def test_the_unfolded_array_is_one_parameter_or_the_concatenation_of_fitting_ones() -> None:
+    """Fails when an empty list binds no parameter, so a statement that names the array
+    cannot be sent; when a list that fits is cut, or bound in another text than its one
+    parameter; or when a longer one holds a parameter past a field, drops, repeats or
+    reorders a value, or is cut differently from `one_of`."""
+    assert array_unfolded(list[str](), "p") == ("{p:Array(String)}", {"p": []})
+    assert array_unfolded([7, 8], "p", of="UInt64") == ("{p:Array(UInt64)}", {"p": [7, 8]})
+    sql, params = array_unfolded(_LONG, "hidden")
+    assert sql == "arrayConcat({hidden:Array(String)}, {hidden_1:Array(String)})"
+    assert all(fits(part) for part in params.values())
+    assert [value for part in params.values() for value in part] == _LONG
     assert params == one_of("x", _LONG, "hidden")[1]
 
 

@@ -659,9 +659,7 @@ async def end_statements(client: Any, process: str, cluster: str) -> None:
     params = {"tag": process}
     if (await cell_ch.read_topology(client, cluster=cluster)).multi:
         await client.execute(
-            f"KILL QUERY ON CLUSTER {ch_names.quote(cluster)} {where} SYNC",
-            params,
-            settings=ch_errors.DDL_FAIL_WITHOUT_ROWS,
+            f"KILL QUERY ON CLUSTER {ch_names.quote(cluster)} {where} SYNC", params
         )
         processes = f"clusterAllReplicas('{cluster}', system.processes)"
     else:

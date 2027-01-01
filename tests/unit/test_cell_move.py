@@ -533,9 +533,8 @@ async def test_a_takeover_ends_a_replaced_runs_statements_on_every_server_of_the
         "KILL QUERY ON CLUSTER default",
         "SELECT count() AS n FROM clusterAllReplicas('default', system.processes)",
     ]
-    # No status rows before an error, which the client would take for a dropped connection
-    # and send the KILL again.
-    assert several.settings == [{"distributed_ddl_output_mode": "none"}]
+    # `execute` gives an ON CLUSTER statement its output mode.
+    assert several.settings == [None]
     one = _Killer(servers=1)
     await cell_move.end_statements(one, "tag", "default")
     assert one.sent == ["KILL QUERY", "SELECT count() AS n FROM system.processes"]

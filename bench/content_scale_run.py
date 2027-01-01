@@ -91,6 +91,7 @@ from bench import content_scale_rig as rig
 from bench import content_scale_slices as slices
 from server.core import ch, content_directory, pg
 from server.erasure.app import content_masking
+from server.erasure.store import content_passes
 from server.knowledge.app import content_search, shard_reads
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain.content_seal import doc_address
@@ -740,15 +741,17 @@ async def _loaded(
 async def mask_ended(shard: int, entries: Iterable[content_directory.Entry]) -> None:
     """When a deletion ended a version in one of `entries`' namespaces, as an earlier run's
     last sections do, the masking pass run on `shard` once that version is past the
-    recount's settle time, up to which the pass stages heads: it takes the version's code
-    rows, postings and chunk terms, and of a pass that run cut short, what that pass left.
-    The pass leaves a deleted version's org list rows (`census.CONTENT_MASKS`). A run that
-    ended nothing runs no pass, as a fresh run runs none before its last sections."""
+    recount's settle time, up to which the pass stages heads, then its daily step: they take
+    the version's code rows, chunk terms, postings and pairs, and of a pass that run cut
+    short, what that pass left. The pass leaves a deleted version's org list rows
+    (`census.CONTENT_MASKS`). A run that ended nothing runs no pass, as a fresh run runs none
+    before its last sections."""
     if not await load.any_ended(shard, entries):
         return
     # A second past the settle time, so the servers' clock puts the heads before the cutoff.
     await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
     await masking_pass(shard)
+    await daily_step(shard)
 
 
 async def masking_pass(shard: int) -> None:
@@ -757,6 +760,14 @@ async def masking_pass(shard: int) -> None:
     done = await asyncio.create_task(content_masking.run([shard]))
     if done.shards != 1:
         raise SystemExit("the masking pass failed on the shard: its warning says why")
+
+
+async def daily_step(shard: int) -> None:
+    """The masking pass's daily step on `shard`, its statements under the pass's query tag
+    and the caller's tag kept for its own."""
+    with ch.query_tag(load.MASKING_TAG):
+        c = await content_directory.writer_client(shard)
+        await content_masking.mask_postings(c, await content_passes.now(c))
 
 
 async def _on_stack(

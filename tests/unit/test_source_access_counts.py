@@ -119,6 +119,7 @@ def _filled(admin: bool) -> tuple[KnowledgeSourceEntry, KnowledgeSourceEntry, bo
             _Viewer(admin),  # type: ignore[arg-type]
             NOW,
             op=OP,
+            counted=True,  # a caller whose labels hide no copy
         )
         return request_work.mirror_marked()
 
@@ -165,6 +166,7 @@ def test_a_stale_count_that_cannot_be_read_is_null_and_noted(mirror: _Mirror) ->
             _Viewer(True),  # type: ignore[arg-type]
             NOW,
             op=OP,
+            counted=True,
         )
         return entry, degradations.current()
 

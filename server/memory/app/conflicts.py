@@ -58,6 +58,7 @@ from server.identity.domain.read_scope import (
     row_in_read_scope,
     scope_and,
 )
+from server.memory.app.provenance import writer_actor
 from server.memory.app.retrieval import memory_vector_leg
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import (
@@ -1258,11 +1259,17 @@ async def apply_refines(
 
     # A proposal (a fact on trial) retires nothing, whichever path reached this verdict.
     # Sequential: the row was just written, and a replica behind it would answer an earlier
-    # version of its key.
+    # version of its key. The writer's own rows are read whatever label sets its caller
+    # reads: a labelled write finds its row in the shadow it is stored in.
     try:
         with sequential_reads():
             new_row = await get_by_id(
-                new_memory_id, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE
+                new_memory_id,
+                org=org,
+                namespace=namespace,
+                ch=ch,
+                scope=WHOLE_NAMESPACE,
+                own_actor=writer_actor(),
             )
     except Exception:  # unreadable: an inline verdict applies, a late one fails its step
         if expected_sha256:
