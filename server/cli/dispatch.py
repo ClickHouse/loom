@@ -96,14 +96,16 @@ def one_line_exit(error: BaseException) -> tuple[int, str] | None:
     sealing root, the saved model configuration that every connected command opens among
     them, where none is configured in this shell or the key manager has not unwrapped it in
     this process, so run it again once it answers), or an embedder without its key or
-    package (`EmbedderKeyMissing`, `EmbedderExtraMissing`, as the server refuses to start:
-    the message names the fix, and the saved configuration that serves where the command
-    loaded one); 1 for a returned command's failed shutdown (`unfinished_line`). A `loom
-    code` command's runner (`code_run._run`) reads it too, to log no traceback and record
-    that code."""
+    package (`EmbedderKeyMissing`, `EmbedderExtraMissing`) or whose cl100k encoding does not
+    load (`TokenEncoderUnavailable`), each as the server refuses to start: the message names
+    the fix (for cl100k, the file in TIKTOKEN_CACHE_DIR), and the saved configuration that
+    serves where the command loaded one; 1 for a returned command's failed shutdown
+    (`unfinished_line`). A `loom code` command's runner (`code_run._run`) reads it too, to
+    log no traceback and record that code."""
     from server.core.mode_steps import StepOpen
     from server.core.pg import AuthorityMismatch
     from server.core.secrets_at_rest import NoSealingRoot, SealingUnavailable
+    from server.embedding._provider import TokenEncoderUnavailable
     from server.embedding.embedder import EmbedderExtraMissing, EmbedderKeyMissing
     from server.insights.app.provider_command import unfinished_line
 
@@ -111,7 +113,9 @@ def one_line_exit(error: BaseException) -> tuple[int, str] | None:
         from server.auth import sealing
 
         return 2, sealing.configuration_refusal() or str(error)
-    if isinstance(error, AuthorityMismatch | StepOpen | EmbedderKeyMissing | EmbedderExtraMissing):
+    if isinstance(error, AuthorityMismatch | StepOpen):
+        return 2, str(error)
+    if isinstance(error, EmbedderKeyMissing | EmbedderExtraMissing | TokenEncoderUnavailable):
         return 2, str(error)
     line = unfinished_line(error)
     return None if line is None else (1, line)

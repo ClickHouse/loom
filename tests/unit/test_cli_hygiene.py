@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import re
+import time
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -450,6 +451,68 @@ def test_loom_knowledge_sync_without_the_embedders_key_prints_one_line_and_exits
         "✗ LOOM_EMBEDDING_MODEL=text-embedding-3-large needs OPENAI_API_KEY, which is not set."
     )
     assert captured.out == ""
+
+
+# A cl100k load that failed in this process, answered from memory: no file is read and
+# nothing is fetched while it stands.
+_UNLOADED = (
+    "the cl100k encoding did not load (OSError): put the file in the directory "
+    "TIKTOKEN_CACHE_DIR names"
+)
+
+
+@pytest.fixture
+def cl100k_unloaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.embedding import _provider
+
+    monkeypatch.setattr(_provider, "_loaded", None)
+    monkeypatch.setattr(_provider, "_failed", (time.monotonic(), _UNLOADED))
+
+
+@pytest.mark.usefixtures("cl100k_unloaded")
+def test_loom_knowledge_sync_under_an_embedder_whose_cl100k_does_not_load_prints_the_boots_refusal_and_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The embedder builds with its key, but its first count cannot load the encoding: the
+    sync refuses before its pass with what the boot refuses to start on, where the pass
+    would hold each write as through an embedder outage. Fails with the sync checking only
+    the key and the package."""
+    from server import boot
+    from server.cli import app as cli_app
+    from server.embedding._provider import TokenEncoderUnavailable
+
+    async def snapshots() -> list[object]:
+        raise AssertionError("no token state is read without an embedder")
+
+    _stub_embedding_command(monkeypatch, lambda: None)
+    monkeypatch.setattr(boot, "start_token_snapshots", snapshots)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+
+    argv = ["knowledge", "sync", "--org", "acme", "--namespace", "repo"]
+    assert cli_app.main(argv) == 2
+    captured = capsys.readouterr()
+    assert captured.err.strip().splitlines() == [f"✗ {_UNLOADED}"]
+    assert captured.out == ""
+    with pytest.raises(TokenEncoderUnavailable) as refused:
+        boot.require_embedder()
+    assert str(refused.value) == _UNLOADED
+
+
+@pytest.mark.usefixtures("cl100k_unloaded")
+def test_an_embedding_command_whose_cl100k_does_not_load_prints_one_line_and_exits_2(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`loom reembed` and the rest print the refusal, which names the fix, not a
+    traceback."""
+    from server.cli.dispatch import _dispatch, one_line_exit
+    from server.embedding._provider import TokenEncoderUnavailable, count_tokens
+
+    def _func(_: argparse.Namespace) -> int:
+        return count_tokens("a text to embed")
+
+    assert _dispatch(argparse.Namespace(cmd="reembed", func=_func)) == 2
+    assert capsys.readouterr().err.strip().splitlines() == [f"✗ {_UNLOADED}"]
+    assert one_line_exit(TokenEncoderUnavailable("x")) == (2, "x")
 
 
 @pytest.mark.parametrize("llm", [True, False], ids=["with-llm", "embedding-only"])

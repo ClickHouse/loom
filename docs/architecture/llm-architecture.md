@@ -340,8 +340,11 @@ embedder counts with cl100k loads it as it starts and refuses to start when it c
 before it enrolls where the environment's embedder or the committed saved configuration's
 is such a one ([selection](#selection)), as `loom doctor`'s `token_encoder` line fails
 then, grading a saved configuration's embedder by that configuration's provider: no other
-count stands in for it. Where a count runs without that load, as under a configuration
-saved later, a failed load is answered from memory for a minute before the next one tries
+count stands in for it. `loom knowledge sync` refuses before its pass with the boot's
+answer (`embedder.start_refusal`), and any other `loom` command that meets the refusal,
+such as `loom reembed`, prints its message, which names `TIKTOKEN_CACHE_DIR`, and exits
+with code 2. Where a count runs without that load, as under a configuration saved later, a
+failed load is answered from memory for a minute before the next one tries
 (`_provider.RELOAD_AFTER_S`). It is answered as an embedder that does not answer
 (`TokenEncoderUnavailable` is a `ProviderUnavailableError`): an op gets
 `PROVIDER_UNAVAILABLE`, nothing is sent, and the embedding workers' probe goes unanswered,
