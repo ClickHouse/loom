@@ -26,7 +26,6 @@ import logging
 import os
 import random
 import shutil
-import signal
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Sequence
@@ -76,6 +75,9 @@ _JITTER_S = 30.0
 # (an entry added a moment ago).
 _SWEEP_MIN_AGE_S = 600.0
 _GC_MARK = "loom-gc-at"
+# The partial pack files a killed gc, repack or fetch leaves in `objects/pack`: git's own
+# temporary files, which only `git prune` deletes, and the packs a repack had not renamed.
+_PACK_TEMP_PREFIXES = ("tmp_", ".tmp-")
 _LOCK_SUFFIXES = (".clone-lock", ".fetch-lock", ".gc-lock")
 
 # git_dirs the warm-up will clone and has not started yet.
@@ -510,10 +512,12 @@ async def gc_if_due(git_dir: str, *, hold: Sequence[int] = ()) -> None:
     with its mirror) is never rewritten. Between gcs, more than `code_mirror_gc_pack_limit`
     packs get a geometric repack, which merges the small ones and leaves the large one,
     under the same room check. The git job inherits the descriptors in `hold` (the lock
-    of the checkout it runs in, `git_locks`)."""
+    of the checkout it runs in, `git_locks`). First it deletes the stale partial pack
+    files a killed gc, repack or fetch left (`_remove_stale_pack_temps`)."""
     hours = float(settings.code_mirror_gc_interval_h)
     if hours <= 0:
         return
+    await asyncio.to_thread(_remove_stale_pack_temps, git_dir)
     due = _mark_age_s(git_dir, _GC_MARK) >= hours * 3600
     if not due and _unkept_packs(git_dir) <= int(settings.code_mirror_gc_pack_limit):
         return
@@ -564,10 +568,22 @@ async def _low_priority_git(git_dir: str, *args: str, hold: Sequence[int] = ()) 
     finally:
         if proc.returncode is None:  # timed out, or a cancelled pass
             # the whole group: a gc's repack and pack-objects inherited `hold` too
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            await proc.wait()
+            await gitrepo.kill_and_reap(proc, group=True)
     return rc
+
+
+def _remove_stale_pack_temps(git_dir: str) -> None:
+    """Delete the partial pack files in `git_dir` older than the longest a gc or fetch may
+    run: a live one made its files within that time. A gc runs with `--no-prune`, so
+    nothing else deletes what a killed one left."""
+    bound = max(settings.code_mirror_gc_timeout_s, settings.code_git_fetch_timeout_s)
+    cutoff = time.time() - float(bound)
+    with contextlib.suppress(OSError), os.scandir(os.path.join(git_dir, "objects", "pack")) as it:
+        for entry in it:
+            if entry.name.startswith(_PACK_TEMP_PREFIXES):
+                with contextlib.suppress(OSError):
+                    if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                        os.unlink(entry.path)
 
 
 def _tree_bytes(path: str) -> int:

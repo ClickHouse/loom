@@ -563,3 +563,49 @@ async def test_a_checkout_gc_ended_early_ends_the_repack_it_started(
     finally:
         os.close(fd)
     await asyncio.wait_for(_until(lambda: _free(lock)), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_the_partial_pack_a_killed_gc_left_goes_at_the_next_gc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gc killed mid-write leaves the pack files its repack had not finished, and the gc
+    runs without the prune that would delete them. The next `gc_if_due` deletes those
+    older than the longest a gc or fetch runs, and keeps a younger one a live fetch of
+    the mirror may be writing."""
+    git_dir, bin_dir = tmp_path / "r.git", tmp_path / "bin"
+    git(tmp_path, "init", "-q", "--bare", str(git_dir))
+    packs = git_dir / "objects" / "pack"
+    bin_dir.mkdir()
+    fake_gc = bin_dir / "git"  # its pack-objects writes, and is killed before it renames
+    fake_gc.write_text(
+        '#!/bin/sh\nsh -c \'echo x > "$PACKS/tmp_pack_a"; echo x > "$PACKS/.tmp-1-pack-a.pack";'
+        " exec sleep 30' &\nwait\n"
+    )
+    fake_gc.chmod(0o755)
+    real_env = mirrors.gitrepo.auth_env
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "PACKS": str(packs)}
+    monkeypatch.setattr(mirrors.gitrepo, "auth_env", lambda: env)
+    monkeypatch.setattr(settings, "code_mirror_gc_timeout_s", 60)
+    monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 600)
+    gc = asyncio.create_task(mirrors._low_priority_git(str(git_dir), "gc"))
+    left = [packs / "tmp_pack_a", packs / ".tmp-1-pack-a.pack"]
+    await asyncio.wait_for(_until(lambda: all(p.exists() for p in left)), timeout=10)
+    gc.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await gc
+    assert all(p.exists() for p in left)  # what the kill leaves
+
+    at = time.time() - 601
+    for path in left:
+        os.utime(path, (at, at))
+    live = packs / "tmp_pack_b"
+    live.write_text("x")
+    at = time.time() - 120  # past the gc's timeout, not the fetch's
+    os.utime(live, (at, at))
+    monkeypatch.setattr(mirrors.gitrepo, "auth_env", real_env)
+    monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 0.0)
+    monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 168.0)
+    await mirrors.gc_if_due(str(git_dir))
+    assert (git_dir / mirrors._GC_MARK).exists()  # the gc ran
+    assert sorted(p.name for p in packs.iterdir() if "tmp" in p.name) == ["tmp_pack_b"]
