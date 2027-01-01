@@ -94,9 +94,7 @@ def _declaration(unit: CodeUnit) -> tuple[str, str] | None:
     if unit.kind != "function":
         return None
     code = _clean(_lines(unit))
-    # The braces in an empty interface type do not start the function body.
-    # Keep offsets into the original line for the delimiter check below.
-    head = _DECL.match(re.sub(r"\binterface\{\}", "interface  ", code.partition("\n")[0]))
+    head = _DECL.match(code)
     if not head or not code.endswith("}"):
         return None
     receiver, owner, name = head.groups("")
