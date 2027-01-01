@@ -1407,6 +1407,16 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.label_heads_by_identity_keys(
         [(ORG, NS, AGENT, "-", "-", "k1")], ch=ch, include_tombstoned=True
     )
+    # A restore's and a capture recheck's read of every head of their ids in a shadow,
+    # deleted ones too, which locates the ids' keys through an external table of the ids
+    await M.heads_of_ids_for_write(
+        ORG,
+        NS,
+        ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"],
+        ch=ch,
+        strong=True,
+        include_tombstoned=True,
+    )
     # and each key's live vector row, whose resolver mark a stub of the same text keeps
     await M.conflict_marks([(ORG, NS, AGENT, "-", "-", "k1")], model="m", ch=ch)
     # The sensitivity sweep's owed facts read ClickHouse's head version
@@ -1834,6 +1844,8 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
         await change_requests.open_page(ORG, NS, after=first, ch=ch)
     await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
+    # the labelled asks a decision move records the labels of
+    await change_requests.labelled_asks(ORG, NS, [_REF_MID], ch=ch)
     await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
 
 
@@ -1858,6 +1870,7 @@ _CHANGE_ROWS = rows_by_substring(
                 "asked": 1,
                 "agents": 1,
                 "last_asked": datetime(2026, 1, 1),
+                "labels": [],
             }
         ],
     }

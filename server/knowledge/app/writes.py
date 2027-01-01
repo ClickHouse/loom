@@ -715,12 +715,14 @@ async def _entries_left_out(
 
 
 async def head_refusal(org: str, namespace: str, uri: str) -> HeadMoved:
-    """The 409 of a delete or a removal of `uri`, a source with a head above the row its
-    caller read, which `unpublished_head` named or the commit of a single delete's
-    tombstone refused: HeadUnpublished when the head is at one version before and after
-    a read of the document that answers a row below it or none (`_heads_left_out`), else
-    HeadMoved: a write committed since the caller's read of the document, which is what
-    that text says. Read only for a refusal."""
+    """The 409 of a delete, a removal or a metadata edit of `uri`, a source with a head
+    above the row its caller read, which `unpublished_head` named or the commit of a
+    single delete's tombstone or of an edit's row refused: HeadUnpublished when the head
+    is at one version before and after a read of the document that answers a row below
+    it or none (`_heads_left_out`), else HeadMoved: a write committed since the caller's
+    read of the document, which is what that text says. Read only for a refusal, and for
+    a guarded single delete or edit refused so, which answers the `conflict` it marks
+    (`_head_conflict`)."""
     committed = await documents_repo.head_versions(org, namespace, [uri])
     rows = await documents_repo.head_columns(
         org, namespace, [uri], (), deleted=True, own_write=True
@@ -729,6 +731,29 @@ async def head_refusal(org: str, namespace: str, uri: str) -> HeadMoved:
     if await _heads_left_out(org, namespace, committed, versions):
         return HeadUnpublished(uri)
     return HeadMoved(uri)
+
+
+def _head_conflict(live: write_outcome.Live, refusal: HeadMoved) -> write_outcome.Settled:
+    """The `conflict` of a guarded delete or metadata edit where an unguarded one is
+    refused with `refusal` (`head_refusal`), naming `live`: marked `unpublished` for a
+    head the read of the document leaves out (`HeadUnpublished`), as a guarded text
+    write's over one (`_settle_left_out`), so its note says what ends it
+    (`_unpublished_note`)."""
+    unpublished = isinstance(refusal, HeadUnpublished)
+    return write_outcome.Settled("conflict", live, live.current(), unpublished=unpublished)
+
+
+def _unpublished_note(settled: write_outcome.Settled, uri: str) -> str:
+    """The note of a guarded write, metadata edit or delete of `uri`, or of a bulk add's
+    guarded entry, that stored nothing over a head the read of the document leaves out
+    (`write_outcome.Settled.unpublished`): reading it again answers the same row, so the
+    note says what ends that. '' for any other."""
+    return _unpublished_text(uri) if settled.unpublished else ""
+
+
+def _unpublished_text(uri: str) -> str:
+    """`_unpublished_note`'s text for `uri`."""
+    return mark_notes.refusal_text("conflict_unpublished", uri=uri)
 
 
 async def _retire_leftovers(
@@ -3382,12 +3407,9 @@ async def _unstored[A: (KnowledgeAddOutput, KnowledgeUpsertOutput)](
             "link_warnings": document_effects.link_warnings_out(r.anchors),
         }
     current = settled.current
-    if settled.unpublished:  # reading it again answers the same row
-        note = mark_notes.refusal_text("conflict_unpublished", uri=body.source_uri)
-    elif current is not None and body.expected_revision is not None:
+    note = _unpublished_note(settled, body.source_uri)
+    if not note and current is not None and body.expected_revision is not None:
         note = mark_notes.conflict_note(body.source_uri, current, expected=body.expected_revision)
-    else:
-        note = ""
     return answer(
         doc_id=settled.live.doc_id,
         chunks_created=0,
@@ -4345,17 +4367,20 @@ def _delete_answer(
     )
 
 
-def _delete_conflict(current: write_outcome.DocumentCurrent) -> KnowledgeDeleteOutput:
-    """`knowledge.delete`'s answer when the live revision, `current`, is not the one it
-    named: the document is kept."""
+def _delete_conflict(settled: write_outcome.Settled, uri: str) -> KnowledgeDeleteOutput:
+    """`knowledge.delete`'s answer for the `conflict` `settled` of `uri`: the live
+    revision is not the one it named, or a head above the row it read refused it
+    (`_head_conflict`). The document is kept, and the note says when reading it again
+    changes nothing (`_unpublished_note`)."""
     return KnowledgeDeleteOutput(
         deleted=False,
         chunks_tombstoned=0,
         outcome="conflict",
-        revision=current.revision,
+        revision=settled.live.revision,
         written=False,
         conflict=True,
-        current=current,
+        current=settled.current,
+        note=_unpublished_note(settled, uri),
     )
 
 
@@ -4380,7 +4405,10 @@ async def _delete(
     may be that head's own at any version, as a metadata edit keeps an older version's and a
     deleted head can leave some below its tombstone, and stay for whoever is served it. Over
     a served live row the tombstone's commit refuses over any head above, one the request is
-    not served too (`head_refusal`, or a `conflict` when guarded)."""
+    not served too (`head_refusal`, or a `conflict` when guarded, whose note says reading
+    again changes nothing where that refusal is HeadUnpublished): the address holds one
+    head under the name, so the tombstone could land only by replacing that head, which no
+    read serves, and answering `deleted` without it would leave the row served."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     org, uri = input.org, input.source_uri
@@ -4395,13 +4423,14 @@ async def _delete(
         doc, active = None, 0
     live = write_outcome.live_of(doc)
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
-        return _delete_conflict(current)
+        return _delete_conflict(write_outcome.Settled("conflict", live, current), uri)
     above = None if live.exists else (await _heads_above(org, namespace, read)).get(uri)
     if above is not None and _may_serve_head(above, namespace, scope):
         # A head above the row this delete read: nothing of the source is deleted or recorded.
+        refusal = await head_refusal(org, namespace, uri)
         if input.expected_revision is None:
-            raise await head_refusal(org, namespace, uri)
-        return _delete_conflict(live.current())
+            raise refusal
+        return _delete_conflict(_head_conflict(live, refusal), uri)
     if above is not None:
         # The address's newest head is one the caller is not served: the chunks there are
         # counted as none, so none is retired.
@@ -4489,12 +4518,13 @@ async def _delete_found(
             governance_journal.removed_nothing()
             if not isinstance(refused, HeadMoved):
                 raise
+            # The commit refused over a head above the row this delete read: say which.
+            refusal = await head_refusal(org, namespace, uri)
             if input.expected_revision is None:
-                # The commit refused over a head above the row this delete read: say which.
-                raise await head_refusal(org, namespace, uri) from refused
+                raise refusal from refused
             # A head the caller's labels hide is named as none, as a deleted one is.
             moved = await _settled_after_head_moved(org, namespace, uri, scope=scope)
-            return _delete_conflict(moved.live.current())
+            return _delete_conflict(_head_conflict(moved.live, refusal), uri)
         effects = await document_effects.after_delete(
             WriteContext.deleted(doc, route="knowledge.delete", actor=writer_actor())
         )
@@ -4862,17 +4892,22 @@ async def _edit_under_claim(
     nothing to change, reindex or link, then a `conflict` with `expected_revision`), the
     `confirm` planned, and its row stored over it when anything changed, then the
     confirm: a refused or conflicting confirm, or a row the head refuses, writes nothing
-    of the call. `masked_heads`: the new title and description `_masked_heads` gave for
-    `existing`, masked again only when the live row names another source. `admission`:
-    the suites' answer for the edit of `existing`, read again when the document moved
-    since. `links`: the resolved `replaces`, applied to the live row when nothing else
-    changed. The edit's row is stored under the name `existing` is, the namespace or its
-    derived shadow, judged by the namespace's rules. The head read there is one the
-    request's label scope admits (`_seen`): one another writer stored since under a label
-    the caller does not read answers as a missing document, and a conflict names no such
-    head. An edit not yet published raises its refusal with the edit
-    (`pg_lease.answered`), and with the failure of the `replaces` or the `confirm` it sent
-    (`_beside`)."""
+    of the call. A row the commit refuses over a head above the one read answers the 409
+    `head_refusal` chooses, or with `expected_revision` the `conflict` it marks
+    (`_head_conflict`), whose note says that reading again changes nothing where that 409
+    is HeadUnpublished, whether or not the request is served that head: the address holds
+    one head under the name, so the row could land only by replacing it, and the reads
+    that choose take no label scope. `masked_heads`: the new title and description
+    `_masked_heads` gave for `existing`, masked again only when the live row names
+    another source. `admission`: the suites' answer for the edit of `existing`, read
+    again when the document moved since. `links`: the resolved `replaces`, applied to the
+    live row when nothing else changed. The edit's row is stored under the name
+    `existing` is, the namespace or its derived shadow, judged by the namespace's rules.
+    The head read there is one the request's label scope admits (`_seen`): one another
+    writer stored since under a label the caller does not read answers as a missing
+    document, and a conflict names no such head. An edit not yet published raises its
+    refusal with the edit (`pg_lease.answered`), and with the failure of the `replaces`
+    or the `confirm` it sent (`_beside`)."""
     held_until = time.monotonic() + source_claims.SOURCE_CLAIM_S
     org, ns, uri = input.org, input.namespace, input.source_uri
     scope = await label_scope.scope(org, [ns])
@@ -4935,10 +4970,8 @@ async def _edit_under_claim(
         await _store_edit(live, row, admission, shown.flags if shown else None)
     except PublicationPending as e:  # committed: all that follows the row still runs
         pending = e
-    except HeadMoved:  # neither the row nor the confirm is written
-        if input.expected_revision is None:
-            raise
-        settled = await _settled_after_head_moved(org, live.namespace, uri, scope=scope)
+    except HeadMoved as refused:  # neither the row nor the confirm is written
+        settled = await _refused_edit_conflict(input, live.namespace, refused, scope)
         return _Edit(live, edited, changed, live.version, settled=settled)
     if pending is None:  # stored: its audit rows come before any effect can fail
         await _audit_edit(input, live, edited, shown)
@@ -4967,6 +5000,24 @@ async def _edit_under_claim(
         ),
         pending,
     )
+
+
+async def _refused_edit_conflict(
+    input: KnowledgeUpdateMetadataInput,
+    namespace: str,
+    refused: HeadMoved,
+    scope: LabelScope | None,
+) -> write_outcome.Settled:
+    """The answer of an edit of `input` whose row, stored under `namespace`, the commit
+    refused (`refused`) over a head above the row the edit read: the 409 `head_refusal`
+    chooses, raised, or with `expected_revision` the `conflict` it marks
+    (`_head_conflict`), naming the head read now as `scope` sees it."""
+    org, uri = input.org, input.source_uri
+    refusal = await head_refusal(org, namespace, uri)
+    if input.expected_revision is None:
+        raise refusal from refused
+    moved = await _settled_after_head_moved(org, namespace, uri, scope=scope)
+    return _head_conflict(moved.live, refusal)
 
 
 async def _audit_edit(
@@ -5121,7 +5172,8 @@ def _metadata_settled(
     live: DocumentRow, settled: write_outcome.Settled, shown: list[str] | None
 ) -> KnowledgeUpdateMetadataOutput:
     """`knowledge.update_metadata`'s answer when it stored nothing: the document `live`,
-    as the claim read it."""
+    as the claim read it, and for a `conflict` the note that says when reading it again
+    changes nothing (`_unpublished_note`)."""
     return KnowledgeUpdateMetadataOutput(
         updated=False,
         title=live.title,
@@ -5135,6 +5187,7 @@ def _metadata_settled(
         written=False,
         conflict=settled.current is not None,
         current=settled.current,
+        note=_unpublished_note(settled, live.source_uri),
         hidden_visible=shown,
         **_protection_of(live),
     )
@@ -5585,7 +5638,8 @@ def _entry_outcome(
 
 def _entry_settled(uri: str, settled: write_outcome.Settled) -> _KnowledgeBulkEntryOutcome:
     """The outcome of an entry that stored nothing: `unchanged`, or a `conflict` naming
-    the live document."""
+    the live document, whose note says when reading it again changes nothing
+    (`_unpublished_note`)."""
     return _KnowledgeBulkEntryOutcome(
         source_uri=uri,
         outcome=settled.outcome,
@@ -5593,6 +5647,7 @@ def _entry_settled(uri: str, settled: write_outcome.Settled) -> _KnowledgeBulkEn
         written=False,
         conflict=settled.current is not None,
         current=settled.current,
+        note=_unpublished_note(settled, uri),
     )
 
 
@@ -7259,6 +7314,8 @@ async def _bulk_entry_alone(
         written=bool(r.written),
         conflict=r.conflict,
         current=r.current,
+        # Only the note an entry of the batch carries: an upsert's has others.
+        note=r.note if r.note == _unpublished_text(e.source_uri) else "",
         draft_id=r.draft_id,
         content_sha256=r.content_sha256,
         anchor_warnings=r.anchor_warnings,

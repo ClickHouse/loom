@@ -22,10 +22,14 @@ many parameters as it needs.
 A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
 measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one
 that refuses it, with 422.
+
+A list one statement reads whole however long it is travels instead as an external table
+in the request's body (`column_file`), which no field limit bounds.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any
 from urllib.parse import quote
@@ -338,3 +342,14 @@ def encodes(value: object) -> bool:
     if isinstance(value, dict):
         return all(encodes(key) and encodes(item) for key, item in value.items())
     return True
+
+
+def column_file(name: str, column: str, values: Iterable[str]) -> dict[str, Any]:
+    """`ExternalData` file arguments for the table `name` of one String `column`, as JSON
+    lines, so a value of any bytes travels whole."""
+    return {
+        "file_name": name,
+        "data": "\n".join(json.dumps({column: v}) for v in values).encode(),
+        "fmt": "JSONEachRow",
+        "structure": [f"{column} String"],
+    }

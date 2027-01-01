@@ -284,15 +284,17 @@ async def _replacers(org: str, pages: set[Address]) -> _Replacers:
     """`pages`, the replacers the reverse read found, as the reader may know of them: those
     whose newest row, a deleted one included, a label hides from the reader
     (`documents.label_judged`: a derived shadow's row of a set the reader lacks, a row that
-    carries a removal it does not hold); of the others, those the reader reads and the
-    live ones, with their titles (`titled`). The reach of each is asked as a links read
-    asks it of a row its label check admitted (`link_targets.reached_rows`): a derived
-    shadow's row's through its target, and only for a row the label check kept, so one
-    where it found no row stays unreadable. A hidden one runs no reach check and no
-    titles read, and every statement counts in no part of the request
-    (`item_links_read.uncounted`), since what each read costs follows rows the reader may
-    not read. A label check that fails takes the replacers it was to judge as hidden and
-    marks the answer the server's (`_label_judged`). Nothing is read for no page.
+    carries a removal it does not hold, a target's tombstone that such a row in the shadow
+    outranks, as a labelled write leaves when it moves a document there); of the others,
+    those the reader reads and the live ones, with their titles (`titled`). The reach of
+    each is asked as a links read asks it of a row its label check admitted
+    (`link_targets.reached_rows`): a derived shadow's row's through its target, and only
+    for a row the label check kept, so one where it found no row stays unreadable. A
+    hidden one runs no reach check and no titles read, and every statement counts in no
+    part of the request (`item_links_read.uncounted`), since what each read costs follows
+    rows the reader may not read. A label check that fails takes the replacers it was to
+    judge as hidden and marks the answer the server's (`_label_judged`). Nothing is read
+    for no page.
 
     The label check builds the label scope of each replacer's namespace, which only the
     replacer's own edge may have brought into the request, so what those scopes note stays
@@ -344,7 +346,10 @@ def _row_label(kept: Mapping[str, Any] | None, read: Titled | None) -> dict[str,
     none, so the record takes what any row of its namespace could carry
     (`Served.fallback_shadows`, `fallback_targets`): a revision stored between the label
     check and the titles read, whose title the reply serves, or a namespace whose rows the
-    condition leaves none out, where the label check reads nothing."""
+    condition leaves none out, where the label check reads nothing: in an org that holds
+    no labelled row, or a mirror or a code store, whose check judges no deleted head.
+    Outside those, in an org that may hold one, the check reads every replacer's row, so
+    its own label columns are noted."""
     if kept is None or (read is not None and read.version != int(kept.get("version") or 0)):
         return {"label_set_id": None, "reach_removed": None}
     return {"label_set_id": kept.get("label_set_id"), "reach_removed": kept.get("reach_removed")}
@@ -373,7 +378,7 @@ async def _label_judged(
     hidden: set[str] = set()
     try:
         for part in ch_params.chunks(uris):
-            rows, out = await documents.label_judged(org, namespace, part)
+            rows, out = await documents.label_judged(org, namespace, part, deleted_heads=True)
             kept |= rows
             hidden |= out
     except Exception:  # noqa: BLE001 — a replacer no check judged is hidden, never fails the page

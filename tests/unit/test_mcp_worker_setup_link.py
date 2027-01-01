@@ -17,6 +17,7 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import request_work
 from server.core.ascii_case import ascii_lower
 from server.core.errors import AuthInsufficientError
 from server.identity.domain.read_scope import (
@@ -25,6 +26,7 @@ from server.identity.domain.read_scope import (
     honours_read_scope,
 )
 from server.knowledge.api.models_worker_setup import WorkerLinkInput, WorkerUnlinkInput
+from server.knowledge.app import mcp_worker_approval as approval
 from server.knowledge.app import mcp_worker_setup_link as link_module
 from server.knowledge.app.mcp_worker_approval import WorkerSetupRefused
 from server.knowledge.app.mcp_worker_routes import WorkerRoutes
@@ -507,6 +509,73 @@ async def test_a_reader_unlinks_themselves_and_reads_stop(team) -> None:
     assert team.links.writes == ["set", "revoke"]
     # A link after the unlink makes it active again.
     assert (await team.link()).status == "ok" and team.link_of().active
+
+
+def _real_caller_checks(monkeypatch, reach: AsyncMock) -> None:
+    """The real member and administrator checks, with `reach` as the gate's verdicts."""
+    monkeypatch.setattr(link_module, "require_worker_member", approval.require_worker_member)
+    monkeypatch.setattr(
+        link_module, "require_worker_setup_admin", approval.require_worker_setup_admin
+    )
+    monkeypatch.setattr(approval, "protected_for", lambda auth: True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(approval.session_admission, "require", AsyncMock())
+    monkeypatch.setattr(
+        approval.connected_accounts, "own_subject", AsyncMock(return_value=("org", "bob"))
+    )
+    monkeypatch.setattr(approval.authz, "row_reach", reach)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reader", "status"),
+    [("bob@example.test", "ok"), ("erin@corp.example", "denied")],
+    ids=["self", "another"],
+)
+async def test_an_unverified_administrator_check_marks_only_an_unlink_it_refuses(
+    team, monkeypatch, reader: str, status: str
+) -> None:
+    """The real caller checks, the member check verified and the administrator check's grant
+    read failed. A member naming themselves is answered `ok` with their own link ended, an
+    answer with less, and the request is not the server's. Naming another reader, the same
+    check refuses the call, and the request is the server's. Fails when the self-unlink
+    marks the request, or the refusal does not."""
+    await team.link()
+    # The gate's verdicts: the viewer grant read, the administrator one failed.
+    reach = AsyncMock(side_effect=lambda org, ns, role: True if role == Role.VIEWER else None)
+    _real_caller_checks(monkeypatch, reach)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        assert (await team.unlink(reader=reader)).status == status
+    assert Role.ADMIN in [call.args[2] for call in reach.await_args_list]
+    link = team.link_of()
+    assert link is not None and link.active is (status == "denied")
+    assert bag.answered_unverified is (status == "denied")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", ["first", "second"])
+async def test_an_unlink_refused_because_its_two_checks_differ_by_an_unread_grant_is_the_servers(
+    team, monkeypatch, failed: str
+) -> None:
+    """A member names themselves, and the administrator grant read fails on one of the
+    unlink's two caller checks, before and after the source read, and reads on the other:
+    the two checks give different spellings and the unlink is refused, its link kept. Fails
+    when the request is not marked the server's: the outage refused it, not the caller."""
+    await team.link()
+    admin = iter([None, True] if failed == "first" else [True, None])
+    reach = AsyncMock(
+        side_effect=lambda org, ns, role: True if role == Role.VIEWER else next(admin)
+    )
+    _real_caller_checks(monkeypatch, reach)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        assert (await team.unlink(reader="bob@example.test")).status == "denied"
+    assert [call.args[2] for call in reach.await_args_list].count(Role.ADMIN) == 2
+    link = team.link_of()
+    assert link is not None and link.active
+    assert bag.answered_unverified
 
 
 @pytest.mark.asyncio

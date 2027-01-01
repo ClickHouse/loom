@@ -122,7 +122,8 @@ async def _same_for_slim_heads(conn: Any, read: Callable[[], Awaitable[Any]]) ->
 async def _pinned_heads(conn: Any) -> list[dict[str, Any]]:
     """The pinned heads of `k` a write's pin guard reads (`pg_memory.pinned_key_heads`):
     another agent's, labelled, in the shadow of `n`, under a set the guard's scope reads.
-    The head is stored on the first read, before `_slim` strips the heads."""
+    The head is stored on the first read, before `_slim` strips the heads, and sealed as
+    the boot seals it: a reader refuses a row stored plain."""
     entries = ("n2#0",)
     label_set_id = label_scope.label_identity(entries, 0)
     if not await conn.fetchval(
@@ -137,6 +138,7 @@ async def _pinned_heads(conn: Any) -> list[dict[str, Any]]:
             label_set_id=label_set_id,
             input_namespaces=list(entries),
         )
+        await seal_as_boot(conn)
     guarded = LabelScope(targets=("n",), shadows={shadow_of("n"): (label_set_id,)})
     return await pg_memory.pinned_key_heads("o", guarded, ["k"])
 
@@ -202,6 +204,9 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
         str(MEMORY_ID), scope=WHOLE_NAMESPACE, org="o", namespace="n"
     ),
     "heads_by_ids": lambda c: pg_memory.heads_by_ids("o", "n", [str(MEMORY_ID), str(OTHER_ID)]),
+    "heads_of_ids": lambda c: pg_memory.heads_of_ids(
+        "o", "n", [str(MEMORY_ID), str(OTHER_ID)], include_tombstoned=True
+    ),
     "heads_holding_ids": lambda c: pg_memory.heads_holding_ids("o", [str(MEMORY_ID)]),
     "heads_holding_ids_in": lambda c: pg_memory.heads_holding_ids_in(
         [("o", "n", str(MEMORY_ID)), ("o", "n", str(OTHER_ID))]
@@ -339,6 +344,25 @@ async def test_a_code_link_may_name_only_an_id_a_live_head_holds(conn: Any) -> N
     await _head(conn, ("o", "n2", "a", "u1", "s1", "here"), moved, seq=6, tombstoned_at=UPDATED)
     ids = [("o", str(i)) for i in (MEMORY_ID, deleted, observed, moved, missing)]
     assert await pg_memory.linkable_ids(ids) == {("o", str(MEMORY_ID)), ("o", str(moved))}
+
+
+async def test_every_head_of_an_id_is_read_at_each_identity_a_deleted_one_too(
+    conn: Any,
+) -> None:
+    """`heads_of_ids` reads each head that holds an id, one per identity and key: one at
+    another agent, of which `heads_by_ids` keeps the newest alone, and a deleted one only
+    with `include_tombstoned`."""
+    await _head(conn, ("o", "n", "b", "u1", "s1", "k"), MEMORY_ID, seq=3)
+    await _head(conn, ("o", "n", "c", "u1", "s1", "k"), MEMORY_ID, seq=4, tombstoned_at=UPDATED)
+    await _head(conn, ("o", "n2", "d", "u1", "s1", "k"), MEMORY_ID, seq=5)
+    await seal_as_boot(conn)
+    ids = [str(MEMORY_ID)]
+    live = await pg_memory.heads_of_ids("o", "n", ids)
+    every = await pg_memory.heads_of_ids("o", "n", ids, include_tombstoned=True)
+    assert sorted(h["agent"] for h in live) == ["a", "b"]
+    assert sorted(h["agent"] for h in every) == ["a", "b", "c"]
+    assert {h["memory_id"] for h in every} == {str(MEMORY_ID)}
+    assert list(await pg_memory.heads_by_ids("o", "n", ids)) == [str(MEMORY_ID)]
 
 
 async def test_a_commit_judges_the_same_locked_head(conn: Any) -> None:

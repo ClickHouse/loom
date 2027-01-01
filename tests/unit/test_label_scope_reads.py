@@ -408,6 +408,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.working_memory:_block_rows",
             "server.memory.store.pg_memory:heads_by_ids",
             "server.memory.store.pg_memory:heads_by_keys",
+            "server.memory.store.pg_memory:heads_of_ids",
             "server.memory.store.pg_memory:live_key_heads",
             "server.memory.store.pg_working_memory:heads",
             "server.memory.store.reads:_clickhouse_rows_by_ids",
@@ -1014,6 +1015,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _JUDGED_VERSIONS,
     ),
     "server.core.schema.prechecks:_fill_copy": _WRITE,
+    # The label heads' copies of `loom.documents`: a refresh's of each address's newest row
+    # and the fill's of the rows the view never saw, each with its label columns.
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.document_label_heads:_fill_copy",
+            "server.knowledge.store.document_label_heads:fill",
+            "server.knowledge.store.document_label_heads:rewrite",
+        ),
+        _WRITE,
+    ),
     **dict.fromkeys(
         ("server.memory.store.declassify:heads", "server.memory.store.declassify:sql"), _BUILDER
     ),
@@ -1196,7 +1207,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
-    "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.memory.store.pg_records:kind_heads": (
+        f"{_WRITER_TESTED}, and its read of the writer's memory row at the key "
+        "(`_WRITER_LABEL`) gives the run's record the label each head is judged by"
+    ),
     "server.memory.store.pg_records:writer_heads": (
         "a redaction's and the decision purge's read of the heads one writer (agent, user, "
         "session) wrote at named keys, with the removal entries of that writer's memory row "
@@ -1464,6 +1478,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "group's first key, carrying that row's label columns, and checks the others "
         "unchanged, and `run.grade` answers that key alone, one its graded runs used"
     ),
+    "server.memory.store.decision_sources:_stored_rows": (
+        "the key and id of each extractor decision with a row under either name of the "
+        "namespace, read as a key pair is: the cascade counts of a caller whose scope leaves "
+        "no row out tell a decision whose rows it is not served from one with no row left, "
+        "and leave the first one's edges out, the same statement for every such caller with "
+        "its store figures held; it serves no row"
+    ),
 }
 
 # The exempt functions that call the label condition only to order or flag the rows they
@@ -1527,10 +1548,11 @@ PLAIN_SCOPE: dict[str, str] = {
         "matching sentences are cut, so a row it left out would reach the team; it serves none"
     ),
     "server.memory.app.copy_rules:_evaluate": (
-        "a copy rule decides each candidate on every row at its key, under the destination "
-        "and its derived shadow, so a run never writes over a copy blind; each row says "
-        "whether the request's scope admits it, and the answer tells the caller nothing of "
-        "a row it does not read"
+        "a copy rule reads every row at each candidate's key, under the destination and its "
+        "derived shadow, so a run never writes over a copy blind; each row says whether the "
+        "request's scope admits it, a person's call judges the key less the copies the "
+        "caller is not served, and the answer tells the caller nothing of a row it does not "
+        "read"
     ),
     "server.memory.store.copy_rules:copies": (
         "the bound of a rule's undecided proposals counts every one of them, under the "
@@ -1561,8 +1583,9 @@ PLAIN_SCOPE: dict[str, str] = {
         "record never reopens a decision a person deleted"
     ),
     "server.memory.domain.search_sql:label_of": (
-        "only with no loader installed (unit tests, the CLI), where `label_scope.scope` gives "
-        "the same; a search query whose scope was never loaded is refused otherwise"
+        "only with no loader installed or bound (unit tests, the CLI), where "
+        "`label_scope.scope` gives the same; a search query whose scope was never loaded is "
+        "refused otherwise"
     ),
     "server.knowledge.app.link_audits:_draw_starts": (
         "the addresses a source's audit draws start from, the same for every caller so the "
@@ -1570,8 +1593,9 @@ PLAIN_SCOPE: dict[str, str] = {
         "each owner it reads as a links read does (`item_links_read.visible`)"
     ),
     "server.knowledge.store.session_lexical:_label": (
-        "only with no loader installed (unit tests, the CLI), where `label_scope.scope` gives "
-        "the same; a read whose scope was never loaded is refused otherwise"
+        "only with no loader installed or bound (unit tests, the CLI), where "
+        "`label_scope.scope` gives the same; a read whose scope was never loaded is refused "
+        "otherwise"
     ),
 }
 # The modules that build a `LabelScope`: the helper and the request's loader.

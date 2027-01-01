@@ -507,9 +507,19 @@ async def _peer_heads(
         for h in heads.values()
         if h.get("memory_type") == params["mt"]
         and _live_peer(h)
-        and label_scope.admits(h, label, table="loom.memory")
+        and admits_peer(h, label)
         and head_written_before(h, params)
     ]
+
+
+def admits_peer(row: Mapping[str, Any], label: label_scope.LabelScope) -> bool:
+    """Whether `label`, the scope a write's peers are read under (`_peer_label`), keeps
+    `row`, a head or a journal revision of the authority, as the peer statements render it
+    on `loom.memory`: the writer's own rows of a set the request reads on its own rows alone
+    (`LabelScope.own_only`), and under `own` its own rows of a set that carries items, are
+    told by the row's `actor`. Stage B's heads (`_peer_heads`) and the revisions a commit's
+    gap holds (`pg_admission`) are judged by it alike."""
+    return label_scope.admits(row, label, table="loom.memory")
 
 
 def peer_row(r: Mapping[str, Any]) -> dict[str, Any]:

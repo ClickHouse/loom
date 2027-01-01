@@ -7,7 +7,7 @@ import dataclasses
 import json
 import logging
 import time
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
@@ -987,13 +987,24 @@ def _revision_context(org: str, row: Any) -> labels.WriteContext:
     )
 
 
-async def revision_label(org: str, row: Any) -> LabelSet:
+async def revision_label(
+    org: str, row: Any, *, drawn_from: Mapping[str, Any] | None = None
+) -> LabelSet:
     """The label the writer's reads give what a revision of `row` in place sends
     (memory.update, memory.update_by_id, memory.amend), computed once, before any lock, as
     memory.set computes a write's (`_rewriter_label`): refused as memory.set refuses it,
     503 `derivation_pending` when a run record or the label state cannot be read, 422
-    `label_too_wide` or `per_item_label_over_limit`, 503 `rollout_incomplete`."""
-    return await _rewriter_label(_revision_context(org, row))
+    `label_too_wide` or `per_item_label_over_limit`, 503 `rollout_incomplete`.
+    `drawn_from`: the stored label the sent text came from (an accepted change request's
+    ask, as the label entry of a row that carries it; None for none), joined to the
+    writer's and settled again over its items, as a revision joins the label of the row it
+    revises (`labels.with_revised_items`), so the text reaches no reader it did not."""
+    ctx = _revision_context(org, row)
+    label = await _rewriter_label(ctx)
+    if drawn_from is None:
+        return label
+    joined = label_rules.union(label_rules.row_label(drawn_from), label)
+    return await labels.with_revised_items(org, joined, drawn_from, ctx=ctx)
 
 
 class StoredApart(Exception):
@@ -1900,7 +1911,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             _answer_stored(e.answer, w, pin_step)
         raise
     finally:
-        if w.inserted:  # whether a follow-up failed or not
+        if w.sent:  # the row may be in, whether a follow-up failed or not
             await _after_stored(w)
     _answer_stored(out, w, pin_step)
     _answer_advice(out, review, advice, input.namespace)
@@ -1977,14 +1988,28 @@ def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:
 
 
 async def _after_stored(w: _SetWrite) -> None:
-    """What follows once the row is in. The key's versions under the other name go
-    (`_supersede_other_name`, which never raises: the row stands): a crash between the two
-    leaves two live versions, which reads resolve by the served one, never a key with
-    neither. Then the status of the hypotheses this row's evidence or retype changes, judged
-    over the version the caller is served, which the row's fields come from (over a hidden
-    one it is a new row): a retry finds the row as the head."""
-    await _supersede_other_name(w)
-    await kind_status.after_set([w.memory_row], [w.existing])
+    """What follows once the row's insert or commit was sent. Once the row is in, the key's
+    versions under the other name go (`_supersede_other_name`, which never raises: the row
+    stands): a crash between the two leaves two live versions, which reads resolve by the
+    served one, never a key with neither. Then the status of the hypotheses this row's
+    evidence or retype changes, judged over the version the caller is served, which the
+    row's fields come from (over a hidden one it is a new row): a retry finds the row as
+    the head. Last, whatever those did, and whether or not the row was answered as in, the
+    links the row reads in the derived shadow are retired again when the judgement before
+    the insert retired them (`_SetWrite.retiring`): the row drops a kept entry of a version
+    it is written over, lands on a deleted head at its identity there or reads them for more
+    readers than the live one, or, with none there, than every live head of its id under its
+    key at the others, or finds none. That catches a capture's link written since the
+    retirement before the insert; a failure, or a write not confirmed in, is recorded for
+    repair, never answered (`labels.retire_narrowed_links_landed`)."""
+    try:
+        if w.inserted:
+            await _supersede_other_name(w)
+            await kind_status.after_set([w.memory_row], [w.existing])
+    finally:
+        await labels.retire_narrowed_links_landed(
+            w.memory_row, w.retiring, confirmed=w.inserted, op="memory.set"
+        )
 
 
 async def _review_outcome(w: _SetWrite, ch: Any) -> str:

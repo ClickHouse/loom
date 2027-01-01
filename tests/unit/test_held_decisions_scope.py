@@ -311,7 +311,9 @@ async def _kept(namespace: str, scope: LabelScope | None) -> list[dict[str, Any]
 
 async def _listed(namespace: str) -> list[dict[str, Any]]:
     """The held list of the address's source: every held row of `namespace` stored."""
-    return await held_items.listed(ORG, namespace, "", ("", ""), limit=10)
+    # a scope that leaves no row of the namespace out
+    scope = LabelScope(targets=(namespace,), org=ORG)
+    return await held_items.listed(ORG, namespace, "", ("", ""), limit=10, scope=scope)
 
 
 @pytest.mark.parametrize(
@@ -544,7 +546,9 @@ async def test_a_move_keeps_the_held_values_an_older_build_placed_in_its_live_re
     text = f"rotate {_placeholder(namespace)} and [secret held: cloud_key feedbeef] soon"
     copy = await move._copy_held(_live(namespace, text), {"namespace": "ops", "revision": 3})  # type: ignore[arg-type]
     await copy.insert()
-    listed = await held_items.listed(ORG, "ops", "", ("", ""), limit=10)
+    listed = await held_items.listed(
+        ORG, "ops", "", ("", ""), limit=10, scope=LabelScope(targets=("ops",), org=ORG)
+    )
     assert [r["match_hmac"] for r in listed] == ([_key()] if namespace == TARGET else [])
     if namespace == TARGET:
         (row,) = copy.rows

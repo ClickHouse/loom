@@ -14,6 +14,8 @@ from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 from uuid import UUID
 
+from clickhouse_connect.driver.external import ExternalData
+
 from server.core import audit_label, ch_params, label_scope, pg, request_work, usage_counters
 from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
 from server.core.ch_params import chunks
@@ -62,6 +64,7 @@ from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.provenance import SOURCE_CLASSES
 from server.memory.domain.search_sql import user_session_bounds
+from server.memory.domain.search_types import KeyRowsPastCeiling
 from server.memory.domain.session_memory import Head
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
@@ -760,7 +763,7 @@ async def live_heads(
     takes every namespace's heads of the ids, a shadow's and those of a namespace the
     caller cannot reach too, and builds the label scope of each namespace found holding
     one, so its caller runs it apart from the request and passes the request's org-wide
-    scope, built before, as `label` (`id_namespace._apart_read`). A read of `namespaces`
+    scope, built before, as `label` (`id_namespace.apart_read`). A read of `namespaces`
     holds the request's store figures back by its scope
     (`request_work.withhold_store_parts_under`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
@@ -1033,6 +1036,16 @@ _LOCATE_IDS_SQL = """
         SELECT DISTINCT namespace, agent, user_id, session_id, memory_key
         FROM loom.memory
         WHERE memory_id IN {ids:Array(UUID)}
+          AND org = {org:String} AND /*names*/
+        """
+
+# `_LOCATE_IDS_SQL` over the ids of the external table `ids`: one statement for any number
+# of ids, where a parameter carries a slice of them per statement, each reading the
+# granules the `memory_id` skip index passes, which past a few hundred ids is nearly all.
+_LOCATE_ID_TABLE_SQL = """
+        SELECT DISTINCT namespace, agent, user_id, session_id, memory_key
+        FROM loom.memory
+        WHERE memory_id IN (SELECT memory_id FROM ids)
           AND org = {org:String} AND /*names*/
         """
 
@@ -1310,6 +1323,55 @@ async def _heads_by_ids(
     return {given: heads[mid] for given, mid in canonical.items() if mid in heads}
 
 
+async def heads_of_ids_for_write(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+    strong: bool = False,
+    include_tombstoned: bool = False,
+) -> dict[str, list[MemoryRow]]:
+    """Every head that holds each id in the namespace, one per identity and key, keyed by
+    each spelling of the id given: `heads_by_ids_for_write` keeps the newest of them. A
+    restore keeps a row's id when it writes the row at another agent or files it under its
+    person, so an id can head a key at more than one identity. Read as
+    `heads_by_ids_for_write` reads, its store figures held back alike, except that on
+    ClickHouse one statement locates the keys of every id, sent as an external table, for
+    a restore that reads the heads of all its ids at once."""
+    await request_work.withhold_store_parts_in(org)
+    canonical = _canonical_ids(memory_ids)
+    ids = sorted(set(canonical.values()))
+    if not ids:
+        return {}
+    if pg.enabled():
+        found = await pg_memory.heads_of_ids(
+            org, namespace, ids, include_tombstoned=include_tombstoned
+        )
+        rows = [_hydrate(row) for row in found]
+    else:
+        names, params = "namespace = {ns:String}", {"ns": namespace}
+        wanted = set(ids)
+        rows = [
+            row
+            for row in await _clickhouse_rows_by_ids(
+                org,
+                ids,
+                names,
+                params,
+                ch=ch,
+                strong=strong,
+                include_tombstoned=include_tombstoned,
+                id_table=True,
+            )
+            if str(row.memory_id) in wanted
+        ]
+    held: dict[str, list[MemoryRow]] = {}
+    for row in sorted(rows, key=lambda r: identity_key(r)):
+        held.setdefault(str(row.memory_id), []).append(row)
+    return {given: held[mid] for given, mid in canonical.items() if mid in held}
+
+
 def _canonical_ids(memory_ids: Sequence[str]) -> dict[str, str]:
     """Each spelling of `memory_ids` that is a UUID -> the id."""
     canonical: dict[str, str] = {}
@@ -1345,24 +1407,44 @@ async def _clickhouse_rows_by_ids(
     *,
     ch: _CHClient | None,
     strong: bool,
+    include_tombstoned: bool = False,
+    id_table: bool = False,
 ) -> list[MemoryRow]:
     """The head of each identity key any version of `ids` was written under in the
-    namespaces `names` holds (a term over `namespace`, its values bound in `params`)."""
+    namespaces `names` holds (a term over `namespace`, its values bound in `params`), a
+    deleted one too with `include_tombstoned`. With `id_table`, the keys are located in one
+    statement, the ids sent as an external table (`_LOCATE_ID_TABLE_SQL`)."""
     ch = ch or _default_client()
     sequential = strong and read_your_writes_enabled()
-    located = await query_all_sliced(
-        ch,
-        _LOCATE_IDS_SQL.replace("/*names*/", names) + (_SEQUENTIAL if sequential else ""),
-        {"ids": ids, "org": org, **params},
-        "ids",
-    )
+    suffix = _SEQUENTIAL if sequential else ""
+    if id_table:
+        located = await ch.query_all(
+            _LOCATE_ID_TABLE_SQL.replace("/*names*/", names) + suffix,
+            {"org": org, **params},
+            external_data=ExternalData(
+                file_name="ids",
+                data="\n".join(ids).encode(),
+                fmt="TSV",
+                structure=["memory_id UUID"],
+            ),
+        )
+    else:
+        located = await query_all_sliced(
+            ch,
+            _LOCATE_IDS_SQL.replace("/*names*/", names) + suffix,
+            {"ids": ids, "org": org, **params},
+            "ids",
+        )
     keys = sorted(
         {
             (org, r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
             for r in located
         }
     )
-    return list((await memory_rows_by_identity_keys(keys, ch=ch, sequential=sequential)).values())
+    rows = await memory_rows_by_identity_keys(
+        keys, ch=ch, sequential=sequential, include_tombstoned=include_tombstoned
+    )
+    return list(rows.values())
 
 
 async def memory_rows_by_identity_keys(
@@ -2275,8 +2357,10 @@ async def rows_at_keys(
     out, and a read that serves a key passes the request's. A write that decides on every
     row and answers its caller passes the caller's scope as `served` too: each row then
     says in `served` whether that scope admits it, beside the name it is stored under and
-    its label columns, for the audit row of a call that a row it was not served decided.
-    The read holds the request's store figures back by `label`
+    its label columns, for the audit row of a call that a row it was not served decided,
+    and of the live rows of other identities one that scope admits comes first, so a
+    caller that judges the key less the rows it is not served still finds a live one it
+    reads. The read holds the request's store figures back by `label`
     (`request_work.withhold_store_parts_under`): a plain one where the org may hold a
     labelled row. No key, no statement and no hold."""
     keys = sorted({k for k in memory_keys if k})
@@ -2287,10 +2371,11 @@ async def rows_at_keys(
     params: dict[str, Any] = {"org": org, "keys": keys}
     label = label_scope.without_requested(label)
     per_key = len(label_scope.read_names(label, table="loom.memory")) + 1
-    admitted = ""
+    admitted = served_first = ""
     if served is not None:
         term = label_scope.namespaces_sql(served, params, prefix="sv", table="loom.memory")
         admitted = f", namespace, label_set_id, input_namespaces, reach_removed, {term} AS served"
+        served_first = ", served DESC"
     sql = f"""
         SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
                tombstoned_at, content_sha256, cross_promoted_from_memory_id,
@@ -2299,7 +2384,7 @@ async def rows_at_keys(
         WHERE org = {{org:String}} AND /*label*/
           AND memory_key IN {{keys:Array(String)}}
         ORDER BY memory_key, (agent, user_id, session_id) = ('-', '-', '-') DESC,
-                 tombstoned_at IS NULL DESC
+                 tombstoned_at IS NULL DESC{served_first}
         LIMIT {per_key} BY memory_key
         {_SEQUENTIAL if sequential else ""}
         """
@@ -3055,7 +3140,7 @@ async def evidence_marks(
 # `_judged` names `actor`: an alias named `actor` would hide the column from the label
 # condition. Each carries its newest version (`newest`: an aggregate aliased to its own
 # column is refused) and, when deleted, its newest deletion (`deleted_at`, NULL for the
-# live rows).
+# live rows). The keys are read from the table `_listed_rows` sends at `/*listed*/`.
 _KEY_LABELS_SQL = """
         SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces,
                if(endsWith(namespace, {suffix:String}) AND actor = {own_actor:String}, actor, '')
@@ -3064,7 +3149,7 @@ _KEY_LABELS_SQL = """
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
-          AND memory_key IN {keys:Array(String)}/*scope*/
+          AND memory_key IN /*listed*/ /*scope*/
         GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces,
                  row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
@@ -3108,10 +3193,14 @@ _ID_LABELS_SQL = """
                  row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
-# The rows read for one slice of keys, at most two per label set and state of each. More
-# than these raise, since a row left out could hide a key the caller reads, or show one it
-# does not.
+# The rows read for one slice of writer keys or memories, at most two per label set and
+# state of each; the keys `_KEY_LABELS_SQL` takes whole answer at most `_KEY_ROWS_EACH` rows
+# for each key, and never fewer than this in all. More than these raise, since a row left
+# out could hide a key the caller reads, or show one it does not.
 _KEY_LABELS_MAX = 20_000  # not a setting: a scale bound
+_KEY_ROWS_EACH = 10  # not a setting: a scale bound
+# The external table `_KEY_LABELS_SQL` reads its keys from (`_listed_rows`).
+_KEYS_TABLE: Final = "judged_keys"
 
 
 class WriterKey(NamedTuple):
@@ -3173,6 +3262,7 @@ async def hidden_keys(
         ch=ch,
         step="hidden_keys",
         scope=WHOLE_NAMESPACE,
+        listed=True,
     )
     read = {
         k: [r for r, admitted in zip(j.rows, j.admitted, strict=True) if admitted]
@@ -3247,6 +3337,7 @@ async def keys_held_in_scope(
         ch=ch,
         step="keys_held_in_scope",
         scope=scope,
+        listed=True,
     )
     return {k for k, j in judged.items() if j.live and any(j.admitted)}
 
@@ -3454,6 +3545,24 @@ def _id_row(row: dict[str, Any]) -> tuple[str, str, str]:
     return str(row["namespace"]), str(row["mid"]), str(row["memory_key"])
 
 
+async def _listed_rows(
+    ch: _CHClient, sql: str, params: dict[str, Any], name: str
+) -> list[dict[str, Any]]:
+    """`sql` with the keys of `params[name]` sent as the external table `_KEYS_TABLE` of
+    one `memory_key` column in the request's body, read at `/*listed*/`, rather than bound a
+    form field at a time: one statement however many keys. It answers at most
+    `_KEY_ROWS_EACH` rows a key, and never fewer than `_KEY_LABELS_MAX` in all; a read
+    answering more raises `KeyRowsPastCeiling`."""
+    keys: list[str] = params.pop(name)
+    ceiling = max(_KEY_LABELS_MAX, _KEY_ROWS_EACH * len(keys))
+    data = ExternalData(**ch_params.column_file(_KEYS_TABLE, "memory_key", keys))
+    sql = sql.replace("/*listed*/", f"(SELECT memory_key FROM {_KEYS_TABLE})")
+    rows = await ch.query_all(sql, params | {"lim": ceiling + 1}, external_data=data)
+    if len(rows) > ceiling:
+        raise KeyRowsPastCeiling(f"{len(keys)} keys answered more than {ceiling} label rows")
+    return rows
+
+
 async def _judged[K](
     org: str,
     namespace: str,
@@ -3465,10 +3574,12 @@ async def _judged[K](
     ch: _CHClient | None,
     step: str,
     scope: ReadFilters,
+    listed: bool = False,
 ) -> dict[K, _Judged]:
     """Each key, writer's key or memory of the label sets `sql` answers (`_KEY_LABELS_SQL`,
     `_WRITER_LABELS_SQL`, `_ID_LABELS_SQL`), as `group` names it, with `params[sliced]`
-    bound a slice at a time, judged by its live rows, else by its newest deleted one
+    bound a slice at a time, or, `listed`, sent whole as an external table
+    (`_listed_rows`), judged by its live rows, else by its newest deleted one
     (`label_scope.judged_rows`): a tombstone carries the label of the row it replaced. It
     reads every row of the namespace and its derived shadow under the plain filter, a
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
@@ -3481,9 +3592,10 @@ async def _judged[K](
     memory.provenance keeps for one only the link ends a live row inside its read scope
     holds (`keys_held_in_scope`). Each row is judged under the rows the request serves
     (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's own
-    rows. Raises past `_KEY_LABELS_MAX` rows in a slice. What it reads follows rows its
-    caller may not be served, so in an org that may hold one the request holds its store
-    figures back (`request_work.withhold_store_parts_in`)."""
+    rows. Raises past `_KEY_LABELS_MAX` rows in a slice, or past the ceiling of keys sent
+    whole (`_listed_rows`). What it reads follows rows its caller may not be served, so in
+    an org that may hold one the request holds its store figures back
+    (`request_work.withhold_store_parts_in`)."""
     await request_work.withhold_store_parts_in(org)
     label = await label_scope.scope(org, [namespace])
     # `admits` compares a shadow row's writer with the scope's alone.
@@ -3492,9 +3604,11 @@ async def _judged[K](
     sql = label_scope.fill(sql, every, params, table="loom.memory")
     sql = sql.replace("/*scope*/", scope_and(scope, params))
     with query_step_tag(step), decision_reads():
-        rows = await query_all_sliced(
-            ch or _default_client(), sql, params, sliced, ceiling=_KEY_LABELS_MAX
-        )
+        client = ch or _default_client()
+        if listed:
+            rows = await _listed_rows(client, sql, params, sliced)
+        else:
+            rows = await query_all_sliced(client, sql, params, sliced, ceiling=_KEY_LABELS_MAX)
     held: dict[K, list[dict[str, Any]]] = {}
     # The shadow's rows last, as `naming.key_names` orders a key's names: of two deleted at
     # one version, the shadow's is judged.

@@ -249,8 +249,8 @@ server/knowledge/app/content_writer.py::_insert::3                              
 server/knowledge/app/content_writer.py::_let_go::1                                     write  # the release of the row a failed take may hold: the take raises its own error, and a row left taken expires by its TTL
 server/knowledge/app/content_writer.py::_release_quietly::1                            logged_only_nonanswer  # an idle or shutdown release of a writer lease, run apart from any request: logged, and no request waits on it; the row, no longer renewed, expires
 server/knowledge/app/content_writer.py::_renew_loop::1                                 logged_only_nonanswer  # one tick of the writer lease renewals: logged, and the next tick renews; a batch waits for a renewal to land
+server/knowledge/app/content_writer.py::hand_back::1                                   write  # the release of an operation's writer leases when its block ends (every `operation_leases` block): the operation's answer or its error stands, and a lease left held expires by its TTL
 server/knowledge/app/content_writer.py::hand_over::suppress::timeout::1                deadline  # a handover request's wait for a take of the row still running ends at half the TTL: it answers by the bucket the take made, or None, within the requester's wait of the TTL
-server/knowledge/app/content_writer.py::operation_leases::1                            write  # the hand-back of an operation's lease when its block ends (a bucket-count change, a namespace erasure): the operation's answer or its error stands, and a lease left held expires by its TTL
 server/knowledge/app/content_writer.py::release::1                                     write  # the closing record of a release or a handover: the lease is still released or handed over, and the next holder's take closes the bucket's last batch (close_epoch, close_batch)
 server/knowledge/app/content_writer.py::shut_down::suppress::timeout::1                deadline  # the shutdown's releases run within SHUTDOWN_RELEASE_S; a lease still being released expires by its TTL
 server/knowledge/app/conversations.py::_embed_turns::1                                 write  # conversation.append: the turn is stored; its embedding row records the failure
@@ -809,6 +809,7 @@ server/memory/app/decision_rederive.py::expire::1                               
 server/memory/app/decision_rederive.py::run_pass::1                                    logged_only_nonanswer  # the decision_rederive worker's try of one version: counted in the pass, its row tried again at the next
 server/memory/app/decision_review.py::_erasure_reaching::1                             fail_closed  # an unread erasure ledger stores no upgrade record, as a running namespace erasure: persist_adopted refuses 503 or stores nothing
 server/memory/app/decision_review.py::_repair_pairs::1                                 logged_only_nonanswer  # the lineage worker's review leg: one decision's failed repair stays pending for the next run
+server/memory/app/decision_targets.py::namespace_hints.walked::1                       fail_closed  # the walk of a namespace hint: a holder whose check or read fails is left out of the hint as one with no live row in scope, never named, and logged after the walk where diagnostics are public, with no request id; a namespace the walk named is read again and its failure fails the pass
 server/memory/app/decision_trust.py::_guidance_reads::gather::2                        noted_by_caller  # unknown for a failed code read: the loop above it notes guidance_unread under the op with degradations.partial
 server/memory/app/decision_trust.py::_guidance_reads::gather::3                        noted_by_caller  # unknown for a failed source read: the loop above it notes guidance_unread under the op with degradations.partial
 server/memory/app/decision_trust.py::_guidance_reads::gather::4                        noted_by_caller  # no event for a failed event read: the loop above it notes guidance_unread under the op with degradations.partial
@@ -850,6 +851,7 @@ server/memory/app/expiry.py::emit_sweep_event::1                                
 server/memory/app/expiry.py::record_mirror_failures::1                                 write
 server/memory/app/extract/client.py::extractor_llm_cache_on::1                         settings
 server/memory/app/extract/evidence.py::_link_apart::1                                  write
+server/memory/app/extract/evidence.py::_retire_own::1                                  write  # retires a capture's links its recheck could not check, up to the first failure: the failure it records next has the repair retire them
 server/memory/app/extract/handler.py::_account_build::1                                telemetry
 server/memory/app/extract/handler.py::_account_build::2                                telemetry
 server/memory/app/extract/handler.py::_project_extraction._project_chunks::1           write
@@ -894,8 +896,10 @@ server/memory/app/kind_records.py::record_kind::1                               
 server/memory/app/kind_status.py::after_erased_user::1                                 write
 server/memory/app/labels.py::_publishers::1                                            fail_closed  # who could publish a kept row, unread: the write's answer offers no request_publication route, as when no one could; the write stands
 server/memory/app/labels.py::_read_people::1                                           fail_closed  # the target's readers unread count as not all admitted, as readers that cannot all be named do: the write is kept, and one stored labelled answers withheld without kept_in in place of a count
+server/memory/app/labels.py::_record_unretired::1                                      write  # records a second retirement of a row's links that failed or ran before the row may land: a record that fails is logged, as no other store can hold it
 server/memory/app/labels.py::relabel_in_place::1                                       write  # relabels a row's vectors in place (a declassification, an item re-point): the row's new version stands, and vectors under the old label serve fewer readers
 server/memory/app/labels.py::remove_unserved::1                                        write  # rows the request is not served stay for the key's next write or delete, logged from no request: the answer must not reveal them
+server/memory/app/labels.py::retire_landed_rows::1                                     write  # retires a row's links in the shadow once its write was sent: the row may be in, and a failure is recorded for the projection repair, which retires them again
 server/memory/app/labels.py::set_stored::1                                             write  # announces a label set its Postgres commit stored with the row: the answer is whole, and the sets' TTL bounds what other processes keep
 server/memory/app/labels.py::supersede_other_name::1                                   write  # the stored row stands; reads resolve the two names by the served version
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
@@ -909,6 +913,7 @@ server/memory/app/names_replaced.py::_refresh::1                                
 server/memory/app/names_replaced_worklist.py::list_names_replaced::1                   deadline  # the walk cut at its slice of the op's budget; `capped` says so
 server/memory/app/namespace_retrieval_defaults.py::parse::1                            settings
 server/memory/app/namespace_retrieval_defaults.py::resolve::1                          settings
+server/memory/app/namespace_rollback.py::_links_kept::2                                write  # the restoration of a refused rollback batch's links: logged, the links stay retired, and the write's own error goes up as the answer
 server/memory/app/namespace_rollback.py::_roll_back_apart::1                           write  # a page of the rollback, once the call answered, of the keys whose head the caller does not read: the answer and the audit row the caller is served are of what it sees change; a failed page leaves its keys as they were, is logged, and the next page goes on
 server/memory/app/namespace_rollback.py::_roll_back_apart::2                           write  # the same pass's reads, its wait for the publication of what it reads included: a failure leaves the keys past it as they were and is logged, and the next rollback to the instant writes them
 server/memory/app/namespace_types.py::get_type_config::1                               settings

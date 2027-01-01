@@ -1376,7 +1376,9 @@ class _KnowledgeBulkEntry(LabelFields):
     # As `knowledge.add`'s: when the document's source last changed, with an offset.
     source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # As `knowledge.add`'s, for this entry: a mismatch answers `conflict` in its
-    # `outcomes` entry, and the other entries are written.
+    # `outcomes` entry, and the other entries are written. Below a newer version no read
+    # serves yet, an entry at the named revision answers the same with a `note` that
+    # says so.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
     # As `knowledge.add`'s, for this entry.
     derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_CEILING)
@@ -1482,6 +1484,11 @@ class _KnowledgeBulkEntryOutcome(LabelReply, PerItemRow):
     conflict: bool = False
     # With `conflict`: the live revision, its content hash, who wrote it and when.
     current: DocumentCurrent | None = None
+    # When the entry names the revision a read serves below a newer version no read
+    # serves: why reading again and retrying change nothing until it is published. ''
+    # otherwise. A `conflict` on another revision carries none. One sentence for the
+    # agent; an operator's reconcile publishes or deletes that version.
+    note: str = ""
     # With `refused`: why.
     refused: _KnowledgeEntryRefusal | None = None
     # As knowledge.add's: the draft that holds this entry, and its content_sha256.
@@ -2821,9 +2828,11 @@ class KnowledgeDeleteInput(PerItemInput, AudienceInput):
     # The document to soft-delete.
     source_uri: str
     # Delete only this live revision, the `revision` knowledge.get answered; a document
-    # at another revision answers `outcome: conflict` with `current` and is kept. No value
-    # names a live document at revision 0, which no write numbered. None (the default)
-    # deletes whatever is live.
+    # at another revision answers `outcome: conflict` with `current` and is kept. Below a
+    # newer version no read serves yet, a document at the named revision answers the same
+    # with a `note` that says so, as does an address with no document served below one
+    # the caller would be served. No value names a live document at revision 0, which no
+    # write numbered. None (the default) deletes whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
 
@@ -2838,6 +2847,12 @@ class KnowledgeDeleteOutput(_DocumentChangeAnswer, AudienceEcho):
     # row, those older than the orphan age; already deleted, those up to its tombstone.
     # A write that stamped a later version keeps its own chunks.
     chunks_tombstoned: int
+    # When the delete names the revision a read serves below a newer version no read
+    # serves, or finds no document served below one the caller would be served: why
+    # reading again and retrying change nothing until it is published. '' otherwise. A
+    # `conflict` on another revision carries none. One sentence for the agent; an
+    # operator's reconcile publishes or deletes that version.
+    note: str = ""
 
 
 class KnowledgeMoveInput(BaseModel):
@@ -3012,8 +3027,11 @@ class KnowledgeUpdateMetadataInput(PerItemInput, AudienceInput):
     reindex: bool = False
     # Edit only this live revision, the `revision` knowledge.get answered; a document at
     # another revision answers `outcome: conflict` with `current` and is left as it is.
-    # No value names a live document at revision 0, which no write numbered (an edit does
-    # not number it). None (the default) edits whatever is live.
+    # Below a newer version no read serves yet, an edit of the named revision that would
+    # store a new row answers the same with a `note` that says so, and one that asks
+    # `reindex` alone is refused 409 `head_unpublished`. No value names a live document at revision
+    # 0, which no write numbered (an edit does not number it). None (the default) edits
+    # whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
     # --- living documents: confirm ---
@@ -3074,8 +3092,10 @@ class KnowledgeUpdateMetadataOutput(_DocumentChangeAnswer, AudienceEcho):
     # is stored. A confirm reads the open marks too, so a call whose anchoring did not
     # run lists in `marks_open` the marks as the confirm left them.
     confirm_results: list[ConfirmResultOut] = Field(default_factory=list)
-    # On a confirm conflict: which section changed again and what to read before
-    # confirming it; '' otherwise.
+    # On a confirm conflict, which section changed again and what to read before
+    # confirming it; for a new row at the revision a read serves below a newer version no
+    # read serves, why retrying changes nothing until it is published. '' otherwise. A
+    # `conflict` on another revision carries none.
     note: Annotated[str, CONTENT] = ""
     # The hidden passages served after the call, when it set `hidden_visible`; else null.
     hidden_visible: list[str] | None = None

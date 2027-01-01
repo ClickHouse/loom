@@ -40,6 +40,7 @@ from server.clients import clickhouse_cloud
 from server.core import ch, ch_errors, content_directory, content_placement, election_fence
 from server.core.content_directory import Entry, Shard, ShardRefused, Warehouse
 from server.core.content_placement import Placed
+from server.core.listed_names import quoted_name
 from server.erasure.store import org_content, org_scope
 from server.erasure.store import org_deletions as store
 from server.erasure.store.org_deletions import PG_BATCHES, Deletion
@@ -54,6 +55,11 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 _PROBE_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+class PassTooShort(Exception):
+    """The move's abort or drop of the namespace that leads a pass's key step did not end in
+    the pass's time left (`_stop_move`)."""
 
 
 async def key_step(
@@ -74,8 +80,8 @@ async def key_step(
     It does the same at a namespace whose move's abort or drop has a wait longer than the
     time `abort_left_s` gives (StillSending), which may outlast `left_s`'s. It asks `leads`
     at each namespace it reaches, which is True for the first one its pass's step reaches:
-    that namespace's abort or drop has no bound, since a later pass would reach it no
-    earlier, so a bound could hold it at every pass. True once moved."""
+    that namespace's abort or drop is cut at that time instead (`_stop_move`). True once
+    moved."""
     org = record.org
     org_id, _ = await content_directory.org_places(org)
     registry = await content_directory.registry()
@@ -89,9 +95,8 @@ async def key_step(
         if left_s() <= 0:
             await store.save(record)
             return False
-        bound = None if leads() else abort_left_s
         try:
-            await _stop(entry, dedicated, abort_left_s=bound)
+            await _stop(entry, dedicated, abort_left_s=abort_left_s, leads=leads())
         except content_move_abort.StillSending as e:
             log.info("org_delete: org %r: namespace %r waits: %s", org, entry.namespace, e)
             await store.save(record)
@@ -111,15 +116,14 @@ async def key_step(
 
 
 async def _stop(
-    entry: Entry, dedicated: set[int], *, abort_left_s: Callable[[], float] | None
+    entry: Entry, dedicated: set[int], *, abort_left_s: Callable[[], float], leads: bool
 ) -> None:
     """No write of `entry`'s namespace lands from here and no read serves it.
 
     1. As a namespace erasure does, a move found unflipped is aborted, so no run flips it
-       after, and what an aborted move copied turns `dropping` on its target
-       (`content_erasure.stop_move`). An abort whose lease takes may run longer than the
-       time `abort_left_s` gives, or a drop whose wait for the move's last announced write
-       is longer, raises StillSending, and a later pass does it. None sets no bound.
+       after, and what an aborted move copied turns `dropping` on its target, bounded by the
+       time `abort_left_s` gives, and cut at it where the namespace `leads` the pass
+       (`_stop_move`).
     2. Under every writer lease of the namespace, its `placement` row turns `dropping` one
        generation up and is read back, on each shard that holds its rows or keeps a flipped
        move's source copy. These leases come with no take wait: the org's stop wait has
@@ -134,7 +138,7 @@ async def _stop(
     A namespace whose directory row reads `dropping` already leaves out the org's
     `dedicated` shards: that row keeps reads and writes off it, and the shard step drops
     their databases whole, or has dropped them."""
-    entry = await content_erasure.stop_move(entry, left_s=abort_left_s)
+    entry = await _stop_move(entry, abort_left_s, leads=leads)
     moved = await content_erasure.moved_from(entry)
     shards = list(dict.fromkeys((*entry.shard_ids(), *moved)))
     if entry.state == "dropping":
@@ -160,6 +164,30 @@ async def _stop(
                         "it: the next pass stops it as it is now"
                     )
                 await content_directory.set_state(w, entry.org, entry.namespace, "dropping")
+
+
+async def _stop_move(entry: Entry, left_s: Callable[[], float], *, leads: bool) -> Entry:
+    """`content_erasure.stop_move` of `entry` within the pass's time left (`left_s`). An
+    abort or drop that may wait longer raises StillSending, and a later pass does it, except
+    where the namespace leads the pass: a later pass would reach it no earlier, so it is not
+    refused for its wait but cut where that time runs out, which fails the step
+    (PassTooShort). A wait longer than every pass, as a take's wait at the longest lease TTL
+    with a write timeout of minutes, then leaves the deletion stuck after its rounds rather
+    than the supervisor cancelling every pass inside the step."""
+    if not leads:
+        return await content_erasure.stop_move(entry, left_s=left_s)
+    left = left_s()
+    try:
+        async with asyncio.timeout(left) as cut:
+            return await content_erasure.stop_move(entry, left_s=None)
+    except TimeoutError:
+        if not cut.expired():
+            raise
+        raise PassTooShort(
+            f"the move's abort or drop of content namespace {quoted_name(entry.namespace)} did "
+            f"not end in the pass's {left:.0f}s left (content_writer_lease_ttl_seconds and "
+            "ch_timeout_write_s lengthen it)"
+        ) from None
 
 
 async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:

@@ -73,6 +73,7 @@ from server.code.app import common as code_common  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 — a fixture
+from tests._run_record_gate import _run_reads_gate_never_opened  # noqa: E402, F401 — a fixture
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -431,28 +432,6 @@ def _copy_count_not_due() -> Iterator[None]:
     vector_copy_state._due = math.inf
     yield
     vector_copy_state._due = due
-
-
-@pytest.fixture(autouse=True)
-def _run_reads_gate_never_opened() -> Iterator[None]:
-    """No process of the deployment has found the run record's gate open: its key reads
-    absent and takes no write, with no statement, and no test carries this process's
-    answer to the next; a test of the gate replaces `run_reads.store.gate_opened` and
-    `note_gate_opened`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
-    from server.memory.app import run_reads
-    from server.memory.store import run_reads as store
-
-    async def absent() -> bool:
-        return False
-
-    async def no_write() -> None:
-        return None
-
-    real = store.gate_opened, store.note_gate_opened
-    store.gate_opened, store.note_gate_opened = absent, no_write  # type: ignore[assignment]
-    yield
-    store.gate_opened, store.note_gate_opened = real  # type: ignore[assignment]
-    run_reads._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -3782,8 +3761,9 @@ def memory_insert_keeper(monkeypatch):
     monkeypatch.setattr(working_memory, "_admission_wait_s", lambda: 0.0)
     # Domain tests fail fast on deliberate contention; waiting has explicit coverage.
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
-    # A forget's ordered take refuses a zero wait; uncontended it never waits.
-    monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 1.0)
+    # A forget's ordered take refuses a zero wait. Uncontended it never waits, but the
+    # bound runs on the real clock, so it leaves room for a stall of a busy machine.
+    monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 10.0)
     return keeper
 
 

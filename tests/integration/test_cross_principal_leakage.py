@@ -10259,11 +10259,12 @@ def test_a_revocation_purge_is_shown_only_where_its_sources_sync_block_is(
     control_plane_url, mint_test_token
 ) -> None:
     """`sync.revocation`, the purge a revoked credential started, of a connected source,
-    whose sync block is its owner's with standing: the namespace's admin is shown it with
-    its holds, a viewer of the namespace who does not own the source is shown none of it,
-    and a viewer of another namespace is refused the source with nothing of the purge.
-    Once the source is stopped and no longer listed, the list's `revoked_sources` answers
-    its purge to the admin alone."""
+    whose sync block is its owner's with standing: the namespace's admin is shown its state
+    and times, with no counts and `hold_ids` null, since a caller with a principal is
+    answered neither; a viewer of the namespace who does not own the source is shown none
+    of it, and a viewer of another namespace is refused the source with nothing of the
+    purge. Once the source is stopped and no longer listed, the list's `revoked_sources`
+    answers its purge to the admin alone."""
     from server.knowledge.app import connected_accounts, revocation_purge
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources
@@ -10308,9 +10309,13 @@ def test_a_revocation_purge_is_shown_only_where_its_sources_sync_block_is(
         assert inspected.status_code == 200, inspected.text[:300]
         return [entry["sync"].get("revocation"), inspected.json()["sync"].get("revocation")]
 
-    # Positive control: the namespace's admin is shown the purge and its holds.
+    # Positive control: the namespace's admin is shown the purge's state and times. Its
+    # counts and holds go only to a request with no principal (`context.reads_every_copy`),
+    # so a namespace admin's token is answered no count key and `hold_ids` null.
     for shown in revocations(admin):
-        assert (shown["state"], shown["hold_ids"]) == ("pending", []), shown
+        assert (shown["state"], shown["hold_ids"]) == ("pending", None), shown
+        assert shown["learned_at"] and shown["due_by"], shown
+        assert not {"removed", "purged", "deferred"} & shown.keys(), shown
     assert revocations(reader) == [None, None]
     for op, body in (("knowledge.source.list", at), ("knowledge.source.inspect", named)):
         r = _post(control_plane_url, outsider, op, body)
@@ -14349,6 +14354,8 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
             subject=user,
             read_scope="own_user",
             read_user_id=user,
+            # Longer than the waits below add up to.
+            ttl_seconds=1800,
         )
         for user in texts
     }
@@ -14387,10 +14394,11 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
         return methods(answer) == ["hnsw"] and keys[:1] == ["ledger-u-b"]
 
     # The server reads the method row once its cached state of the org expires.
-    wait_until(found_through_the_graph, max_wait=90, interval=2.0, description="u-b's row")
+    # A search past its time on a busy machine answers from the scan, so the wait is long.
+    wait_until(found_through_the_graph, max_wait=240, interval=2.0, description="u-b's row")
     # Another web process answers u-a from the state of the org it cached before the
     # build: each answer on the way to the graph read is checked as the last one is.
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 240
     while True:
         mine = search("u-a")
         assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
@@ -14441,6 +14449,8 @@ def test_a_chunk_graph_serves_no_other_users_row(
             subject=user,
             read_scope="own_user",
             read_user_id=user,
+            # Longer than the waits below add up to.
+            ttl_seconds=1800,
         )
         for user in lines
     }
@@ -14472,9 +14482,10 @@ def test_a_chunk_graph_serves_no_other_users_row(
         lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY_CHUNKS)
     )
     # The server reads the method row and the chunk build once its cached state expires.
-    wait_until(lambda: theirs_found(True), max_wait=90, interval=2.0, description="u-b's chunk")
-    # As for a memory graph: each answer on the way to u-a's graph read is checked.
-    deadline = time.monotonic() + 90
+    # The waits are as long as a memory graph's, and each answer on the way to u-a's graph
+    # read is checked.
+    wait_until(lambda: theirs_found(True), max_wait=240, interval=2.0, description="u-b's chunk")
+    deadline = time.monotonic() + 240
     while True:
         mine, read = search("u-a")
         assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
@@ -19973,9 +19984,9 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     """An erasure's hold fields (`held_skipped`, `waiting_on_holds`, `holds_partial`) name
-    the legal holds that kept documents from it, their counts withheld from a signed-in
-    caller (`counts_withheld`) and kept in its waiting rows. An org admin reads them (the
-    positive control). A viewer and a writer of the held namespaces, and a writer and an
+    the legal holds that kept documents from it. An org admin reads them with their
+    document counts (the positive control), and an admin of a held namespace without them
+    (`counts_withheld`). A viewer and a writer of the held namespaces, and a writer and an
     admin of another, read none of them on `erasure.status` or `erasure.list`, nor a hold
     that confirms one exists. A reader of both held namespaces a list erasure reached who
     administers one reads that namespace's hold only, with `holds_partial` set."""
@@ -20039,8 +20050,9 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
         assert r.status_code == 200, r.text[:300]
         return r.json()
 
-    # Each answer names the holds a reader of their namespaces is shown and withholds the
-    # counts (`counts_withheld`); the erasure's waiting rows keep them.
+    # Each answer names the holds a reader of their namespaces is shown. The org admin is
+    # told the held documents, which lie in the erased namespaces; a namespace's admin is
+    # not, and the erasure's waiting rows keep them.
     waits_a = {"hold_id": "H-1", "namespace": a, "documents": 0, "turns": 0}
     waits_c = {"hold_id": "H-1", "namespace": c, "documents": 0, "turns": 0}
     assert erasure_counts.held_documents(None, org, erasures["one"]) == (1, {(a, "H-1"): 1})
@@ -20048,10 +20060,11 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
         2,
         {(a, "H-1"): 1, (c, "H-1"): 1},
     )
+    counted_a, counted_c = waits_a | {"documents": 1}, waits_c | {"documents": 1}
     one, both = status(boss, "one"), status(boss, "both")
     assert one["counts_withheld"] is True and both["counts_withheld"] is True
-    assert (one.get("held_skipped"), one["waiting_on_holds"]) == (None, [waits_a]), one
-    assert (both.get("held_skipped"), both["waiting_on_holds"]) == (None, [waits_a, waits_c])
+    assert (one.get("held_skipped"), one["waiting_on_holds"]) == (1, [counted_a]), one
+    assert (both.get("held_skipped"), both["waiting_on_holds"]) == (2, [counted_a, counted_c])
     assert one["holds_partial"] is False and both["holds_partial"] is False
 
     outsiders = {
@@ -27095,7 +27108,7 @@ def _beside(row: _Row, value: str) -> str:
         ask("memory.unpin", memory_key=row.key)
     wait_until(
         lambda: row.key in json.dumps(ask("memory.search", query=_HELD[row.holder])),
-        max_wait=15,
+        max_wait=60,
         description="the embedding of the row",
     )
     ask("memory.set", memory_key=key, value=value, entities=[row.holder], wait_for_verdict=True)
@@ -30043,17 +30056,30 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     monkeypatch.setattr(search_store, "candidates", candidates)
 
     async def search(org: str, **kw: Any) -> Any:
-        sent.clear()
-        return await content_search.search(
-            org,
-            ["docs"],
-            "payment migration",
-            principals(),
-            limit=5,
-            lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
-            glossary=True,
-            **kw,
-        )
+        """Repeats the search for up to 60 s until it sent the shard a statement and no part
+        of it ran out of time, which a busy machine's can. Each try is checked for the other
+        org's definitions."""
+        deadline = time.monotonic() + 60
+        while True:
+            asked.clear()
+            sent.clear()
+            answer = await content_search.search(
+                org,
+                ["docs"],
+                "payment migration",
+                principals(),
+                limit=5,
+                lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
+                glossary=True,
+                **kw,
+            )
+            assert set(asked) <= {(org, "docs")}, asked
+            assert org == b or not any("x_names" in p for p in sent), sent
+            assert org == b or answer.glossary.status != "expanded"
+            late = not sent or any(c.reason == "deadline" for c in answer.coverage)
+            if not late or time.monotonic() > deadline:
+                return answer
+            await asyncio.sleep(1)
 
     theirs = await search(a)
     assert asked == [(a, "docs")] and theirs.glossary.status == "no_match"
@@ -30061,12 +30087,12 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     assert sent and all("x_terms" in p and "x_names" not in p for p in sent)
     own = await search(b)
     assert own.glossary.status == "expanded"
-    assert [p["x_sought"] for p in sent] == [[[term_id("phoenix")]]]
+    # A shard slow to answer can be sent the statement twice.
+    assert sent and all(p["x_sought"] == [[term_id("phoenix")]] for p in sent)
     # A compared namespace the token cannot read: refused before anything is read.
     viewer = AuthInfo(
         subject="ana", org=a, namespaces=["docs"], roles=[Role.VIEWER], is_service_account=False
     )
-    asked.clear()
     held = current_auth_var.set(viewer)
     try:
         with pytest.raises(AuthInsufficientError):

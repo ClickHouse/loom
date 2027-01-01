@@ -35,7 +35,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Final
 from unittest.mock import AsyncMock
 
 import numpy as np
@@ -226,6 +226,7 @@ from server.knowledge.store import (
     catalog,
     discussion_turns,
     document_facets,
+    document_label_heads,
     document_marks,
     document_parses,
     document_purge,
@@ -296,6 +297,7 @@ from server.memory.api.models_records import (
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.app import (
     blacklist_guard,
+    copy_ops,
     curation,
     decision_cascade_acts,
     decision_current,
@@ -319,19 +321,25 @@ from server.memory.app import (
     items_gone,
     labels,
     link_ends,
+    namespace_rollback,
     person_identity,
+    projection_failures,
     records,
     run_reads,
+    snapshot_rows,
     speaker_decisions,
 )
+from server.memory.app import evidence as memory_evidence
 from server.memory.domain import refusals as refusal_domain
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
+from server.memory.domain.rollback import RollbackAction
 from server.memory.store import (
     Identity,
     MemoryRow,
     WriterKey,
+    apart_turns,
     conflict_resolver,
     conflicts,
     decision_sources,
@@ -461,6 +469,70 @@ class _SettingsRecorder:
                 yield chunk
 
         yield body()
+
+
+@asynccontextmanager
+async def _reads_answer(
+    client: _SettingsRecorder, *answers: list[dict[str, Any]]
+) -> AsyncIterator[None]:
+    """`client`, whose first `query_all` calls answer `answers` in order and every later
+    one none, so a funnel that reads keys or places first sends the statements they
+    lead to."""
+    left = list(reversed(answers))
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        return left.pop() if left else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        yield
+
+
+async def _label_heads_released_deleted(client: _SettingsRecorder) -> None:
+    """The delete of the label heads a release left, whose read finds one key left: the
+    delete's own count follows it."""
+    async with _reads_answer(client, [{"k": 1}]):
+        await steps_memory.delete_label_heads_left_at(
+            "acme",
+            "docs",
+            ["kb://acme/notes.md"],
+            ch=client,  # type: ignore[arg-type]
+        )
+
+
+async def _label_heads_fill(client: _SettingsRecorder) -> None:
+    """The fill, whose read of the places finds a small namespace and one past the batch
+    bound: one copy of the small namespace, one of the large one's month, the marker."""
+    large = document_label_heads.FILL_BATCH_ROWS + 1
+    places = [
+        {"org": "acme", "namespace": "docs", "month": 202601, "n": 1},
+        {"org": "acme", "namespace": "wiki", "month": 202601, "n": large},
+    ]
+    async with _reads_answer(client, places):
+        await document_label_heads.fill(client, progress=lambda _: None)  # type: ignore[arg-type]
+
+
+# The census of the saga whose label heads re-verify counts and deletes.
+_HEADS_CENSUS = datetime(2026, 12, 3, 9, 30)
+
+
+async def _label_heads_left_paged(client: _SettingsRecorder) -> None:
+    """The delete of the label heads an erasure left past the rows that stay one delete
+    binds: its read of those rows finds more of them, its page read one key left, and
+    the delete's own count follows it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(steps_memory, "LABEL_HEADS_KEPT_MAX", 0)
+        async with _reads_answer(client, [{"k": 1}], [{"k": 2}]):
+            await steps_memory.delete_label_heads_left(
+                "acme",
+                "namespace",
+                ["docs"],
+                before=_HEADS_CENSUS,
+                ch=client,  # type: ignore[arg-type]
+            )
 
 
 async def _access_sets_count(client: _SettingsRecorder) -> None:
@@ -699,11 +771,59 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
     assert any("loom.org_admins" in sql for sql, _ in client.sent)
 
 
+# A turn a capture stored apart that a label erasure's step finds in a derived shadow, which
+# a taken memory's live link names, and the raw-turn chunk that copies it: the turn's delete
+# reads the failed links held for retry, the memories a key the step leaves holds too, the
+# memory the one held names, neither of which stays, the chunks and the counts of both
+# deletes.
+_TURN = "00000000-0000-4000-8000-000000000002"
+_HELD_MEMORY = "00000000-0000-4000-8000-000000000003"
+_LINKED_MEMORY = "00000000-0000-4000-8000-000000000004"
+_TURN_ANSWERS: Final = {
+    "l.ids AS ids": [
+        {
+            "eid": _TURN,
+            "session_id": "s1",
+            "user_id": "p1",
+            "ids": [("team~derived", _LINKED_MEMORY)],
+        }
+    ],
+    "FROM loom.memory_projection_failures": [
+        {"eid": _TURN, "projection": "memory_belief_sources_apart", "ids": [_HELD_MEMORY]}
+    ],
+    "toString(memory_id) AS id FROM": [],
+    "toString(c.evidence_id) AS eid": [
+        {
+            "session_id": "s1",
+            "chunk_index": 0,
+            "sha": "a" * 64,
+            "eid": _TURN,
+            "agent": "a",
+            "user_id": "p1",
+        }
+    ],
+}
+
+
+def _took_the_turn(client: _SettingsRecorder, read: list[str]) -> None:
+    """The funnel read the held links, the memories a key the step leaves holds too, the
+    memory the held links name and the chunks of the turn, and counted both."""
+    assert any("FROM loom.memory_projection_failures" in sql for sql in read)
+    stays = [sql for sql in read if "toString(memory_id) AS id FROM" in sql]
+    assert any("{ids:Array(UUID)}" in sql for sql in stays)
+    assert any("{ids:Array(UUID)}" not in sql for sql in stays)
+    assert any("toString(c.evidence_id) AS eid" in sql for sql in read)
+    for table in ("loom.memory_chunks", "loom.memory_evidence"):
+        assert any(sql.startswith(f"SELECT count() AS n FROM {table} ") for sql, _ in client.sent)
+
+
 async def _label_reached_step(client: _SettingsRecorder) -> None:
     """A namespace erasure's step over one derived shadow a label of the erased name
-    reaches: the keys it takes whole, the counts of its deletes, its documents, the rows
-    its plan leaves, then the shadow's episodes no version left carries the label of, the
-    holds on their addresses and the counts of their deletes."""
+    reaches: the turns a capture stored apart that it takes, the failed links held for
+    retry and the chunks that copy them, the keys it takes whole, the counts of its
+    deletes, its documents, the rows its plan leaves, then the shadow's episodes no version
+    left carries the label of, the holds on their addresses and the counts of their
+    deletes."""
     from server.erasure.store.mutations import recorded_scope
 
     async def reached(org: str, names: Any, *, before: int) -> dict[str, labels.Reached]:
@@ -711,7 +831,8 @@ async def _label_reached_step(client: _SettingsRecorder) -> None:
 
     mark = "00000000-0000-4000-8000-000000000001"
     answers = {
-        "AS mark FROM loom.document_marks": [{"source_uri": "a.md", "cause": "code", "mark": mark}]
+        "AS mark FROM loom.document_marks": [{"source_uri": "a.md", "cause": "code", "mark": mark}],
+        **_TURN_ANSWERS,
     }
     read: list[str] = []
     row = {"detail": json.dumps({"label_reach": {"team~derived": [0]}})}
@@ -723,24 +844,30 @@ async def _label_reached_step(client: _SettingsRecorder) -> None:
             await label_reach.erase_label_reached("acme", "ops")
     assert any("loom.documents" in sql for sql in read)
     assert any("FROM loom.document_open_marks" in sql for sql, _ in client.sent)
+    _took_the_turn(client, read)
 
 
 async def _label_reached_residue(client: _SettingsRecorder) -> None:
     """A namespace erasure's census of what its step left in one derived shadow a label of
-    the erased name reaches: the rows of each table the step erases from, and the reached
-    documents and the holds on their addresses."""
+    the erased name reaches: the rows of each table the step erases from, the turns a
+    capture stored apart that the reached rows still name, with the failed links held for
+    retry and the chunks that copy them, and the reached documents and the holds on their
+    addresses."""
     from server.erasure.store.mutations import recorded_scope
 
     async def reached(org: str, names: Any, *, before: int) -> dict[str, labels.Reached]:
         return {"team~derived": labels.Reached((), ("ops#5:everyone",))}
 
+    read: list[str] = []
     row: Any = {"detail": json.dumps({"label_reach": {"team~derived": [0]}})}
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, _TURN_ANSWERS, read))
         patch.setattr(labels, "label_reached_rows", reached)
         patch.setattr(label_reach.pg, "enabled", lambda: False)
         with recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
             await label_reach.residue("acme", "ops", row)
     assert any("AS t, count() AS n FROM loom." in sql for sql, _ in client.sent)
+    _took_the_turn(client, read)
 
 
 async def _link_check(client: _SettingsRecorder) -> None:
@@ -1317,7 +1444,7 @@ _SHADOW_ROW = (shadow_of(sw.NS), "bot", "p1", "s1", "notes/ship")
 _SHADOW_TURN = "00000000-0000-0000-0000-0000000000e1"
 _SHADOW_TURNS: dict[str, Rows] = {
     "FROM loom.memory_belief_sources": [
-        {"namespace": _SHADOW_ROW[0], "user_id": "p1", "eid": _SHADOW_TURN}
+        {"namespace": _SHADOW_ROW[0], "session_id": "s1", "user_id": "p1", "eid": _SHADOW_TURN}
     ],
     "FROM loom.memory_chunk_sources": [
         {
@@ -1325,6 +1452,7 @@ _SHADOW_TURNS: dict[str, Rows] = {
             "chunk_index": 0,
             "sha": "a" * 64,
             "eid": _SHADOW_TURN,
+            "agent": "a",
             "user_id": "p1",
         }
     ],
@@ -3587,6 +3715,88 @@ async def _rolling_version_heads(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 1
 
 
+async def _stored_apart_link_repair(client: _SettingsRecorder) -> None:
+    """The repair's read of whether the rows a capture stored apart still stand for the
+    versions it stored, before it links them, and its read of the links to retire of a
+    row it finds gone."""
+    failure = projection_failures.ProjectionFailureRow(
+        failure_id="f1",
+        org="acme",
+        namespace="team~derived",
+        agent="a",
+        projection=projection_failures.BELIEF_SOURCES_APART,
+        source_operation="memory.set_from_messages",
+        source_resource_id="r",
+        memory_keys=["k"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={
+            "evidence_ids": ["00000000-0000-4000-8000-00000000000b"],
+            "memory_ids": ["00000000-0000-4000-8000-00000000000a"],
+            "versions": {"00000000-0000-4000-8000-00000000000a": {"version": 7}},
+        },
+    )
+    reason = await projection_failures._retry_apart_links(
+        failure, ["00000000-0000-4000-8000-00000000000b"], ch=client
+    )
+    assert reason == "version_changed"
+
+
+async def _restored_link_retirement(client: _SettingsRecorder) -> None:
+    """A restore's read, before its first batch, of every head of its ids in the shadow."""
+    row = {
+        "org": "acme",
+        "namespace": "team~derived",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+        "memory_id": "00000000-0000-4000-8000-00000000000a",
+        "input_namespaces": ["hr#0"],
+        "reach_removed": [],
+    }
+    await snapshot_rows.ShadowHeads.read([row], ch=client)
+
+
+async def _stored_apart_target_recheck(client: _SettingsRecorder) -> None:
+    """The recheck's read of a found head's key in the target, a newer version there
+    leaving the shadow's standing for nothing."""
+    head = _HEAD.model_copy(update={"namespace": "team~derived"})
+
+    async def found(*a: Any, **kw: Any) -> dict[str, Any]:
+        return {_HEAD.memory_id: [head]}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(memory_evidence, "heads_of_ids_for_write", found)
+        await memory_evidence.unlink_moved(
+            "acme",
+            "team~derived",
+            {_HEAD.memory_id: ("deploy_day", 1, None)},
+            ["00000000-0000-4000-8000-00000000000b"],
+            ch=client,
+        )
+
+
+async def _rollback_heads(client: _SettingsRecorder) -> None:
+    """A rollback's read of the heads its reinstated versions are put back over."""
+
+    async def versions(*a: Any, **kw: Any) -> list[MemoryRow]:
+        return [_HEAD]
+
+    action = RollbackAction(
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="deploy_day",
+        action="reinstate",
+        version_from=2,
+        version_to=1,
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.memory.store.fetch_version_rows", versions)
+        await namespace_rollback._reinstated("acme", "team", [action], ch=client)
+
+
 async def _viewer_compute(client: _SettingsRecorder) -> None:
     """A compute read by a caller who is not an org admin: the compute statement, which
     leaves the held and marked rows out, so its answer decides which calls the caller reads
@@ -3791,6 +4001,49 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision sample admitted documents": _decision_sample_admitted_documents,
     "per-item review reads": _per_item_review_reads,
     "derived purge reads": _derived_purge_reads,
+    # Which links of a memory a declassification retires before it widens the row.
+    "declassified link retirement": lambda c: apart_turns.retire_links(
+        "acme",
+        "team~derived",
+        "k",
+        "00000000-0000-4000-8000-00000000000a",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether the rows a failed capture link stored apart stand at the versions it stored.
+    "stored apart link repair": _stored_apart_link_repair,
+    # Whether a row stored apart still stands for the version a capture or repair linked.
+    "stored apart link recheck": lambda c: memory_evidence.unlink_moved(
+        "acme",
+        "team~derived",
+        {"00000000-0000-4000-8000-00000000000a": ("k", 7, None)},
+        ["00000000-0000-4000-8000-00000000000b"],
+        ch=c,
+    ),
+    # Which rows a restore puts back in a derived shadow under a label wider than the head
+    # of their ids at their identity there, or than every head under their key, whose links
+    # it retires.
+    "restored rows' link retirement": _restored_link_retirement,
+    # What a write that lands in a derived shadow where it has no head is judged by: every
+    # head of its id under its key there.
+    "heads of an id under its key": lambda c: labels.heads_under_keys(
+        [
+            {
+                "org": "acme",
+                "namespace": "team~derived",
+                "memory_key": "k",
+                "memory_id": "00000000-0000-4000-8000-00000000000a",
+            }
+        ],
+        ch=c,
+    ),
+    # Whether the key of a row stored apart holds a newer version in the target.
+    "stored apart link recheck in the target": _stored_apart_target_recheck,
+    # What a rollback puts back over, and whose links it retires.
+    "rollback heads": _rollback_heads,
+    # What a copy rule's copy replaces, and whose links it retires.
+    "copy heads": lambda c: copy_ops.copy_heads(
+        [("acme", n, "-", "-", "-", "k") for n in ("team", "team~derived")], ch=c
+    ),
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
     "instance export erasures": lambda c: instance_export._erasures(c, ["acme"]),
@@ -5036,6 +5289,48 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         scope=LabelScope(targets=("docs",)),
         ch=c,  # type: ignore[arg-type]
     ),
+    # A delete of documents rows writes each address's label head again from what is left,
+    # or deletes it: the heads decide which held values a reader is shown.
+    "label heads a delete writes again": lambda c: document_label_heads.refresh(
+        "acme",
+        "docs",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The label heads an erasure left without their step: the answer is what is erased.
+    "label heads an erasure left": lambda c: steps_memory.label_heads_left(
+        "acme",
+        "user_id",
+        "alice",
+        before=_HEADS_CENSUS,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Their delete binds the rows that stay, or pages the keys of the rows left.
+    "label heads an erasure left, deleted": lambda c: steps_memory.delete_label_heads_left(
+        "acme",
+        "namespace",
+        ["docs"],
+        before=_HEADS_CENSUS,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "label heads an erasure left, deleted a page at a time": _label_heads_left_paged,
+    # The hold waits whose release finished since: the addresses whose heads it checks.
+    "hold waits released since": lambda c: hold_waits.released_since(
+        datetime(2026, 1, 2),
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The label heads a release left at those addresses, counted, then deleted.
+    "label heads a release left": lambda c: steps_memory.label_heads_left_at(
+        "acme",
+        "docs",
+        ["kb://acme/notes.md"],
+        user_id="alice",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "label heads a release left, deleted": _label_heads_released_deleted,
+    # The fill copies what the heads do not hold yet, and its marker records the copy done.
+    "label heads a fill copies": _label_heads_fill,
     # A write that does not land puts these back; a move copies these where it goes.
     "held rows a write replaces": lambda c: held_items.stored_rows(
         "acme",
@@ -5854,6 +6149,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # The marked and held rows a viewer's compute read leaves out.
     "viewer's compute read": _viewer_compute,
+    # Which of the tombstones a refused rollback batch wrote are still stored, before it
+    # writes those links live again.
+    "rollback turn link restoration": lambda c: apart_turns.restore_turn_links(
+        "acme",
+        "team~derived",
+        [
+            {
+                "memory_key": "k",
+                "memory_id": "00000000-0000-4000-8000-00000000000a",
+                "evidence_id": "00000000-0000-4000-8000-00000000000b",
+                "created_at": datetime(2026, 1, 1, 0, 0, 1),
+                "tombstoned_at": datetime(2026, 1, 1),
+            }
+        ],
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 

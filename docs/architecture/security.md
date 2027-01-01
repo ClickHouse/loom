@@ -797,9 +797,11 @@ acts by those), which the dashboard's role checks read, so a token that holds
 whether the gate admits the token in its own org past its claim and grants
 (`context.reads_past_claims`: an org admin's own reach, or a flat `*` claim in a tenant
 org); the dashboard then opens a link to a namespace its list does not hold, and reads an
-admin claim of a token that is not delegated as admin on every namespace. `wielded_roles`
-and `reads_org` describe the identity a call sent with the request's
-`X-Loom-On-Behalf-Of` runs as.
+admin claim of a token that is not delegated as admin on every namespace. Its `org_reach`
+says whether the token holds an org admin's own reach over its org (`authz.org_reach`); the
+dashboard's `holdsOrgAdmin` and `orgWideAdmin` gates read it rather than a copy of the rule.
+`wielded_roles`, `reads_org` and `org_reach` describe the identity a call sent with the
+request's `X-Loom-On-Behalf-Of` runs as.
 
 A refused platform check says why a held role does not count (`authz.UNWIELDED_NOTE`), and
 so does a refusal of another org (`_check_provisioning`, `tenancy.refused_because`,
@@ -1179,21 +1181,23 @@ tokens and sessions are revoked up to the current time, never outright, and agai
 release, since the person's password and single sign-on link signed them in until then. The
 second revocation runs after a release that fails too: one that rewrote the account leaves
 the person holding nothing, and a retry answers 404 before it revokes anything. Nor does a
-retry finish that release, which ends the tokens of the bots registered on the namespace,
-so its 503 names the namespace: unless the retry's answer lists it in `released`, the org
-admin releases it with `/v1/admin/claim_release`. The 503 of the second revocation, when it
-fails as well, names the namespace too, and the op is not idempotent, so no SDK resends a
-503 and hides it behind the retry's answer. The second revocation's 503 names a removal to
-send again for each spelling, and a platform admin's revocation of each spelling that no
-removal's answer lists in `subjects`: a release of the person's account unties their email
-from them, so a removal of their handle that still finds them, by a shared namespace they
-own, revokes the handle alone, and one of the email answers 404. A 404 alone does not call
-for the platform admin: while the email still ties the person, the removal of their handle
-revokes the email too, and its release of their account can make the email's own removal
-answer 404. The platform admin revokes up to the current time, as the removal does, with
-`/v1/admin/revoke_subject` and `issued_before`: the host command
-`loom revoke-token --subject` revokes outright without `--issued-before`, and with it ends
-neither the service accounts the person created nor their connected accounts.
+retry finish that release, which ends the tokens of the bots registered on the namespace, so
+its 503 names the namespace, and a removal to send again for each spelling, since the
+account's release unties the person's email from them once it rewrote the row: unless the
+retry's answer lists the namespace in `released`, the org admin releases it with
+`/v1/admin/claim_release`. The 503 of the second revocation, when it fails as well, names
+the namespace too, and the op is not idempotent, so no SDK resends a 503 and hides it behind
+the retry's answer. The second revocation's 503 names a removal to send again for each
+spelling, and a platform admin's revocation of each spelling that no removal's answer lists
+in `subjects`: a release of the person's account unties their email from them, so a removal
+of their handle that still finds them, by a shared namespace they own, revokes the handle
+alone, and one of the email answers 404. A 404 alone does not call for the platform admin:
+while the email still ties the person, the removal of their handle revokes the email too,
+and its release of their account can make the email's own removal answer 404. The platform
+admin revokes up to the current time, as the removal does, with `/v1/admin/revoke_subject`
+and `issued_before`: the host command `loom revoke-token --subject` revokes outright without
+`--issued-before`, and with it ends neither the service accounts the person created nor
+their connected accounts.
 
 After the second revocation the person's grants are revoked again and their namespaces read
 again: a token they got after the first cutoff, by signing in before the release or from an
@@ -1241,12 +1245,12 @@ such a token made, and a token issued after the last revocation belongs to a new
 whom a repeat finds the same way and deprovisioning at the identity provider stops. So one
 more round, with no loop. When the account's release ran, a repeat no longer ties the
 person's email to them, so it is sent for each spelling the answer lists in `subjects`, and
-the second round's 503s and 403 name a removal for each spelling. The `user_id` erasure of
-`erase_rows` is `erasure.request`'s, whose steps read the spellings again at each step and
-on resume. What the person wrote into shared namespaces stays, as the namespace's content,
-and so does a shared namespace they own, with their name as its owner until an org admin
-gives it another; the answer names both (`memories_written_left`, `shared_owned`). A SCIM
-`DELETE` ends the person's access the same way, grants included
+the 503s from the releases on and the second round's 403 name a removal for each spelling.
+The `user_id` erasure of `erase_rows` is `erasure.request`'s, whose steps read the spellings
+again at each step and on resume. What the person wrote into shared namespaces stays, as the
+namespace's content, and so does a shared namespace they own, with their name as its owner
+until an org admin gives it another; the answer names both (`memories_written_left`,
+`shared_owned`). A SCIM `DELETE` ends the person's access the same way, grants included
 (`account_lifecycle.revoke_grants`, bound to `person_remove.revoke_grants`), but erases and
 releases nothing and leaves the org admin row: the provider re-creating the user brings the
 account back, which an erasure would not.
@@ -2605,7 +2609,8 @@ auditor's. The team's namespace never holds it (`server/memory/app/private_notes
   `377_private_notes_gate.sql` (`PRIVATE_NOTES_MIGRATION`), and until then the MCP listing
   leaves the field out. `GET /v1/whoami` says in `private_notes` whether the caller can keep
   a note private, and if not, why and what to do. It makes no namespace: the token of a
-  person who has none is judged on the one their first note would create.
+  person who has none is judged on the one their first note would create, and `absorb`
+  answers while an absorb that brings the org keeps that one from being made.
 - **Addressed before the gate.** `private_notes.address` runs in both transports before
   validation and authorization and rewrites the call: `namespace` becomes the person's own,
   `user_id` and `session_id` become `-`. Authorization, the read scope, policy, quotas,
@@ -3076,8 +3081,8 @@ acting for it, `""` when the header is ignored, as it is from a bearer outside
 `impersonated_by`, with or without the header. `act` and `acting_for_mode` say who acts and
 how, from the same resolution the op endpoint makes: `""` and `own` for a caller reading as
 itself, the bot and `delegated` for a delegation token, the trusted caller and `strict` or
-`attribution` for a call that acts for a subject. `wielded_roles` and `reads_org` describe
-that call too, from the bearer's own roles ([who wields
+`attribution` for a call that acts for a subject. `wielded_roles`, `reads_org` and
+`org_reach` describe that call too, from the bearer's own roles ([who wields
 platform_admin](#who-wields-platform_admin)), and no `/v1/admin` route serves it. Whoami
 answers for the bearer and its own header only: it refuses no subject the header names for
 its state, so a revoked or unknown subject is reported as sent, and it lists none of that
@@ -6892,20 +6897,28 @@ round runs anywhere.
 The principal is the bot `sa:loom-canary` in `security_canary_org`, viewer on namespace A,
 with no key: nothing signs in as it. Its namespaces A and B (`security_canary_namespaces`)
 carry the tag `loom-security-canary`, name the principal as their owner and hold no grant.
-The first round makes them. A name that holds another principal's data or grants, a row
-without the tag or of another owner (anyone may tag a namespace), or a grant on a canary
-name to anyone but the principal, is never used, and the round's checks do not run. A
-grant to the principal is a widening `canary_reach` reports. When
-`security_canary_namespaces` names another pair, the next round makes it and moves the
-principal to its first namespace; any other change to the principal's roles is left for
-`canary_reach` to report. Bot names are the deployment's: the principal a round made in
-an earlier `security_canary_org`, which has no key and no CI trust, moves to the current
-org, while a bot of the canary's name that someone made, which always has one, is never
-taken from another org (`principal_in_other_org`) nor used while it is active in
-`security_canary_org` (`principal_taken`), and `--remove` never disables it. Disabled
-there, it becomes the principal, which drops its key and every flag it carried; one that
-read as people is disabled again first, which revokes any consent its disable left, so
-none carries over to the principal's name.
+The first round makes them. Under the ClickHouse authority with no router, no round starts
+while an absorb begun here brings `security_canary_org`, since each of its passes deletes
+the org's rows here: the worker skips it (`absorb_unlanded` on its Health → Workers row),
+`loom doctor --security` is refused with 409 `PRECONDITION_FAILED`, reason
+`canary_org_absorbing`, and Health warns `security_canary_stale` until a round after the
+absorb lands. A round already running when the absorb claims the org is not stopped: the
+absorb's checks refuse the org once the round has made its namespaces, and its next pass
+deletes what the round writes after the pass's second check
+([absorbing an installation](deployment-moves.md#absorbing-an-installation)). A name that
+holds another principal's data or grants, a row without the tag or of another owner (anyone
+may tag a namespace), or a grant on a canary name to anyone but the principal, is never
+used, and the round's checks do not run. A grant to the principal is a widening
+`canary_reach` reports. When `security_canary_namespaces` names another pair, the next round
+makes it and moves the principal to its first namespace; any other change to the principal's
+roles is left for `canary_reach` to report. Bot names are the deployment's: the principal a
+round made in an earlier `security_canary_org`, which has no key and no CI trust, moves to
+the current org, while a bot of the canary's name that someone made, which always has one,
+is never taken from another org (`principal_in_other_org`) nor used while it is active in
+`security_canary_org` (`principal_taken`), and `--remove` never disables it. Disabled there,
+it becomes the principal, which drops its key and every flag it carried; one that read as
+people is disabled again first, which revokes any consent its disable left, so none carries
+over to the principal's name.
 
 A round mints its own tokens, held in memory and revoked when it ends: the probe token,
 with the roles the principal's token endpoint would issue; a setup token, admin on B,

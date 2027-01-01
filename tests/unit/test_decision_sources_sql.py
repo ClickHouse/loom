@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from server.core import governance_journal
+from server.core import governance_journal, label_scope
 from server.core.label_scope import LabelScope
 from server.erasure.store import steps_lineage
 from server.memory.domain.lineage import LineageEdge, Quote
@@ -273,9 +273,13 @@ async def test_a_deleted_edge_goes_inside_the_derived_rows_path(
     assert [h["state"] for h in await _heads(ch)] == heads
 
 
-async def test_the_cascade_counts_of_several_sources_come_from_one_read(ch: KeptCH) -> None:
+async def test_the_cascade_counts_of_several_sources_come_from_one_read(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when a source's counts differ from its own `cascade_counts`, or a source
-    with no edge is missing."""
+    with no edge is missing. The org holds no labelled row, so the counts read the edges
+    alone, whatever check an earlier test left installed."""
+    monkeypatch.setattr(label_scope, "_labels_possible", None)
     rows = [
         ("calls", "a.md", "retired"),
         ("calls", "b.md", "retired"),
