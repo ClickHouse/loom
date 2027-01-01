@@ -2062,9 +2062,29 @@ def test_a_no_follow_store_dry_run_says_what_it_keeps_and_deletes_nothing(
         ),
         (
             False,
+            _check(
+                "done",
+                checked=None,
+                total=None,
+                missing_at_store=None,
+                started_at=None,
+                finished_at=None,
+                usable_until=None,
+            ),
+            "Zoom check finished. Turn on deletion from this check: loom sources retention "
+            "--namespace legal --name board-calls --follow-store --dry-run --org acme",
+        ),
+        (
+            False,
             _check("failed", error="Zoom refused the credential: rotate it."),
             "Zoom check stopped: Zoom refused the credential: rotate it. Check again: loom "
             "sources retention --namespace legal --name board-calls --check-store --org acme",
+        ),
+        (
+            False,
+            _check("failed", checked=None, total=None, missing_at_store=None, error=""),
+            "Zoom check stopped. Check again: loom sources retention "
+            "--namespace legal --name board-calls --check-store --org acme",
         ),
         (
             False,
@@ -2076,7 +2096,17 @@ def test_a_no_follow_store_dry_run_says_what_it_keeps_and_deletes_nothing(
         (True, _check("failed", error="Zoom refused the credential: rotate it."), None),
         (True, _check("stale"), None),
     ],
-    ids=["running", "done", "failed", "stale", "following", "following-failed", "following-stale"],
+    ids=[
+        "running",
+        "done",
+        "done-withheld",
+        "failed",
+        "failed-withheld",
+        "stale",
+        "following",
+        "following-failed",
+        "following-stale",
+    ],
 )
 def test_show_prints_the_switch_and_the_store_check(
     wired: Wire,
@@ -2127,6 +2157,71 @@ def test_a_withheld_retention_change_names_what_it_reaches_without_a_count(
     assert out.splitlines()[0] == (
         "Retention change pc_31: the documents past retention will be deleted at "
         "2026-12-13 15:05 UTC."
+    )
+
+
+def _found_nothing(change_id: str, cause: str) -> dict[str, Any]:
+    """A pending change that counted no document when it was confirmed."""
+    return {
+        "id": change_id,
+        "cause": cause,
+        "documents": 0,
+        "by_type": {"meeting_transcript": 0},
+        "deletes_at": "2026-12-13T15:05:00Z",
+    }
+
+
+def test_a_change_that_found_nothing_prints_when_it_takes_effect(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a pending change that found nothing when it was confirmed, which waits
+    its hour in an org with labelled documents and deletes what it reaches then, prints
+    as 0 documents to delete: on the retention and follow-the-store confirms, in `show`,
+    and on an added rule."""
+    retention = _found_nothing("pc_31", "retention")
+    follow = _found_nothing("pc_32", "store_check")
+    rule = _found_nothing("pc_33", "rule")
+    view = _inspect(retention_days=30, retention_scope="all") | {
+        "pending_changes": [retention],
+        "counts_withheld": True,
+    }
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[
+                _answer(changed=True, pending_change=retention),
+                _answer(changed=True, pending_change=follow),
+            ],
+            knowledge_source_inspect=[_inspect(), _inspect(), view, _inspect()],
+            knowledge_source_set_rules=[
+                _rules_answer(
+                    previews=[{"index": 0, "rule_id": "r_14", "matches": 0}],
+                    pending_changes=[rule],
+                    changed=True,
+                )
+            ],
+        )
+    )
+    confirm = ("--confirm", NAME, "--preview-sha256", HASH)
+    code, out, _ = _run(capsys, "retention", "--retention-days", "30", *confirm)
+    assert code == 0 and "will be deleted" not in out
+    assert out.splitlines()[0] == "Retention change pc_31: it takes effect at 2026-12-13 15:05 UTC."
+    code, out, _ = _run(capsys, "retention", "--follow-store", *confirm)
+    assert code == 0 and out.splitlines()[0] == (
+        "Change pc_32 turns on deleting transcripts Zoom deleted: it takes effect at "
+        "2026-12-13 15:05 UTC."
+    )
+    code, out, _ = _run(capsys, "show")
+    lines = out.splitlines()
+    assert code == 0
+    assert "Pending pc_31 (retention): takes effect at 2026-12-13 15:05 UTC." in lines
+    assert (
+        "Retention, rule and store check counts: (withheld: your labels may hide a document "
+        "of this namespace)."
+    ) in lines
+    code, out, _ = _run(capsys, "rules", "add", "--title-contains", "[privileged]", *confirm)
+    assert code == 0 and out.splitlines()[0] == (
+        "Added rule r_14. It takes effect at 2026-12-13 15:05 UTC, and deletes what it matches "
+        "then (pending change pc_33)."
     )
 
 
