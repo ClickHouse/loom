@@ -102,6 +102,9 @@ async def test_the_first_page_includes_the_rule_and_keeps_the_leading_function(q
     [
         "Which test verifies the output when I run ship export --compact?",
         "Which callers print the output when I run ship export --compact?",
+        "Which module writes the output when I run ship export --compact?",
+        "Which class writes the output when I run ship export --compact?",
+        "I run ship export --compact. Which line numbers control the output?",
         "Where is the output defined when I run ship export --compact?",
         "I run ship export --compact. What does convert(items) print?",
         "I run ship export --compact. What does src/parse.py return?",
@@ -118,6 +121,20 @@ async def test_a_lookup_or_a_different_invocation_keeps_the_order(query: str) ->
     result = await _find(_Commands(), query)
     assert "command_reference" not in result.score_explanation
     assert "guide" not in {u.unit_id for u in result.units}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- ship export --compact\n- ship report --compact prints a summary.",
+        "| ship export --compact | Enabled |\n| ship report --compact | Prints a summary |",
+        "ship export --compact=false prints one complete summary.",
+        "ship export --compact or ship report --compact prints an empty line.",
+    ],
+)
+async def test_the_output_rule_must_belong_to_the_same_invocation(text: str) -> None:
+    result = await _find(_Commands(text=text), _SWITCH)
+    assert "command_reference" not in result.score_explanation
 
 
 async def test_a_command_example_alone_or_a_single_strong_leg_is_insufficient() -> None:

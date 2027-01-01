@@ -55,13 +55,24 @@ def command_request(query: str) -> CommandRequest | None:
     query = " ".join(query.split())
     if not query.endswith("?") or not (call := _INVOCATION.search(query)):
         return None
-    from server.code.app.search.function_question import _implementation_request, group_subject
+    from server.code.app.search.function_question import (
+        _REQUEST,
+        _implementation_request,
+        _source_lookup,
+        group_subject,
+    )
 
     # An input archive names data, while a source path can be a request for that file.
     prose = query[: call.start()] + " " + query[call.end() :]
     # A condition can name a result such as an export. Check the actual
     # question for a lookup, leaving any other request in place.
     subject = _DESTINATION.sub("how", _CONDITION.sub("", prose))
+    for part in re.split(r"(?<=[.?!;])\s+", subject):
+        if match := _REQUEST.search(part):
+            if _source_lookup(part[match.start() :].lstrip(", ")):
+                return None
+        elif part.endswith("?") and _source_lookup(part):
+            return None
     if (
         _INVOCATION.search(prose)
         or re.search(r"(?:^| )-[-a-zA-Z]|[|;&()]|```|~~~", prose)
@@ -77,7 +88,9 @@ def command_request(query: str) -> CommandRequest | None:
     return CommandRequest(prose, call[1], call[3] or call[2])
 
 
-def _matches(unit: CodeUnit, command: re.Pattern[str], argument: re.Pattern[str]) -> bool:
+def _matches(
+    unit: CodeUnit, command: re.Pattern[str], argument: re.Pattern[str], *, switch: bool
+) -> bool:
     if (
         unit.via != "both"
         or not 0 < unit.lexical_rank <= _FIRST_PAGE
@@ -90,6 +103,14 @@ def _matches(unit: CodeUnit, command: re.Pattern[str], argument: re.Pattern[str]
         or unit.elided
         or len(unit.body) > MAX_BODY_CHARS
     ):
+        return False
+    # Adjacent list entries or table rows can use the same switch for
+    # different commands. Require the output rule on the invocation's line.
+    if switch:
+        for line in unit.body.splitlines():
+            rest, count = argument.subn(" ", line)
+            if count == 1 and "--" not in rest and _OUTPUT.search(rest):
+                return True
         return False
     # A filename suffix can be explained beside the usage example. The
     # example alone says nothing about the result of an invocation.
@@ -112,10 +133,15 @@ def place_command_reference(st: _SearchState, ranked: list[CodeUnit], query: str
     command = re.compile(rf"(?<![\w./-]){re.escape(request.command)}(?![\w./-])")
     # Other commands in the same guide can use the same switch.
     evidence = request.argument
-    if evidence.startswith("--"):
+    switch = evidence.startswith("--")
+    if switch:
         evidence = f"{request.command} {evidence}"
-    argument = re.compile(rf"(?<![\w./-]){re.escape(evidence)}(?![\w-]|\.\w)")
-    matches = [i for i, u in enumerate(ranked[:_POOL_KEEP]) if _matches(u, command, argument)]
+    argument = re.compile(rf"(?<![\w./-]){re.escape(evidence)}(?![\w=-]|\.\w)")
+    matches = [
+        i
+        for i, u in enumerate(ranked[:_POOL_KEEP])
+        if _matches(u, command, argument, switch=switch)
+    ]
     if len(matches) != 1 or (index := matches[0]) < 2:
         return ranked
     # The first two bodies get the first claim on the budget. Scores stay in
