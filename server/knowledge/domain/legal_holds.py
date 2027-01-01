@@ -222,6 +222,60 @@ def would_run_sha256(
     return digest.hexdigest()
 
 
+# The audit events of the hold ops that change a hold. Each subject records its counts over
+# every document they cover, whoever sent the op: a placement's `documents`, an update's or
+# a release's `would_run.documents` and `would_run.erasures`. Each reader is served them as
+# `audit_subject` cuts them.
+PLACE_EVENT = "knowledge.legal_hold.place"
+AUDIT_EVENTS = frozenset(
+    {PLACE_EVENT, "knowledge.legal_hold.update", "knowledge.legal_hold.release"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AuditCounts:
+    """Which counts of a hold op's audit row a reader is served: `documents`, the counts
+    over the namespace's own documents (a placement's `documents`, `would_run.documents`),
+    and `erasures`, `would_run.erasures`, which also counts the derived shadow's waiting
+    documents. Each default withholds."""
+
+    documents: bool = False
+    erasures: bool = False
+
+
+# A reader served no count of a hold op's audit row.
+NO_COUNTS = AuditCounts()
+
+
+def audit_subject(
+    event_type: str, subject: Mapping[str, Any], shown: AuditCounts
+) -> dict[str, Any]:
+    """A hold op's stored audit `subject` as a reader `shown` its counts reads it: each
+    count it is not served null, with `counts_withheld` true beside them, so a withheld
+    count never reads as a part of the count or as one the row did not record. A
+    `would_run` that is no object, which no builder writes, is withheld from every reader,
+    since its counts cannot be told apart. Every other key as stored."""
+    out = dict(subject)
+    withheld = False
+    if event_type == PLACE_EVENT:
+        if not shown.documents and "documents" in out:
+            out["documents"] = None
+            withheld = True
+    elif isinstance(run := out.get("would_run"), Mapping):
+        cut = dict(run)
+        for key, served in (("documents", shown.documents), ("erasures", shown.erasures)):
+            if not served and key in cut:
+                cut[key] = None
+                withheld = True
+        out["would_run"] = cut
+    elif "would_run" in out:
+        out["would_run"] = None
+        withheld = True
+    if withheld:
+        out["counts_withheld"] = True
+    return out
+
+
 def repository_record_name(rid: str) -> str:
     """The `source_name` of a deferral record the repository document leg writes: its
     `repo:<id>` tag, which names the repository in hold reads and never a source."""

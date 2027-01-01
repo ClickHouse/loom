@@ -273,7 +273,11 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "memory_record_fields": ("gap", "memory"),
     "memory_record_versions": ("view", "memory_record_versions_mv"),
     "memory_records": ("gap", "memory"),
-    "memory_reinforcement": ("builder", "test_reinforcement_side_table.py"),
+    "memory_folds": ("builder", "test_reinforcement_side_table.py"),
+    "memory_reinforcement": (
+        "insert_once",
+        "no writer of this build: only an older build's usage fold writes it",
+    ),
     "memory_schema_fields": ("gap", "memory"),
     "memory_schemas": ("gap", "memory"),
     "memory_user_corrections": ("builder", "test_repository_column_sets_match_schema.py"),

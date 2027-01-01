@@ -699,8 +699,8 @@ def test_a_revocation_purge_prints_as_one_line_of_sync(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when the purge a credential revocation started prints as JSON, or when its
-    due time, its end, the copies a hold defers or the holds an admin is shown go
-    unsaid."""
+    due time, its end, the copies a hold defers or the holds go unsaid, or when a done
+    purge whose counts the server withheld does not say so."""
     times = {"learned_at": "2026-04-01T09:00:00+00:00", "due_by": "2026-04-01T10:00:00+00:00"}
 
     def line(**fields: Any) -> str:
@@ -708,12 +708,13 @@ def test_a_revocation_purge_prints_as_one_line_of_sync(
         return _shown(monkeypatch, capsys, _plain(sync=sync))[-1]
 
     assert line(state="pending") == "  revocation: purging, due 2026-04-01T10:00:00+00:00"
-    done = {"state": "done", "done_at": "2026-04-01T09:40:00+00:00", "purged": 12}
+    done = {"state": "done", "done_at": "2026-04-01T09:40:00+00:00", "removed": 12, "purged": 12}
     assert line(**done) == "  revocation: purged 2026-04-01T09:40:00+00:00"
-    held = line(**done, deferred=2, hold_ids=["H-3", "H-7"])
+    held = line(**(done | {"removed": 14}), deferred=2, hold_ids=["H-3", "H-7"])
     assert held == "  revocation: purged 2026-04-01T09:40:00+00:00, 2 deferred by H-3, H-7"
-    # A viewer who is not an admin is told how many wait, not on which hold.
-    assert line(**done, deferred=2).endswith(", 2 deferred")
+    # A caller with a principal is answered no count and no hold.
+    withheld = {"state": "done", "done_at": "2026-04-01T09:40:00+00:00"}
+    assert line(**withheld) == "  revocation: purged 2026-04-01T09:40:00+00:00, counts withheld"
     assert line(state="not_rolling") == "  revocation: not rolling"
     assert line(state="cancelled") == "  revocation: cancelled"
     # A state a newer server adds prints as it was sent, never as another state, and an

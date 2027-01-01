@@ -310,11 +310,18 @@ async def test_absent_proof_cannot_remove_an_existing_edge(
     assert await _grades(index) == [0.6]
 
 
+async def test_a_caller_at_the_call_budget_has_every_call_verified(index: _Index) -> None:
+    index.files[_CHILD] = _IMPORT + "fn place() {\n" + "accepted(1);\n" * 64 + "}"
+    assert await _grades(index) == [0.9] * 64
+    assert len(index.metadata) == 1
+    index.keys.assert_awaited_once()
+
+
 async def test_call_and_source_budgets_bound_all_reads(
     index: _Index, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     index.files[_CHILD] = _IMPORT + "fn place() {\n" + "accepted(1);\n" * 65 + "}"
-    assert 0.9 not in await _grades(index)
+    assert await _grades(index) == [0.6] * 65
     index.files[_CHILD] = _IMPORT + _BODY + " " * (128 * 1024)
     assert await _grades(index) == [0.6]
     assert not index.metadata

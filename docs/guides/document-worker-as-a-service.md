@@ -2001,7 +2001,13 @@ still named and counts `validation_failed`, so a full session keeps its stored c
 field `put()` does not check, such as an author past its length, makes the server refuse
 the whole batch: the session sends the batch again in halves until that document goes
 alone, counts it `validation_failed`, or `too_large` for a request over the size cap, and
-goes on. A dependency the server reports down ends the turn: the session raises
+goes on. On a source that quotes the pages its documents link to
+([unfurling links](../features/knowledge.md#unfurling-links-to-allowlisted-hosts)), the
+server fetches them under one deadline for each batch: the first document whose
+fetches would end after it, or an email thread whose later message's fetches would, is
+answered `not_attempted` with every document after it (the thread keeps the messages
+it wrote), and the session sends those again in its next batch. A dependency the
+server reports down ends the turn: the session raises
 `PushError` with the server's code, `retry_after_s` and the class the server gave the
 failure (`category` and `retryable`), and never waits inside a turn. Run the session
 again after the wait; the documents it already sent are found stored. An embedding call

@@ -6,7 +6,9 @@ release runs it at boot, under the migration lock, while the deployment serves n
 For a namespace it:
 
 1. makes its directory row, naming the served embedder's vectors cut to the content width
-   (`settings.content_provider_model()`), and its `placement` row;
+   (`settings.content_provider_model()`), or sets a row a stopped copy made to that model
+   alone when it names anything else (another model, a switch, or a retired model), and
+   inserts its `placement` row;
 2. copies its documents a page of `content_cutover_page_documents` at a time, each head at
    its own version and every version main keeps below the one it serves as heads at epoch
    0 (`content_cutover.copied_versions`), with their segments, vectors, postings and access
@@ -22,11 +24,13 @@ For a namespace it:
 5. recounts `term_df` and writes its rollup;
 6. verifies what the shard holds against what main holds, and records the namespace done.
 
-A namespace whose directory row a stopped copy made is copied again from the start: its
-rows on the shard are deleted first. A verified one is skipped. A namespace that does not
-verify does not stop the org's others: its refusal is logged as it is found, and once every
-namespace is tried, one `CutoverMismatch` counts the namespaces that did not verify and
-names the leading ones, within the bound on listed names.
+A namespace whose directory row a stopped copy made is copied again from the start: its rows
+on the shard are deleted first, and a row that names anything but the run's model alone
+(another model, a switch, or a retired model) is set to the run's model alone, so a
+namespace refused under one served model copies under the next. A verified one is skipped. A
+namespace that does not verify does not stop the org's others: its refusal is logged as it
+is found, and once every namespace is tried, one `CutoverMismatch` counts the namespaces
+that did not verify and names the leading ones, within the bound on listed names.
 """
 
 from __future__ import annotations
@@ -197,12 +201,22 @@ async def _cutover_namespace(org: str, namespace: str) -> bool:
 
 async def _place(org: str, namespace: str) -> tuple[Entry, bool]:
     """The namespace's directory row, and whether this call made it; its `placement` row
-    inserted either way, as a stopped copy may have made the row without it."""
+    inserted either way, as a stopped copy may have made the row without it. A row a stopped
+    copy made is set to the run's model (`content_provider_model`) alone when it names
+    anything else (another model, a switch, or a retired model): the copy starts again from
+    nothing, so it copies what main holds under the model served now."""
+    model = settings.content_provider_model()
     async with pg.transaction() as conn:
-        made = await content_directory.place(
-            conn, org, [namespace], models=(settings.content_provider_model(),)
-        )
+        made = await content_directory.place(conn, org, [namespace], models=(model,))
     entry = made[0] if made else await content_directory.read_for_write(org, namespace)
+    if not made and (entry.models != (model,) or entry.retired):
+        async with content_directory.writing() as w:
+            written = await content_directory.set_models(w, entry, [model], [])
+        if written is None:
+            raise RuntimeError(
+                f"{entry.quoted()}: its directory row changed since the cutover read it"
+            )
+        entry = written
     await content_placement.insert_placement([entry])
     return entry, bool(made)
 

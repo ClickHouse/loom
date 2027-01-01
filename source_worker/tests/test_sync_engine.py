@@ -95,6 +95,17 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def _alone(result: dict[str, Any]) -> bool:
+    """Whether a batch entry's `result` is a failure for its own document, which a server
+    that reads `batch_past_refusals` answers past."""
+    return (
+        result["status"] == "failed"
+        and result.get("error_code")
+        in ("VALIDATION_FAILED", "SOURCE_ADDRESS_TAKEN", "CHECKS_REQUIRED")
+        and not result.get("retry_after_s")
+    )
+
+
 def _before(at: str, floor: str | None) -> bool:
     """Whether a time `at` is before the claim's `floor`; a time that does not read is not."""
     try:
@@ -204,6 +215,11 @@ class _Server:
         # Asked for each batch entry before the put it stands for: a result to answer in
         # its place, or None. It is given the entry and the batch.
         self.entry_result: Callable[[dict[str, Any], list[dict[str, Any]]], Any] | None = None
+        # Whether a batch goes on past an entry failed for its own document when the
+        # turn's claim listed `batch_past_refusals`, as a server that reads the word does;
+        # and the claim's `features`.
+        self.answers_past = False
+        self.claim_features: list[str] = []
         # The claim's page step fields; empty leaves them out, as a build before them does.
         self.page_step: dict[str, Any] = {}
         # The turn's `proven` words and `cursor_hold_left`: None leaves each out, as a
@@ -324,6 +340,7 @@ class _Server:
             return _ok({"status": "none", "retry_after_s": 45, "attention": [waiting]})
         self.claims += 1
         self.seq = self.held = 0
+        self.claim_features = list(arguments.get("features", []))
         self.held_by = {}
         self.claim = f"w1.1.secret-claim-{self.claims}"
         source = {
@@ -460,11 +477,13 @@ class _Server:
         refused = self.batch_refusal(entries) if self.batch_refusal else None
         if refused is not None:
             return refused
+        past = self.answers_past and "batch_past_refusals" in self.claim_features
         results: list[dict[str, Any]] = []
         for entry in entries:
             if results and results[-1]["status"] in ("failed", "not_attempted"):
-                results.append({"status": "not_attempted"})
-                continue
+                if not (past and _alone(results[-1])):
+                    results.append({"status": "not_attempted"})
+                    continue
             result = self.entry_result(entry, entries) if self.entry_result else None
             if result is None:
                 put = self._put({**scope, **entry}, whole=True)

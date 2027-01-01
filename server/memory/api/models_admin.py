@@ -360,8 +360,9 @@ class MemoryHealthStaleness(BaseModel):
     # window of links.
     upstream_flagged_lower_bound: bool = False
     # Whether the namespace may hold a `depends_on` or `derived_from` edge that raises
-    # these notes: false means it holds none, so no memory of it can be counted; null
-    # when that could not be read.
+    # these notes: one out of a key that holds a live memory the caller reads, inside its
+    # read scope. False means it holds none, so no memory of it can be counted; null when
+    # that could not be read.
     upstream_edges: bool | None = None
 
 

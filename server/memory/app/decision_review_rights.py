@@ -520,25 +520,29 @@ async def unadmitted_owners(
     caller reviews (`page_rights`) and whose owner the list of their item does not admit
     now, among the `limit` open owned rows of the mirror after `after` in the review
     queue's order (newest said first, then by key and id); and where the read stopped
-    when more rows follow, from which the next read goes on, else None. An owner who left
-    is listed by `decision_owner_inactive` and not here, and so is an owner the list
-    cannot be judged for, whom no reassignment would name; an owner a write stored as a
-    name alone holds no owner tag, so no row of theirs is read. The worklist's count reads the
-    first `decision_mirror.MIRROR_FETCH_MAX` rows, a floor when more follow, and the
-    queue's `kind=owner_unadmitted` reads as many a page from its cursor, so its first page
-    reaches what the count counts and its pages reach every one: both are this list.
-    Nothing is read for a request no per-item decision may be served to
+    when more rows follow, from which the next read goes on, else None. A decision whose
+    owner left is not listed here, since `owner_inactive` lists it, unless it is `high`:
+    `owner_inactive` names no `high` decision, so the owner of one is judged by the list
+    whether or not they left. Nor is an owner listed whom the list cannot be judged for,
+    whom no reassignment would name; an owner a write stored as a name alone holds no owner
+    tag, so no row of theirs is read. The worklist's count reads the first
+    `decision_mirror.MIRROR_FETCH_MAX` rows, a floor when more follow, and the queue's
+    `kind=owner_unadmitted` reads as many a page from its cursor, so its first page reaches
+    what the count counts and its pages reach every one: both are this list. Nothing is
+    read for a request no per-item decision may be served to
     (`decision_mirror.serves_items`). Raises when a read fails."""
     if not decision_mirror.serves_items(collection):
         return [], None
     with private_work():
-        rows = await owners_store.open_owned_rows(org, mirror, None, limit=limit + 1, after=after)
+        rows = await owners_store.open_owned_rows(
+            org, mirror, None, limit=limit + 1, with_high=True, after=after
+        )
         left = set((await decision_owners.inactive_keys(org)).owner_tags) if rows else set()
     stop: OwnedAt | None = None
     if len(rows) > limit:
         rows = rows[:limit]
         stop = (rows[-1].said, rows[-1].memory_key, rows[-1].memory_id)
-    rows = [r for r in rows if left.isdisjoint(r.owner_tags)]
+    rows = [r for r in rows if r.high or left.isdisjoint(r.owner_tags)]
     got = await page_rights(
         org,
         collection,
@@ -577,14 +581,17 @@ async def inactive_owned(
     person's tag -> the person's number), counted per person as
     `store.decision_owners.count_by_owner` counts them, each count naming the mirror they
     are read in; and whether the read stopped at its bound, so each count is a floor. At
-    most `decision_mirror.MIRROR_FETCH_MAX` decisions are read, the newest first, and none
-    for a request no per-item decision may be served to (`decision_mirror.serves_items`).
-    Raises when a read fails."""
+    most `decision_mirror.MIRROR_FETCH_MAX` decisions are read, the newest first, no
+    `high` one among them, and none for a request no per-item decision may be served to
+    (`decision_mirror.serves_items`). Raises when a read fails."""
     if not decision_mirror.serves_items(collection):
         return [], False
     bound = decision_mirror.MIRROR_FETCH_MAX
     with private_work():
-        rows = await owners_store.open_owned_rows(org, mirror, sorted(owner_tags), limit=bound + 1)
+        # The count names an owner and their oldest decision: no `high` row is read.
+        rows = await owners_store.open_owned_rows(
+            org, mirror, sorted(owner_tags), limit=bound + 1, with_high=False
+        )
     capped, rows = len(rows) > bound, rows[:bound]
     got = await page_rights(
         org,
