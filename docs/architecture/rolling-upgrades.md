@@ -38163,6 +38163,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_review_queue_sql.py` and `tests/unit/test_review_queue.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1429. **`namespace.findings_history` serves the stored finding counts only to a caller
+      whose label scope keeps every row of the namespace and of its shadow** (no
+      migration, no setting, no stored form; one wire field added, `counts_withheld`;
+      `namespace_findings_history.handle_namespace_findings_history`). N decides by the
+      label state (`curator.pass_figures_served`) before it reads the stored rows, and
+      answers any other caller `counts_withheld: true` with no day, code or kind. N-1
+      serves every caller of the viewer role the stored days, counts that can turn on a
+      row that carries a removal entry the caller does not hold, and sends no
+      `counts_withheld`, which a client reads as false. While both serve, the same call
+      can answer the counts on N-1 and withhold them on N: the dashboard's audit card
+      shows the table when N-1 answered and says the counts are withheld when N did. An
+      N-1 dashboard reads no `counts_withheld`, so N's withheld answer shows there as a
+      namespace with nothing stored yet ("The first count is stored within a day.", or
+      the text on turning the curator on where `scheduled` is false) and still offers
+      the **Over time** select. Both builds read and write the same rows, and a rollback
+      needs no step.
+      `tests/unit/test_findings_history.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 1429. **Each stored row of a memory keeps its own code links and event refs** (migration
       `559_memory_code_link_identity_keys.sql`): the sort keys of
       `loom.memory_code_links` and `loom.memory_event_refs` gain the writer of the row a
