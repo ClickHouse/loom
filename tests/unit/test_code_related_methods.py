@@ -1,0 +1,209 @@
+"""Keep a named method with its callees without replacing search results."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.app.search.window import _order_window
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
+from server.settings import settings
+
+_QUERY = "What does tree.Count() return?"
+_OWNER = "/.forest::Tree"
+
+
+def _state() -> _SearchState:
+    return _SearchState(
+        result=CodeSearchResult(),
+        work={},
+        model="m",
+        scope=None,
+        constrained=False,
+        shape="issue",
+        legs_mode="hybrid",
+        run_lexical=True,
+        run_vector=True,
+        fusion_signals=True,
+    )
+
+
+def _rows(method: str = "Count") -> list[CodeUnit]:
+    rows = []
+    for i, name in enumerate(["", "Plant", "Add", "Prune", "New", "nodes", method, "Old"]):
+        code = f"func (t *Tree) {name}() int {{ return 7 }}\n"
+        if not name:
+            code = (
+                "type Tree struct {\n" + "".join(f"    index{j} int\n" for j in range(80)) + "}\n"
+            )
+        elif name == method:
+            code = f"func (t *Tree) {name}() int {{ return t.nodes() }}\n"
+        rows.append(
+            CodeUnit(
+                unit_id=name or "Tree",
+                path="tree.go",
+                kind="function" if name else "class_skeleton",
+                symbol=f"{_OWNER}::{name}" if name else _OWNER,
+                start_line=100 * i + 1,
+                end_line=100 * i + code.count("\n"),
+                body=code,
+                score=1 / (1 + i),
+                via="both" if not i else "vector",
+                vector_rank=i + 1,
+            )
+        )
+    return rows
+
+
+async def _order(
+    st: _SearchState, ranked: list[CodeUnit], query: str = _QUERY, *, k: int = 5, plain: bool = True
+) -> list[CodeUnit]:
+    return await _order_window(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        query=query,
+        top_k=k,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=plain,
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "query"),
+    [
+        ("Count", _QUERY),
+        ("Find", 'I call tree.Find with ["file"]. What happens to the result?'),
+    ],
+)
+async def test_the_type_leads_but_the_call_and_its_helper_get_the_space(
+    name: str, query: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    rows, st = _rows(name), _state()
+    original = [u.model_copy() for u in rows]
+    order = await _order(st, rows, query)
+    assert rows == original
+    assert [u.unit_id for u in order] == [
+        "Tree",
+        name,
+        "nodes",
+        "Plant",
+        "Add",
+        "Prune",
+        "New",
+        "Old",
+    ]
+    assert [u.score for u in order] == [u.score for u in rows]
+    assert all(u == rows[u.vector_rank - 1].model_copy(update={"score": u.score}) for u in order)
+    assert st.result.pool == order
+    for k in (1, 3, 8):
+        assert await _order(_state(), rows, query, k=k) == order
+    cards, _ = budget_units(order[:5], 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [order[0], *cards[1:]]))
+    assert budget_units(order[:5], cap)[0][0] == order[0]
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert st.result.units[0].elided
+    assert st.result.units[1:3] == order[1:3]
+    assert st.result.tokens_returned <= cap
+
+
+async def test_an_explicit_second_method_keeps_its_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    rows, st = _rows(), _state()
+    rows[0], rows[6] = rows[6], rows[0]
+    rows[0].via = "both"
+    st.definition_rows = [{"chunk_id": "Plant", "kind": "function", "symbol_ids": ["s"]}]
+    st.work["named_definitions"] = 1
+    order = await _order(st, rows, _QUERY + " What if I also use Plant?")
+    assert [u.unit_id for u in order[:3]] == ["Count", "Plant", "nodes"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "modified",
+        "reranked",
+        "picked",
+        "partial",
+        "constrained",
+        "symbol",
+        "fanout",
+        "foreign",
+        "duplicate",
+        "missing",
+        "stale",
+        "prior",
+        "weak",
+        "history",
+        "other_definition",
+        "caller",
+        "file",
+    ],
+)
+async def test_only_plain_unambiguous_questions_can_change_the_window(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.search_fanout import FANOUT_MEMBER
+
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    rows, st = _rows(), _state()
+    query = _QUERY
+    if case == "reranked":
+        st.reranked = frozenset({"Tree"})
+    if case == "picked":
+        st.result.pick_confidence = "high"
+    if case == "partial":
+        st.result.legs_timed_out = ["lexical"]
+    if case == "constrained":
+        st.constrained = True
+    if case == "symbol":
+        st.shape = "symbol"
+    if case == "foreign":
+        rows[-1].namespace = "other"
+    if case == "duplicate":
+        rows[-1].unit_id = "nodes"
+    if case == "missing":
+        rows[5].unit_id = ""
+    if case == "stale":
+        rows.append(rows[5].model_copy(update={"unit_id": "another"}))
+    if case == "prior":
+        st.result.score_explanation_extra = "picked"
+    if case == "weak":
+        st.result.retrieval_risk = "medium"
+    if case == "history":
+        st.history_section = {"items": [1]}
+    if case == "other_definition":
+        st.definition_rows = [{"chunk_id": "Old", "symbol_ids": ["s"], "kind": "function"}]
+        st.work["named_definitions"] = 1
+    if case == "caller":
+        query = "What wraps tree.Count()?"
+    if case == "file":
+        query = "Which file declares tree.Count()?"
+    token = FANOUT_MEMBER.set(case == "fanout")
+    try:
+        assert await _order(st, rows, query, plain=case != "modified") == rows[:8]
+        assert st.result.pool == rows[:8]
+    finally:
+        FANOUT_MEMBER.reset(token)
