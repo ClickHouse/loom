@@ -14,14 +14,17 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from server.auth import authz
+from server.auth.fail_closed import keeping_unverified
 from server.core import label_scope, naming
 from server.core.background import bounded_gather
+from server.core.ch import caller_shaped
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.error_summary import error_summary
@@ -54,6 +57,9 @@ if TYPE_CHECKING:
     from server.memory.app.stewardship import Attention
 
 STALE_SINCE = "stale_since"
+# How a stale list past the caller-shaped ceilings its page and filter run under
+# (`stale_shaped`) is narrowed.
+STALE_NARROW = "fewer namespaces, a repo or cause filter, a uri_prefix"
 # Namespaces whose stewardship is derived at once, each holding up to two statements, so a
 # `mine` list over many namespaces keeps the process's ClickHouse slots for other requests.
 ATTENTION_CONCURRENCY = 8  # not a setting: bounds this read's concurrent statements
@@ -147,13 +153,13 @@ class Selection:
 
     async def exclude(self, org: str, namespaces: Sequence[str], withheld: Term) -> Term:
         """The `exclude` of the list read: the withheld copies, and the documents with an
-        open mark, under every name the list reads documents under
-        (`label_scope.read_names`), those the caller is responsible for and those the
-        draft and protection filters keep, when asked."""
+        open mark the caller may read (`document_marks.open_documents_term`), those the
+        caller is responsible for and those the draft and protection filters keep, when
+        asked."""
         opened = None
         if self.stale:
-            names = label_scope.read_names(await label_scope.scope(org, namespaces))
-            opened = document_marks.open_documents_term(org, names, self.repo_id, self.cause)
+            scope = await label_scope.scope(org, namespaces)
+            opened = document_marks.open_documents_term(org, scope, self.repo_id, self.cause)
         return both(withheld, opened, self.rests_on, self._mine_term(), self.drafts, self.protected)
 
     async def documents_term(
@@ -190,6 +196,8 @@ class Selection:
                 withheld.sql, self.rests_on, self._mine_term(), self.drafts, self.protected
             ),
             hidden=hidden,
+            uri_prefixes=input.uri_prefix,
+            uri_contains=input.uri_contains,
         )
 
     def _mine_term(self) -> Term | None:
@@ -303,17 +311,19 @@ async def stale_since_page(
 ) -> tuple[list[Key], str | None]:
     """The addresses of a page of the stale list, the oldest open mark first, and the
     cursor past them, bound to `scope` (the list's cursor scope)."""
-    keys = await document_marks.stale_page(
-        input.org,
-        namespaces,
-        repo_id=selection.repo_id,
-        cause=selection.cause,
-        after=after or document_marks.STALE_START,
-        limit=input.limit + 1,
-        uri_prefixes=input.uri_prefix,
-        uri_contains=input.uri_contains,
-        documents_term=await selection.documents_term(input, namespaces, withheld),
-    )
+    documents_term = await selection.documents_term(input, namespaces, withheld)
+    with stale_shaped():
+        keys = await document_marks.stale_page(
+            input.org,
+            namespaces,
+            repo_id=selection.repo_id,
+            cause=selection.cause,
+            after=after or document_marks.STALE_START,
+            limit=input.limit + 1,
+            uri_prefixes=input.uri_prefix,
+            uri_contains=input.uri_contains,
+            documents_term=documents_term,
+        )
     page = keys[: input.limit]
     last = page[-1] if page and len(keys) > input.limit else None
     cursor = None
@@ -321,6 +331,18 @@ async def stale_since_page(
         extra = json.dumps([int(last.sorts_last), last.namespace, last.source_uri])
         cursor = encode_bound_cursor(scope, last.since, extra)
     return [(k.namespace, k.source_uri) for k in page], cursor
+
+
+def stale_shaped() -> AbstractContextManager[None]:
+    """The block a stale list's page or filter statement runs in: under the caller-shaped
+    ceilings (`ch.caller_shaped`), since each reads every open mark of the namespaces'
+    readable shadows with its episode, and in an org that may hold a labelled row the
+    page's judgement of a deleted document reads the document rows of the namespaces and
+    their shadows at the addresses it judges (`documents.judged_and`,
+    `documents.outranked_and`), whatever their label, hidden ones included and counted
+    toward `max_rows_to_read`, so an open set too large fails the list, saying how to
+    narrow it, rather than answering otherwise."""
+    return caller_shaped(narrow=STALE_NARROW)
 
 
 def in_order(rows: Iterable[DocumentListRow], addresses: Sequence[Key]) -> list[DocumentListRow]:
@@ -515,9 +537,10 @@ async def _page_drafts(org: str, own: Sequence[Key]) -> tuple[frozenset[str], li
     """The namespaces of the page's own documents `own` the caller writes, and the open
     drafts of those documents there; None, noted, when the read fails."""
     namespaces = sorted({ns for ns, _ in own})
-    reach = await asyncio.gather(
-        *(authz.row_reach(org, ns, authz.Role.WRITER) for ns in namespaces)
-    )
+    with keeping_unverified():
+        reach = await asyncio.gather(
+            *(authz.row_reach(org, ns, authz.Role.WRITER) for ns in namespaces)
+        )
     writers = frozenset(ns for ns, ok in zip(namespaces, reach, strict=True) if ok)
     try:
         return writers, await drafts.open_rows_for(org, own, writer_namespaces=writers)

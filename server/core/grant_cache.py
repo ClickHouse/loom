@@ -30,6 +30,15 @@ grants it counted is read again before it is served, and never stands in for a
 failed read. A check that must see what any process committed before it reads in
 a `stored_reads` block, which serves no entry and keeps none.
 
+Every read of an entry or an org value is the request's private work
+(`ch.uncounted_in_request`), whichever request starts it: a grant map under
+ClickHouse-only takes in every grant row of the org, an org value is the org's whole
+tree, groups or labels, and whether a request reads at all depends on what other
+principals changed since the last read. So the request that misses counts no part of
+it, as one that joins the read or is served the entry does not. A worker pass or a CLI,
+which reads for no caller, counts a read it waits for; a read-ahead it starts runs with
+no work bag bound (`_read_ahead`), so nothing counts that one.
+
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
 session (`server/core/pg_listen.py`). A write whose rows are Postgres heads
@@ -225,11 +234,12 @@ async def _stored_value(
 ) -> Any:
     """`key`'s value as the current `stored_reads` block reads it: the first reader starts
     the read and every other, concurrent or later, awaits that one. The read is a task of
-    its own, so a cancelled reader does not fail the others; a failed one leaves the block,
-    so the next reader reads again and nothing stands in for it."""
+    its own, so a cancelled reader does not fail the others, and private work
+    (`_uncounted`); a failed one leaves the block, so the next reader reads again and
+    nothing stands in for it."""
     task = stored.get(key)
     if task is None:
-        task = stored[key] = asyncio.ensure_future(read())
+        task = stored[key] = asyncio.ensure_future(_uncounted(read))
         _running.add(task)
         task.add_done_callback(functools.partial(_stored_done, stored, key))
     return await asyncio.shield(task)
@@ -343,12 +353,14 @@ def _read_ahead(
     (`ch.pool_has_room`), so a read-ahead never starts while the pool is full; a request's
     next statement may still take the slot first, and the read-ahead then waits its turn.
     The read replaces the entry before it ages out, as any read does, and the request that
-    starts it does not wait for it. Its statements carry the step `grant_cache.read_ahead`
-    after the request's tag, but a loader that sets a tag of its own (the label removals,
-    the field classes) sends that one, and no request's work bag counts them. Under the
-    Postgres authority nothing is read ahead: the grant and group reads are index lookups on
-    the requests' own pool, where an optional one would only compete with them, and a
-    request past an org value's TTL waits for its read."""
+    starts it does not wait for it. Its query tag is the request's with the step
+    `grant_cache.read_ahead` after it, but a loader that sets a tag of its own (the label
+    removals, the field classes) sends that one, and no request's work bag counts them;
+    inside a request it is private work, as every read is (`_start`), so its statements send
+    the tag's first word alone. Under the Postgres authority nothing is read ahead: the
+    grant and group reads are index lookups on the requests' own pool, where an optional one
+    would only compete with them, and a request past an org value's TTL waits for its
+    read."""
     from server.core import pg, request_work
     from server.core.ch import pool_has_room, query_step_tag
 
@@ -394,15 +406,25 @@ def _start[K: Hashable](
     key: K,
     start: Callable[[], Coroutine[Any, Any, Any]],
 ) -> asyncio.Task[Any]:
-    """The read of `key`, started; it leaves `loading` when it ends, and the caller records
-    it there with its mark."""
+    """The read of `key`, started as private work (`_uncounted`); it leaves `loading` when it
+    ends, and the caller records it there with its mark."""
     from server.core.ch import shared_context
 
     # shared: the read runs outside the starter's best-effort block
-    task = asyncio.get_running_loop().create_task(start(), context=shared_context())
+    task = asyncio.get_running_loop().create_task(_uncounted(start), context=shared_context())
     _running.add(task)
     task.add_done_callback(functools.partial(_loaded, loading, key))
     return task
+
+
+async def _uncounted[T](read: Callable[[], Awaitable[T]]) -> T:
+    """`read()` as the private work of the request that starts it
+    (`ch.uncounted_in_request`), for the reasons the module docstring gives. A failure
+    still raises to every reader."""
+    from server.core.ch import uncounted_in_request
+
+    with uncounted_in_request():
+        return await read()
 
 
 def _loaded[K: Hashable](

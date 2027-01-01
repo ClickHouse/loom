@@ -2,7 +2,7 @@
 (schedule.py), judged by the oracle (oracle.py) on zero violations.
 
     python -m scripts.gates.fault_gate --profile postgres|clickhouse|lite|content
-        --out <dir> [--seed N] [--self-check]
+        --out <dir> [--seed N] [--self-check] [--faults-section <file>]
     python -m scripts.gates.fault_gate --target hosted --rung <name> --out <dir> [--seed N]
 
 The profile picks the deployment (deployment.py) and the faults its mode has: the Postgres
@@ -10,14 +10,17 @@ authority beside two ClickHouse replicas, ClickHouse-only on the same two replic
 Lite on embedded chDB, or the Postgres authority's deployment beside content shards.
 --self-check runs setup, a short workload and quiet erasures, then plants violations of the
 invariants and of the store comparison the profile checks (child.py `plant`, a read handed
-another org's text and, on content shards, a cold search) and passes only when the oracle
-names each of them and nothing else: it shows the gate can fail, for a pull request that
-changes the gate. A full run takes up to an hour on Lite and five to six on the others: each
-phase has its budget (schedule.py), and their sum is within the job's timeout
-(schedule.JOB_TIMEOUT_MIN). The artifact directory holds the ledger, the timeline, the phase
-times, the logs and the report (report.json); the exit code is 0 on a pass, 1 on a violation,
-an overrun or an `unproven` entry (a fault that tested nothing or not all it should, or no
-read of a key judged), 2 when setup or the harness failed.
+another org's text and, on content shards, a cold search and a failed backup) and passes
+only when the oracle names each of them and nothing else: it shows the gate can fail, for a
+pull request that changes the gate. A full run takes up to an hour on Lite and five to six
+on the others: each phase has its budget (schedule.py), and their sum is within the job's
+timeout (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the ledger, the timeline,
+the phase times, the logs and the report (report.json); the exit code is 0 on a pass, 1 on a
+violation, an overrun or an `unproven` entry (a fault that tested nothing or not all it
+should, or no read of a key judged), 2 when setup or the harness failed. With
+`--faults-section` a content run also writes its cases as the content scale ladder's faults
+section (cases.py `faults_section`), whatever its outcome: a case it did not judge is not
+held.
 
 `--target hosted` runs the fault timeline against a Postgres-authority cell on hosted
 services at a rung of the validation ladder, at the load of its row in rungs.py, from a Job
@@ -47,7 +50,15 @@ from pathlib import Path
 # The workload builds a person's erasure with the SDK, which `uv sync` does not install.
 sys.path.append(str(Path(__file__).resolve().parents[2] / "sdk" / "python"))
 
-from scripts.gates.testsupport.fault_gate import census, hosted, oracle, rungs, schedule
+from scripts.gates.testsupport.fault_gate import (
+    cases,
+    census,
+    hosted,
+    oracle,
+    rungs,
+    schedule,
+    shard_backups,
+)
 from scripts.gates.testsupport.fault_gate.child import SEALED_PLANT
 from scripts.gates.testsupport.fault_gate.deployment import PEAK_GB, PROFILES, ROOT, GateError
 from scripts.gates.testsupport.fault_gate.faults import Runner, write_artifact
@@ -224,6 +235,7 @@ async def _self_check(runner: Runner) -> list[str]:
     leak = wl.ledger.reads[-1]
     # On content shards, a search statement that reads a scanned table cold.
     cold = await asyncio.to_thread(runner.d.plant_cold_read)
+    unsaved = await asyncio.to_thread(runner.d.plant_failed_backup)
     runner.phase = "self-check"
     await runner.oracle()
     found = runner.report["oracles"][-1]["violations"]
@@ -250,6 +262,8 @@ async def _self_check(runner: Runner) -> list[str]:
         # gate reads the cache log.
         scanned = "read a scanned table: vector_codes/"
         expected.append(("I4", f"statement {cold} on pooled-1 (knowledge.search): {scanned}"))
+    if unsaved:
+        expected.append(("I5", f"{shard_backups.shard_ref(unsaved)}: failed: "))
     missing = [
         f"{inv}: {ref}"
         for inv, ref in expected
@@ -266,6 +280,7 @@ async def _self_check(runner: Runner) -> list[str]:
         "/planted: ",
         f"I2 {erased.id}: ",
         *([f"statement {cold} on pooled-1"] if cold else []),
+        *([f"/fg-plant-{runner.d.run_id}/"] if unsaved else []),
     )
     stray = [v for v in found if not any(x in v for x in explained)]
     return [f"not named: {m}" for m in missing] + [f"unexplained: {v}" for v in stray]
@@ -287,6 +302,13 @@ def _timeline(
         ],
     }
     (out / "timeline.json").write_text(json.dumps(record, indent=2, default=str))
+
+
+def write_faults_section(path: Path, runner: Runner | None) -> None:
+    """The content run's cases as the content scale ladder's faults section; with no runner,
+    since setup failed, none of them held."""
+    section = cases.faults_section(runner.report if runner is not None else {})
+    path.write_text(json.dumps(section, indent=2) + "\n")
 
 
 async def _main(
@@ -342,6 +364,8 @@ async def _main(
         if runner is not None and wl is not None:
             runner.report["peak_gb"] = round(d.peak_gb, 1)
             write_artifact(out / "report.json", runner)
+        if args.faults_section:
+            write_faults_section(Path(args.faults_section), runner)
     print(json.dumps({"exit": code, "report": str(out / "report.json")}))
     return code
 
@@ -361,7 +385,19 @@ def main() -> int:
         action="store_true",
         help="Plant a violation of each check, expect each named",
     )
+    p.add_argument(
+        "--faults-section",
+        metavar="FILE",
+        help="With --profile content, write its cases as the content scale ladder's faults section",
+    )
     args = p.parse_args()
+    if args.faults_section and (
+        args.target != "local" or args.profile != "content" or args.self_check
+    ):
+        p.error(
+            "--faults-section writes the content profile's cases: it takes --profile content, "
+            "without --self-check"
+        )
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     run_id = args.run_id or secrets.token_hex(4)

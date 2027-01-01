@@ -173,7 +173,15 @@ const grant = (namespace: string): MyNamespaceEntry => ({
 function asOrgAdmin() {
   useStore.setState({
     identity: { org: "acme", namespace: "team-a", agent: "loom-ui" },
-    whoami: { authenticated: true, subject: "o@example.com", org: "acme", roles: ["ORG_ADMIN"] },
+    // An org admin's own token: whoami answers its reach (`reads_org`, `org_reach`).
+    whoami: {
+      authenticated: true,
+      subject: "o@example.com",
+      org: "acme",
+      roles: ["ORG_ADMIN"],
+      reads_org: true,
+      org_reach: true,
+    },
     myNamespaces: [],
   });
 }
@@ -733,7 +741,14 @@ describe("HealthSources for an org admin", () => {
     act(() => {
       useStore.setState({
         identity: { org: "globex", namespace: "team-a", agent: "loom-ui" },
-        whoami: { authenticated: true, subject: "o@example.com", org: "globex", roles: ["ORG_ADMIN"] },
+        whoami: {
+          authenticated: true,
+          subject: "o@example.com",
+          org: "globex",
+          roles: ["ORG_ADMIN"],
+          reads_org: true,
+          org_reach: true,
+        },
       });
     });
     await rowOf("Synced sources", "theirs");
@@ -965,6 +980,33 @@ describe("Health → Sources listing columns", () => {
 });
 
 describe("HealthSources for a namespace admin", () => {
+  // Fails when a token the server refuses the org's list (`authz.org_reach`) reads it first:
+  // an org admin's token without its own reach, or a platform admin in an org it opened.
+  it.each([
+    [
+      "an org admin's token without its own reach",
+      { org: "acme", roles: ["ORG_ADMIN"], reads_org: false, org_reach: false },
+    ],
+    [
+      "a platform admin who opened another org",
+      { org: "ops", roles: ["WRITER", "PLATFORM_ADMIN", "ORG_ADMIN"], reads_org: true, org_reach: true },
+    ],
+  ])("reads the namespaces it administers and never the org's list for %s", async (_, token) => {
+    useStore.setState({
+      identity: { org: "acme", namespace: "team-a", agent: "loom-ui" },
+      whoami: { authenticated: true, subject: "o@example.com", ...token },
+      myNamespaces: [grant("team-a")],
+    });
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [entry("handbook", {})], enabled: true });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    expect(vi.mocked(listKnowledgeSources).mock.calls.map(([id]) => id)).toEqual([
+      { org: "acme", namespace: "team-a" },
+    ]);
+    expect(listOrgSources).not.toHaveBeenCalled();
+  });
+
   it("lists the active namespaces the caller administers, sorted", () => {
     const whoami = { authenticated: true as const, subject: "n@example.com", org: "acme", roles: ["USER"] };
     const mine = [grant("zeta"), grant("alpha"), { ...grant("pending"), status: "pending" as const }];
@@ -973,8 +1015,8 @@ describe("HealthSources for a namespace admin", () => {
     expect(administered(whoami, null, "acme")).toEqual([]);
   });
 
-  // An org or platform admin's own reach covers no repository: its sources are read only
-  // by a maintainer.
+  // An org admin's own reach covers no repository: its sources are read only by a
+  // maintainer.
   it("counts a repository by the repository's own role, never by an admin's reach alone", () => {
     const own = { authenticated: true as const, subject: "o@example.com", org: "acme", roles: ["ORG_ADMIN"] };
     const whoami = { ...own, reads_org: true };

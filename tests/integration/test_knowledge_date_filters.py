@@ -47,7 +47,7 @@ async def _op(c: httpx.AsyncClient, op: str, org: str, **body: Any) -> dict[str,
 
 def _entry(uri: str, **fields: Any) -> dict[str, Any]:
     text = f"The deploy window for service {uri} opens after the freeze."
-    return {"source_uri": uri, "title": uri, "content": text, **fields}
+    return {"source_uri": uri, "title": uri, "content": text, "labels": [], **fields}
 
 
 async def _write(c: httpx.AsyncClient, org: str, entries: list[dict[str, Any]]) -> None:
@@ -55,6 +55,9 @@ async def _write(c: httpx.AsyncClient, org: str, entries: list[dict[str, Any]]) 
     bucket however many documents it carries."""
     answer = await _op(c, "knowledge.bulk_add", org, entries=entries, replace=True)
     assert "ignored_args" not in answer, answer["ignored_args"]
+    assert [r["source_uri"] for r in answer["written"]] == [e["source_uri"] for e in entries], (
+        answer["outcomes"]
+    )
 
 
 async def _search(c: httpx.AsyncClient, org: str, **body: Any) -> list[dict[str, Any]]:

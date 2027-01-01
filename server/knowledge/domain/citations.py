@@ -27,19 +27,9 @@ from operator import itemgetter
 from typing import Final, Literal, get_args
 
 from server.core.hashing import sha256_text
+from server.core.word_edges import INSIDE_A_WORD as _INSIDE_A_WORD
+from server.core.word_edges import WORD as _WORD
 
-# A word character of the edge rule: what `\w` matches, less the letters and digits of
-# scripts written without spaces between words: Thai and Lao, Myanmar, Khmer, hiragana,
-# katakana and Han ideographs. Half-width katakana is not listed: the compared form
-# folds it to these ranges.
-_UNSPACED = (
-    r"\U00000e00-\U00000eff\U00001000-\U0000109f\U00001780-\U000017ff"
-    r"\U00003040-\U000030ff\U000031f0-\U000031ff\U00003400-\U00004dbf"
-    r"\U00004e00-\U00009fff\U0000a9e0-\U0000a9ff\U0000aa60-\U0000aa7f"
-    r"\U0000f900-\U0000faff\U00020000-\U0003ffff"
-)
-_WORD = rf"[^\W{_UNSPACED}]"
-_INSIDE_A_WORD = re.compile(rf"(?<={_WORD})(?={_WORD})")
 _WORD_RUN = re.compile(rf"({_WORD}+)")
 # What no compared text holds (its whitespace is single spaces): the mark `_marked` puts
 # at each end of every run of word characters.

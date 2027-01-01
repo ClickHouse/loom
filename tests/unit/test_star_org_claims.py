@@ -273,7 +273,7 @@ STAR_ORG_COMPARISONS: dict[str, str] = {
         "an org admin's revocation key, which a `*` token never holds"
     ),
     "server/cli/access.py::_saves_to": "refuses `--saves-to` for `*`",
-    "server/identity/app/me_callers.py::caller_identity": (
+    "server/identity/app/me_callers.py::_verified_caller": (
         "the sign-up org a `*` caller is filed under; its claim names nothing there"
     ),
     "server/identity/app/members_in.py::_own_org": "no own org for a `*` token",

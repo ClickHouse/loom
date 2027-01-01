@@ -8,29 +8,38 @@ by `chunk_spread`, every vector a unit vector of `dims` dimensions. A chunk's te
 them, so the lexical leg and the vector leg find the same topics. Each document is drawn
 from a generator seeded by (seed, its index), so a stream cut into batches of any size gives
 the same documents, and the corpus at a size is the first documents of the one at a larger
-size: the sizes are nested, as the real vectors' random prefixes are. Queries are drawn the
-same way from a stream of their own: each is a chunk of a document that is not in the
-corpus.
+size: the sizes are nested, as the real vectors' random prefixes are.
 
-Two of the generator's parameters, the topics and the document spread, are calibrated on the
-real vectors' sizes below the held-out size (`calibrate`, over the grid `rig` gives it);
+Queries are drawn from a stream of their own. With no `query_anchors`, a query is a chunk
+of a document that is not in the corpus: its true top 10 is a near-tie among one topic's
+chunks. With M anchors, it is drawn apart from the documents: M distinct documents among
+those the first `ANCHOR_ROWS` chunks hold whole, so every size the rig measures holds them,
+their centres summed and the unit sum moved by `query_spread`, with its anchors' topic
+words in its text, so the lexical leg finds the same documents.
+
+The generator's topics, spreads and query model are calibrated on the real vectors' sizes
+below the held-out size (`calibrate`, over the grid `rig` gives it);
 `content_scale_fit.generator_check` then decides whether its figures at the held-out size
 count as evidence.
 
 The corpus's documents are dealt (`Layout`): one in `WIDE_EVERY` is namespace-wide, which
 every reader of its namespace reads and the term statistics count, and the rest go into a
 fixed number of access groups, as the rigs dealt them, or one a `PER_GROUP` documents
-(`proportional_layout`). A reader of share f reads the namespace-wide documents and is
-granted whole groups until the rows it reads are within `SHARE_TOLERANCE` of f of the
-namespaces' (`grant`).
+(`proportional_layout`), each document's group drawn from its index, or from its directory
+(`directory_layout`), so a directory's documents share a group as a team's files do. A
+generated document's directory is its topic. A reader of share f reads the namespace-wide
+documents and is granted whole groups until the rows it reads are within `SHARE_TOLERANCE`
+of f of the namespaces' (`grant`).
 """
 
 from __future__ import annotations
 
 import functools
+import hashlib
 import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
@@ -40,6 +49,9 @@ from bench.documents_scale import VOCABULARY, word
 _TOPIC, _DOCUMENT, _QUERY = 1, 2, 3
 INT8_LEVELS = 127  # as content_vectors.int8_of
 QUERY_WORDS = 6
+# A query's anchors are among the documents the first ANCHOR_ROWS chunks hold whole: the
+# smallest real size the rig calibrates at (content_scale.REAL_SIZES).
+ANCHOR_ROWS = 22_703
 # A share draw grants groups until the rows it reads are this close to f, as a fraction of
 # f, in at most GRANT_ATTEMPTS orders.
 SHARE_TOLERANCE = 0.05
@@ -54,7 +66,8 @@ PER_GROUP = 10  # documents a group, in the proportional layout
 @dataclass(frozen=True)
 class Spec:
     """The generator: its seed, width, topics and their skew, the two spreads, the mean
-    chunks a document and the words a chunk."""
+    chunks a document, the words a chunk, and its queries' anchors and spread (none: a
+    query is a chunk of a new document)."""
 
     seed: int = 0
     dims: int = 1024
@@ -64,6 +77,8 @@ class Spec:
     chunk_spread: float = 0.4
     chunks_mean: float = 8.6
     words: int = 230
+    query_anchors: int = 0
+    query_spread: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -72,6 +87,10 @@ class Document:
     topic: int
     vectors: np.ndarray  # float32, one unit row a chunk
     texts: tuple[str, ...]
+    contexts: tuple[str, ...] = ()  # each chunk's context; none for the generator's
+    # The directory a directory layout deals it by: a real text's path's parent, a generated
+    # document's topic. None where its source names none.
+    directory: str | None = None
 
     @property
     def uri(self) -> str:
@@ -86,9 +105,10 @@ def uri_of(index: int) -> str:
 @dataclass(frozen=True)
 class Query:
     index: int
-    topic: int
+    topic: int  # its first anchor's, with anchors
     vector: np.ndarray  # float32 unit
     text: str
+    anchors: tuple[int, ...] = ()  # the documents it was drawn from
 
 
 def unit(rows: np.ndarray) -> np.ndarray:
@@ -143,12 +163,26 @@ def _words(rng: np.random.Generator, n: int) -> list[str]:
     return [vocabulary[r] for r in ranks.tolist()]
 
 
-def _drawn(spec: Spec, index: int) -> tuple[np.random.Generator, int, np.ndarray]:
-    """Document `index`'s stream, topic and chunk vectors, drawn before its texts."""
+class _Head(NamedTuple):
+    """What a document draws before its chunks, and the stream that draws them."""
+
+    rng: np.random.Generator
+    topic: int
+    centre: np.ndarray
+    chunks: int
+
+
+def _head(spec: Spec, index: int) -> _Head:
+    """Document `index`'s stream, topic, centre and chunk count, drawn before its chunks."""
     rng = np.random.default_rng([spec.seed, _DOCUMENT, index])
     t, centre = _topic(spec, rng)
     doc_centre = _moved(rng, centre, spec.doc_spread, 1)[0]
-    chunks = 1 + int(rng.poisson(spec.chunks_mean - 1))
+    return _Head(rng, t, doc_centre, 1 + int(rng.poisson(spec.chunks_mean - 1)))
+
+
+def _drawn(spec: Spec, index: int) -> tuple[np.random.Generator, int, np.ndarray]:
+    """Document `index`'s stream, topic and chunk vectors, drawn before its texts."""
+    rng, t, doc_centre, chunks = _head(spec, index)
     return rng, t, _moved(rng, doc_centre, spec.chunk_spread, chunks)
 
 
@@ -167,7 +201,7 @@ def document(spec: Spec, index: int) -> Document:
         body = _words(rng, spec.words)
         body[int(rng.integers(0, len(body)))] = topic_word(t)
         texts.append(" ".join(body))
-    return Document(index, t, vectors, tuple(texts))
+    return Document(index, t, vectors, tuple(texts), directory=str(t))
 
 
 def documents(spec: Spec, start: int, count: int) -> Iterator[Document]:
@@ -184,13 +218,37 @@ def batches(spec: Spec, total: int, batch_documents: int) -> Iterator[list[Docum
         yield list(documents(spec, start, min(batch_documents, total - start)))
 
 
+@functools.lru_cache(maxsize=16)
+def _anchor_documents(seed: int, dims: int, chunks_mean: float, rows: int) -> int:
+    """How many documents the first `rows` chunks hold whole. A document's chunk count reads
+    no other field of its spec, so every spec that shares these shares the answer."""
+    spec = Spec(seed=seed, dims=dims, chunks_mean=chunks_mean)
+    held, d = 0, 0
+    while True:
+        held += _head(spec, d).chunks
+        if held > rows:
+            return d
+        d += 1
+
+
 def query(spec: Spec, index: int) -> Query:
     rng = np.random.default_rng([spec.seed, _QUERY, index])
-    t, centre = _topic(spec, rng)
-    doc_centre = _moved(rng, centre, spec.doc_spread, 1)[0]
-    vector = _moved(rng, doc_centre, spec.chunk_spread, 1)[0]
-    text = " ".join([topic_word(t), *_words(rng, QUERY_WORDS - 1)])
-    return Query(index, t, vector, text)
+    if not spec.query_anchors:
+        t, centre = _topic(spec, rng)
+        doc_centre = _moved(rng, centre, spec.doc_spread, 1)[0]
+        vector = _moved(rng, doc_centre, spec.chunk_spread, 1)[0]
+        text = " ".join([topic_word(t), *_words(rng, QUERY_WORDS - 1)])
+        return Query(index, t, vector, text)
+    pool = _anchor_documents(spec.seed, spec.dims, spec.chunks_mean, ANCHOR_ROWS)
+    if spec.query_anchors > pool:
+        raise ValueError(f"{spec.query_anchors} anchors among {pool} documents")
+    anchors = [int(d) for d in rng.choice(pool, size=spec.query_anchors, replace=False)]
+    heads = [_head(spec, d) for d in anchors]
+    total = unit(np.sum([head.centre for head in heads], axis=0))
+    vector = _moved(rng, total, spec.query_spread, 1)[0]
+    words = list(dict.fromkeys(topic_word(head.topic) for head in heads))
+    text = " ".join([*words, *_words(rng, max(0, QUERY_WORDS - len(words)))])
+    return Query(index, heads[0].topic, vector, text, tuple(anchors))
 
 
 def queries(spec: Spec, count: int) -> list[Query]:
@@ -209,47 +267,61 @@ def calibrate(
 ) -> tuple[Spec, list[float]]:
     """The spec of `grid` whose figures, measured at each real size below `held_out`, are
     nearest the real ones (least squares of their logs), and the sizes it was calibrated
-    on. The held-out size is never read: the generator is then judged on predicting it."""
+    on. The held-out size is never read: the generator is then judged on predicting it.
+
+    A spec's sizes are measured smallest first, and a spec is dropped once its loss so far
+    passes the best whole loss: a sum of squares only grows, so the pick is the grid's
+    exact minimum, the first of equal ones."""
     sizes = sorted(n for n in real if n < held_out)
     if not sizes:
         raise ValueError(f"no real size below the held-out {held_out:g}")
     if not grid:
         raise ValueError("an empty grid")
-
-    def loss(spec: Spec) -> float:
+    best, best_loss = grid[0], math.inf
+    for spec in grid:
         total = 0.0
         for n in sizes:
             got = measure(spec, n)
-            for name, value in real[n].items():
-                total += (math.log(got[name]) - math.log(value)) ** 2
-        return total
-
-    return min(grid, key=loss), sizes
+            total += sum((math.log(got[k]) - math.log(v)) ** 2 for k, v in real[n].items())
+            if total > best_loss:
+                break
+        if total < best_loss:
+            best, best_loss = spec, total
+    return best, sizes
 
 
 # --- access groups and share draws --------------------------------------------------------
 @dataclass(frozen=True)
 class Layout:
     """How the corpus's `documents` are dealt: one in `wide_every` namespace-wide, the rest
-    into `fixed_groups` access groups (fewer when there are fewer documents)."""
+    into `fixed_groups` access groups (fewer when there are fewer documents), by their
+    index or, `by_directory`, by their directory."""
 
     documents: int
     fixed_groups: int = 4096
     wide_every: int = WIDE_EVERY
+    by_directory: bool = False
 
     @property
     def groups(self) -> int:
         return min(self.fixed_groups, self.documents)
 
-    def group_of(self, d: int) -> int | None:
+    def group_of(self, d: int, directory: str | None = None) -> int | None:
         """Document `d`'s group, None for a namespace-wide one: a 64-bit mix of its index,
         so documents are dealt as at random, none of a group's is a run written together,
         and a group spreads over every namespace. Its high half picks the namespace-wide
-        documents and its low half the group, so the two are independent."""
+        documents and its low half the group, so the two are independent. By directory,
+        the index still picks the namespace-wide documents, so both deals hold the same
+        ones, and a digest of `directory` picks the group, so a directory's documents share
+        it. ValueError for a document with no directory."""
         mixed = _mix(d)
         if (mixed >> 32) % self.wide_every == 0:
             return None
-        return mixed % self.groups
+        if not self.by_directory:
+            return mixed % self.groups
+        if directory is None:
+            raise ValueError(f"document {d} names no directory to be dealt by")
+        return _digest(directory) % self.groups
 
 
 def proportional_layout(documents: int) -> Layout:
@@ -258,7 +330,18 @@ def proportional_layout(documents: int) -> Layout:
     return Layout(documents, fixed_groups=max(1, -(-documents // PER_GROUP)))
 
 
+def directory_layout(documents: int) -> Layout:
+    """`documents` dealt by directory into as many groups as `proportional_layout` deals
+    them into."""
+    return Layout(documents, fixed_groups=proportional_layout(documents).groups, by_directory=True)
+
+
 _MASK = (1 << 64) - 1
+
+
+def _digest(directory: str) -> int:
+    """A digest of `directory` the same in every process, as Python's `hash` is not."""
+    return int.from_bytes(hashlib.blake2b(directory.encode(), digest_size=8).digest(), "big")
 
 
 def _mix(x: int) -> int:

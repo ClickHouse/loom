@@ -409,6 +409,34 @@ async def test_requests_that_miss_a_namespace_at_once_share_one_card_read(world:
     assert len(world.asked["sources"]) == len(world.asked["clocks"]) == 1
 
 
+async def test_the_withhold_read_is_the_org_s_own_and_not_the_request_s(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every request of the namespace shares a withhold read, so its statements carry their
+    own tag, the org's quota key and the org's tenant key, and the request keeps its own.
+    Fails when the read sends no quota key or counts under the `-` tenant key: the reads of
+    every org would then share the slots the tenant reserve leaves one key."""
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    due_in = copy_freshness.store.ack_due_in
+
+    async def noted(org: str, namespaces: list[str], **kw: Any) -> Any:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        return await due_in(org, namespaces, **kw)
+
+    monkeypatch.setattr(copy_freshness.store, "ack_due_in", noted)
+
+    async def request() -> tuple[str, str, str]:
+        ch.set_query_tag("knowledge.search req-1")
+        ch.set_quota_key(f"{ORG}:alice")
+        await world.withheld()
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(request()) == ("knowledge.search req-1", f"{ORG}:alice", "-")
+    assert seen == [("copy_withheld_sources", f"{ORG}:", ORG)]
+
+
 async def test_the_card_read_does_not_wait_for_the_stamps(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

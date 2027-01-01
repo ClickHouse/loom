@@ -4,7 +4,10 @@ label selects, the target's derived shadow while it names a namespace and the ta
 it is empty, and retires the version under the other name, so the key keeps one current
 version. A row that moved since the selection is left as it is. A memory row whose key
 holds a newer live version under the other name, which that version's write failed to
-supersede, is superseded now and not rewritten, so no later dry run selects it again."""
+supersede, is superseded now and not rewritten, so no later dry run selects it again. A
+declassification discloses a memory row, never the turns a capture stored beside it in
+the shadow: its links to them are retired before its new version is stored and again
+once it is in, and before a row left behind is superseded."""
 
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ from server.memory.app import labels, working_memory
 from server.memory.app.embed_queue import queue_written
 from server.memory.domain.labels import LabelSet, left_by_a_move
 from server.memory.domain.webhook_events import EventType
+from server.memory.store import apart_turns
 from server.memory.store.declassify import Selected
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import MemoryRow, next_version, version_over
@@ -65,8 +69,23 @@ async def _memory(
     the row is left. A row whose key holds a newer live version under the other name,
     left live by a supersede that failed (reads serve the newer), is superseded as that
     write would have done, and not counted: writing it over the newer version would serve
-    older text. A row that stays where it is keeps its vectors and chunks, relabelled; a
-    row that moves is queued for the embedding worker, as a copy is. Returns the
+    older text. Its links in the shadow to turns stored there are retired first, and a
+    retirement that fails refuses the confirm: a capture that read the row while it stood
+    may have linked them after the move's own retirements, and a later version stored in
+    the shadow under its id would read them. A decision's or another kind's row whose new
+    label still names a namespace is rewritten in the shadow as any row is: its text does
+    not change, as a touch, a verify, an unpin and an item re-point write such a row's
+    versions there, and leaving it would make the confirm's count depend on the type of
+    rows the caller may not read. A row that stays where it is keeps its vectors and
+    chunks, relabelled; a row that moves is queued for the embedding worker, as a copy is.
+    Its links in the shadow to turns stored there are retired before the write and again
+    once it ends (`labels.links_retired`): those turns were read under the label being
+    narrowed, and a read judges a turn by the label of the memory version whose link it
+    follows, this one or a later version of the same id stored in the shadow again under
+    another label. A retirement before the write that fails stops the row unwritten. The
+    one after it catches a capture that linked the row between the two and read its
+    version before the insert (`evidence.unlink_moved`); it records a failure for repair
+    when it fails or the row was sent and not confirmed in, and never raises. Returns the
     announcement of a row moved to the target (`Moved`), else None."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
@@ -79,10 +98,15 @@ async def _memory(
     current = heads.get((org, namespace, agent, user_id, session_id, key))
     if current is None or current.tombstoned_at is not None or current.version != row.version:
         return None
+    shadowed = naming.is_shadow(namespace)
     if any(
         h is not None and h.tombstoned_at is None and h.version > current.version
         for h in heads.values()
     ):
+        if shadowed:
+            # A capture that read this version while it stood linked turns to it, which a
+            # later version stored in the shadow under this id would read.
+            await apart_turns.retire_links(org, namespace, key, row.id, ch=ch)
         await labels.supersede_other_name([current], "governance.declassify")
         return None
     head = heads.get(keys[0])
@@ -94,24 +118,44 @@ async def _memory(
         updated_at=memory_repo.written_now(),
         **labels.label_columns(label),
     )
+    # The row's links in the shadow to turns stored there, retired around the insert.
+    retired = [
+        {
+            "org": org,
+            "namespace": namespace,
+            "agent": agent,
+            "user_id": user_id,
+            "memory_key": key,
+            "memory_id": row.id,
+        }
+    ]
+    moved: Moved | None = None
     try:
-        await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
+        async with labels.links_retired(
+            retired if shadowed else [], op="governance.declassify", ch=ch
+        ) as landing:
+            # `confirm` runs before the insert's holder cleanup, publication or hearing of
+            # evidence can fail: the row is in.
+            await memory_repo.insert_versions_over_heads(
+                [new], [head], ch=ch, exact=True, on_send=landing.send, on_commit=landing.confirm
+            )
+            landed()
+            if store_in != namespace:
+                await labels.supersede_other_name([current], "governance.declassify")
+                await queue_written([new], ch=ch)
+                moved = (_event_over(head), new) if store_in == target else None
+            else:
+                await labels.relabel_in_place(
+                    current,
+                    version=version,
+                    label_set_id=label.label_set_id,
+                    reach_removed=label.reach_removed,
+                    ch=ch,
+                    op="declassify",
+                )
     except AdmissionContendedError:
-        return None
-    landed()
-    if store_in != namespace:
-        await labels.supersede_other_name([current], "governance.declassify")
-        await queue_written([new], ch=ch)
-        return (_event_over(head), new) if store_in == target else None
-    await labels.relabel_in_place(
-        current,
-        version=version,
-        label_set_id=label.label_set_id,
-        reach_removed=label.reach_removed,
-        ch=ch,
-        op="declassify",
-    )
-    return None
+        return None  # refused before the insert was sent: nothing written
+    return moved
 
 
 def _event_over(head: MemoryRow | None) -> EventType:

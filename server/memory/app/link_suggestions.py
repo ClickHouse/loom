@@ -149,8 +149,10 @@ async def heads_in_scope(
 ) -> dict[str, MemoryRow]:
     """The live head of each of `ids` inside `scope`, by id. A suggestion names its ends by
     id, so another identity's row at the same key never answers for one. A deleted row, a
-    row no longer the head of its key and a row outside `scope` are absent."""
-    heads = await reads.heads_by_ids(org, namespace, sorted(set(ids)), strong=strong)
+    row no longer the head of its key, a row outside `scope` and a row stored in the
+    derived shadow are absent: an accept writes the namespace's own rows
+    (`kind_records.adopt_kinds`, the links)."""
+    heads = await reads.own_heads_by_ids(org, namespace, sorted(set(ids)), strong=strong)
     return {
         mid: head
         for mid, head in heads.items()
@@ -475,11 +477,11 @@ async def waiting_for_worklist(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
     """The `link_suggestion` kind of `namespace.worklist`: the pending suggestions as
-    `memory.suggestions` counts them, and the first `limit` the caller may be shown, in its
-    order. An entry names the suggestion's id, the key it is listed under and a label, from
-    the stored suggestion alone: it holds no text of either row, nor the reason or the
-    quote. The worklist refuses a token narrowed below the namespace, so the page reads
-    the whole namespace."""
+    `memory.suggestions` counts them, and the first `limit` the caller may be shown among
+    the newest `LIST_SCAN`, in its order. An entry names the suggestion's id, the key it is
+    listed under and a label, from the stored suggestion alone: it holds no text of either
+    row, nor the reason or the quote. The worklist refuses a token narrowed below the
+    namespace, so the page reads the whole namespace."""
     held_seen = await capture_review.visible_to(org, namespace)
     # As `memory.suggestions` reads with no filter.
     filters: dict[str, Any] = {"now": naive_utc_now(), "include_held": held_seen is None}

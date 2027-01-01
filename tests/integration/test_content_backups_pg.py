@@ -43,6 +43,7 @@ _DERIVED = {
     "held_keys",
     "hold_waits",
     "postings",
+    "pair_postings",
     "term_df",
     "chunk_terms",
 }
@@ -143,6 +144,8 @@ async def test_an_increment_restores_every_table_of_the_shard(shards: Shards) ->
         assert after == before
         # Both documents' rows, the one only the full backup holds too.
         assert after["heads"][0] >= 2 and after["segments"][0] >= 2
+        # A pair of each document, "first notes" and "second notes", as the writer wrote it.
+        assert after["pair_postings"][0] >= 2
     finally:
         await c.execute(f"DROP DATABASE IF EXISTS {restored} SYNC")
 

@@ -72,6 +72,7 @@ EXPERIMENTAL = SimpleNamespace(
     input_model=KnowledgeUpsertInput,
     stores_content=False,
     per_item_only=False,
+    ingest=False,
 )
 
 
@@ -263,8 +264,7 @@ async def label_server(
     from server.transport import mcp as mcp_transport
     from server.transport.request_scope import HTTPApplication
 
-    # Open, as for a current fleet, without storing the real gate's deployment-wide key, which
-    # later refuses a bot 503 `fleet_unread` in a process with no heartbeat.
+    # Open, as for a current fleet: this process sends no heartbeat.
     async def gate() -> str:
         return "open"
 

@@ -232,9 +232,10 @@ test("shunt: a 401 from the repository lookup passes the call and records it unr
 
 test("shunt: a server that never answers holds the call no longer than the lookup bound", async () => {
   const dir = checkout();
-  await withServer(null, async (url) => {
-    // The shipped bounds: the judged call's lookup has 2 s, under the 8 s resolve bound.
+  await withServer(null, async (url, seen, arrived) => {
+    const op = "/v1/code.repos";
     for (const env of [{}, { LOOM_SHUNT_RESOLVE_TIMEOUT_MS: "1000" }]) {
+      arrived.delete(op);
       const r = await run(
         "loom-code-shunt.mjs",
         { tool_name: "Read", tool_input: { file_path: path.join(dir, "src/a.cpp") }, cwd: dir, session_id: "s" },
@@ -242,7 +243,12 @@ test("shunt: a server that never answers holds the call no longer than the looku
       );
       assert.equal(r.code, 0);
       assert.equal(r.out, "");
-      assert.ok(r.ms < (env.LOOM_SHUNT_RESOLVE_TIMEOUT_MS ? 2500 : 3500), `took ${r.ms} ms`);
+      assert.ok(r.ms < 5000, `took ${r.ms} ms`);
+      // Node and Git start before the server can hold the lookup.
+      assert.ok(arrived.has(op), `no repository lookup in ${seen.join(", ")}`);
+      const after = r.closedAt - arrived.get(op);
+      const bound = env.LOOM_SHUNT_RESOLVE_TIMEOUT_MS ? 1000 : 2000;
+      assert.ok(after < bound + 500, `${after} ms after the request (${r.ms} ms in all)`);
     }
   });
 });

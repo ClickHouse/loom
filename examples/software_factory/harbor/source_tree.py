@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 # Native repository indexing must exclude the hidden paths ordinary() refuses.
 SOURCE_EXCLUDE_GLOBS = (".*", "**/.*")
@@ -45,8 +45,23 @@ def indexed_files(files, roots):
 
 
 def git(repo, *args, data=None):
+    # The Loom container reads mirrors that the root controller wrote. With the system
+    # config off, git refuses a repository another user owns unless the command names
+    # its exact path as safe.
+    repo = Path(repo).resolve()
     return subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-C", str(repo), *args],
+        [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            f"safe.directory={repo}",
+            "-C",
+            str(repo),
+            *args,
+        ],
         input=data,
         capture_output=True,
         check=True,

@@ -88,8 +88,6 @@ STATEMENTS = {("requirement.record", ""): 52, ("memory.set_aside", ""): 26}
 # Registries a process reads again once its copy is older than a period, by whichever
 # request comes first after it: no statement of the op.
 REFRESH_READS = (
-    "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version",
-    "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason FROM loom.blacklist",
     "SELECT org FROM loom.org_model_calls",
     "SELECT org, namespace, webhook_id",
     "SELECT filename FROM loom._migrations",
@@ -127,7 +125,8 @@ class _Writer:
 @pytest.fixture
 async def writer(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[_Writer]:
     org, namespace = unique_org("kind-budget"), f"kinds-{uuid.uuid4().hex[:8]}"
-    token = mint_test_token(org=org, namespaces=[namespace], roles=["writer"])
+    # Seeding 220 experiment and hypothesis pairs can take more than ten minutes.
+    token = mint_test_token(org=org, namespaces=[namespace], roles=["writer"], ttl_seconds=3600)
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         on_ch = (await c.get("/v1/health")).json().get("storage_authority") != "postgres"
         yield _Writer(c, token, org, namespace, on_ch)
@@ -148,6 +147,16 @@ def _counts(by_call: dict[str, list[Statement]]) -> list[int]:
         )
         for stmts in by_call.values()
     ]
+
+
+def _replica_reads(by_call: dict[str, list[Statement]]) -> int:
+    """The quorum reads per call, so another statement cannot take their place."""
+    return int(
+        statistics.median(
+            sum("system.replicas" in s.tables and "total_replicas" in s.query for s in statements)
+            for statements in by_call.values()
+        )
+    )
 
 
 def _checked(
@@ -175,7 +184,10 @@ def _checked(
     if base is None:
         assert median == STATEMENTS[(op, shape)], median
         return
-    base_median = int(statistics.median(_counts(statements_by_call(ch_client, op, base))))
+    base_calls = statements_by_call(ch_client, op, base)
+    if op == "memory.delete":
+        assert _replica_reads(by_call) - _replica_reads(base_calls) == 2
+    base_median = int(statistics.median(_counts(base_calls)))
     assert median - base_median == ADDED[(op, shape)], (median, base_median)
 
 

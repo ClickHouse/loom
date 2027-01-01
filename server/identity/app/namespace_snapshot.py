@@ -37,7 +37,11 @@ from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
-from server.memory.app.copy_rule_audit import audit_names, held_names_shown
+from server.memory.app.copy_rule_audit import (
+    audit_names,
+    counted_sources,
+    held_names_shown,
+)
 from server.memory.app.namespace_types import declared_row
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
@@ -152,6 +156,9 @@ async def handle_namespace_snapshot(
         input.org, events, op="namespace.snapshot", filed_under=[input.namespace] * len(events)
     )
     told = named | held | {input.namespace}
+    # A run's counts over its source, only where the caller holds every removal entry of
+    # the source.
+    counted = await counted_sources(input.org, events, told, op="namespace.snapshot")
     for m in [*memories, *labelled]:
         if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:
             m.cross_promoted_from_namespace = m.cross_promoted_from_memory_id = ""
@@ -165,11 +172,18 @@ async def handle_namespace_snapshot(
             # An erasure failure an older build wrote with the driver's text is cut. A
             # repository group edit's member names, the branches a trunk access change
             # wrote, the admins a label settings change names (counted, as for any reader
-            # but an admin) and the documents a write cited are withheld for every
-            # caller: the tail leaves the server inside the snapshot, a file read later by
-            # people no scope check saw.
+            # but an admin), an erasure's counts, a source purge's counts, a legal hold op's
+            # counts, a source removal's, a retention change's and an exclusion rule's
+            # counts and the documents a write cited are withheld for every caller: the tail
+            # leaves the server inside the snapshot, a file read later by people no scope
+            # check saw.
             subject_json=caller_audit_subject(
-                event, subject, org=input.org, readable_names=told, withhold_items=True
+                event,
+                subject,
+                org=input.org,
+                readable_names=told,
+                counted_sources=counted,
+                withhold_items=True,
             ),
         )
         for a, (event, subject) in zip(audit_rows, events, strict=True)
@@ -402,6 +416,29 @@ async def _checked_target(
     return existing
 
 
+async def _write_memories(
+    rows: list[dict[str, Any]], planned: list[memory_snapshot.RestoredRow], *, ch: Any
+) -> tuple[bool, list[Mapping[str, Any]], list[memory_snapshot.RestoredRow]]:
+    """Write a restore's checked `rows`, `planned` holding the planned row of each, once the
+    target's row and its admin grant are in, and supersede what they restore. Returns
+    whether some are not yet published, the rows the insert left out because their memory
+    turned protected after the plan was checked, and the planned row of each row written."""
+    # The read grows with the payload and with what the target's writers deleted.
+    await memory_snapshot.refuse_forgotten(rows, ch=ch)
+    # Our namespace/grant writes move policy too: the insert rechecks all values and
+    # captures admission after them, so concurrent blacklist changes still refuse.
+    pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, [])
+    left = {memory_snapshot.row_key(r) for r in late}
+    written = [
+        (r, p) for r, p in zip(rows, planned, strict=True) if memory_snapshot.row_key(r) not in left
+    ]
+    # A restored key's version under the other name (target or its derived shadow) goes once
+    # the restored one is in: a crash between the two leaves two live versions, which reads
+    # resolve by the served one. A row left out restored nothing, so it supersedes nothing.
+    await memory_snapshot.supersede_other_names([r for r, _ in written], ch=ch)
+    return pending, late, [p for _, p in written]
+
+
 @pg_registry.landing()
 async def handle_namespace_restore(
     input: NamespaceRestoreInput,
@@ -491,16 +528,8 @@ async def handle_namespace_restore(
         await _write_target_row(input, target_existing, caller, now)
     await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
 
-    # Outside the claim on the target: the read grows with the payload and with what the
-    # target's writers deleted, and the claim bounds a change to seconds.
-    await memory_snapshot.refuse_forgotten(rows, ch=ch)
-    # Our namespace/grant writes move policy too: the insert rechecks all values and
-    # captures admission after them, so concurrent blacklist changes still refuse.
-    pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, [])
-    # A restored key's version under the other name (target or its derived shadow) goes once
-    # the restored one is in: a crash between the two leaves two live versions, which reads
-    # resolve by the served one.
-    await memory_snapshot.supersede_other_names(rows, ch=ch)
+    # Outside the claim on the target, which bounds a change to seconds.
+    pending, late, written = await _write_memories(rows, restored.planned, ch=ch)
 
     await _restore_types(ch, input, now)
 
@@ -528,12 +557,10 @@ async def handle_namespace_restore(
             ch=ch,
         )
     await collection_wide_ack.stamp_written(input.org, found)
-    # Count only the rows written: the insert leaves out a row that became protected
-    # after the plan was checked (`late`).
-    counted, left = restored.counts, {memory_snapshot.row_key(r) for r in late}
-    for r, planned in zip(rows, restored.planned, strict=True):
-        if memory_snapshot.row_key(r) not in left:
-            counted.count(planned)
+    # Count only the rows written.
+    counted = restored.counts
+    for planned in written:
+        counted.count(planned)
     counts = {
         "memories": payload.memory_count + payload.labelled_memory_count,
         "types": payload.type_count,

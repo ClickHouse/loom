@@ -52,7 +52,8 @@ list leaves out under its label
 withhold while its [assigned source](../knowledge.md#a-source-assigned-to-a-worker-subject)
 goes unverified, is not drawn, and neither is a mined decision first said in such a
 document; each origin's share is taken from the rest. A mined decision whose record the
-caller cannot read is left out after its share is taken, and its origin reads short. The
+caller cannot read is left out after its share is taken, and its origin reads short. So
+is one whose mined row the caller cannot read, whoever's record now holds its key. The
 precision sample also draws the decisions mined from the namespace's per-item documents,
 which its one live mirror holds
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)): one is
@@ -72,13 +73,21 @@ for every admin whose label admits its row; while the move holds it in both, it 
 once, as the namespace's. Its item still names the per-item copy it was first said in,
 which no reader is admitted to once its source is collection-wide, so it is listed to no
 one, counted in `hidden_items`, not claimed, and, as a per-item item, counted in no
-figure, the stored report's or any caller's. A decision of the namespace's own item that
-a narrowing moved whole into the mirror
-([narrowing a source](../../architecture/decision-lineage.md#narrowing-a-source)) keeps
-its id and key there and is now a per-item decision: its review is read there and counts,
-in `precision_reviewed` and in a report's answer, only for a caller the list of the item
-it now governs from admits, never in the stored report. Its item is listed to no one,
-counted in `hidden_items`, and not claimed, since the namespace no longer serves its row.
+figure, the stored report's or any caller's. A narrowing takes a decision of the
+namespace's own documents out of the namespace into the mirror, with its edges and review
+records: whole, with its id, or a part of it copied under a new id
+([narrowing a source](../../architecture/decision-lineage.md#narrowing-a-source)). Each
+precision item of the namespace is read in the mirror too, by its key and id, whatever the
+key. An item drawn before then names the decision at the key it left: one that moved whole
+and kept its key, as it does until every live server moves it under an item's key, and as
+a decision of an item's key does when narrowed back to that item (one a widening brought
+into the namespace), is read in the mirror at that key, and is listed and counted as the
+decision in the mirror is below. Any other such item names a key and id no store holds: it
+is listed to no one, counted in `hidden_items`, not claimed, and its review counts in no
+figure. The decision in the mirror, whatever its key, is a decision drawn from the mirror
+whose item names the namespace's document it was first said in: it is listed, and its
+review is read and counts, in `precision_reviewed` and in a report's answer, only for a
+caller the list of the item it governs from admits, never in the stored report.
 
 A precision item is a mined decision, named by the document it was first said in and that
 document's revision. A labelling item is a document pinned at the revision live at the
@@ -154,20 +163,22 @@ stratum passed the gate, the ones Loom ships decision mining on for.
 An item is named by reference only: its address, revision and, for a decision, its memory
 id and key, never its text. An item of the namespace is listed to an admin of it whose
 reads keep its document, deleted or not, under the document's label, as a list of the
-namespace keeps it, and do not withhold its copy. A document the namespace reads through
-its own access list (a mirrored source's per-item copy) is listed only when the caller's
-access list admits that copy now, by the check a get of the copy runs at its exact
-address. It reads as the namespace with `access: per_item`, never as the mirror. A
-decision is listed only while the caller's reads also serve the decision it sampled, as a
-read of it by memory id does: the miner's live row at its key still holds the sampled
-memory id, the caller's label admits that row, and it is not a `high` row past its
-retention. Its item is hidden once that decision is purged or deleted, whichever writer's
-record holds the key, once the miner holds the key under a new memory id, whose review
-never counts for the item, while the row carries a removal the caller does not hold, and
-once a `high` row's retention has passed. A per-item decision is listed only while its
-mirror is still the namespace's live one and the current access list of the item it
-governs from admits the caller. The page's items the caller's read does not
-admit are counted in `hidden_items`.
+namespace keeps it, and do not withhold its copy. A document a labelled write moved into
+the namespace's derived shadow is judged by its row there, not by the tombstone the move
+left: its item is listed only to a caller who reads that row's label. A document the
+namespace reads through its own access list (a mirrored source's per-item copy) is listed
+only when the caller's access list admits that copy now, by the check a get of the copy
+runs at its exact address. It reads as the namespace with `access: per_item`, never as the
+mirror. A decision is listed only while the caller's reads also serve the decision it
+sampled, as a read of it by memory id does: the miner's live row at its key still holds
+the sampled memory id, the caller's label admits that row, and it is not a `high` row past
+its retention. Its item is hidden once that decision is purged or deleted, whichever
+writer's record holds the key, once the miner holds the key under a new memory id, whose
+review never counts for the item, while the row carries a removal the caller does not
+hold, and once a `high` row's retention has passed. A per-item decision is listed only
+while its mirror is still the namespace's live one and the current access list of the item
+it governs from admits the caller. The page's items the caller's read does not admit are
+counted in `hidden_items`.
 
 ## Labelling
 
@@ -290,8 +301,8 @@ decision of the namespace's own items that `precision_reviewed` counts, one whos
 document is gone included. The review of a per-item item's decision, read where the
 decision is stored, in the namespace or in the item's mirror, counts only in a report's
 answer to a caller its item's list admits ([per-item items](#per-item-items)), and so
-does the review of a decision of the namespace's own item that a narrowing moved into the
-mirror. A people
+does the review of a decision of the namespace's own documents that a narrowing took
+into the mirror. A people
 figure counts each kept decision whose mined version stated the field, and counts it as a
 miss when a standing correction (`decision.review`) changed that field on the way to the
 decision's current content. A field a correction set that the mined version did not state
@@ -354,7 +365,8 @@ row is stored with a label set or in the namespace's shadow, or carries a remova
 by its document's head at the head's revision, and one whose label columns that read did
 not return counts as carrying a label. A precision item is judged by the head of the
 decision it sampled. A mined decision is judged by one record of its key, read whatever
-the reporting admin reads: the extractor's, else the first by writer; under the Postgres
+the reporting admin reads: the extractor's, else the first by writer, judged by its own
+label and by its writer's memory row at the key, as the reads judge it; under the Postgres
 memory authority the key's one head, judged by its writer's memory row. A report counts a
 mined decision for its caller only while the caller reads that record: an admin who reads
 only another writer's record at the key, the extractor's carrying a removal they do not
@@ -409,7 +421,7 @@ decisions the list of the item each governs from admits the caller to
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). It
 names in `caller_counted` how many of those items and decisions enter a figure: a
 precision item a review stands on, an item of the namespace's own whose decision a
-narrowing moved into the mirror included, a labelling item with a settled gold decision
+narrowing took into the mirror included, a labelling item with a settled gold decision
 recall counts, and a per-item decision that pairs with one. A labelling item whose settled gold
 is empty, or a decision that pairs with no gold, moves no figure and is not counted.
 While `caller_counted` is above 0, the answer's figures, `by_source` and `below_gate`

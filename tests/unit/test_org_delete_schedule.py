@@ -21,7 +21,12 @@ from server.core.errors import AuthInsufficientError, PreconditionFailedError, V
 from server.erasure.app import org_delete
 from server.erasure.store import org_deletions
 from server.erasure.store.org_deletions import Deletion
-from server.identity.api.models_org import OrgCreateInput, OrgDeleteInput, OrgGetInput
+from server.identity.api.models_org import (
+    OrgCreateInput,
+    OrgDeleteInput,
+    OrgGetInput,
+    OrgUpdateInput,
+)
 from server.identity.api.ops_org import OPERATIONS
 from server.identity.app import mail
 from server.identity.app import org_deletion_receipt as receipt_route
@@ -173,6 +178,30 @@ async def test_a_platform_admins_call_schedules_and_its_immediate_deletes_an_act
             OrgDeleteInput(name="beta", immediate=True, reason="legal request")
         )
         assert now.state == "deleting" and now.delete_after is None
+
+
+async def test_a_start_at_the_version_the_caller_read_never_deletes_an_org_changed_since(
+    first_cell: _Deleting,
+) -> None:
+    """The dashboard's "Start deletion now" names the version its row showed: an org another
+    platform admin reactivated since is refused, and nothing is written."""
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        await handlers.handle_delete(OrgDeleteInput(name="acme"))
+        assert first_cell.sent[-1]["version"] is None
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=2, state="active"))
+        read = OrgDeleteInput(name="acme", immediate=True, reason="legal request", version=2)
+        with pytest.raises(PreconditionFailedError) as refused:
+            await handlers.handle_delete(read)
+        assert refused.value.extra["reason"] == "version"
+        assert first_cell.sent[-1]["version"] == 2
+        row = first_cell.rows["acme"]
+        assert (row["state"], row["version"], row["delete_after"]) == ("active", 3, None)
+        started = await handlers.handle_delete(read.model_copy(update={"version": 3}))
+        assert (started.state, started.version) == ("deleting", 4) and started.receipt
+        # A resend of the call that landed answers the deletion under way.
+        again = await handlers.handle_delete(read.model_copy(update={"version": 3}))
+        assert (again.state, again.version, again.receipt) == ("deleting", 4, "")
 
 
 # -- the org admin's call, on the org's own cell -------------------------------------------------

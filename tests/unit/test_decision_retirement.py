@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -91,7 +92,7 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
 
     seen: list[Any] = []
 
-    async def _set(inp: Any) -> Any:
+    async def _set(inp: Any, **_: Any) -> Any:
         seen.append(inp)
         if before is not None:
             await before(len(seen))
@@ -1283,6 +1284,12 @@ async def test_a_delete_the_write_fence_catches_answers_not_found(
     assert await _history() == ["tombstoned", "active"]
 
 
+async def _not_held(_org: str, _entries: Sequence[str]) -> bool:
+    """The gate's answer for an entry the label scope did not find held: not held now
+    (`conflict_candidates.pinned_key_holders`'s `held_now`)."""
+    return False
+
+
 def _set_with_pin_guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
     """memory.set reduced to its real pin guard against the caller's live row and the pinned
     row that holds the key, and its insert."""
@@ -1303,9 +1310,11 @@ def _set_with_pin_guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
             identity, inp.memory_key, strong=True, scope=WHOLE_NAMESPACE
         )
         held = await conflict_candidates.pinned_key_holders(
-            ch, identity, [] if inp.pinned else [inp.memory_key], ["everywhere"]
+            ch, identity, [] if inp.pinned else [inp.memory_key], ["everywhere"], held_now=_not_held
         )
-        await _guard_existing_row(existing, inp, "", held.get((inp.memory_key, "everywhere")))
+        await _guard_existing_row(
+            existing, inp, "", held.get((inp.memory_key, "everywhere")), label=None
+        )
         row = _memory_row(inp.agent, inp.memory_type, time.time_ns())
         row.update(pinned=inp.pinned, value=json.dumps(inp.value), memory_key=inp.memory_key)
         await ch.insert("loom.memory", [row])
@@ -1449,7 +1458,7 @@ async def test_an_outcome_meeting_a_pin_after_its_read_asks_for_another_call(
         existing = await memory_repo.get_by_key(
             identity, inp.memory_key, strong=True, scope=WHOLE_NAMESPACE
         )
-        await _guard_existing_row(existing, inp, "")
+        await _guard_existing_row(existing, inp, "", label=None)
         raise AssertionError("the pin guard let an unpinned write through")
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _pin_then_set)

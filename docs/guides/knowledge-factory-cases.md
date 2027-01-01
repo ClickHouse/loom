@@ -409,7 +409,9 @@ that has an entry.
 
 The status of a collection's erasure is served to an org-wide administrator, so a
 collection's `residue_count` stays `null` in the result file. An org administrator
-reads it with `erasure.status` and the `erasure_id` of the entry.
+reads its state with `erasure.status` and the `erasure_id` of the entry, without its
+counts: a collection's erasure is a namespace erasure, whose counts are withheld from a
+caller with a principal (`counts_withheld`).
 
 A collection that `--source-unavailable` left empty carries the run's marker and is
 deleted with the others, and so is the one whose grant `--stage revoked-access`

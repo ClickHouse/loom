@@ -6,10 +6,12 @@ services share its storage; on any other host, which has no second name, and for
 dedicated shard, the warehouse has one service in both roles. The pooled warehouse's search
 service has 2 to 4 replicas, the dedicated one's 1. `shards` registers them in the Postgres
 the process is configured with; `own_shards` first gives the test a Postgres database of its
-own (LOOM_PG_DSN) as the cell's."""
+own (LOOM_PG_DSN) as the cell's, and takes the chance out of placement's draw
+(`_Likeliest`)."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 import random
@@ -24,6 +26,7 @@ import pytest
 from server.core import (
     ch,
     content_directory,
+    content_load,
     grant_cache,
     namespace_creation,
     pg,
@@ -125,6 +128,15 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
 
 async def _unsent(org: str, seqs: list[int]) -> None:
     return None
+
+
+class _Likeliest(random.Random):
+    """Placement's draw without chance: the candidate it weighs heaviest, the first
+    registered of equals. A test's namespace placed with no shard named starts on the first
+    pooled shard, or on the less used of shards whose recorded totals tell them apart."""
+
+    def choices(self, population: Any, weights: Any = None, **_: Any) -> list[Any]:
+        return [population[max(range(len(population)), key=lambda i: weights[i])]]
 
 
 async def _org_ids_apart(dsn: str) -> None:
@@ -231,6 +243,7 @@ async def own_shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
         monkeypatch.setattr(pg_mirrors, "_mirrors", {pg_registry.TABLE: pg_registry.MIRROR})
         # The database has no sender: a registry write owes its delivery, unsent.
         monkeypatch.setattr(pg_mirrors, "landed", _unsent)
+        monkeypatch.setattr(content_load, "_RANDOM", _Likeliest())
         grant_cache.clear()
         namespace_creation.clear()
         try:
@@ -263,7 +276,18 @@ async def writer_shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards
             yield found
         finally:
             await cw.shut_down()
+            await _end_org_checks()
             await cell.disconnect()
+
+
+async def _end_org_checks() -> None:
+    """End the org list checks the test's batches started (`org_lists.start_check`): one left
+    running opens this process's Postgres pool again, on the shared database, while the next
+    test makes its own."""
+    checks = [t for t in asyncio.all_tasks() if t.get_name().startswith("content-org-lists:")]
+    for task in checks:
+        task.cancel()
+    await asyncio.gather(*checks, return_exceptions=True)
 
 
 async def vector_leg_search(

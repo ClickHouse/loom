@@ -178,7 +178,7 @@ async def test_live_versions_serve_a_document_only_while_its_head_shows_it(conn:
         _doc("copied", 25),  # built from the id's revision 10 under this key
         _doc("missing", 10),
     ]
-    assert await pg_memory.live_versions("o", served + refused) == set(served)
+    assert await pg_memory.live_versions("o", served + refused) == (set(served), set())
 
 
 async def test_chunk_heads_read_each_writers_heads_in_every_session(conn: Any) -> None:
@@ -197,11 +197,11 @@ async def test_chunk_heads_read_each_writers_heads_in_every_session(conn: Any) -
     await seal_as_boot(conn)
     ident, missing = ("n", "a", "u", "k"), ("n", "a", "u", "missing")
 
-    served = await pg_memory.chunk_heads("o", [ident, missing])
-    assert list(served) == [ident]
+    served, apart = await pg_memory.chunk_heads("o", [ident, missing])
+    assert list(served) == [ident] and apart == set()
     assert sorted(served[ident]) == [("one", "semantic"), ("two", "episodic")]
-    every = await pg_memory.chunk_heads("o", [ident, missing], servable=False)
-    assert list(every) == [ident]
+    every, apart = await pg_memory.chunk_heads("o", [ident, missing], servable=False)
+    assert list(every) == [ident] and apart == set()
     assert sorted(every[ident]) == [
         ("high", "semantic"),
         ("lapsed", "semantic"),
@@ -224,8 +224,11 @@ async def _head_reads(conn: Any, statement: Statement, plan: str) -> list[dict[s
     return reads
 
 
-async def _an_org_of_heads(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[Statement]:
-    """An org of 20,000 heads in 20 namespaces, each written once, beside two smaller orgs;
+async def _an_org_of_heads(
+    conn: Any, monkeypatch: pytest.MonkeyPatch, *, sessions: int = 1
+) -> list[Statement]:
+    """An org of 20,000 heads in 20 namespaces, each written once, beside two smaller orgs,
+    each asked writer of the org (`_ASKED`) holding its key's head in `sessions` sessions;
     the statements the reads then send."""
     for org, count in (("o", 20_000), ("p", 5_000), ("q", 5_000)):
         await conn.execute(
@@ -246,6 +249,16 @@ async def _an_org_of_heads(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[S
             org,
             count,
         )
+    await conn.execute(
+        "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, version, seq, content_sha256, row) "
+        "SELECT 'o', 'n' || (i % 20), 'a', 'u' || (i % 100), 'x' || s, 'k' || i, "
+        "md5('o' || i || 'x' || s)::uuid, i, i, md5(i::text), "
+        "jsonb_build_object('memory_type', 'semantic', 'value', 'v' || i) "
+        "FROM unnest($1::bigint[]) AS i, generate_series(2, $2) AS s",
+        _ASKED,
+        sessions,
+    )
     await seal_as_boot(conn)
     await conn.execute("ANALYZE loom.memory_current")
     await conn.execute("ANALYZE loom.memory_journal")
@@ -264,7 +277,7 @@ async def test_live_versions_probe_one_head_per_document(
     docs = [
         (f"n{i % 20}", "a", f"u{i % 100}", f"s{i % 50}", f"k{i}", "semantic", i, "") for i in _ASKED
     ]
-    assert await pg_memory.live_versions("o", docs) == set(docs)
+    assert await pg_memory.live_versions("o", docs) == (set(docs), set())
     (statement,) = sent
     reads = await _head_reads(conn, statement, plan)
     assert sum(n["Actual Rows"] * n["Actual Loops"] for n in reads) == len(docs)
@@ -276,7 +289,30 @@ async def test_chunk_heads_probe_only_the_asked_writers_heads(
 ) -> None:
     sent = await _an_org_of_heads(conn, monkeypatch)
     idents = [(f"n{i % 20}", "a", f"u{i % 100}", f"k{i}") for i in _ASKED]
-    assert len(await pg_memory.chunk_heads("o", idents)) == len(idents)
+    heads, apart = await pg_memory.chunk_heads("o", idents)
+    assert len(heads) == len(idents) and apart == set()
     (statement,) = sent
     reads = await _head_reads(conn, statement, plan)
     assert sum(n["Actual Rows"] * n["Actual Loops"] for n in reads) == len(idents)
+
+
+@pytest.mark.parametrize("plan", ["force_custom_plan", "force_generic_plan"])
+async def test_chunk_heads_probe_each_writer_once_for_a_head_left_out(
+    conn: Any, plan: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each asked writer holds a head in five sessions: the probe for a head the scope
+    leaves out runs once a writer, not once for each of its heads."""
+    sent = await _an_org_of_heads(conn, monkeypatch, sessions=5)
+    idents = [(f"n{i % 20}", "a", f"u{i % 100}", f"k{i}") for i in _ASKED]
+    heads, apart = await pg_memory.chunk_heads("o", idents)
+    assert {len(values) for values in heads.values()} == {5} and apart == set()
+    (statement,) = sent
+    nodes = await plan_nodes(conn, statement, plan)
+    probes = [
+        child
+        for node in nodes
+        if node["Node Type"] == "Limit"
+        for child in node.get("Plans", [])
+        if child.get("Relation Name") == "memory_current"
+    ]
+    assert len(probes) == 1 and probes[0]["Actual Loops"] == len(idents), probes

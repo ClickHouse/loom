@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import wait_until
 from tests.integration._resources import require_independent_review, unique_org
 from tests.integration._skills import draft_hint, folder, manifest_sha
@@ -285,9 +286,10 @@ def test_erasing_the_target_removes_the_fork_and_erasing_the_original_leaves_it(
         requester="ops",
     )
     assert erased["status"] == "completed", erased
-    steps = {s["step"]: s for s in erased["steps"]}
+    erasure_counts.withheld(erased)
+    steps, census = erasure_counts.kept(ch_client, erased["erasure_id"])
     assert steps["skills.delete"]["rows_affected"] == 1
-    assert erased["census"]["loom.skills"] == 0 and erased["residue_count"] == 0
+    assert census["loom.skills"] == 0 and not any(census.values()), census
     assert pair.rows(ch_client, pair.target) == []
 
 

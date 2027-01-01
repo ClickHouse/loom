@@ -39,7 +39,7 @@ from server.knowledge.store import documents
 from server.knowledge.store.document_purge import STRATA_BELOW
 from server.memory.domain.lineage import EXTRACTOR_AGENT, item_time_of
 from server.memory.store.decision_sample import mined_candidates
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -234,13 +234,14 @@ def _doc(
     superseded: bool = False,
     removed: Sequence[str] = (),
     label_set: int = 0,
+    version: int = 1,
     **fields: str,
 ) -> str:
     metadata = json.dumps({"source_name": source, "ingested_format": "markdown", **fields})
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, metadata,"
         f" version, superseded_at, reach_removed, label_set_id) VALUES ('{ORG}', '{ns}',"
-        f" {_quoted(uri)}, 'text', [], {_quoted(metadata)}, 1,"
+        f" {_quoted(uri)}, 'text', [], {_quoted(metadata)}, {version},"
         f" {'now()' if superseded else 'NULL'}, [{', '.join(map(_quoted, removed))}],"
         f" {label_set})"
     )
@@ -558,6 +559,54 @@ async def test_an_item_is_admitted_when_the_readers_label_condition_keeps_its_do
     admitted = await documents.admitted_at(ORG, [*asked, (NS, "doc://none")], ch=hiding)
     assert admitted == {(NS, "doc://open"), (NS, "doc://gone")}
     assert await documents.admitted_at(ORG, [], ch=hiding) == set()
+
+
+def _moved(uri: str, label_set: int) -> tuple[str, str]:
+    """A labelled write over the namespace's document at `uri`: the document stored in the
+    shadow under `label_set`, and the tombstone it leaves under the namespace, with no
+    label."""
+    return (
+        _doc(uri, superseded=True),
+        _doc(uri, ns=SHADOW, label_set=label_set, version=2),
+    )
+
+
+async def test_an_item_whose_document_a_labelled_write_moved_out_of_reach_is_not_admitted(
+    hiding: LocalCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the item check admits the tombstone a labelled write left under the
+    namespace when it moved the item's document into the shadow under a set the reader
+    does not read: the live row there outranks it (`label_scope.judged_rows`), so the item
+    is listed to that reader where an item of an address that never held a document is
+    counted in `hidden_items`; or when the two send other statements. Another person's
+    kept version decides nothing, and a reader of the set is admitted."""
+
+    async def possible(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    kept = label_scope.kept_entry("someone@acme.test")
+    local = RecordedCH(
+        ddl("documents"),
+        *_moved("doc://unread", 9),
+        *_moved("doc://read", 7),
+        _doc("doc://kept", superseded=True, version=2),
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
+        f" label_set_id, input_namespaces) VALUES ('{ORG}', '{SHADOW}', 'doc://kept', 'text',"
+        f" 1, 11, [{_quoted(kept)}])",
+    )
+    asked = [(NS, u) for u in ("doc://unread", "doc://read", "doc://kept")]
+    assert await documents.admitted_at(ORG, asked, ch=local) == {
+        (NS, "doc://read"),
+        (NS, "doc://kept"),
+    }
+    sent: list[list[tuple[str, list[str], Any]]] = []
+    for uri in ("doc://unread", "doc://never"):
+        local.answers.clear()
+        assert await documents.admitted_at(ORG, [(NS, uri)], ch=local) == set()
+        sent.append([(sql, sorted(p), p.get("ns")) for sql, p, _ in local.answers])
+    assert sent[0] == sent[1]
+    assert sorted(ns for *_, ns in sent[0]) == [NS, SHADOW]
 
 
 # A copy address of an assigned source whose connection nobody verified within the bound.

@@ -227,6 +227,7 @@ def test_a_replay_runs_each_step_over_the_mirrors_too(
         return None
 
     monkeypatch.setattr(replay, "_promote_mark", promote)
+    monkeypatch.setattr(replay, "every_replica_done", no_mark)  # every replica caught up
     monkeypatch.setattr("server.core.namespace_write_marks.bump", no_mark)
     row: Any = {"requested_at": datetime(2026, 3, 4, 5, 6, 7)}
     asyncio.run(replay._run_steps(body, "e1", [("memory.tombstone", step)], row))
@@ -407,6 +408,10 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
         scopes.append(namespaces)
         return 0
 
+    async def _no_heads(org: str, scope_type: str, scope: Any, **_: Any) -> int:
+        scopes.append(scope)
+        return 0
+
     monkeypatch.setattr(vector_ivf_maintenance, "count_stale", _none_named)
     monkeypatch.setattr(vector_ivf_maintenance, "reverify", _none_named)
     monkeypatch.setattr(steps_graph, "count_orphan_row_links", _orphans)
@@ -418,6 +423,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
     monkeypatch.setattr(steps_living_documents, "count_drafts_before", _none_left)
     monkeypatch.setattr(steps_lineage, "count_before", _none_left)
     monkeypatch.setattr(steps_discussion_turns, "count_before", _none_left)
+    monkeypatch.setattr(steps_memory, "label_heads_left", _no_heads)
     # A build whose copy step did not re-centre ran the saga, so its clustered copies are
     # checked too.
     row = {
@@ -429,7 +435,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
     assert asyncio.run(hygiene._re_verify_completed(None, row, resume=False)) == 0
     # Each check reads the namespace, its shadow and its mirror, as the saga erased them,
     # the decision marks naming their addresses too.
-    assert scopes == [["team", SHADOW, MIRROR]] * 10
+    assert scopes == [["team", SHADOW, MIRROR]] * 11
 
 
 def test_a_listing_row_is_a_full_row(monkeypatch: pytest.MonkeyPatch) -> None:

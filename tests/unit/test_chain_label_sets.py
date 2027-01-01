@@ -178,9 +178,9 @@ def _ladder_row(
 class _LadderCH:
     """`loom.memory_versions` holding `rows`, read by a reader under `scope`: the ladder's
     statement answers the newest `per` versions of each identity under each name at the
-    keys it asks for, newest first by key, and the oldest-version read the oldest version
-    of each row `scope` admits, with its label columns. `sent` holds each statement it
-    answered, in order."""
+    keys it asks for, newest first by key, each with whether `scope` admits it, and the
+    oldest-version read the oldest version of each row `scope` admits, with its label
+    columns. `sent` holds each statement it answered, in order."""
 
     def __init__(self, rows: Iterable[dict[str, Any]], scope: LabelScope) -> None:
         self.rows = list(rows)
@@ -220,7 +220,8 @@ class _LadderCH:
             name = (r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
             listed[name] += 1
             if listed[name] <= params["per"]:
-                out.append(r)
+                readable = label_scope.admits(r, self.scope, table="loom.memory_versions")
+                out.append(r | {"readable": readable})
         return out
 
 

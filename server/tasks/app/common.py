@@ -38,7 +38,6 @@ from server.core import pg
 from server.core.datetimes import UNIX_EPOCH
 from server.core.datetimes import utc_now as _now
 from server.core.errors import PreconditionFailedError
-from server.core.principals import subject_in
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.app.labels import NO_LINE, Line
@@ -207,15 +206,10 @@ def _naive(dt: datetime | None) -> datetime | None:
 
 
 def _caller_subject(org: str, fallback: str = "") -> str:
-    """Who the caller is in `org` (`principals.subject_in`: an operator in another org is
-    `platform:<subject>`, never the member who shares its name); `fallback` with no
-    token."""
-    from server.auth.context import current_auth
+    """Who the caller is in `org` (`context.caller_in`); `fallback` with no token."""
+    from server.auth.context import caller_in
 
-    auth = current_auth()
-    if auth is not None and auth.subject:
-        return subject_in(auth, org)
-    return fallback
+    return caller_in(org) or fallback
 
 
 def _warning_read_filters() -> ReadFilters | None:

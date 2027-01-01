@@ -128,6 +128,7 @@ async def whoami(
     grants.
     `reads_org`: the gate admits that call in the token's own org past the namespaces
     its claim names and its grants.
+    `org_reach`: that call holds an org admin's own reach over its org (`authz.org_reach`).
     `effective_subject` and `impersonated_by`: the subject a call sent with this
     request's `X-Loom-On-Behalf-Of` runs as, resolved as the op transports resolve the
     header, and the trusted caller acting for it: `""` when the header is ignored, and
@@ -182,8 +183,8 @@ async def whoami(
     ceiling, never the subject it acts for.
     `private_notes`: whether the caller can keep a note private (`memory.set` or
     `memory.pin` with `private: true`): `available`, and when it is false `why`
-    (`no_person`, `no_reach`, `no_sign_in` or `rollout`) and in `fix` what is missing and
-    the step; null when a read it needs fails.
+    (`no_person`, `no_reach`, `no_sign_in`, `rollout` or `absorb`) and in `fix` what is
+    missing and the step; null when a read it needs fails.
     `delegation`: for a bot's own token (`agents.root_bot`) that sends
     `?delegation=true`, its registration for consented delegation as
     `delegation.consent_link` checks it (`_delegation_registration`); any other caller
@@ -248,6 +249,7 @@ async def whoami(
         "is_service_account": info.is_service_account,
         "delegated": bool(info.creator),
         "reads_org": reads_past_claims(acting),
+        "org_reach": authz.org_reach(acting, info.org),
         "kid": header.get("kid"),
         "exp": unverified_claims.get("exp"),
         "iat": unverified_claims.get("iat"),
