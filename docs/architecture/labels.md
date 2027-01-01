@@ -4516,7 +4516,13 @@ once (`authz.REACH_CHECKS_AT_ONCE`).
 
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was
-stored with and nothing of the caller's reads. What it reports is a read for its caller,
+stored with and nothing of the caller's reads, under the name that stored it. The
+shadow's history is read within the shadow's own retention window, its org's default,
+else the table's (`retention_stamp.index_ttl_days`), which a shadow row keeps whatever
+its target sets; the namespace's window bounds the namespace's history and the `as_of`
+refusal. Under the Postgres authority each version is read back from the journal of the
+name that stores it (`pg_memory.revisions_at`), whose floor, redactions and erasure
+evidence decide what comes back. What it reports is a read for its caller,
 an administrator included, of each name whose rows the caller may not read whole
 (`namespace_rollback.leaves_out`): the shadow, and the namespace itself where it carries a
 removal entry the caller does not hold. So it is made
@@ -4817,6 +4823,32 @@ once the write was sent, for a capture's link written between the two
 refusal, and a Postgres commit that raised wrote nothing unless its answer was lost, so a
 refusal before then records nothing; a failure of the second retirement, or a write sent and
 not confirmed in, is recorded for the projection repair as [outcomes](#outcomes) describes.
+A rollback batch whose write raised before it was sent, or whose Postgres commit was refused
+with no answer lost, landed nothing and leaves each head as it was, so it writes back the
+links its first retirement took (`namespace_rollback._links_kept`,
+`apart_turns.restore_turn_links`): those of each live head the batch read whose id a
+tombstone names under its key, and only while that tombstone is stored. It writes none while
+an erasure of the org other than a session's is queued, running or due a retry, a person's
+or a namespace's, whose reach takes the turns stored apart beside the rows it takes
+(`conflict_resolver.under_erasure`, read after the tombstones, right before the insert, as
+the link repair reads it), and those links stay retired: the erasure's delete of the links
+or the turns does not reach a part inserted after it started, and its census counts what the
+rows it deletes next name. Each is written live a second above its tombstone, the latest row
+every reader and a merge keep, and the links written are then judged as a capture's are
+(`evidence.unlink_moved`): a head written since that does not stand for the version the
+batch read, or a memory deleted or erased since, has them retired again, and a writer's
+second retirement sees them. A restoration whose read, insert or recheck fails leaves no
+link known to stand, so the links to the turns it names are retired again
+(`labels.retire_landed_rows` with `only`), or recorded for the repair where that fails too.
+An insert sent and not answered may land after that retirement reads, so it is recorded for
+the repair as well, as a write not confirmed in is: past
+`projection_failures.LINKS_RETIRE_MARGIN_S` the repair retires every link of the ids written
+by then, not only those to the turns the restoration named, so a capture's link to another
+turn, written after the batch's first retirement and by the margin past the record, is
+retired too. A write cancelled keeps its links retired, since no restoration starts; a
+restoration started runs to its end, its recheck included, when the batch is cancelled
+meanwhile (`shielded.to_its_end`). A restoration that fails is logged, and the write's own
+error reaches the caller.
 A restore retires per batch, around each batch's insert or commit, so a later batch's
 refusal leaves the earlier batches' second retirements done. Links name a key and an id, not
 an identity, and every head of the id under the key reads them. A link this build wrote
