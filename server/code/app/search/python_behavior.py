@@ -34,7 +34,8 @@ _CALL = re.compile(r"(?<![\w.:>])([a-z]\w*)\s*\(")
 _QUALIFIED = re.compile(r"(?<![\w.:>])([a-z]\w*)\.([a-z]\w*)\s*(\([^()]*\))")
 _ARGUMENT = re.compile(
     r"\b(how (?:can|must|should|does|will|would)) a caller "
-    r"((?:pass|supply|specify|provide|set|give) \w+(?: to (?:the )?(?:generated )?constructor)?\?)",
+    r"((?:pass|supply|specify|provide|set|give) (?:(?:a|an|the) )?(?:\w+|`\w+`)"
+    r"(?: to (?:the )?(?:generated )?constructor)?\?)",
     re.I,
 )
 _DECLARATION = re.compile(
@@ -242,7 +243,16 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
     # A request for the value of the expression still needs the factory.
     # Only transfer space for a question about the declaration's effect.
     subject = before + " " + after
-    if not _DECLARATION.search(subject):
+    if (
+        not _DECLARATION.search(subject)
+        or len(re.findall(r"\b(?:what|how|why|which|where|who|whose)\b", subject, re.I)) != 1
+        or re.search(
+            r"(?:,|\b(?:and|or|also|then)) +(?:is|are|do|does|can|will|would|should|"
+            r"show|explain|describe|give|tell)\b",
+            subject,
+            re.I,
+        )
+    ):
         return ""
     if "?" in after.rstrip("?") or re.search(
         rf"\b(?:{re.escape(public)}|it|its|this|that|calls?|factory|function|initializer|"

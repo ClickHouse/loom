@@ -207,6 +207,23 @@ def _verified_repo(
             False,
         ),
         ("My record.define class declares two fields. " + _ASSIGNMENT, True),
+        ("How must a caller pass the value? " + _ASSIGNMENT, True),
+        ("How can a caller specify an argument to the constructor? " + _ASSIGNMENT, True),
+        ("How should a caller supply `size`? " + _ASSIGNMENT, True),
+        ("How should a caller pass the result of record.field()? " + _ASSIGNMENT, False),
+        (
+            "What happens if I write size: record.NO_VALUE = record.field() in my class, "
+            "and what is the default value?",
+            False,
+        ),
+        (
+            "What value is assigned and what happens if I write size: record.NO_VALUE = record.field()?",
+            False,
+        ),
+        (
+            "What happens if I write size: record.NO_VALUE = record.field() on a class, is the default None?",
+            False,
+        ),
         (
             "What happens if I write size: record.NO_VALUE = record.field()? What does that call return?",
             False,
