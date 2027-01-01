@@ -1237,7 +1237,9 @@ command or the content settings, before it sends anything, and 1 on any other ou
 crash. A `reprice` is no failure: the self-hosted model stays, at the measured cost.
 `--gpus 0` is a CPU run: it checks that the endpoint answers every input at the content
 width and that the harness counts and times them, exits 0 when they do, and gives no
-verdict, since a CPU's rate says nothing of a GPU's. `--windows N` sends only the first N
+verdict, since a CPU's rate says nothing of a GPU's. The report's `correct` says whether the
+endpoint answered every window and query: a CPU run's report is rung `L`'s embedder section
+([content scale ladder](#content-scale-ladder)). `--windows N` sends only the first N
 windows: the rate is steady, so a sample that keeps the GPU busy for some minutes measures
 it. A CPU serves a light load, such as the first 60 windows and 20 queries in a few minutes:
 
@@ -2316,7 +2318,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung L \
     --out bench/out/content_scale/l.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
     --results bench/out/content_scale/l.json --results bench/out/content_scale/rig.json \
-    --results bench/out/content_scale/transitions.json --model model.json
+    --results bench/out/content_scale/transitions.json --model model.json \
+    --section leakage=bench/out/content_scale/leakage.json \
+    --section faults=bench/out/content_scale/faults.json \
+    --section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
+    --section embedder=bench/out/content_scale/embedder.json
 ```
 
 - `plan` prints the gates the rung judges on this build, the ones held back until the
@@ -2491,6 +2497,45 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   real vectors, not from rung `L`'s corpus. `vector_growth` judges the fit, which pools the
   generator's points only if its check passed, and records the parts a partition from the
   run's `vector_layout` section.
+
+Four suites write a section each, which `judge` reads whole with `--section`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m pytest -p tests._leakage_section \
+    --leakage-section bench/out/content_scale/leakage.json \
+    tests/integration/test_cross_principal_leakage.py
+PYTHONPATH=$PWD .venv/bin/python -m scripts.gates.fault_gate --profile content \
+    --out bench/out/content_scale/fault_gate \
+    --faults-section bench/out/content_scale/faults.json
+LOOM_ENV_FILE= PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale_clickhouse_only \
+    --org <org> --out bench/out/content_scale/clickhouse_only.json
+PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/scifact \
+    --parameters <count> --batch-tokens 16384 --gpus 0 --windows 60 --concurrency 1 \
+    --batch 4 --queries 20 --queries-a-second 0.5 \
+    --out bench/out/content_scale/embedder.json
+```
+
+- `leakage`: the cross-principal leakage suite against the ladder's stack, at
+  `LOOM_BASE_URL`, counts each of its cases that fails or errors as a cross-org read, since
+  the suite cannot tell a case that never reached its check from one that leaked. A skipped
+  case counts nothing, and a run in which no case ran writes no section.
+- `faults`: the fault gate's `content` profile
+  ([fault gate](../architecture/failure-and-recovery.md#fault-gate)) writes each registered
+  content case, held when it breached no invariant and the run's oracle judged it, with the
+  time a restarted or added replica's searches took to reach the warm figures where the case
+  timed one.
+- `clickhouse_only`: on the ladder's ClickHouse-only stack, fresh and migrated (a server at
+  `LOOM_BASE_URL` under the ClickHouse authority, a token in `LOOM_API_KEY` that writes
+  `--namespace` in `--org`, its ClickHouse at `LOOM_CH_*`), `shapes` passes when the
+  analyzer corpus renders the shapes of `tests/analyzer/shapes.txt`, no more and no fewer,
+  and each passes the analyzer on that ClickHouse. `reads` holds each op's rows read a call
+  of a fixed workload, the same calls on every build, joined by request id from
+  `system.query_log`, beside the committed baseline's. `--record` writes the baseline on the
+  same kind of stack; a change that moves an op's reads on purpose records it again, and its
+  diff is reviewed as `shapes.txt`'s is.
+- `embedder`: `bench/embedder_cost.py`'s CPU run
+  ([self-hosted embedder cost](#self-hosted-embedder-cost)), whose report holds `correct`,
+  true when the endpoint answered every window and query.
 
 #### Rung L's answers
 

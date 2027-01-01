@@ -9,7 +9,9 @@ random gaps with no batch call in flight, which give the p50 and p99. Exit 0 whe
 passes or a CPU run (`--gpus 0`) answers every input, 4 on `reprice` (no failure: only the
 cost line moves), 3 when the harness itself may have set a figure that decides a GPU run (no
 verdict: run it again from a faster core), 2 when it refuses the command or the content
-settings, and 1 when the gate fails or the run crashes.
+settings, and 1 when the gate fails or the run crashes. The report's `correct` says whether
+the endpoint answered every input, the figure a CPU run gives rung L's embedder gate
+(`bench/content_scale_gates.py` `embedder`).
 How to run it and how it judges: docs/benchmarks/running.md#self-hosted-embedder-cost.
 """
 
@@ -61,7 +63,8 @@ class Load:
 @dataclass(frozen=True, kw_only=True)
 class Run:
     seconds: float  # the batch calls' wall time
-    inputs: int  # window inputs embedded
+    inputs: int  # window inputs sent
+    answered: int  # window vectors the batch calls returned
     tokens: int  # Loom's count of every window sent
     endpoint_tokens: int  # the endpoint's count, 0 when its answers carry no usage
     query_ms: list[float]  # each query's time to its vector
@@ -130,15 +133,18 @@ async def settle(tasks: Sequence[asyncio.Task[None]]) -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def ingest(embedder: CompatibleEmbedder, inputs: Sequence[str], load: Load) -> None:
+async def ingest(embedder: CompatibleEmbedder, inputs: Sequence[str], load: Load) -> int:
     """Send `inputs` once in batch calls, `load.concurrency` in flight and no query beside
-    them, so the server's queue stays full."""
+    them, so the server's queue stays full; the vectors the calls returned."""
     batches = [list(inputs[i : i + load.batch]) for i in range(0, len(inputs), load.batch)]
     pending = iter(enumerate(batches, 1))  # each caller takes the next batch
+    answered = 0
 
     async def call() -> None:
+        nonlocal answered
         for n, batch in pending:
-            await embedder.embed_many(batch)
+            vectors = await embedder.embed_many(batch)
+            answered += len(vectors)
             if n % PROGRESS == 0:
                 print(f"embedded {n} of {len(batches)} batches", file=sys.stderr)
 
@@ -147,6 +153,7 @@ async def ingest(embedder: CompatibleEmbedder, inputs: Sequence[str], load: Load
         await asyncio.gather(*callers)
     finally:
         await settle(callers)
+    return answered
 
 
 async def ask(
@@ -191,12 +198,13 @@ async def measure(
     the queries go once the queue is empty, as on a replica that serves only queries."""
     with customer.system():
         with cost_accumulator.isolated_op() as spent:
-            _, seconds, ingest_cpu = await phase(ingest(embedder, inputs, load))
+            answered, seconds, ingest_cpu = await phase(ingest(embedder, inputs, load))
         (query_ms, offered), _, query_cpu = await phase(ask(embedder, queries, load))
     tokens = sum(embedder.count_tokens(text) for text in inputs)
     return Run(
         seconds=seconds,
         inputs=len(inputs),
+        answered=answered,
         tokens=tokens,
         endpoint_tokens=spent.embed_tokens,
         query_ms=query_ms,
@@ -207,8 +215,8 @@ async def measure(
 
 
 def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> dict[str, Any]:
-    """The run's report: what it sent to, its load, its metrics and, on a GPU, its
-    verdict."""
+    """The run's report: what it sent to, its load, its metrics, whether it answered every
+    window and query (`correct`) and, on a GPU, its verdict."""
     p99 = percentile(run.query_ms, 0.99)
     metrics: dict[str, Any] = {
         "seconds": round(run.seconds, 3),
@@ -232,6 +240,7 @@ def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> di
             "queries_a_second": args.queries_a_second,
         },
         "metrics": metrics,
+        "correct": run.answered == run.inputs and len(run.query_ms) == args.queries,
         "verdict": None,
     }
     if args.gpus == 0:
