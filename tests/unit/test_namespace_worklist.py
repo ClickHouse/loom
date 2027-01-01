@@ -4863,7 +4863,7 @@ def test_under_postgres_a_kept_version_takes_its_own_heads_kind_state(
     async def versions(keys: list[Any]) -> dict[Any, dict[str, Any]]:
         return {k: {"version": 7, "redacted_at": None} for k in keys}
 
-    async def admit(org: str, namespaces: Any) -> bool:
+    async def admit(org: str, namespaces: Any, **_: object) -> bool:
         return False
 
     monkeypatch.setattr(lifecycle.pg, "enabled", lambda: True)
