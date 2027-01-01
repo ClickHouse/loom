@@ -35,7 +35,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time, past_time_list
 from server.memory.app.search import past_time as past_search
 from server.memory.domain.past_time import list_served_statuses
-from server.memory.store import Identity, history
+from server.memory.store import Identity, history, past_time_search
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.clock_fake import ManualClock
@@ -796,34 +796,47 @@ async def _changes_of(
     return listed, counts
 
 
-@pytest.mark.parametrize("deleted", [True, False])
-@pytest.mark.parametrize("hidden_first", [False, True])
-@pytest.mark.parametrize("way", _HIDDEN)
-async def test_a_hidden_version_under_one_name_ends_the_key_under_neither(
-    clickhouse: Any, way: str, hidden_first: bool, deleted: bool
-) -> None:
-    """A key served at the time asked from a version the reader reads under one name,
-    whose other name then takes a version the reader reads, after which the first name's
-    version is deleted by a delete the reader reads, and the other name takes a hidden
-    version, a delete or not, below that name's head today, which the reader reads,
-    before or after the readable delete: a read by key answers every field, and
-    `memory.changes` lists the key with its kind, as in the namespace without the hidden
-    version, where no delete ended the key (`domain.past_time.key_delete`): the readable
-    delete was stamped while the other name held a version the reader reads. A change
-    window that starts between the two counts the key as that namespace does; its before
-    version is the first name's, as the other name's version then is one the reader may
-    not read, which compares as no version. Fails when a name's turns hold a version the
-    reader may not read: a hidden delete ends the key, and a hidden version before the
-    readable delete leaves the other name with no version the reader reads, so the
-    readable delete ends it, the read by key answers `since` `deleted`, and
-    `memory.changes` counts the key `restored`."""
+def _deleted_across(
+    way: str, hidden_first: bool, deleted: bool
+) -> tuple[tuple[str, ...], str, tuple[str, ...]]:
+    """A key served at the time asked from a version the reader reads under one name, whose
+    other name then takes a version the reader reads, after which the first name's version
+    is deleted by a delete the reader reads, and the other name takes a hidden version, a
+    delete or not, below that name's head today, which the reader reads, stamped before the
+    readable delete with `hidden_first`, else after it: the versions the reader reads, the
+    hidden one, and the heads. In the namespace without the hidden version no delete ended
+    the key (`domain.past_time.key_delete`): the readable delete was stamped while the other
+    name held a version the reader reads."""
     readable_at, hidden_at = (3, 2) if hidden_first else (2, 3)
     served = _readable(way, across=True)
     other = _readable(way, at=_ASKED + timedelta(hours=1))
     delete = _readable(way, across=True, at=_ASKED + timedelta(hours=readable_at), deleted=True)
     hidden = _hidden(way, at=_ASKED + timedelta(hours=hidden_at), deleted=deleted)
     today = _readable(way, at=_LATER)
-    versions, heads = (served, other, delete, today), (delete, today)
+    return (served, other, delete, today), hidden, (delete, today)
+
+
+@pytest.mark.parametrize("deleted", [True, False])
+@pytest.mark.parametrize("hidden_first", [False, True])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_hidden_version_under_one_name_ends_the_key_under_neither(
+    clickhouse: Any, way: str, hidden_first: bool, deleted: bool
+) -> None:
+    """Over `_deleted_across`'s key, a read by key answers every field, and
+    `memory.changes` lists the key with its kind, as in the namespace without the hidden
+    version. A change window that starts at half past two counts the key as that
+    namespace does, `revised`: with `hidden_first` it starts between the hidden version
+    and the readable delete, and its before version is the first name's, as the other
+    name's version then is one the reader may not read, which compares as no version;
+    otherwise it starts between the readable delete and the hidden version, and the two
+    list the same change. A window that starts above both takes the other name's hidden
+    version as no version too, so its before version is the readable delete and it counts
+    the key `restored`, where that namespace counts it `revised`. Fails when a name's
+    turns hold a version the reader may not read: a hidden delete ends the key, and a
+    hidden version before the readable delete leaves the other name with no version the
+    reader reads, so the readable delete ends it, the read by key answers `since`
+    `deleted`, and `memory.changes` counts the key `restored`."""
+    versions, hidden, heads = _deleted_across(way, hidden_first, deleted)
     with_hidden = await _read_key(clickhouse, (*versions, hidden), heads, _ASKED)
     without = await _read_key(clickhouse, versions, heads, _ASKED)
     assert without[0][:3] == ("value", record_bound_ns(_WRITTEN), "current")
@@ -837,6 +850,130 @@ async def test_a_hidden_version_under_one_name_ends_the_key_under_neither(
     counted_without = await _changes_of(clickhouse, versions, heads, between)
     assert counted_without[1] == {"revised": 1}
     assert counted[1] == counted_without[1]
+    if not hidden_first:
+        assert counted == counted_without
+    above = _ASKED + timedelta(hours=3, minutes=30)
+    counted = await _changes_of(clickhouse, (*versions, hidden), heads, above)
+    counted_without = await _changes_of(clickhouse, versions, heads, above)
+    assert (counted[1], counted_without[1]) == ({"restored": 1}, {"revised": 1})
+
+
+@pytest.mark.parametrize("deleted", [True, False])
+@pytest.mark.parametrize("hidden_first", [False, True])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_search_keeps_the_key_a_read_by_key_serves_beside_a_hidden_version(
+    clickhouse: Any, way: str, hidden_first: bool, deleted: bool
+) -> None:
+    """Over `_deleted_across`'s key, where a read by key answers `since` `current` with
+    the hidden version and without it, the set a search at the time asked ranks
+    (`past_time_search.as_of_set`) holds the key at its served version in both: each
+    name's turns there hold only the versions the reader reads, begun at the name's
+    newest such version at the bound. Fails when the search's turns place a version the
+    reader may not read: a hidden delete, or a hidden version before the readable delete,
+    ends the key, and the search leaves it out where a read by key serves it."""
+    versions, hidden, heads = _deleted_across(way, hidden_first, deleted)
+    search = past_time_search.SearchSet(
+        query=past_time.store.ScopeQuery(ORG, NS, "*", "*", "*"),
+        served=tuple(list_served_statuses()),
+        excluded_types=(),
+    )
+    for held in ((*versions, hidden), versions):
+        read = await _read_key(clickhouse, held, heads, _ASKED)
+        assert read[0][:3] == ("value", record_bound_ns(_WRITTEN), "current")
+        ch = clickhouse(_setup(*held, heads=heads))
+        as_of = past_time_search.as_of_set(
+            search,
+            record_bound_ns(_ASKED),
+            scope=WHOLE_NAMESPACE,
+            label=READER,
+            since_s=0,
+            margin_s=0,
+        )
+        rows = await ch.query_all(as_of.sql, as_of.params)
+        kept = [(r["memory_key"], r["head_version"]) for r in rows]
+        assert kept == [("m", record_bound_ns(_WRITTEN))]
+
+
+@pytest.mark.parametrize("reads_shadow", [True, False])
+async def test_a_search_keeps_the_key_past_a_hidden_delete_a_read_by_key_passes_over(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, reads_shadow: bool
+) -> None:
+    """A key served at the time asked from a version of the namespace the reader reads,
+    deleted after that time by a delete written under the removal the reader lacks, and
+    written again today: a read by key at that time serves the version as `current`, as in
+    the namespace without the delete, and the set a search then ranks holds the key in both,
+    whether the reader reads the shadow (`past_time_search._by_name`) or not, when the
+    search reads the key from the namespace alone. Fails when a search reads a key's newest
+    delete over the versions the reader may not read too: the hidden delete ends the key
+    there."""
+    label = READER if reads_shadow else replace(READER, shadows={})
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(label, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    served = _readable("under-a-removal")
+    hidden = _hidden("under-a-removal", at=_ASKED + timedelta(hours=2), deleted=True)
+    today = _readable("under-a-removal", at=_LATER)
+    search = past_time_search.SearchSet(
+        query=past_time.store.ScopeQuery(ORG, NS, "*", "*", "*"),
+        served=tuple(list_served_statuses()),
+        excluded_types=(),
+    )
+    reads = []
+    for held in ((served, hidden, today), (served, today)):
+        read = await _read_key(clickhouse, held, (today,), _ASKED)
+        reads.append(read[0][:4])
+        ch = clickhouse(_setup(*held, heads=(today,)))
+        as_of = past_time_search.as_of_set(
+            search,
+            record_bound_ns(_ASKED),
+            scope=WHOLE_NAMESPACE,
+            label=label,
+            since_s=0,
+            margin_s=0,
+        )
+        rows = await ch.query_all(as_of.sql, as_of.params)
+        kept = [(r["memory_key"], r["head_version"]) for r in rows]
+        assert kept == [("m", record_bound_ns(_WRITTEN))]
+    assert reads[0] == reads[1]
+    assert reads[1][:3] == ("value", record_bound_ns(_WRITTEN), "current")
+
+
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_search_begins_each_names_turns_at_its_newest_version_the_reader_reads(
+    clickhouse: Any, way: str
+) -> None:
+    """A key with a version the reader reads under each name at the time asked, the hidden
+    name's below a hidden delete written before that time, and the other name's deleted
+    by a delete the reader reads after it: that delete came while the hidden name's version,
+    of those the reader reads, was one that is no delete, so it ended nothing, and the set
+    a search then ranks holds the key, as in the namespace without the hidden delete.
+    Fails when the search begins a name's turns at its newest version at the bound
+    whatever the reader may read: the hidden delete is then where they begin, and the
+    readable delete ends the key."""
+    older = _readable(way, at=_WRITTEN + timedelta(hours=1))
+    hidden = _hidden(way, at=_BETWEEN, deleted=True)
+    served = _readable(way, across=True)
+    delete = _readable(way, across=True, at=_ASKED + timedelta(hours=2), deleted=True)
+    today = _readable(way, at=_LATER)
+    search = past_time_search.SearchSet(
+        query=past_time.store.ScopeQuery(ORG, NS, "*", "*", "*"),
+        served=tuple(list_served_statuses()),
+        excluded_types=(),
+    )
+    for held in ((older, hidden, served, delete, today), (older, served, delete, today)):
+        ch = clickhouse(_setup(*held, heads=(delete, today)))
+        as_of = past_time_search.as_of_set(
+            search,
+            record_bound_ns(_ASKED),
+            scope=WHOLE_NAMESPACE,
+            label=READER,
+            since_s=0,
+            margin_s=0,
+        )
+        rows = await ch.query_all(as_of.sql, as_of.params)
+        assert [r["memory_key"] for r in rows] == ["m"]
 
 
 @pytest.mark.parametrize("way", _HIDDEN)

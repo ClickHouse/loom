@@ -269,16 +269,18 @@ the row it wrote. After such a delete a read by key and a list serve the other n
 version, `since` says `deleted` only past a delete that ended the key, a search keeps the
 key, and `memory.changes` reads the change to the other name's version as `revised` or
 `retired`, dated no earlier than when that version last began to be served, not as
-`restored`. A search leaves out a name whose newest version the caller may not read, as
-a read by key does, except where that version is another person's kept version, which
-the search does not read: a match on that name's version below it is then dropped. A
-version is placed at the time it counts from: a judged retirement at the time it took
-effect, so `superseded_at`, a change's time and a run's revisions date it then, and
-one that a newer version of its name the caller may read overtook before then never takes
-the key. One exception fails closed by design: a version the caller may not read below a
-row it may read under the same name still counts toward the key's `high` and the expiry's
-anonymize, except another person's kept version, which the reads leave out first, so it
-counts toward neither.
+`restored`; a change window that starts past such a delete where the other name's version
+is one the caller may not read takes that version as no version, as every bound of a
+change does, and counts the change as `restored`. A search leaves out a name whose newest
+version the caller may not read, as a read by key does, except where that version is
+another person's kept version, which the search does not read: a match on that name's
+version below it is then dropped. A version is placed at the time it counts from: a judged
+retirement at the time it took effect, so `superseded_at`, a change's time and a run's
+revisions date it then, and one that a newer version of its name the caller may read
+overtook before then never takes the key. One exception fails closed by design: a version
+the caller may not read below a row it may read under the same name still counts toward
+the key's `high` and the expiry's anonymize, except another person's kept version, which
+the reads leave out first, so it counts toward neither.
 
 A version the caller's labels leave out sets none of `since`, `superseded_at` and
 `status_dated`, under its own name or the other: they are read from the versions the
@@ -373,31 +375,31 @@ never written. So does a key the statement leaves out for a hidden version that 
 then under one name, which its readable versions there alone would have named, where no
 other name names the key, when the row a read of the key serves today (of the key's rows
 the caller reads, under any name, a deleted one too) is above every version of the key
-under its name the caller may read, whenever that row was first written; a
-`retention_window` gap counts it instead when the retention window removes that row. Where
-a read serves that row, the key adds `pending` when another name's row is above every
-version of the key under that name the caller may read and was first written by the end of
-the settle window after the time asked. Each such key counts once. A read of the key by
-its key answers the same, and so does a namespace without the hidden versions, except
-while a user erasure is unfinished and a consolidation wrote a hidden version of the key
-at or below the time asked: a read by key then drops the key, and so does the list when a
-hidden version decides, where that namespace counts the key; a key whose versions are all
-hidden still adds `pending`. With `known_as_of` alone and a tag filter that names a people
-tag, the count of such a key follows the statement, which names no key with a `high`
-version under such a filter: a key with a `high` version, hidden or not, counts in no gap,
-though a read of it by its key, which takes no tag filter, can answer `pending`, and where
-that `high` version is hidden, a namespace without it names the key and counts it. The
-other counts that can still differ from that namespace's are listed under [reading
-labelled rows](../../architecture/labels.md#reading-labelled-rows). The statement also
-leaves out the keys of a user whose erasure is unfinished. It matches the user id as the
-erasure spells it: a key of that user under another spelling of the id, and a key with a
-version a consolidation wrote, are named and then dropped after their versions are read. A
-key whose row an erasure removed or stamped deleted is known only by its head, which is
-read after the keys are named. When the keys named first leave a page short, the list
-names the keys that follow, 4,096 at a time, and reads their heads in runs of four times
-the last run. It reads the versions of the keys the page still needs, and of four times
-the keys the last read left unlisted, up to the keys the page may still judge. A request
-that cannot find its page in time fails as any request does.
+under its name the caller may read, whenever that row was first written; it counts under
+`retention_window` instead when the retention window removes that row. Where a read serves
+that row, the key adds `pending` when another name's row is above every version of the key
+under that name the caller may read and was first written by the end of the settle window
+after the time asked. Each such key counts once. A read of the key by its key answers the
+same, and so does a namespace without the hidden versions, except while a user erasure is
+unfinished and a consolidation wrote a hidden version of the key at or below the time
+asked: a read by key then drops the key, and so does the list when a hidden version
+decides, where that namespace counts the key; a key whose versions are all hidden still
+adds `pending`. With `known_as_of` alone and a tag filter that names a people tag, the
+count of such a key follows the statement, which names no key with a `high` version under
+such a filter: a key with a `high` version, hidden or not, counts in no gap, though a read
+of it by its key, which takes no tag filter, can answer `pending`, and where that `high`
+version is hidden, a namespace without it names the key and counts it. The other counts
+that can still differ from that namespace's are listed under [reading labelled
+rows](../../architecture/labels.md#reading-labelled-rows). The statement also leaves out
+the keys of a user whose erasure is unfinished. It matches the user id as the erasure
+spells it: a key of that user under another spelling of the id, and a key with a version a
+consolidation wrote, are named and then dropped after their versions are read. A key whose
+row an erasure removed or stamped deleted is known only by its head, which is read after
+the keys are named. When the keys named first leave a page short, the list names the keys
+that follow, 4,096 at a time, and reads their heads in runs of four times the last run. It
+reads the versions of the keys the page still needs, and of four times the keys the last
+read left unlisted, up to the keys the page may still judge. A request that cannot find
+its page in time fails as any request does.
 
 A key whose row is stored while the history holds no version of it under the row's name,
 as a write cut off between the two leaves it, is named by no page unless the history holds
@@ -592,12 +594,12 @@ curl -sX POST http://localhost:7777/v1/memory.search \
 
 The search reads the version history of the addressed namespace and nothing else:
 
-1. **The set searched** is each key's newest version at the record time, in the
-   request's scope, that today's search would serve in its status: one statement over
-   `loom.memory_versions`, with the erasure fence applied in it. A key is left out when
-   it was deleted since, when the version held was redacted, when an expiry anonymized
-   that version or a later one, when any of its versions is `high`, and when a
-   consolidation wrote it.
+1. **The set searched** is each key's newest version at the record time, in the request's
+   scope, that today's search would serve in its status: one statement over
+   `loom.memory_versions`, with the erasure fence applied in it. A key is left out when a
+   delete the caller may read ended it since, when the version held was redacted, when an
+   expiry anonymized that version or a later one, when any of its versions is `high`, and
+   when a consolidation wrote it.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
    whose text is unchanged since, by distance to the query: a vector is kept only for a
    key's current text, so a key edited since has none for its old text. The words leg

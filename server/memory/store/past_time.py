@@ -256,7 +256,9 @@ _READ = "/*label*/"
 # read it and it is no delete (1), it is a delete (2), the request may read it and a read
 # by key serves it before another name's version (4, `reads.SERVED_ROWS`), and the request
 # may read it (8). The label condition is tested on the version's own row
-# (`label_scope.fill`), and written once.
+# (`label_scope.fill`), and written once. A turn holds only versions the request may read;
+# the search ranks each name's head at the bound by these bits too
+# (`past_time_search._by_name`), and that head may be one it may not read.
 _TURN_FLAGS = (
     "toUInt8((((/*label*/) AS turn_readable) AND tombstoned_at IS NULL)"
     " + 2 * (tombstoned_at IS NOT NULL) + 4 * (turn_readable AND "
@@ -277,19 +279,20 @@ _IN_SHADOW = naming.shadow_name_sql()
 
 
 def _turns(test: str, floor: str = "0") -> str:
-    """The places where a key's version under one name changes, over its versions that pass
-    `test`: an array of (the time the version counts from, the version, `_TURN_FLAGS`), in
-    that order. A past-time read's `test` holds the label condition (`_READ`), so a
-    version the request may not read is no place and overtakes none, as in a namespace
-    without it, and where it sits moves no delete that ended the key and no place of the
-    name; the search's as-of statement places every version (`past_time_search`). A name's
-    version at a time is its newest that counts then, so a judged retirement, which counts
-    from after its stamp, reaches no place where a version of its name stamped above it
-    counted first, or where `floor`, an aggregate of the name's version where the versions
-    that pass `test` begin to count, is above it: a write that raced the resolver, or one
-    from a replica whose clock lags. A key holds few judged retirements, so each is
-    matched against every version; most keys hold none, and the array is then read once.
-    The aliases are the statement's: one name's turns are read once in a statement."""
+    """The places where a key's version under one name changes, over its versions that
+    pass `test`: an array of (the time the version counts from, the version,
+    `_TURN_FLAGS`), in that order. A past-time read's `test` holds the label condition
+    (`_READ`), so a version the request may not read is no place and overtakes none, as in
+    a namespace without it, and where it sits moves no delete that ended the key and no
+    place of the name, in a read by key, a list, `memory.changes` and a search alike. A
+    name's version at a time is its newest that counts then, so a judged retirement, which
+    counts from after its stamp, reaches no place where a version of its name stamped
+    above it counted first, or where `floor`, an aggregate of the name's version where the
+    versions that pass `test` begin to count, is above it: a write that raced the
+    resolver, or one from a replica whose clock lags. A key holds few judged retirements,
+    so each is matched against every version; most keys hold none, and the array is then
+    read once. The aliases are the statement's: one name's turns are read once in a
+    statement."""
     every = (
         f"(arraySort(groupArrayIf(({_COUNTS_FROM}, version, {_TURN_FLAGS}), {test}))"
         " AS turns_every)"
@@ -472,12 +475,13 @@ class KeyBounds:
     # delete counts from, and the first such of a served status: where a read by key takes
     # this name's version over another name's (`app.past_time._dated`); None when none is,
     # and for a request that reads no shadow, whose key is held under one name. A judged
-    # retirement a newer version of its name overtook before it counts is none of them.
+    # retirement a newer version of its name the request may read overtook before it counts
+    # is none of them.
     next_found_above: int | None = None
     next_served_above: int | None = None
-    # The name's turns over its whole history that tell which deletes ended the key
-    # (`domain.past_time.key_delete`), for a request that reads a shadow of the namespace;
-    # empty for any other.
+    # The name's turns over the versions the request may read in its whole history, which
+    # tell which deletes ended the key (`domain.past_time.key_delete`), for a request that
+    # reads a shadow of the namespace; empty for any other.
     turns: tuple[Turn, ...] = ()
 
 
@@ -2143,15 +2147,14 @@ def _picked_rank(column: str) -> str:
 
 def _held_at_start(seed: str) -> str:
     """Whether `seed`, a name's newest version the request may read at a change window's
-    start (`(version, status, deleted, readable)`, all zero for none), is there and is no
-    delete."""
-    return f"({seed}.1 > 0 AND {seed}.4 AND NOT {seed}.3)"
+    start (`(version, status, deleted, 1)`, all zero for none), is there and is no delete."""
+    return f"({seed}.1 > 0 AND NOT {seed}.3)"
 
 
 def _found_at(turns: str, held: str, at: str) -> str:
     """Whether a name's version at `at` among those the request may read is there and is no
     delete: that of its last turn at or before `at` (`_turns`), else `held`, whether its
-    version where the turns begin is one (`_held_at_start`)."""
+    version where the turns begin is one."""
     last = f"arrayLast(turn -> turn.1 <= {at}, {turns})"
     return f"if(arrayExists(turn -> turn.1 <= {at}, {turns}), bitTest({last}.3, 0), {held})"
 
@@ -2221,7 +2224,7 @@ def _turn_parts(*, two: bool) -> tuple[str, str, str, str]:
     if not two:
         return "", "", "last_delete > before.1", "0"
     read_before = (
-        f"argMaxIf((version, toString(status), isNotNull(tombstoned_at), {_READ}), version,"
+        "argMaxIf((version, toString(status), isNotNull(tombstoned_at), toUInt8(1)), version,"
         f" {_AT_SINCE} AND {_READ})"
     )
     named_turns = (

@@ -54,6 +54,7 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from functools import partial
 from itertools import islice
 from typing import Any, Literal
 
@@ -389,6 +390,12 @@ def _never(instants: Instants, *gaps: str) -> KeyAnswer:
     return KeyAnswer(never, dropped=True, gaps=frozenset(gaps))
 
 
+def _admits(label: LabelScope, row: MemoryRow) -> bool:
+    """Whether `label`, the request's label scope of the namespace, admits `row`, a version
+    read from the history by the names alone."""
+    return label_scope.admits(row, label, table="loom.memory_versions")
+
+
 def judge(
     key: KeyId,
     rows: Sequence[MemoryRow],
@@ -414,10 +421,7 @@ def judge(
     version below it. The fields of the answer, and the version a list judges a key the
     rule served nothing of by (`newest`), are read from the versions `label` admits
     alone."""
-
-    def admitted(row: MemoryRow) -> bool:
-        return label_scope.admits(row, label, table="loom.memory_versions")
-
+    admitted = partial(_admits, label)
     readable = [r for r in rows if admitted(r)]
     newest = max(readable, key=lambda r: r.version, default=None)
 
@@ -597,7 +601,7 @@ def _takes_over(row: MemoryRow, by: MemoryRow, label: LabelScope) -> bool:
     return takes_over(
         row.status,
         by_status=by.status,
-        readable=label_scope.admits(by, label, table="loom.memory_versions"),
+        readable=_admits(label, by),
         deleted=by.tombstoned_at is not None,
     )
 
@@ -664,9 +668,7 @@ def _dated(
         # Its versions read that the request may read, and the first place of one stamped
         # above the bound.
         others = [
-            (r.version, counts_from(r))
-            for r in rows
-            if r.namespace == name and label_scope.admits(r, label, table="loom.memory_versions")
+            (r.version, counts_from(r)) for r in rows if r.namespace == name and _admits(label, r)
         ]
         if of_name is not None and of_name.next_above is not None:
             others.append((record_ns + 1, of_name.next_above))
@@ -1228,11 +1230,7 @@ async def _history_start(
     does."""
     dated = dated or settings.past_time_retained_from
     label = await label_scope.scope(org, [namespace])
-    if not dated and any(
-        label_scope.admits(r, label, table="loom.memory_versions")
-        for rows in versions
-        for r in rows
-    ):
+    if not dated and any(_admits(label, r) for rows in versions for r in rows):
         return HistoryStart()
     scope = request_scope()
     with uncounted_in_request():
@@ -1260,7 +1258,7 @@ def _holds(rows: Sequence[MemoryRow], label: LabelScope) -> bool:
     for r in rows:
         if r.namespace not in newest or r.version > newest[r.namespace].version:
             newest[r.namespace] = r
-    return any(label_scope.admits(r, label, table="loom.memory_versions") for r in newest.values())
+    return any(_admits(label, r) for r in newest.values())
 
 
 @dataclass(frozen=True, slots=True)
