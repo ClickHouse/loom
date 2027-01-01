@@ -218,6 +218,17 @@ describe("CheckDocument by address", () => {
     await userEvent.click(screen.getByRole("button", { name: "Check by meeting date" }));
     expect(screen.getByLabelText("Meeting date (UTC)")).toBeInTheDocument();
   });
+
+  // Fails when rows left out take the place of the meeting-link hint: no row names such a
+  // link, so the rows left out could not have answered it.
+  it("keeps the meeting-link hint first when deletion rows were left out", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], documents_withheld: true });
+    open();
+    await checkAddress("https://acme.zoom.us/rec/share/abc");
+    const hint = await screen.findByText(/Zoom links can't be matched to a stored transcript\./);
+    const note = screen.getByText(WITHHELD);
+    expect(hint.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });
 
 describe("CheckDocument by meeting date", () => {

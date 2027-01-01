@@ -238,8 +238,17 @@ function Answered({ answer, kinds, onDay }: { answer: Answer; kinds: SourceKinds
   const withheldNote = answer.withheld && <p className="m-0 text-sm">{WITHHELD}</p>;
   if (answer.kind === "address") {
     const verdict = documentVerdict(answer.rows, kinds, answer.known);
-    if (!verdict && withheldNote) return withheldNote;
-    if (!verdict) return isZoomLink(answer.value) ? <ZoomMiss onDay={onDay} /> : <p className="m-0 text-sm">{NONE}</p>;
+    // No row names a meeting link, the rows left out included, so the hint comes first.
+    if (!verdict && isZoomLink(answer.value))
+      return withheldNote ? (
+        <div className="flex flex-col gap-4">
+          <ZoomMiss onDay={onDay} />
+          {withheldNote}
+        </div>
+      ) : (
+        <ZoomMiss onDay={onDay} />
+      );
+    if (!verdict) return withheldNote || <p className="m-0 text-sm">{NONE}</p>;
     return (
       <div className="flex flex-col gap-4">
         <Verdict sentence={verdict.sentence} rows={answer.rows} kinds={kinds} known={answer.known} />

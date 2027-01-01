@@ -2834,7 +2834,8 @@ exclusion from a source and its letting back in, a restore, the delete a release
 lets run and an erasure that waited for a hold are found the same way. A retirement page's
 row and a released hold's delete list every document they delete, those a reader's labels
 hide included, so for a caller whose labels may hide a document of the namespace, or could
-not be read, the check leaves them out and answers `documents_withheld: true`. The answer's
+not be read, the check leaves them out and answers `documents_withheld: true`, and for any
+other it leaves out a row that names a removal entry the caller does not hold. The answer's
 `document_hmacs` names the keyed hashes the rows were matched on, `document_sha256s` the
 sha256s the rows an earlier build wrote hold, and `document_sha256_of` the sha256 of the
 address each keyed hash names (each null on a read without `document`), so a client
@@ -2859,10 +2860,11 @@ Deleted for good by the source's retention on 2026-12-03 14:12 UTC, pass p_9f2c4
 
 The command exits 0 when it found a row, 1 when it found none ("No deletion recorded for
 this document."), and 2 on an empty value, when the server refused the call, or when it
-found none and the server left rows out. A server a
-release behind ignores the field, names it in `ignored_args` and answers every row: the
-Python and TypeScript SDKs raise `NotAppliedError` on that page, and both clients say
-"This server can't check documents yet." and print no sentence.
+found none and the server left rows out, except for a Zoom link, which no row names: it
+exits 1 then, and both clients print the meeting-day hint below and the note after it. A
+server a release behind ignores the field, names it in `ignored_args` and answers every
+row: the Python and TypeScript SDKs raise `NotAppliedError` on that page, and both clients
+say "This server can't check documents yet." and print no sentence.
 
 A Zoom link cannot be matched. A recording source stores a transcript at its meeting
 instance's API address, which no share or join link holds, and the log keeps no meeting

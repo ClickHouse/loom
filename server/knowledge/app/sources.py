@@ -3330,13 +3330,15 @@ async def handle_knowledge_source_inspect(
         lists = await exclusion_store.read(src.org, src.namespace, [src.name])
         excluded = _exclusions(src, lists.get(src.name))
         # One decision for every count of every document inspect makes: the governance
-        # view's, the turn times' and a namespace assignment's turn counts.
+        # view's, the turn times', a namespace assignment's turn counts and an admin's
+        # retirement records.
         counted = await _counts_decided(
             src.org,
             src.namespace,
             domain.retention_governed(src)
             or (details and _turn_timed(src))
-            or copies_labelled(src),
+            or copies_labelled(src)
+            or await _retirements_read(src, viewer),
             op="knowledge.source.inspect",
         )
         with sequential_reads():
@@ -3904,6 +3906,13 @@ async def _fill_decisions(src: KnowledgeSource, output: KnowledgeSourceInspectOu
     output.decisions = SourceDecisions(unfrozen=live.unfrozen, frozen=live.frozen)
 
 
+async def _retirements_read(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
+    """Whether inspect reads `src`'s retirement records (`_fill_retirements`): for an admin
+    of its namespace (`viewer`'s check), never of a mirrored or observed source, whose
+    counts would tell of copies the caller may not read."""
+    return src.access not in domain.MIRROR_ACCESS and await viewer.admin(src)
+
+
 async def _fill_retirements(
     src: KnowledgeSource,
     output: KnowledgeSourceInspectOutput,
@@ -3912,14 +3921,12 @@ async def _fill_retirements(
     counted: bool,
 ) -> None:
     """How the source's documents were retired and removed over the last
-    RETIREMENT_WINDOW_DAYS, where they live, for an admin of its namespace (`viewer`'s
-    check); never for a mirrored or observed source, whose counts would tell of copies the
-    caller may not read, nor, of a source whose copies carry their uploads' labels, for an
-    admin not `counted` (`_counts_decided`): the records count every copy. Anyone else, a
-    read narrowed to an audience and a failed read leave None."""
-    if src.access in domain.MIRROR_ACCESS or (copies_labelled(src) and not counted):
-        return
-    if not await viewer.admin(src):
+    RETIREMENT_WINDOW_DAYS, where they live, for an admin of its namespace
+    (`_retirements_read`) who is `counted` (`_counts_decided`): the records count every
+    copy, and a copy of any source can be stored under a removal entry whose rule lapsed,
+    which hides it from a reader who does not hold the entry. Anyone else, a read narrowed
+    to an audience and a failed read leave None."""
+    if not counted or not await _retirements_read(src, viewer):
         return
     name, days = src.name, RETIREMENT_WINDOW_DAYS
     try:

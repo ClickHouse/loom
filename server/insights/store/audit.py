@@ -16,7 +16,7 @@ recounts them through `window_stats_many`; its progress and requeue rows are aud
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, NamedTuple
 
@@ -139,6 +139,22 @@ _LISTED_DELETES_CUT = (
     " AND NOT (event_type = 'knowledge.delete'"
     " AND (JSONHas(subject, 'address_hmacs') OR JSONHas(subject, 'address_sha256s')))"
 )
+# Those of them a document check leaves out for a reader served the counts over the
+# namespace's documents, as `served_counts.listed_served` judges them: a row that names the
+# lapsed removal entries of its namespace when it was written (`label_hmacs`) where the
+# reader does not hold every one (`listed_held`), a null list where `listed_unnamed` is
+# false, and a list that is not of strings, which no builder writes. An earlier build's
+# row, which names none, is matched.
+_UNHELD_DELETES_CUT = (
+    " AND NOT (event_type = 'knowledge.delete'"
+    " AND (JSONHas(subject, 'address_hmacs') OR JSONHas(subject, 'address_sha256s'))"
+    " AND JSONHas(subject, 'label_hmacs')"
+    " AND NOT if(JSONType(subject, 'label_hmacs') = 'Null', {listed_unnamed:Bool},"
+    " JSONType(subject, 'label_hmacs') = 'Array'"
+    " AND arrayAll(h -> startsWith(h, '\"'), JSONExtractArrayRaw(subject, 'label_hmacs'))"
+    " AND hasAll({listed_held:Array(String)},"
+    " JSONExtract(subject, 'label_hmacs', 'Array(String)'))))"
+)
 
 
 class DocumentMatch(NamedTuple):
@@ -259,6 +275,8 @@ async def list_page(
     write: tuple[datetime, str] | None = None,
     document: DocumentMatch | None = None,
     listed_deletes: bool = True,
+    listed_held: Collection[str] | None = None,
+    listed_unnamed: bool = False,
     purged: DocumentMatch | None = None,
     term: tuple[str, str | None] | None = None,
     reasons: Sequence[str] = (),
@@ -277,7 +295,10 @@ async def list_page(
     `address_hmacs` or `released_hmacs`, a sha256 in `address_sha256`, `address_sha256s`
     or `released_sha256s`, an address in `source_uri` or `source_uris`; without
     `listed_deletes`, none of the `knowledge.delete` rows that name their addresses in a
-    list (`_LISTED_DELETES_CUT`), in the same statement. `purged` keeps
+    list (`_LISTED_DELETES_CUT`), and with `listed_held`, the keyed hashes of the lapsed
+    removal entries the reader holds, none of those that name an entry it does not hold or
+    a null list unless `listed_unnamed` (`_UNHELD_DELETES_CUT`), in the same statement.
+    `purged` keeps
     only the rows whose `address_hmac` or `address_sha256` is one of its hashes, a
     `knowledge.document.purged` row's two fields (`_purge_match`). `term` = (kind,
     name or None) keeps only the ONTOLOGY_EVENTS rows of terms of that kind, of that exact
@@ -324,6 +345,9 @@ async def list_page(
         )
         if not listed_deletes:
             where += _LISTED_DELETES_CUT
+        elif listed_held is not None:
+            where += _UNHELD_DELETES_CUT
+            params.update(listed_held=sorted(listed_held), listed_unnamed=listed_unnamed)
     if purged is not None:
         match, bound = _purge_match(purged)
         where += match

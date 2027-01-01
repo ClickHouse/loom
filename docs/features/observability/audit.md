@@ -116,10 +116,12 @@ listed retirement or hold wait row names it by a hash of its address keyed by th
 secret and bound to the row's org and namespace (`address_hmac`, `address_hmacs`,
 `released_hmacs`), since an address can end in a title's words; a row an earlier build
 wrote holds the address's sha256 instead. A listed retirement's row, a retirement page's or
-a released hold's, counts and names copies a reader's labels may hide, so `audit.list`
-answers it without its count or hashes to a reader whose labels may hide a document of the
-namespace, and a document check leaves it out for that reader and answers
-`documents_withheld: true` ([counts over every
+a released hold's, counts and names copies a reader's labels may hide, and names the
+removal entries of the namespace whose rule had lapsed when it was written
+(`label_hmacs`). So `audit.list` answers it without its count or hashes to a reader whose
+labels may hide a document of the namespace or that does not hold an entry it names, and
+a document check leaves it out for that reader, answering `documents_withheld: true` for
+the first ([counts over every
 document](../../architecture/labels.md#counts-over-every-document)). A sync's retirement of one document
 (`source_sync.retire`) and a person's delete, move or restore name the address in
 `source_uri` ([audit rows and pass

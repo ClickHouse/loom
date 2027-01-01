@@ -5827,9 +5827,8 @@ legal hold keeps back, as `listing` with no count or digest.
 the last 30 days, counted by mechanism and cause, each with its newest time, and its
 newest listing decision (when, the pass, the listing's item count and digest, the profile
 digest, how many documents it retired). For a source whose copies live in a mirror, no
-caller is answered them, and for a source whose copies carry their uploads' labels, only
-an administrator whose labels hide no document of the namespace. `loom knowledge source inspect` prints them as a
-block, each digest cut to its first 8 characters, and the dashboard's source details show
+caller is answered them, and for any other only an administrator whose labels hide no
+document of the namespace. `loom knowledge source inspect` prints them as a block, each digest cut to its first 8 characters, and the dashboard's source details show
 them under **Retirements**:
 
 ```text

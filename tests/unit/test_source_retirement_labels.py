@@ -4,14 +4,15 @@ the namespace under its upload's label, which can carry a removal entry: a reade
 namespace who does not hold it is not served the copy.
 
 The audit row a retirement files for each page, and the one a released legal hold files for
-the copies it retires, count and name every copy, whatever the org's label state, and go to
-every reader of the namespace. So `audit.list` and an erasure export answer such a row
-without the count or the keyed hashes, and the document check matches none of them and says
-so, to a reader not served the counts over the namespace's documents, and a snapshot's audit
-tail answers every caller so; an admin served every row reads and matches them whole. The
-source's retirements go only to an admin served those counts, and a switch preview's
-decisions only to a caller whose scope of the namespace leaves no row out, decided before
-any read.
+the copies it retires, count and name every copy, whatever the org's label state, name the
+lapsed removal entries of the namespace when it was written, and go to every reader of the
+namespace. So `audit.list` and an erasure export answer such a row without the count or the
+keyed hashes, and the document check matches none of them, to a reader not served the counts
+over the namespace's documents (the check says so) or that does not hold an entry the row
+names, and a snapshot's audit tail answers every caller so; an admin served every row that
+holds every entry named reads and matches them whole. A source's retirements go only to an
+admin served those counts, and a switch preview's decisions only to a caller whose scope of
+the namespace leaves no row out, decided before any read.
 
 Each case runs two worlds that differ only in a copy, or a decision, carrying a removal
 entry the reader does not hold. A defect these fail on: a count, a keyed hash, a record, a
@@ -36,10 +37,11 @@ from server.erasure.domain import failure_reason
 from server.insights.api.models_audit import AuditListInput, AuditListOutput
 from server.insights.app import audit as audit_list
 from server.insights.store import audit as audit_store
-from server.knowledge.app import removal_audit
+from server.knowledge.app import removal_audit, served_counts
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import removals
 from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.served_counts import AuditCounts
 from server.knowledge.store.document_removals import ListingRecord, RetirementTally
 from server.memory.app import decision_narrowing
 from server.observability import audit
@@ -67,15 +69,29 @@ from tests.unit.test_source_turn_counts_labels import worlds as worlds  # the fi
 AT = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 
 
-def _labelled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The org may hold a labelled row, as its label state says in any process, the
-    workers child among them."""
+def _labelled(monkeypatch: pytest.MonkeyPatch, labelled: bool = True) -> None:
+    """The org may hold a labelled row (`labelled`), or may not, as its label state says in
+    any process, the workers child among them."""
 
     async def may_hold(org: str) -> bool:
-        return True
+        return labelled
 
     monkeypatch.setattr(namespace_labels, "may_hold_labelled_rows", may_hold)
     monkeypatch.setattr(label_scope, "may_hold_labelled_rows", may_hold)
+
+
+# The keyed hash a row names ENTRY by, filed under HOME, and under the hold leg's namespace.
+NAMED = served_counts.label_hmac(ORG, HOME, ENTRY)
+
+
+def _lapsed(monkeypatch: pytest.MonkeyPatch, *entries: str) -> None:
+    """The namespace's lapsed removal entries, `entries`, as a principal that holds none
+    reads them (`namespace_labels.principal_scope`)."""
+
+    async def scope(org: str, target: str, principals: Any) -> LabelScope:
+        return LabelScope(targets=(target,), unheld={target: entries} if entries else {})
+
+    monkeypatch.setattr(namespace_labels, "principal_scope", scope)
 
 
 def _retired(registry: _Registry, worlds: _Worlds, copy: str) -> list[dict[str, Any]]:
@@ -98,10 +114,12 @@ def test_a_retirements_audit_row_counts_and_names_its_copies_where_the_org_may_h
     registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the row counts or names fewer copies than it retired where the org may
-    hold a labelled row: the reads cut it for a reader not served them, and an admin served
-    every row reads it, and matches a copy's address by it, whole."""
+    hold a labelled row, or does not name the namespace's lapsed removal entry: the reads
+    cut it for a reader not served them, and an admin served every row that holds the
+    entry reads it, and matches a copy's address by it, whole."""
     worlds.scope = UNHELD
     _labelled(monkeypatch)
+    _lapsed(monkeypatch, ENTRY)
     [subject] = _retired(registry, worlds, "hidden")
     source_id = registry.rows["notes"].source_id
     copies = [assigned_uri(source_id, page) for page in ("page-1", "page-2")]
@@ -113,7 +131,27 @@ def test_a_retirements_audit_row_counts_and_names_its_copies_where_the_org_may_h
         "profile_digest": "ab" * 32,
         "documents": 2,
         "address_hmacs": [removal_audit.address_hmac(ORG, HOME, c) for c in copies],
+        "label_hmacs": [NAMED],
     }
+
+
+@pytest.mark.parametrize("state", ["raises", "summary_unread"])
+def test_a_retirements_audit_row_names_no_entry_where_the_label_state_cannot_be_read(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """Fails when a row written while the label state cannot be read names an entry list,
+    which a reader holding every entry it names would be served, or when the retirement
+    fails: the row names none (null), and is served to no reader with a caller in an org
+    that may hold a labelled row."""
+
+    async def unread(org: str, target: str, principals: Any) -> LabelScope:
+        if state == "raises":
+            raise namespace_labels.LabelStateUnavailable()
+        return LabelScope(targets=(target,), summary_unread=True)
+
+    monkeypatch.setattr(namespace_labels, "principal_scope", unread)
+    [subject] = _retired(registry, worlds, "hidden")
+    assert (subject["documents"], subject["label_hmacs"]) == (2, None)
 
 
 def test_a_released_holds_audit_row_counts_and_names_its_copies_where_the_org_may_hold_a_label(
@@ -121,8 +159,9 @@ def test_a_released_holds_audit_row_counts_and_names_its_copies_where_the_org_ma
 ) -> None:
     """A copy a retirement deferred under a legal hold is retired once the hold is
     released. Fails when that row counts or names fewer copies than it retired where the
-    org may hold a labelled row."""
+    org may hold a labelled row, or does not name the namespace's lapsed removal entry."""
     _labelled(monkeypatch)
+    _lapsed(monkeypatch, ENTRY)
     copies = [assigned_uri(SOURCE, page) for page in ("page-1", "page-2")]
     for uri in copies:
         leg.add(record(uri, source="notes"))
@@ -136,6 +175,7 @@ def test_a_released_holds_audit_row_counts_and_names_its_copies_where_the_org_ma
         "mechanism": "lookup",
         "documents": 2,
         "address_hmacs": [removal_audit.address_hmac(ORG, "eng", c) for c in copies],
+        "label_hmacs": [served_counts.label_hmac(ORG, "eng", ENTRY)],
     }
 
 
@@ -235,12 +275,30 @@ def _page_subjects(copy: str) -> list[dict[str, Any]]:
     ]
 
 
+def _named_subjects(copy: str, labels: Any) -> list[dict[str, Any]]:
+    """The `knowledge.delete` row of one retirement page of page-1 and, in its world,
+    page-2, as this build writes it, naming `labels` as the lapsed removal entries of the
+    namespace when it was written; and a person's delete of DELETED."""
+    uris = [SERVED, *([GUESS] if copy == "hidden" else [])]
+    return [
+        {
+            "source_name": "notes",
+            "reason": "removed",
+            "documents": len(uris),
+            "address_hmacs": [removal_audit.address_hmac(ORG, HOME, u) for u in uris],
+            "label_hmacs": labels,
+        },
+        {"source_uri": DELETED},
+    ]
+
+
 def _stored(
-    subjects: list[dict[str, Any]], event_type: str = "knowledge.delete"
+    subjects: list[dict[str, Any]], event_type: str = "knowledge.delete", namespace: str = HOME
 ) -> list[audit_store.AuditRow]:
-    """`subjects` as the writer stores their `event_type` rows, each with its hash."""
+    """`subjects` as the writer stores their `event_type` rows filed under `namespace`,
+    each with its hash."""
     rows = [
-        audit.audit_row(event_type, ORG, HOME, "sync", s, request_id=f"r{i}", ts=AT)
+        audit.audit_row(event_type, ORG, namespace, "sync", s, request_id=f"r{i}", ts=AT)
         for i, s in enumerate(subjects)
     ]
     return [
@@ -252,13 +310,25 @@ def _stored(
 READER = principal("viewer", org=ORG, namespaces=(HOME,))
 
 
-def _scoped(monkeypatch: pytest.MonkeyPatch, *, hides: bool) -> None:
-    """The caller's label scope of each namespace leaves its rows carrying ENTRY out
-    (`hides`), or none of them."""
+def _scoped(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    hides: bool,
+    holds: bool = False,
+    of: tuple[str, ...] | None = None,
+) -> None:
+    """The caller's label scope of each namespace, of those in `of` alone when given,
+    leaves its rows carrying ENTRY out (`hides`), or holds ENTRY lapsed (`holds`), or
+    neither: it keeps every row of a namespace that lists ENTRY as lapsed no more, as after
+    an erasure of the namespace took its removal entries."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        unheld = {t: (ENTRY,) for t in targets or ()} if hides else {}
-        return LabelScope(targets=targets, unheld=unheld)
+        names = [t for t in targets or () if of is None or t in of]
+        return LabelScope(
+            targets=targets,
+            unheld={t: (ENTRY,) for t in names} if hides else {},
+            lapsed_held={t: (ENTRY,) for t in names} if holds else {},
+        )
 
     monkeypatch.setattr(label_scope, "_loader", load)
 
@@ -317,6 +387,58 @@ async def test_a_document_check_with_listed_deletes_matches_both_forms_of_a_page
     assert await _checked("hidden", GUESS, listed_deletes=True) == ["r0", "r1"]
 
 
+# A page row naming GUESS by each list of removal entries a reader is judged on: ENTRY's
+# hash, none, a null list (written where the label state could not be read), another entry,
+# a list that is not of strings (no builder writes one), and no list (an earlier build's).
+LISTS: dict[str, Any] = {
+    "named": [NAMED],
+    "none": [],
+    "null": None,
+    "other": ["0" * 16],
+    "numbers": [1],
+}
+
+
+def _listed_rows() -> list[dict[str, Any]]:
+    page = {
+        "source_name": "notes",
+        "documents": 1,
+        "address_hmacs": [removal_audit.address_hmac(ORG, HOME, GUESS)],
+    }
+    return [*({**page, "label_hmacs": v} for v in LISTS.values()), page]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("unnamed", [False, True])
+@pytest.mark.parametrize("held", [(), (NAMED,)], ids=["holds_none", "holds_entry"])
+async def test_a_document_check_matches_a_page_row_as_its_reader_is_served_it(
+    held: tuple[str, ...], unnamed: bool
+) -> None:
+    """Fails when the check's statement, for a reader served the counts over the namespace's
+    documents who holds `held` of its lapsed entries, matches a page row the reads would
+    not serve it whole (`served_counts.listed_served`), or leaves out one they would: a row
+    naming an entry it does not hold, a null list only where the org may hold no labelled
+    row (`unnamed`), and a list not of strings never."""
+    from server.knowledge.domain.served_counts import listed_served
+
+    subjects = _listed_rows()
+    rows = await audit_store.list_page(
+        ORG,
+        scope_where=" AND namespace = {ns:String}",
+        scope_params={"ns": HOME},
+        document=audit_list._match_of(ORG, [GUESS], (HOME,), [GUESS]),
+        listed_held=frozenset(held),
+        listed_unnamed=unnamed,
+        limit=10,
+        ch=_AuditLog(_stored(subjects)),
+    )
+    shown = AuditCounts(documents=True, erasures=unnamed, labels=frozenset(held))
+    served = [f"r{i}" for i, subject in enumerate(subjects) if listed_served(subject, shown)]
+    assert sorted(r.request_id for r in rows) == served
+    # r1 names none; r5 is an earlier build's; r0 names ENTRY; r2 is null.
+    assert served == sorted(["r1", "r5", *(["r0"] if held else []), *(["r2"] if unnamed else [])])
+
+
 @pytest.mark.parametrize("hides", [True, False], ids=["unheld", "every"])
 async def test_a_document_check_leaves_out_listed_deletes_for_a_reader_whose_scope_hides_a_row(
     admin: list, monkeypatch: pytest.MonkeyPatch, hides: bool
@@ -337,8 +459,47 @@ async def test_a_document_check_leaves_out_listed_deletes_for_a_reader_whose_sco
             AuditListInput(org=ORG, namespace=HOME, document=GUESS)
         )
     [page] = ch.statements("FROM loom.audit_log")
-    assert ("JSONHas(subject, 'address_hmacs')" in page.sql) is hides
+    # Every listed row left out, or, for a reader served the counts, those that name an
+    # entry it does not hold, judged in the same one statement: it holds none here.
+    assert "JSONHas(subject, 'address_hmacs')" in page.sql
+    assert ("JSONHas(subject, 'label_hmacs')" in page.sql) is not hides
+    assert page.params.get("listed_held") == (None if hides else [])
     assert out.documents_withheld is (True if hides else None)
+
+
+async def test_a_document_check_whose_label_state_cannot_be_read_leaves_out_listed_deletes(
+    admin: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check whose counts decision cannot read the label state matches the page
+    rows, or does not say it left them out: it fails closed, as for a reader whose scope
+    leaves a row out."""
+    import types
+
+    async def unread(org: str, targets: Any) -> LabelScope:
+        raise namespace_labels.LabelStateUnavailable()
+
+    # The decision's scope alone: the page's own reads still answer.
+    monkeypatch.setattr(
+        served_counts,
+        "label_scope",
+        types.SimpleNamespace(
+            scope=unread,
+            keeps_every_row=label_scope.keeps_every_row,
+            may_hold_labelled_rows=label_scope.may_hold_labelled_rows,
+        ),
+    )
+    ch = (
+        RecordingCH()
+        .on("FROM loom.audit_log", [])
+        .install(monkeypatch, "server.insights.app.audit")
+    )
+    with acting_as(READER):
+        out = await audit_list.handle_audit_list(
+            AuditListInput(org=ORG, namespace=HOME, document=GUESS)
+        )
+    [page] = ch.statements("FROM loom.audit_log")
+    assert "JSONHas(subject, 'address_hmacs')" in page.sql
+    assert out.documents_withheld is True
 
 
 async def test_a_document_check_of_another_event_says_no_delete_row_was_left_out(
@@ -360,13 +521,16 @@ async def test_a_document_check_of_another_event_says_no_delete_row_was_left_out
 def test_an_admin_served_every_row_finds_a_retired_copy_in_an_org_that_may_hold_a_label(
     registry: _Registry, worlds: _Worlds, admin: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a namespace admin whose labels hide no row of the namespace, in an org
-    that may hold a labelled row, checks the address of a copy a retirement retired and is
-    answered no deletion: the row the retirement wrote is matched, and answered whole."""
+    """Fails when a namespace admin whose labels hide no row of the namespace and who holds
+    its lapsed removal entry, in an org that may hold a labelled row, checks the address of
+    a copy a retirement retired and is answered no deletion: the row the retirement wrote
+    names the entry, is matched, and is answered whole."""
     _labelled(monkeypatch)
+    _lapsed(monkeypatch, ENTRY)
     [subject] = _retired(registry, worlds, "absent")
+    assert subject["label_hmacs"] == [NAMED]
     copy = assigned_uri(registry.rows["notes"].source_id, "page-1")
-    _scoped(monkeypatch, hides=False)
+    _scoped(monkeypatch, hides=False, holds=True)
     log = _AuditLog(_stored([subject]))
     RecordingCH(strict=False).on("FROM loom.audit_log", log.run).install(
         monkeypatch, "server.insights.app.audit"
@@ -381,6 +545,33 @@ def test_an_admin_served_every_row_finds_a_retired_copy_in_an_org_that_may_hold_
     out = asyncio.run(check())
     answered = [(r.event_type, json.loads(r.subject)) for r in out.rows]
     assert (answered, out.documents_withheld) == ([("knowledge.delete", subject)], None)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+def test_a_document_check_matches_no_page_row_naming_an_entry_the_reader_does_not_hold(
+    admin: list, monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """An erasure of the namespace takes its removal entries, so a reader that did not hold
+    ENTRY keeps every row of the namespace now. Fails when its check of the served copy's
+    address or of the hidden copy's matches the page row that names ENTRY: it would confirm
+    the guessed address in the world with the hidden copy, and answer both rows' counts.
+    A person's delete, which names its one address, is matched in both worlds."""
+    _scoped(monkeypatch, hides=False)
+    log = _AuditLog(_stored(_named_subjects(copy, [NAMED])))
+    RecordingCH(strict=False).on("FROM loom.audit_log", log.run).install(
+        monkeypatch, "server.insights.app.audit"
+    )
+
+    async def check(address: str) -> list[str]:
+        with acting_as(READER):
+            out = await audit_list.handle_audit_list(
+                AuditListInput(org=ORG, namespace=HOME, document=address)
+            )
+        assert out.documents_withheld is None
+        return [r.request_id for r in out.rows]
+
+    assert [asyncio.run(check(a)) for a in (SERVED, GUESS, DELETED)] == [[], [], ["r1"]]
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
@@ -411,6 +602,99 @@ async def test_a_page_row_is_answered_as_stored_to_a_reader_served_every_row(
     with acting_as(READER):
         served = await audit_list._caller_rows(ORG, rows)
     assert [(r.subject, r.row_hash) for r in served] == [(r.subject, r.row_hash) for r in rows]
+
+
+def _exported(rows: list[audit_store.AuditRow]) -> list[dict[str, object]]:
+    """`rows` as an erasure export's page reads them."""
+    return [
+        {"event_type": r.event_type, "namespace": r.namespace, "subject": r.subject} for r in rows
+    ]
+
+
+# What a reader not served a `_named_subjects` page row reads of it, in either world.
+NAMED_WITHHELD = [
+    {"source_name": "notes", "reason": "removed", "documents": None},
+    {"source_uri": DELETED},
+]
+
+
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+async def test_a_page_row_naming_an_entry_the_reader_does_not_hold_answers_no_count_or_hash(
+    monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """An erasure of the namespace takes its removal entries, so a reader that did not hold
+    ENTRY keeps every row of the namespace now. Fails when `audit.list` or an erasure
+    export answers it the count, a hash or the entries of a page row that names ENTRY: 2
+    copies in the world with the hidden copy, 1 without. A person's delete is answered as
+    stored."""
+    from server.erasure.app import handlers
+
+    _scoped(monkeypatch, hides=False)
+    rows = _stored(_named_subjects(copy, [NAMED]))
+    with acting_as(READER):
+        served = await audit_list._caller_rows(ORG, rows)
+        _, audited = await handlers._as_answered(ORG, [], _exported(rows))
+    assert [(json.loads(r.subject), r.row_hash) for r in served] == [
+        (NAMED_WITHHELD[0], ""),
+        (NAMED_WITHHELD[1], rows[1].row_hash),
+    ]
+    assert [json.loads(str(r["subject"])) for r in audited] == NAMED_WITHHELD
+
+
+async def test_a_page_row_naming_an_entry_the_reader_holds_is_answered_as_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _scoped(monkeypatch, hides=False, holds=True)
+    rows = _stored(_named_subjects("hidden", [NAMED]))
+    with acting_as(READER):
+        served = await audit_list._caller_rows(ORG, rows)
+    assert [(r.subject, r.row_hash) for r in served] == [(r.subject, r.row_hash) for r in rows]
+
+
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "unlabelled"])
+async def test_a_page_row_whose_entries_went_unread_goes_only_where_no_row_is_labelled(
+    monkeypatch: pytest.MonkeyPatch, labelled: bool
+) -> None:
+    """A row written while the label state could not be read names no entry (null). Fails
+    when it is answered whole to a reader served every row in an org that may hold a
+    labelled row, or withheld where the org may hold none, as a source op's row is."""
+    _scoped(monkeypatch, hides=False)
+    _labelled(monkeypatch, labelled)
+    rows = _stored(_named_subjects("hidden", None))
+    with acting_as(READER):
+        served = await audit_list._caller_rows(ORG, rows)
+    assert (json.loads(served[0].subject) == NAMED_WITHHELD[0]) is labelled
+
+
+OTHER = "ops"
+BOTH = principal("viewer", org=ORG, namespaces=(HOME, OTHER))
+
+
+async def test_an_org_wide_page_judges_each_namespaces_delete_rows_by_its_own_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page that holds the page rows of two namespaces judges them by one
+    scope: the caller's scope leaves a row of HOME out and none of OTHER, so HOME's row is
+    answered without its count and hashes and OTHER's as stored, beside each namespace's
+    person's delete."""
+    _scoped(monkeypatch, hides=True, of=(HOME,))
+    home = _stored(_named_subjects("hidden", []))
+    other = _stored(_named_subjects("hidden", []), namespace=OTHER)
+    with acting_as(BOTH):
+        served = await audit_list._caller_rows(ORG, [*home, *other])
+    assert [(r.namespace, json.loads(r.subject)) for r in served] == [
+        (HOME, NAMED_WITHHELD[0]),
+        (HOME, NAMED_WITHHELD[1]),
+        *((OTHER, json.loads(r.subject)) for r in other),
+    ]
+
+
+def test_the_entries_a_delete_row_names_match_no_user_id_in_an_export() -> None:
+    """Fails when an export's user id match reads the keyed hashes of the removal entries a
+    page row names, hex text a user id of hex characters alone would match."""
+    stored = json.dumps({"documents": 1, "address_hmacs": ["a1"], "label_hmacs": [NAMED]})
+    kept = failure_reason.kept_as_stored(stored, stored, event_type="knowledge.delete")
+    assert NAMED not in kept and '"documents"' in kept
 
 
 # What a reader not served every row of the namespace reads of `_page_subjects`, in either

@@ -1291,11 +1291,12 @@ leg's `knowledge.delete` row names its documents by their keyed hashes in
 outside a mirror (`source_sync.retire`) writes a `knowledge.delete` row that names the
 address in `source_uri`, as a person's delete does. A copy of a source assigned to a
 worker subject is stored under its upload's label, and every reader of the namespace reads
-the row that retires it. So to a reader not served the counts over the namespace's
-documents, `audit.list` and an erasure export answer a `knowledge.delete` row that lists
-its documents without the count or the hashes, a snapshot's audit tail answers every
-caller so, and the document check matches none of them and answers `documents_withheld`
-([labels](labels.md#counts-over-every-document)).
+the row that retires it, which also names the namespace's lapsed removal entries
+(`label_hmacs`). So to a reader not served the counts over the namespace's documents, or
+that does not hold an entry the row names, `audit.list` and an erasure export answer a
+`knowledge.delete` row that lists its documents without the count or the hashes, a
+snapshot's audit tail answers every caller so, and the document check matches none of
+them ([labels](labels.md#counts-over-every-document)).
 
 The keyed hash is `removal_audit.address_hmac`: the hex HMAC-SHA-256 of the compact JSON
 `["<org>","<namespace>","<sha256>"]`, where `<sha256>` is the lowercase hex sha256 of the

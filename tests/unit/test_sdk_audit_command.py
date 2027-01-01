@@ -226,6 +226,19 @@ def test_a_zoom_link_with_no_row_says_to_check_by_day(
     assert out.strip().endswith("--namespace NS --org acme")
 
 
+def test_a_meeting_link_keeps_its_hint_and_exit_when_rows_were_left_out(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when rows left out take the place of the meeting-link hint or turn its exit 1
+    into 2: no row names such a link, so the rows left out could not have answered it."""
+    wired(SOURCES, _page([], documents_withheld=True))
+    code, out, _ = _run(capsys, "https://acme.zoom.us/rec/share/abc", "--namespace", "legal")
+    lines = out.strip().splitlines()
+    assert code == 1
+    assert lines[0].startswith("Zoom links can't be matched to a stored transcript.")
+    assert lines[1:] == ["", cli_audit.WITHHELD]
+
+
 def test_a_server_that_ignores_the_document_exits_2(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -1984,6 +1984,9 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     # For a reader whose label scope leaves a row out: no retirement row that lists its
     # addresses.
     await A.list_page(ORG, **scope, document=document, listed_deletes=False, limit=101, ch=ch)
+    # For a reader served the counts: no retirement row that names a removal entry it does
+    # not hold.
+    await A.list_page(ORG, **scope, document=document, listed_held=["a" * 16], limit=101, ch=ch)
     mirrors = {
         "scope_where": " AND namespace IN {mirrors:Array(String)}",
         "scope_params": {"mirrors": ["acl-" + "a" * 24]},

@@ -15,7 +15,9 @@ derived shadow, so a counted copy carries no label set and is hidden from a read
 removal entry whose rule lapsed: the row records the keyed hash of each lapsed removal entry
 of the namespace the counts were decided under (`labels`), and each reader is served them
 where its labels hide no row they count (`audit_counts_shown`,
-`served_counts.audit_subject`)."""
+`served_counts.audit_subject`). The `knowledge.delete` row of a retirement page and of a
+released hold names the lapsed entries of its namespace when it is written, whoever writes
+it (`lapsed_labels`), and is judged the same way (`served_counts.listed_served`)."""
 
 from __future__ import annotations
 
@@ -274,7 +276,35 @@ def labels() -> list[str] | None:
     decided = _labels.get()
     if decided is None:
         return None
-    org, namespace, scope = decided
+    return _named(*decided)
+
+
+async def lapsed_labels(org: str, namespace: str) -> list[str] | None:
+    """The keyed hash of each removal entry of `namespace` whose rule has lapsed now,
+    whoever holds it, sorted (`label_hmac`): what a `knowledge.delete` row that lists the
+    copies it retired (a retirement page's, a released hold's) names them by, whether a
+    request or a worker writes it. Read as a principal that holds none
+    (`namespace_labels.principal_scope`), so every lapsed entry, cleared or not, is among
+    its `unheld`, as a reader's scope takes them. None where the label state cannot be
+    read, the removals are unread or past their bound, and for more than
+    `LABELS_RECORDED_MAX` entries."""
+    try:
+        scope = await namespace_labels.principal_scope(org, namespace, ())
+    except Exception as e:  # noqa: BLE001 — an unread label state names no entry; the delete stands
+        log.warning(
+            "the lapsed removal entries of a delete's audit row could not be read (%s); the"
+            " row names none",
+            type(e).__name__,
+        )
+        return None
+    if scope.summary_unread:
+        return None
+    return _named(org, namespace, scope)
+
+
+def _named(org: str, namespace: str, scope: LabelScope) -> list[str] | None:
+    """The keyed hash of each lapsed removal entry of `namespace` in `scope`, held or not,
+    sorted; None for more than `LABELS_RECORDED_MAX`."""
     lapsed = {*scope.unheld.get(namespace, ()), *scope.lapsed_held.get(namespace, ())}
     if len(lapsed) > LABELS_RECORDED_MAX:
         return None

@@ -11,7 +11,9 @@ set, and one is hidden from a reader only by a removal entry whose rule lapsed. 
 records a keyed hash of each removal entry of the namespace whose rule had lapsed when its
 counts were decided (`LABELS_FIELD`), and a reader is served them only where it holds
 every entry the row names. An entry the namespace no longer lists as lapsed serves the
-counts to no reader with a caller.
+counts to no reader with a caller. The `knowledge.delete` row of a retirement page and of a
+released hold names the lapsed entries of its namespace when it was written the same way,
+and is judged so (`listed_served`).
 
 Pure and I/O-free.
 """
@@ -93,3 +95,15 @@ def served(subject: Mapping[str, Any], shown: AuditCounts) -> bool:
     if not (isinstance(recorded, list) and all(isinstance(h, str) for h in recorded)):
         return False
     return shown.labels.issuperset(recorded)
+
+
+def listed_served(subject: Mapping[str, Any], shown: AuditCounts) -> bool:
+    """Whether a reader `shown` its counts is served the count and keyed hashes of a
+    `knowledge.delete` subject that lists its addresses, a retirement page's or a released
+    hold's: one that names the lapsed removal entries of its namespace when it was written
+    (`LABELS_FIELD`) as `served` judges a source op's row, so a reader must hold every
+    entry named, and one an earlier build wrote, which names none, where the reader is
+    served the counts over the namespace's documents now."""
+    if LABELS_FIELD not in subject:
+        return shown.documents
+    return served(subject, shown)
