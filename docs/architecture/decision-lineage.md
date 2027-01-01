@@ -3538,18 +3538,21 @@ Then:
    document is deleted, and so is an edge at a document that is left that supports only
    versions that go, which would name no record (that document's next mining places it
    again). An edge at a document gone with no privacy cause is deleted rather than
-   written `retired` as the whole decision's retire writes it: a `retired` own edge under
-   a served row reads as a person's restore (R7). So `knowledge.restore` of that
+   written `retired` as the whole decision's retire writes it: a served row whose own
+   edges are all `retired` reads as a person's restore (R7). So `knowledge.restore` of that
    document, which restores the decisions retired from it whole, does not bring back a
    version retired for it; that version comes back only when a mining of the document
-   places it again. An own edge that does mark a restore (`retired`, or `kept` for the
-   restore) at a removed or gone document is written `kept` with `kept_by = restored`
-   while a version it supports stays because a person or process stands behind it,
-   live or not, so the restore holds until every document is back. While the row's own
-   edges mark a restore (one `kept` for it, or every one `retired`) and a gone document
-   is left, the active version's reason is that restore, whatever reason the row took
-   since (`decision_cascade_acts._active_frozen`), as R8 keeps it, so an edge newly kept
-   for the active version carries the restore too.
+   places it again. While the row's own edges mark a restore (one `kept` for it, or
+   every one `retired`: `lineage.restore_marked`), an own edge that carries it
+   (`retired`, or `kept` for the restore) at a removed or gone document is written `kept`
+   with `kept_by = restored` while a version it supports stays because a person or
+   process stands behind it, live or not, so the restore holds until every document is
+   back. While they mark one and a gone document is left, the active version's reason is
+   that restore, whatever reason the row took since
+   (`decision_cascade_acts._active_frozen`), as R8 keeps it, so an edge newly kept for
+   the active version carries the restore too. A `retired` edge a document's restore left
+   beside a `live` one marks no restore: it is kept with the version's reason, or
+   deleted, as any other edge at that document.
 8. The lineage link set is sent as the plan left it, under the same lease. When a
    privacy removal reached the decision, the set is first sent without the removed
    sources and with `erase`, before step 1, so an erase that is not sent leaves the key

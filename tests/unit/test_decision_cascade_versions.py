@@ -10,7 +10,7 @@ still moves off what goes, and the purge lag counts that wait from the removed d
 removal, the writes run past the protection rule, a decision that goes whole notes the
 versions its remaining sources could have stated again purged once its delete took it out
 of every read, a plan under a pin after a person's restore keeps a newly kept edge for
-the restore, a busy lease or a head moved since the read leaves the key, an edge the
+the restore, and one after a document's restore keeps none for a restore, a busy lease or a head moved since the read leaves the key, an edge the
 whole decision's release turns live unmarks its versions under the lease, or under the one
 a privacy keep holds through its act, before the version gate the whole decision is judged
 as before, a decision a person keeps by its row in the derived shadow takes the plan's
@@ -933,6 +933,52 @@ async def test_a_restore_holds_after_a_pin_and_a_privacy_removal_of_a_document_b
     verdict, _frozen = acts.verdict_of(batch, KEY, {KEY: "worker:knowledge-source-sync"}, set(), T0)
     assert verdict == Verdict("keep", "retention", "restored")
     assert {e.kept_by for e in stored} == {"restored"}
+
+
+async def test_a_pin_after_a_document_restore_keeps_no_edge_for_a_restore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision mined from a.md and m.md, both deleted, so the cascade retired it (R10),
+    every own edge `retired`. `knowledge.restore` of m.md brought the row back and turned
+    m.md's edge live; a.md's stays `retired`. The row is pinned, m.md is then removed for
+    privacy, and the plan keeps both edges for the pin. Once an earlier row's document is
+    removed for privacy too, the decision is judged whole, and it is unpinned: no person
+    restored it and no one stands behind it, so R9 purges it. Fails when the plan writes
+    a.md's `retired` edge `kept` for a restore no one made, which R8 then keeps the row
+    by."""
+    frozen = {"verified_by": "", "verified_sha256": "", "content_sha256": "sha"}
+    pinned = _head(pinned=True, value="Decided.", **frozen)
+    own = [
+        _edge("m.md", "restates", ("v1",)),
+        _edge("a.md", "states", ("v1",), state="retired", cause="deleted"),
+    ]
+    world = _World(monkeypatch, pinned, [_version("v1", 1, "active", (1,))])
+    world.stored = own
+    gone = {"a.md": "deleted", "m.md": "retention"}
+    batch = _batch(pinned, own, gone=gone)
+    authors = {KEY: "worker:knowledge-source-sync"}
+    keep, _frozen = acts.verdict_of(batch, KEY, authors, set(), T0)
+    assert keep == Verdict("keep", "retention", "pinned")
+    removed = dc._privately_removed(batch, KEY, keep)
+    assert await acts.act_versions(batch, KEY, keep, "pinned", T0, removed=removed) == Verdict(
+        "none"
+    )
+    written = {uri: kw for uris, kw in world.named("edge_write") for uri in uris}
+    assert {uri: kw["kept_by"] for uri, kw in written.items()} == {
+        "a.md": "pinned",
+        "m.md": "pinned",
+    }
+    stored = [
+        dataclasses.replace(e, state="kept", cause=gone[e.source_uri], kept_by=w["kept_by"])
+        for e in own
+        if (w := written.get(e.source_uri))
+    ]
+    earlier = _edge("old.md", "states", (), memory_id="m-old", cause="retention")
+    unpinned = _head(pinned=False, value="Decided.", version=10, **frozen)
+    batch = _batch(unpinned, [*stored, earlier], gone=gone)
+    assert not acts.by_version(batch, KEY)
+    verdict, _frozen = acts.verdict_of(batch, KEY, authors, set(), T0)
+    assert verdict == Verdict("delete", "retention")
 
 
 async def test_an_edge_turned_live_unmarks_the_versions_it_supports(

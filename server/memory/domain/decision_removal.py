@@ -26,6 +26,7 @@ from server.memory.domain.lineage import (
     RESTORED,
     SUPPORTING_STATES,
     LineageEdge,
+    restore_marked,
 )
 
 DocRef = tuple[str, str]  # (doc_namespace, source_uri)
@@ -229,7 +230,7 @@ def decide_versions(
     order = oldest_first([VersionStamp(v.version_id, v.said_at, v.ingested_at) for v in staying])
     current = order[-1].record_id if order else None
     held_by = next((s.frozen for s in steps if s.record_id == active and s.action in _STAYS), "")
-    kept, dropped, released = _edge_fates(edges, out, steps, active)
+    kept, dropped, released = _edge_fates(edges, out, steps, active, restore_marked(edges))
     return VersionPlan(
         cause=cause,
         terms=any(c in TERMS_CAUSES for c in out.values()),
@@ -251,8 +252,9 @@ def decide_versions(
 
 
 def marks_restore(edge: LineageEdge) -> bool:
-    """Whether the own `edge` of a served row marks a person's restore of the row:
-    `retired` (R7), or `kept` for that restore."""
+    """Whether the own `edge` of a served row carries a person's restore of the row, when
+    the row's own edges mark one (`lineage.restore_marked`): `retired`, or `kept` for that
+    restore."""
     return edge.state == "retired" or (edge.state, edge.kept_by) == ("kept", RESTORED)
 
 
@@ -421,16 +423,19 @@ def _edge_fates(
     out: Mapping[DocRef, str],
     steps: Sequence[VersionStep],
     active: str | None,
+    restored: bool,
 ) -> tuple[tuple[KeptEdge, ...], tuple[LineageEdge, ...], tuple[LineageEdge, ...]]:
     """Each edge at a removed or gone document is `kept` when it supports a version kept
     with no live source left, with that version's frozen reason (the latest such
     version's) and the document's cause, and dropped otherwise, never written `retired`:
-    a `retired` own edge under a served row reads as a person's restore (R7). So an own
-    edge there that marks the restore (`marks_restore`) is kept `restored` while a
-    version it supports stays on a frozen reason, live or not: dropped, it would take the
-    restore with it. An edge at a document left that supports only versions that go is
-    dropped, since it would name no record (the document's next mining places it again);
-    else a `kept` or `retired` one is released."""
+    a served row whose own edges are all `retired` reads as a person's restore (R7). So
+    while the row's own `edges` mark a person's restore (`restored`, from
+    `lineage.restore_marked`), an own edge there that carries it (`marks_restore`) is kept
+    `restored` while a version it supports stays on a frozen reason, live or not: dropped,
+    it would take the restore with it. A `retired` edge a document's restore left beside a
+    live one carries none, and is kept or dropped as any other. An edge at a document left
+    that supports only versions that go is dropped, since it would name no record (the
+    document's next mining places it again); else a `kept` or `retired` one is released."""
     kept: list[KeptEdge] = []
     dropped: list[LineageEdge] = []
     released: list[LineageEdge] = []
@@ -448,7 +453,7 @@ def _edge_fates(
             if s.action in _STAYS and s.frozen and supports(e, s.record_id, active_id=active)
         ]
         keeper = [s.frozen for s in held if not s.live]
-        if held and marks_restore(e):
+        if held and restored and marks_restore(e):
             kept.append(KeptEdge(e, RESTORED, out[e.address]))
         elif keeper:
             kept.append(KeptEdge(e, keeper[-1], out[e.address]))
