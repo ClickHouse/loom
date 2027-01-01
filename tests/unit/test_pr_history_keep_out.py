@@ -296,6 +296,7 @@ async def test_a_pass_with_nothing_to_write_reads_no_keep_out(
     repo.get_state.return_value = "2026-12-01"  # the walk's day cursor
     repo.prs_merged_on.return_value = set()
     assert (await w.walk_window(CFG, repo, months=1, max_prs=2)).prs == 0
+    repo.prs_merged_on.assert_awaited()
     assert world["reads"] == 0 and written == {}
 
 
