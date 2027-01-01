@@ -34,13 +34,23 @@ writes and no others; the org leg's whole-org searches reaching both shards comp
 with its candidate statements' CPU from every replica's query log; and the latency leg's
 searches at a rate, each answer complete, with the search service's replicas counted and its
 busiest replica's CPU a second read from every replica's metric log, then the victim's
-beside the neighbour's load in a process of its own. And a directory layout's documents,
-each in its directory's group, which a reader granted it reads with the namespace-wide
-documents alone. A resumed load after the last sections ended a search's page: the masking
-pass taking what is left of each ended version's code rows, postings and chunk terms, a pass
-cut short included, and the load writing their documents again, the search reading by key
-what it read before in as many rescoring rounds. Rung H1's own legs on one pooled shard, each
-writing the section its gate line reads with every check measured but the cache's."""
+beside the neighbour's load in a process of its own. Rung H2's lexical leg
+(`bench/content_scale_lexical.py`) on a shard whose every posting it reads, so no pair is
+read: each query's lexical top 10, with the pair reads at their setting and at 0, of the
+namespace alone and beside the two namespaces placed on its shard that its documents are
+dealt over, the exact BM25 top 10 the harness reads of what the reader reads, each score
+alike; each arm's candidate statements read back from the query log, and the rows of a
+word's read cut at a level; with the reads cut in both placed namespaces, each holding a
+relevant passage, the cap on pair reads binding on a question that needs more than the
+statement holds, recorded question by question; and with the commonest words capped, the
+exact top read from the chunk versions holding a drawn word the same as that of every
+posting. And a directory layout's documents, each in its directory's group, which a reader
+granted it reads with the namespace-wide documents alone. A resumed load after the last
+sections ended a search's page: the masking pass taking what is left of each ended
+version's code rows, postings and chunk terms, a pass cut short included, and the load
+writing their documents again, the search reading by key what it read before in as many
+rescoring rounds. Rung H1's own legs on one pooled shard, each writing the section its gate
+line reads with every check measured but the cache's."""
 
 from __future__ import annotations
 
@@ -62,6 +72,7 @@ from bench import content_scale_corpus as corpus
 from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
+from bench import content_scale_lexical as lexical
 from bench import content_scale_load as load
 from bench import content_scale_rig as rig
 from bench import content_scale_run as run
@@ -893,3 +904,127 @@ async def test_h1s_own_legs_write_the_sections_their_gates_read(
     for line in (gates.visibility, gates.statements, gates.erasure_passes):
         unmeasured = [c.name for c in line(results, model).checks if c.detail == "not measured"]
         assert unmeasured == [], (line.__name__, unmeasured)
+
+
+async def test_h2s_lexical_leg_meets_the_exact_bm25_top_of_what_its_reader_reads(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "ladder-lexical")
+    monkeypatch.setattr(load, "ORG", entry.org)
+    monkeypatch.setattr(hosted, "FIXED", entry.namespace)
+    monkeypatch.setattr(settings, "knowledge_content_lexical_pair_reads", 2)
+    spec = corpus.Spec(seed=5, dims=load.width(entry), topics=8, words=40)
+    layout = corpus.Layout(DOCUMENTS, fixed_groups=GROUPS, wide_every=WIDE_EVERY)
+    docs = list(corpus.documents(spec, 0, DOCUMENTS))
+    await load.write_batch(entry, docs, layout)
+    run: Any = SimpleNamespace(entries={entry.namespace: entry})
+    # one more than half the statement's two pair reads: two namespaces on the shard, the
+    # documents dealt over them
+    beside = await lexical.placed_beside(run)
+    assert [e.shard_ids() for e in beside] == [entry.shard_ids()] * 2
+    for i, placed in enumerate(beside):
+        await load.write_batch(placed, docs[i::2], layout)
+    shard = entry.shard_of_bucket(0)
+    await settle_term_changes([shard])
+    await load.term_statistics(shard, wait_s=0)
+    search = await content_directory.search_client(shard)
+    queries = corpus.queries(spec, 4)
+    run.query_texts = [q.text for q in queries]
+
+    # The leg reads every posting of each term here (`_settings`): no read is cut, so no
+    # pair is read at either setting, and it ranks as the exact statements do, each score
+    # alike; so does a search of the namespace with those placed beside it.
+    scopes = [([entry], list(range(GROUPS))), ([entry], [0, 2]), ([entry, *beside], [0, 2])]
+    for entries, groups in scopes:
+        caller = load.reader(groups)
+        namespaces = [e.namespace for e in entries]
+        with load.generator_embeds(queries):
+            for q in queries:
+                arms = await lexical.with_and_without_pairs(namespaces, caller, q.text)
+                assert [legs.plan.pair_reads for legs in arms] == [(), ()]
+                truth = await lexical.exact_lexical_top(search, entries, caller, arms[0], rig.TOP)
+                assert len(truth) == rig.TOP, (namespaces, groups, q.text)
+                want = {r.key: r.score for r in truth}
+                for legs in arms:
+                    assert lexical.top_keys(legs.lexical, rig.TOP) == lexical.top_keys(
+                        truth, rig.TOP
+                    )
+                    got = {r.key: r.score for r in legs.lexical if r.key in want}
+                    assert got == pytest.approx(want, rel=1e-6)
+    assert await lexical.lexical_recall(run, search, [0, 2]) == lexical.Recall(1.0, 1.0, 0)
+
+    # The cost pass reads each arm's candidate statements from the query log, and, with a
+    # budget that cuts the common words' reads at a level, the rows such a read reads.
+    run.layouts = {entry.namespace: layout}
+    with monkeypatch.context() as m:
+        m.setattr(settings, "knowledge_content_lexical_postings_per_term", 5)
+        cost = await lexical.lexical_cost(run, search)
+    parts = await lexical.posting_parts(search, entry.ns_id)
+    assert parts["postings"] > 0
+    arms = {c["arm"]: c for c in cost["cpu"]}
+    assert set(arms) == {"pairs", "without_pairs"}
+    assert all(c["searches"] == len(queries) and c["ranges"] > 0 for c in arms.values())
+    assert arms["pairs"]["ranges"] >= arms["without_pairs"]["ranges"]
+    [rows] = cost["rows_a_term"]
+    assert rows["parts"] == parts["postings"] and rows["words"] > 0 and rows["rows"] > 0
+
+    # With that budget a word's read is cut in both placed namespaces, each holding one of
+    # the relevant passages, so a question of two pairs or more needs more pair reads than
+    # the two a statement holds: the namespace served first reads them, the other one none,
+    # and the cap binds on the relevant passage that one holds. The labelled arm records
+    # each question's pair reads needed and read, and the questions the cap bound on.
+    questions = {f"q{i}": q.text for i, q in enumerate(queries)}
+    passages = {doc_address(d.uri)[:8]: f"d{i}" for i, d in enumerate(docs[:2])}
+    homes = {f"d{i}": frozenset({placed.ns_id}) for i, placed in enumerate(beside)}
+    qrels = {q: {"d0": 1, "d1": 1} for q in questions}
+    labelled = lexical.Labelled("generated", passages, questions, qrels, {}, homes)
+    run.results, run.save = {"lexical": {}}, lambda results: None
+    searched: list[tuple[Any, Any]] = []
+    both = lexical.with_and_without_pairs
+
+    async def spied(namespaces: Any, caller: Any, text: str) -> tuple[Any, Any]:
+        found = await both(namespaces, caller, text)
+        searched.append(found)
+        return found
+
+    with monkeypatch.context() as m, load.generator_embeds(queries):
+        m.setattr(settings, "knowledge_content_lexical_postings_per_term", 5)
+        m.setattr(lexical, "with_and_without_pairs", spied)
+        await lexical.labelled_arm(run, search, labelled, beside, "labelled_beside")
+    arm = run.results["lexical"]["labelled_beside"]
+    assert (arm["questions"], arm["failed"], arm["pair_reads"]) == (len(queries), 0, 2)
+    by = list(arm["by_question"].values())
+    # one shard: the statement reads every pair it needs up to the cap, and none without
+    assert all(q["pairs_read"] == min(q["pairs_needed"], 2) for q in by), by
+    assert any(q["pairs_read"] > 0 for q in by), by
+    assert all(without.plan.pair_reads == () for _, without in searched)
+    assert all(q["capped"] == (q["pairs_needed"] > 2) for q in by), by
+    assert arm["capped"] == sum(q["capped"] for q in by) > 0, by
+
+    # With the commonest words drawing no candidates, the exact top is the top of every
+    # posting, scores alike, and the drawn words' read and the keyed read decide it.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 0.5)
+    scores = lexical._scores
+    sent: list[bool] = []
+
+    async def spied(
+        client: Any, entries: Any, caller: Any, legs: Any, idfs: Any, depth: int, keys: Any = None
+    ) -> list[Any]:
+        sent.append(keys is not None)
+        return await scores(client, entries, caller, legs, idfs, depth, keys)
+
+    caller = load.reader(range(GROUPS))
+    paths = []
+    with load.generator_embeds(queries):
+        for q in queries:
+            legs = await lexical.lexical_legs([entry.namespace], caller, q.text)
+            every = await scores(search, [entry], caller, legs, legs.idfs, rig.TOP)
+            sent.clear()
+            with monkeypatch.context() as m:
+                m.setattr(lexical, "_scores", spied)
+                found = await lexical.exact_lexical_top(search, [entry], caller, legs, rig.TOP)
+            assert [r.key for r in found] == [r.key for r in every], q.text
+            assert [r.score for r in found] == pytest.approx([r.score for r in every], rel=1e-9)
+            if legs.drawn and legs.drawn < set(legs.idfs):
+                paths.append(list(sent))
+    assert [False, True] in paths, paths
