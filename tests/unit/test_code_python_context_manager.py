@@ -58,6 +58,21 @@ def _example() -> tuple[_SearchState, list[CodeUnit]]:
     return st, [owner, manager, *_other(), imported, wrapper]
 
 
+@pytest.mark.parametrize("receiver", ["self", "pipe"])
+@pytest.mark.parametrize("separator", ["count, /, pipe", 'count, pipe, method="recv", /'])
+def test_positional_only_registration_uses_the_instance(receiver: str, separator: str) -> None:
+    st, rows = _example()
+    before = 'count, pipe, method="recv"' if separator.endswith("/") else "count, pipe"
+    rows[-1].body = _INIT.replace(before, separator).replace("self.attach", f"{receiver}.attach")
+    order = place_python_operations(st, rows, _QUERY, [])
+    if receiver == "self":
+        assert st.body_group == ("manager", "init")
+        assert order[2].unit_id == "init"
+    else:
+        assert order is rows
+        assert not st.body_group
+
+
 async def test_yielded_wrapper_survives_file_decay_and_cursor_retry() -> None:
     order: list[str] = []
     for k in (1, 3, 5, 8):

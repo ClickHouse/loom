@@ -112,9 +112,10 @@ def _registered(body: list[ast.stmt], receiver: str, action: str, call: ast.Call
 def _installs(init: ast.FunctionDef, selector: str, action: str, call: ast.Call) -> bool:
     """The selected arm must register its local function under the invoked name."""
     counts = binding_counts(ast.walk(init))
-    if init.decorator_list or not init.args.args or writes_attribute(ast.walk(init), {action}):
+    params = init.args.posonlyargs or init.args.args
+    if init.decorator_list or not params or writes_attribute(ast.walk(init), {action}):
         return False
-    receiver = init.args.args[0].arg
+    receiver = params[0].arg
     if any(counts[name] != 1 for name in (receiver, selector, action)):
         return False
     branch = init.body[-1]
