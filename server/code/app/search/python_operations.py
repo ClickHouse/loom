@@ -22,8 +22,9 @@ from server.code.domain.units import CodeUnit
 
 _MEMBER = re.compile(r"(?<![\w.])([a-z_]\w*)\.(\w+)\(")
 _KEY_WRITE = re.compile(
-    r"\b(?:overwrit(?:e|ing)|assign(?:ing)?(?: to)?) +"
-    r"(?:(?:(?:an?|the|one|existing|first|second) +){0,3}(?:key|entry)\b|'' +(?:with|to)\b)",
+    r"\b(?:overwrit(?:e|ing)|assign(?:ing)?(?: to)?) "
+    r"(?:(?:(?:an?|the|one|existing|first|second) ){0,3}(?:key|entry)(?: (?:with|to) '')?"
+    r"|'' (?:with|to) '')(?=[.?!,])",
     re.IGNORECASE,
 )
 
@@ -41,13 +42,20 @@ def _methods(ranked: list[CodeUnit], scope: str) -> dict[str, int]:
     return result
 
 
-def _paired_calls(methods: dict[str, int], query: str) -> tuple[int, ...]:
+def _paired_calls(methods: dict[str, int], query: str, owner: str) -> tuple[int, ...]:
     """An instance name can tie invocations together even without a constructor call."""
     calls = list(dict.fromkeys(_MEMBER.findall(query)))
     if len(calls) != 2 or calls[0][0] != calls[1][0]:
         return ()
     instance = calls[0][0]
-    if re.search(rf"\b{instance}\s*:?=(?!=)", query) or any(n not in methods for _, n in calls):
+    # "A Stream instance x" and "an empty stream x" bind x. Two
+    # matching method names on an unrelated object are not enough.
+    owners = set(re.findall(rf"\b(?i:{owner}) (?:instance |object )?([a-z_]\w*)\b", query))
+    if (
+        instance not in owners
+        or re.search(rf"\b{instance}\s*:?=(?!=)|\b{owner}\(", query)
+        or any(n not in methods for _, n in calls)
+    ):
         return ()
     indices = tuple(methods[n] for _, n in calls)
     if 0 not in indices:
@@ -103,7 +111,9 @@ def _slice_read(
         or len(re.findall(rf"\b{alias}\s*:?=(?!=)", query)) != 1
         or not re.search(rf"(?<![\w.])next\(\s*{alias}\s*\)", rest)
         or not re.search(
-            rf"(?<![\w.]){alias}\[(?:-?\d+)?:(?:-?\d+)?(?::(?:-?\d+)?)?\](?!\s*=(?!=))", rest
+            rf"\b(?:read|evaluate|take|print|return) {alias}"
+            r"\[(?:-?\d+)?:(?:-?\d+)?(?::(?:-?\d+)?)?\](?!\s*[-+*/%@&|^<>]*=(?!=))",
+            rest,
         )
     ):
         return ()
@@ -145,10 +155,13 @@ def _forwards(fn: ast.FunctionDef, base: str) -> bool:
 
 def _write(ranked: list[CodeUnit], methods: dict[str, int], query: str) -> tuple[int, ...]:
     # Follow the base writer only when it calls back into the named type.
-    if "__setitem__" not in methods or not _KEY_WRITE.search(query):
+    write = _KEY_WRITE.search(query)
+    if "__setitem__" not in methods or not write or "[" in query:
         return ()
     first = ranked[0]
     module, _, name = first.symbol.rpartition("::")
+    if not re.search(rf"\b{name}\(", query[: write.start()]):
+        return ()
     parent = re.fullmatch(
         rf"class\s+{name}\s*\(\s*(\w+)\s*\)\s*:\s*", _outline_source(first).partition("\n")[0]
     )
@@ -260,7 +273,7 @@ def select_operations(
     scope = f"{module}::{owner}"
     methods = _methods(ranked, scope)
     if first.kind == "function":
-        indices = _paired_calls(methods, prose)
+        indices = _paired_calls(methods, prose, owner)
     elif re.search(rf"\b{owner}\(", prose):
         indices = _slice_read(ranked, methods, prose, owner) or _write(ranked, methods, prose)
     else:

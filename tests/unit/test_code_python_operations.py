@@ -149,6 +149,12 @@ async def test_related_operations_survive_file_decay(
     [
         (_pair, _PAIR.replace("r.seek", "other.seek")),
         (_pair, _PAIR.replace("Reader instance r", "Reader instance x")),
+        (
+            _pair,
+            "Given a Reader instance x and a stream r, I run r.tell() and r.seek(4). "
+            "What does r.tell() return?",
+        ),
+        (_pair, "With x = Reader(), I call r.tell() and r.seek(4). What does r.tell() return?"),
         (_pair, _PAIR.replace("r calls", "r calls other.tell() and")),
         (_pair, _PAIR.replace("r.seek", "holder.r.seek")),
         (_pair, _PAIR.replace("Reader", "Panel")),
@@ -159,6 +165,8 @@ async def test_related_operations_survive_file_decay(
         (_slice, _SLICE.replace("Tape", "other.Tape")),
         (_slice, _SLICE.replace("3::-1", "-:-")),
         (_slice, _SLICE.replace("read t[3::-1]", "set t[3::-1] = 3")),
+        (_slice, _SLICE.replace("read t[3::-1]", "del (t[3::-1])")),
+        (_slice, _SLICE.replace("read t[3::-1]", "read t[3::-1] += [2]")),
         (_slice, _SLICE.replace("read t[", "set t = other, then read t[")),
         (_write, _WRITE.replace("Ring", "FastRing")),
         (_write, "I use Ring(size=2). What does this return?"),
@@ -167,6 +175,15 @@ async def test_related_operations_survive_file_decay(
             "I use Ring(size=2). I overwrite a variable. What happens during that assignment?",
         ),
         (_write, "After r = Ring(3), I assign other[3] = 9. What does this do?"),
+        (
+            _write,
+            "I use r = Ring(size=2). I overwrite one key in d with d[3] = 9. "
+            "What happens during that assignment?",
+        ),
+        (
+            _write,
+            "I use r = Ring(3). I overwrite one key in d. What happens during that assignment?",
+        ),
         (_write, _WRITE + " Show the tests."),
     ],
 )
@@ -174,6 +191,26 @@ async def test_leave_unrelated_hits_alone(form: _Example, question: str) -> None
     st = _state()
     await _order(st, form(), question)
     assert not st.body_group
+
+
+async def test_a_slice_deletion_keeps_the_deleter_on_the_first_page() -> None:
+    rows = _slice()
+    delete = rows[-2].model_copy(
+        update={
+            "unit_id": "Tape.__delitem__",
+            "symbol": "src.queue::Tape::__delitem__",
+            "body": "    def __delitem__(self, key):\n        del self.data[key]\n",
+            "start_line": 12,
+            "end_line": 13,
+        }
+    )
+    rows[0].body += "    def __delitem__(self, key):\n"
+    rows[0].end_line = delete.end_line
+    rows.insert(4, delete)
+    st = _state()
+    page = await _order(st, rows, _SLICE.replace("read t", "del t"))
+    assert not st.body_group
+    assert delete in page[:5]
 
 
 @pytest.mark.parametrize("form,question", [(_pair, _PAIR), (_slice, _SLICE), (_write, _WRITE)])
