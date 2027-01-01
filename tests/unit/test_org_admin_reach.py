@@ -111,30 +111,43 @@ async def test_the_refusal_of_a_token_of_every_org_says_it_administers_none(org)
 
 
 _MINT = "`loom mint-token --org <org> --subject <subject> --namespaces '*' --roles org_admin`"
+_ADD = "`loom org admin add --org <org> --subject <subject>`"
+_ROW_WAYS = ("Users → Make org admin", "org.admin.add", _ADD)
+_SSO = "admin group of the org's own sign-in connection"
 
 
 @pytest.mark.parametrize(
-    ("authority", "ways", "not_ways"),
+    ("authority", "cell", "suffix", "ways", "not_ways"),
     [
-        # Keeps org admin rows (`org_admins.kept`): an org admin makes one, then the host
-        # may mint.
-        ("clickhouse", ("Users → Make org admin", "org.admin.add", _MINT), ()),
-        # Postgres with no router keeps none: both ways to a row are refused there.
-        ("postgres", (_MINT,), ("Users → Make org admin", "org.admin.add")),
+        # Keeps org admin rows (`org_admins.kept`): an org admin makes one, the operator
+        # makes an org's first (`loom org admin add`), then a sign-in or a mint carries it.
+        ("clickhouse", False, "", (*_ROW_WAYS, _MINT), (_SSO,)),
+        # A cell keeps rows too; with org hosts its org's own sign-in connection serves.
+        ("postgres", True, "orgs.example.test", (*_ROW_WAYS, _MINT, _SSO), ()),
+        # Postgres with no router keeps none: every way to a row is refused there, and no
+        # org's connection serves without org hosts.
+        ("postgres", False, "", (_MINT,), (*_ROW_WAYS, _SSO)),
+        ("postgres", False, "orgs.example.test", (_MINT, _SSO), _ROW_WAYS),
     ],
+    ids=["clickhouse", "cell", "postgres", "postgres-org-hosts"],
 )
 async def test_a_refused_org_admin_op_says_how_an_org_admin_is_made(
-    org, monkeypatch, authority, ways, not_ways
+    org, monkeypatch, authority, cell, suffix, ways, not_ways
 ):
     """An org's own op refused to a token without org_admin names the ways to one this
-    deployment serves: the Users page or org.admin.add where it keeps org admin rows, and
-    the host's whole mint command, which exits 2 without `--org`, `--subject` and
-    `--namespaces`. An admin of every namespace of the org is not its org admin."""
-    from server.core import pg
+    deployment serves: the Users page or org.admin.add where it keeps org admin rows, with
+    the operator's `loom org admin add` for an org with none yet, the host's whole mint
+    command, which exits 2 without `--org`, `--subject` and `--namespaces`, and the admin
+    group of the org's own sign-in connection where one can serve. An admin of every
+    namespace of the org is not its org admin."""
+    from server.core import org_admins, pg
     from server.settings import settings
 
     monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
     monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(settings, "org_host_suffix", suffix)
+    if cell:  # what a cell keeps, without the cell's tenancy reads
+        monkeypatch.setattr(org_admins, "kept", lambda: True)
     for auth in (
         principal(Role.ADMIN, org=ORG, namespaces=("*",), service_account=False),
         principal(Role.WRITER, org=ORG, namespaces=("team",), service_account=False),

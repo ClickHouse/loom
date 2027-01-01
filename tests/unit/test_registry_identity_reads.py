@@ -44,6 +44,7 @@ from server.identity.app import (
 from server.identity.store import namespaces, retention
 from server.memory.app import served_reads
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit._registry_seams import Seams, install
 
 ORG = "acme"
@@ -219,27 +220,43 @@ async def test_the_auth_off_bootstrap_reads_the_head(
     assert seams.registry_reads() == [] and seams.pg
 
 
-@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize(
+    ("authority", "cell"),
+    [("clickhouse", ""), ("postgres", ""), ("postgres", "c1")],
+    ids=["clickhouse", "postgres", "cell"],
+)
 async def test_the_col_warning_names_the_way_out_that_works(
     seams: Seams,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     authority: str,
+    cell: str,
 ) -> None:
     """A `col-` name no collection holds admits no one while sign-in is on, and neither
     `collection.create` (the name is in use) nor an export (it leaves collection names
     out) takes its data anywhere: the boot warning sends the operator to a process with
-    sign-in off, where the gate admits the name as any other."""
+    sign-in off, where the gate admits the name as any other, and tells a cell, which
+    runs none, that nothing reaches them. Each mode reads its own store."""
     monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(settings, "cell", cell)
     found = [{"namespace": "col-stray"}]
     seams.answers = {"startsWith(namespace": found}
     seams.pg_answers = {"namespace LIKE $1": found}
     with caplog.at_level(logging.WARNING, logger=boot.__name__):
         assert await boot.warn_collection_named_namespaces() == ["col-stray"]
+    if authority == "postgres":
+        assert seams.registry_reads() == [] and seams.pg
+    else:
+        assert seams.registry_reads() and not seams.pg
     [said] = [r.getMessage() for r in caplog.records if "col-stray" in r.getMessage()]
     assert "admit no one while sign-in is on" in said
-    assert "sign-in off" in said and "copy what they hold to a new name" in said
     assert "recreate" not in said and "move their data" not in said
+    if cell:
+        assert "a cell runs no process with sign-in off" in said
+        assert "copy what they hold" not in said
+        return
+    assert "sign-in off" in said and "copy what they hold to a new name" in said
+    assert "LOOM_ORG_HOST_SUFFIX" in said and "LOOM_SCIM_TOKEN" in said
     # The way out it names: with sign-in off the gate admits a write there.
     await authz.check_authorized(None, Role.WRITER, ORG, "col-stray")
 

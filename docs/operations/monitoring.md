@@ -297,13 +297,13 @@ stopped ([security](../architecture/security.md#security-canary)).
 A round shows on Health as `security_canary_failed` (an error, naming each check) and
 fires [`LoomSecurityCanaryFailed`](alerts.md#loomsecuritycanaryfailed);
 `security_canary_stale` warns when no round finished in two intervals (an absorb that
-brings the org stops them too), when the newest could not be read, or when no server takes
-`security_canary_org`'s work (the org is suspended, deleted or on no cell, which the
-warning names), and `security_canary_org_unset` when the canary is on without an org. Only
-a platform admin's `/v1/health` (and Health page) lists these three: `/v1/health` answers
-anonymous callers. The webhook probes of metadata, private and unlisted addresses are
-refused as anyone's but leave no host on the `egress_refused` problem; never add those
-hosts to `outbound_hosts_allowlist`.
+brings the org keeps them from starting), when the newest could not be read, or when no
+server takes `security_canary_org`'s work (the org is suspended, deleted or on no cell,
+which the warning names), and `security_canary_org_unset` when the canary is on without an
+org. Only a platform admin's `/v1/health` (and Health page) lists these three:
+`/v1/health` answers anonymous callers. The webhook probes of metadata, private and
+unlisted addresses are refused as anyone's but leave no host on the `egress_refused`
+problem; never add those hosts to `outbound_hosts_allowlist`.
 
 `loom doctor --security` runs a round now, `--last` prints the newest finished one, and
 `--remove` disables the principal and erases the two namespaces, then deletes them once

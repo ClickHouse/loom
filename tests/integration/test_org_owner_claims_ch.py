@@ -559,7 +559,7 @@ async def test_no_canary_round_starts_in_an_org_an_absorb_claims(
         assert await security_canary.running() == round_id
     finally:
         # No round runs, and each spawned round frees the deployment-wide round lease, so
-        # a failed assert leaves it held for no later canary test.
+        # a failed assert does not leave it held for a later canary test.
         for coro in spawned:
             await coro
     assert await security_canary.running() == ""
