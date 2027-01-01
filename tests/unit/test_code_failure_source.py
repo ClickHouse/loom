@@ -149,8 +149,19 @@ def test_a_competing_raiser_or_class_keeps_the_order() -> None:
     "body",
     [
         "    return 42\n",
+        "    return 42\n    validate(address)\n",
+        "    return str(address.code)\n",
+        "    raise ValueError('no route')\n",
+        "    raise RouteError('no route')\n",
         "    try: return validate(address)\n    except PostalCodeError: return None\n",
         "    try: return validate(address)\n    except PostalCodeError: raise ValueError\n",
+        "    try: return validate(address)\n    except errors.PostalCodeError: return None\n",
+        "    try: return validate(address)\n    except (KeyError, ValueError): raise LookupError\n",
+        "    try: return validate(address)\n    except Exception: return None\n",
+        "    try: return validate(address)\n    except BaseException: return None\n",
+        "    try: return validate(address)\n    except: return None\n",
+        "    try: return validate(address)\n    finally: return None\n",
+        "    try: return validate(address)\n    finally: raise RuntimeError\n",
     ],
 )
 def test_the_public_function_can_rule_out_a_failure(body: str) -> None:
@@ -179,13 +190,30 @@ def test_a_method_can_also_raise_the_error() -> None:
     assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
 
 
-def test_a_handler_can_pass_the_error_to_the_caller() -> None:
+@pytest.mark.parametrize(
+    "handler",
+    [
+        "except PostalCodeError: raise",
+        "except ValueError: raise",
+        "except Exception: raise",
+        "except Exception as exc: raise exc",
+        "except KeyError: return None",
+        "finally: cleanup()",
+    ],
+)
+def test_a_handler_can_pass_the_error_to_the_caller(handler: str) -> None:
     rows = _pool()
     rows[0] = _unit(
         "route",
         1,
-        "def route(address):\n    try: return validate(address)\n    except PostalCodeError: raise\n",
+        f"def route(address):\n    try: return validate(address)\n    {handler}\n",
     )
+    assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
+
+
+def test_a_conversion_can_wrap_the_validation_call() -> None:
+    rows = _pool()
+    rows[0].body = "def route(address):\n    return str(validate(address))\n"
     assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
 
 

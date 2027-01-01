@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import re
 from typing import NamedTuple
 
@@ -121,19 +122,52 @@ def _raises(stmt: ast.AST, name: str) -> bool:
     return isinstance(exc, ast.Name) and exc.id == name
 
 
-def _can_propagate(fn: ast.FunctionDef, error: str) -> bool:
+def _reraises(stmt: ast.stmt, error: str, handler: ast.ExceptHandler | None = None) -> bool:
+    if not isinstance(stmt, ast.Raise):
+        return False
+    return (
+        stmt.exc is None
+        or _raises(stmt, error)
+        or (
+            handler is not None
+            and isinstance(stmt.exc, ast.Name)
+            and stmt.exc.id == handler.name
+            and binding_counts(ast.walk(handler))[stmt.exc.id] == 1
+        )
+    )
+
+
+def _can_propagate(fn: ast.FunctionDef, error: str, base: str) -> bool:
     # A decorator can delegate through a nested wrapper returned to the caller.
+    nodes: list[ast.AST] = []
+    for stmt in fn.body:
+        nodes.extend(ast.walk(stmt))
+        if isinstance(stmt, _EXITS):
+            break
+    constructors = {n.exc for n in nodes if isinstance(n, ast.Raise)}
+    caught = {error, base, "Exception", "BaseException"}
     calls = False
-    for node in ast.walk(ast.Module(body=fn.body, type_ignores=[])):
-        if isinstance(node, ast.Call) or _raises(node, error):
-            calls = True
-        if (
-            isinstance(node, ast.ExceptHandler)
-            and node.type
-            and any(isinstance(n, ast.Name) and n.id == error for n in ast.walk(node.type))
+    for node in nodes:
+        # A builtin conversion can wrap the actual call to the validator.
+        if _raises(node, error) or (
+            isinstance(node, ast.Call)
+            and node not in constructors
+            and not (isinstance(node.func, ast.Name) and node.func.id in vars(builtins))
         ):
-            last = node.body[-1]
-            if not isinstance(last, ast.Raise) or (last.exc and not _raises(last, error)):
+            calls = True
+        if isinstance(node, ast.Try | ast.TryStar) and any(
+            isinstance(s, _EXITS) and not _reraises(s, error) for s in node.finalbody
+        ):
+            return False
+        if isinstance(node, ast.ExceptHandler) and (
+            node.type is None
+            or any(
+                (isinstance(n, ast.Name) and n.id in caught)
+                or (isinstance(n, ast.Attribute) and n.attr in caught)
+                for n in ast.walk(node.type)
+            )
+        ):
+            if not _reraises(node.body[-1], error, node):
                 return False
     return calls
 
@@ -416,10 +450,14 @@ def select_failure(
         or cls.elided
         or cls.granularity != "unit"
         or len(cls.body) > MAX_BODY_CHARS
-        or not re.search(rf"^class {re.escape(error)}\(\w*(?:Error|Exception)\):", cls.body, re.M)
+        or not (
+            declaration := re.search(
+                rf"^class {re.escape(error)}\((\w*(?:Error|Exception))\):", cls.body, re.M
+            )
+        )
         or any(u.symbol == cls.symbol for u in duplicates)
         or not (public_fn := _function(entry, duplicates))
-        or not _can_propagate(public_fn, error)
+        or not _can_propagate(public_fn, error, declaration[1])
         or not _retained(ranked, entry)
         or not _retained(ranked, cls)
     ):
