@@ -1,7 +1,7 @@
 """memory.search's evidence support count (`evidence_support._evidence_support_count`)
-reads the live links of a page whose hits name their memories by key first, and no version
-of such a page whose keys hold no live link; every page counts what the statement that
-judged every named memory first (`_reference_sql`) counts. One world of the production
+reads the live links of a page whose hits all name their memories by key first, and no
+version of such a page whose keys hold no live link; every page counts what the statement
+that judged every named memory first (`_reference_sql`) counts. One world of the production
 tables, with versions across monthly partitions, labelled and kept versions, copies and
 records; every statement runs on clickhouse-local."""
 
@@ -269,16 +269,27 @@ def _rows(identities: Sequence[int]) -> list[_MemorySearchHit]:
 HOT = list(range(70, 140, 7))
 PLAIN = [i for i in range(100, UNLINKED) if i % 7 and i % 3 != 1][:19]
 UNLINKED_ROWS = list(range(UNLINKED, UNLINKED + 30))
-# The pages: no link at any hit's key; links at every one, with a hit on a revision's head
-# in the shadow; half and half; and records and copies beside five row hits.
+# The pages: no link at any hit's key, of rows alone or with a record that names its
+# writer's row without an agent, which the count reads as a term of its own; links at every
+# one, with a hit on a revision's head in the shadow; half and half; such a record beside
+# linked and unlinked rows; and records and copies beside five row hits.
 PAGES = {
     "no_links": lambda: _rows(UNLINKED_ROWS),
+    "no_links_agentless": lambda: [
+        *_rows(UNLINKED_ROWS),
+        _record(f"k{UNLINKED}", user=_user(UNLINKED), agent=""),
+    ],
     "linked": lambda: [
         *_rows(HOT),
         *_rows(PLAIN),
         _hit(f"k{_revised(0)}", _user(_revised(0)), SHADOW),
     ],
     "mixed": lambda: _rows([*HOT[:5], *PLAIN[:10], *UNLINKED_ROWS[:15]]),
+    "agentless": lambda: [
+        *_rows(HOT[:3]),
+        _record("k11", user="alice", agent=""),
+        *_rows(UNLINKED_ROWS[:3]),
+    ],
     "records_and_copies": lambda: [
         _record("rec_a", memory_id=_id(3)),
         _record("rec_b", memory_id=_id(140)),
@@ -408,11 +419,6 @@ async def _sent(
     return n, sql, params
 
 
-# The rows of one granule of `loom.memory`, the fewest a read of it reads. A statement also
-# reads the one row of `system.one` of each select that names no table.
-GRANULE = int(ddl("memory").split("index_granularity = ", 1)[1].split(",", 1)[0])
-
-
 def _link_read(identities: Sequence[int]) -> tuple[str, dict[str, Any]]:
     """The read of the links at the keys of the namespace's `identities`, alone."""
     sql = (
@@ -422,31 +428,32 @@ def _link_read(identities: Sequence[int]) -> tuple[str, dict[str, Any]]:
     return sql, {"pairs": [(NS, f"k{i}") for i in identities]}
 
 
+@pytest.mark.parametrize("page", ["no_links", "no_links_agentless"])
 async def test_a_page_whose_keys_hold_no_link_reads_no_memory_row(
-    monkeypatch: pytest.MonkeyPatch, world: KeptCH
+    monkeypatch: pytest.MonkeyPatch, world: KeptCH, page: str
 ) -> None:
     """A page of thirty rows whose keys hold no link, in a namespace whose other keys hold
     links, counts 0 and reads exactly the rows the read of the links at its keys alone
-    reads: no row of `loom.memory`. Fails when the count judges the hits' versions before it
-    reads a link."""
-    n, sql, params = await _sent(monkeypatch, world, "no_links")
+    reads: no row of `loom.memory`, with a record that names its writer's row beside them
+    too. Fails when the count judges the hits' versions before it reads a link."""
+    n, sql, params = await _sent(monkeypatch, world, page)
     assert n == 0
     assert world.rows_read(sql, params) == world.rows_read(*_link_read(UNLINKED_ROWS))
 
 
-@pytest.mark.parametrize("page", ["linked", "mixed"])
+@pytest.mark.parametrize("page", ["linked", "mixed", "agentless"])
 async def test_a_page_with_a_live_link_reads_no_more_than_the_statement_before(
     monkeypatch: pytest.MonkeyPatch, world: KeptCH, page: str
 ) -> None:
-    """A page whose keys all hold links, or half of them, reads no granule more than the
+    """A page whose keys all hold links, or only some, reads no more rows than the
     statement that judged the memories first."""
     _, sql, params = await _sent(monkeypatch, world, page)
     _, before, before_params = await _sent(monkeypatch, world, page, reference=True)
-    assert world.rows_read(sql, params) < world.rows_read(before, before_params) + GRANULE
+    assert world.rows_read(sql, params) <= world.rows_read(before, before_params)
 
 
-# The pages under which a count is nonzero: every page but `no_links`.
-COUNTED = {page for page in PAGES if page != "no_links"}
+# The pages under which a count is nonzero: every page that holds a linked key.
+COUNTED = {page for page in PAGES if not page.startswith("no_links")}
 
 
 @pytest.mark.parametrize("scope", sorted(SCOPES))

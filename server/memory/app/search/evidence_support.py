@@ -73,16 +73,20 @@ def _served_sql(
 _SCANNED = "has(served, (namespace, memory_key, link_memory))"
 _SET = "(namespace, memory_key, link_memory) IN (SELECT arrayJoin(served))"
 
-# The columns of a link the counts read, and the links of the served memories' keys under
-# each name they can be stored in.
+# The columns of a link the counts read; the links under each name they can be stored in
+# (`{linked}`), of the served memories' keys or of the names and keys the hits name
+# (`{pairs}`); and the memories under the names the hits' rows are stored in.
 _LINK_COLUMNS = (
     "namespace, memory_key, memory_id AS link_memory, evidence_id,"
     " tombstoned_at IS NOT NULL AS tombstoned"
 )
-_LINKS_OF_SERVED = (
-    "org = {org:String} AND namespace IN {linked:Array(String)}"
+_LINKED = "org = {org:String} AND namespace IN {linked:Array(String)}"
+_LINKS_OF_SERVED = _LINKED + (
     " AND (namespace, memory_key) IN (SELECT arrayJoin(arrayMap(link -> (link.1, link.2), served)))"
 )
+_LINKS_OF_PAIRS = _LINKED + " AND (namespace, memory_key) IN {pairs:Array(Tuple(String, String))}"
+_HIT_NAMES = """
+                    WHERE name IN {names:Array(Array(String))}"""
 
 
 def _count_sql(served: Sequence[str], member: str = _SCANNED, counted: str = "count()") -> str:
@@ -123,9 +127,7 @@ def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_s
     links, then the memories named by key, each read waiting for the one before."""
     served: list[str] = []
     if named:
-        hit_names = """
-                    WHERE name IN {names:Array(Array(String))}"""
-        served.append(_served_sql(named, in_scope, where=hit_names))
+        served.append(_served_sql(named, in_scope, where=_HIT_NAMES))
     if copied:
         served.append(f"""
                     SELECT name[1] AS link_name, memory_key, mid
@@ -143,19 +145,13 @@ def _links_first_sql(by_key: Sequence[MemoryTerm], in_scope: str) -> str:
     link counts only for a memory the hits name, so the count is the one `_support_sql`
     gives. Pruning the memories to the keys that hold a link would cost more in index
     analysis than the rows it saves."""
-    links = (
-        "org = {org:String} AND namespace IN {linked:Array(String)}"
-        " AND (namespace, memory_key) IN {pairs:Array(Tuple(String, String))}"
-    )
-    linked = [term._replace(where=f"{term.where} AND notEmpty(live_links)") for term in by_key]
-    hit_names = """
-                    WHERE name IN {names:Array(Array(String))}"""
+    guarded = [term._replace(where=f"{term.where} AND notEmpty(live_links)") for term in by_key]
     return f"""
         WITH (
             SELECT groupArray((namespace, memory_key, link_memory, n))
             FROM (
                 SELECT namespace, memory_key, link_memory, count() AS n
-                FROM ({latest_links_sql(_LINK_COLUMNS, links)}
+                FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_PAIRS)}
                 )
                 WHERE NOT tombstoned
                 GROUP BY namespace, memory_key, link_memory
@@ -166,7 +162,7 @@ def _links_first_sql(by_key: Sequence[MemoryTerm], in_scope: str) -> str:
         ) AS n
         FROM (
             SELECT groupUniqArray((link_name, memory_key, mid)) AS served
-            FROM ({_served_sql(linked, in_scope, where=hit_names)}
+            FROM ({_served_sql(guarded, in_scope, where=_HIT_NAMES)}
             )
         )
     """
