@@ -326,6 +326,38 @@ async def test_an_unrelated_field_can_implement_the_same_interface(
     repo.definition_chunks.assert_not_awaited()
 
 
+@pytest.mark.parametrize("written", ["active", "standby", "act"])
+@pytest.mark.parametrize(
+    "dispatch",
+    [
+        "r.destinations.active.Send(data)",
+        "target := r.destinations; target.active.Send(data)",
+        "target := r.destinations.active; target.Send(data)",
+    ],
+)
+async def test_nested_dispatch_preserves_the_selector_path(
+    monkeypatch: pytest.MonkeyPatch, written: str, dispatch: str
+) -> None:
+    router = (
+        _SOURCES["router.go"]
+        .replace(
+            b"type slot struct { out Sink }",
+            b"type slots struct { active Sink; standby Sink; act Sink }",
+        )
+        .replace(b"entries map[string]slot", b"destinations slots")
+        .replace(b"r.entries[key] = slot{s}", f"r.destinations.{written} = s".encode())
+        .replace(b"target := r.entries[key]\n    target.out.Send(data)", dispatch.encode())
+    )
+    repo, st, rows = _case(monkeypatch, {**_SOURCES, "router.go": router})
+    order = await _order(repo, st, rows, _QUERY, 5)
+    if written == "active":
+        assert [u.unit_id for u in order[2:5]] == ["folder::Send", "literal::Send", "transform"]
+    else:
+        assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+        assert not st.body_group
+        repo.definition_chunks.assert_not_awaited()
+
+
 async def test_a_direct_dispatch_can_read_the_field_written_at_registration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

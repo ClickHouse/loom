@@ -151,16 +151,17 @@ def _method_node(pf: ParsedFile, line: int) -> Any:
 
 
 def _receiver_field(receiver: str, operand: str) -> str:
-    """Both an indexed entry and one of its members come from the same receiver field."""
-    field = re.match(rf"{re.escape(receiver)}\.(\w+)", operand)
-    return field[1] if field and receiver not in {"", "_"} else ""
+    """Keep each selector and index so sibling destinations stay distinct."""
+    if receiver in {"", "_"} or not operand.startswith(receiver + "."):
+        return ""
+    return operand[len(receiver) + 1 :]
 
 
-def _stored_field(node: Any, steps: list[Any], index: int, operand: str) -> str:
+def _stored_field(pf: ParsedFile, node: Any, steps: list[Any], index: int, operand: str) -> str:
     receiver = _text(_one(node, "receiver"), "name")
     if field := _receiver_field(receiver, operand):
         return field
-    local = operand.partition(".")[0]
+    local = re.split(r"[.\[]", operand, maxsplit=1)[0]
     for i, step in enumerate(steps[:index]):
         if (
             step.type == "short_var_declaration"
@@ -171,7 +172,8 @@ def _stored_field(node: Any, steps: list[Any], index: int, operand: str) -> str:
             # A second assignment can switch the selected entry before the call.
             if any(re.search(rf"\b{re.escape(local)}\b", _text(s)) for s in steps[i + 1 : index]):
                 return ""
-            return _receiver_field(receiver, _text(value))
+            path = go_receiver_chain(value, pf.source)
+            return _receiver_field(receiver, path + operand[len(local) :]) if path else ""
     return ""
 
 
@@ -217,10 +219,13 @@ def _dispatch(parsed: dict[str, ParsedFile], action: CodeUnit, registration: Sym
     operand = go_receiver_chain(_field(_field(call, "function"), "operand"), pf.source)
     register = parsed[registration.path]
     writer = _method_node(register, registration.start_line)
-    if not writer or not operand or not (field := _stored_field(node, steps, index, operand)):
+    if not writer or not operand or not (field := _stored_field(pf, node, steps, index, operand)):
         return ""
-    # A wrapper can forward the write. An explicit write must agree with the read.
-    if (written := _registration_fields(register, writer)) and field not in written:
+    # Assigning an entry supplies its members, but not a sibling selector.
+    written = _registration_fields(register, writer)
+    if written and not any(
+        field == name or field.startswith((name + ".", name + "[]")) for name in written
+    ):
         return ""
     resolved = GoReceiverTyper(pf).type_of(call.start_point[0] + 1, operand)
     return resolved if resolved == param[1] else ""
