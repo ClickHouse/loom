@@ -655,14 +655,15 @@ refused as the row's live head ends the wait, as in a plan's redaction. The purg
 takes the namespace's name alone, as the expiry's does after the same redaction
 ([re-derivation](#re-derivation)), the key's records there with it, so `memory.history`
 lists no decision version for the row kept in the shadow. That purge also writes every
-edge of the key `deleted` (`purge_decisions`' `kept_there`, the expiry's alike), so the row
-kept in the shadow leaves the cascade: no later removal of a document it cites reaches it.
-When the row's own `kept` edge records a restore, whatever reason comes first (a person
-may restore the row and then pin it), the purge writes the restore to `kept_by` of those
-edges (`purge_decisions`' `restored`), since the row itself cannot show it, and the
-lineage worker's residue pass leaves a row so marked. It judges any other kept row from
-the row at each turn, so a row whose pin is removed goes at its next turn, as R9 deletes
-a row once nothing freezes it ([residue in the derived
+edge of the key `deleted` (`purge_decisions`' `kept_there`, the expiry's alike), so the
+row kept in the shadow leaves the cascade: no later removal of a document it cites reaches
+it. When the row's own `kept` edge records a restore, whatever reason comes first (a
+person may restore the row and then pin it), the purge writes the restore to `kept_by` of
+those edges (`purge_decisions`' `restored`), since the row itself cannot show it, and the
+lineage worker's residue pass keeps a row so marked while it is served and purges it once
+the person deletes or rejects it, as the cascade does. It judges any other kept row from
+the row at each turn, so a row whose pin is removed goes at its next turn, as R9 deletes a
+row once nothing freezes it ([residue in the derived
 shadow](#residue-in-the-derived-shadow)). With no one behind the row beside, or under a
 provider's terms, a delete tombstones both rows and its purge takes both names ([the
 decision purge](#the-decision-purge)).
@@ -1578,23 +1579,25 @@ never finds it either.
 The lineage worker reads each namespace's shadow for such rows (`decision_residue`) at a
 process's first turn of the namespace, at each turn while the last one cut its page or
 left a key, and every six hours, while `decision_cascade_enabled` is on; a shadow's own
-name is read at its target's turn. A page is 2,000 of the extractor's keys from the
-turn's cursor, in key order, read by their history under the shadow
+name is read at its target's turn. A page is 2,000 of the extractor's keys from the turn's
+cursor, in key order, read by their history under the shadow
 (`decision_sources.shadow_keys`), aggregated in key order in blocks of 1,024 rows so that
 the read stops a few blocks into each part, wherever the cursor stands and however large
 the shadow is, then the page's edges under the namespace, read by its keys
-(`decision_sources.shadow_edges`). A key is
-residue when every edge of it reads `deleted`, one of them names the memory id of the
-key's newest version in the shadow, and that version is more than an hour old (the
-extractor writes a row, then its edges). Two purges of this build take the namespace's
-name alone on purpose: a decision move's (`moved`: the decision lives on where it moved),
-which the pass leaves, and one that keeps the row there a person or a process stands
-behind ([deciding](#deciding)). When the row's own `kept` edge records a restore,
-whatever reason comes first, that purge writes the restore, which the row itself cannot
-show, to `kept_by` of its `deleted` edges, and the pass leaves a key so marked; any other
-kept row is judged from the row, as every residue row is, so it stays while pinned,
-attested, edited or with an outcome recorded, and goes at the turn after that ends. A key with an edge that is not `deleted` is the
-cascade's, which judges its row in the shadow ([the decision purge](#the-decision-purge)).
+(`decision_sources.shadow_edges`). A key is residue when every edge of it reads `deleted`,
+one of them names the memory id of the key's newest version in the shadow, and that
+version is more than an hour old (the extractor writes a row, then its edges). Two purges
+of this build take the namespace's name alone on purpose: a decision move's (`moved`: the
+decision lives on where it moved), which the pass leaves, and one that keeps the row there
+a person or a process stands behind ([deciding](#deciding)). When the row's own `kept`
+edge records a restore, whatever reason comes first, that purge writes the restore, which
+the row itself cannot show, to `kept_by` of its `deleted` edges, and the pass keeps the
+served row of a key so marked, with no author read, and takes a tombstone, a rejected row
+or the history a purge left, as the cascade takes a restored row the person deleted or
+rejected; any other kept row is judged from the row, as every residue row is, so it stays
+while pinned, attested, edited or with an outcome recorded, and goes at the turn after
+that ends. A key with an edge that is not `deleted` is the cascade's, which judges its row
+in the shadow ([the decision purge](#the-decision-purge)).
 
 A cut page marks the pass behind, as the cascade's does, so the next page is read at the
 next pass, `decision_cascade_behind_interval_seconds` later: a shadow of n extractor keys
@@ -1608,19 +1611,19 @@ Each residue key is judged as the cascade judges a decision's row in the shadow,
 head read at the version the page read: a head at another version (a write since the
 page's read, or under the Postgres authority a version not yet in ClickHouse's history)
 leaves the key for the next turn. A served row a person or a process stands behind
-(`decision_lineage.frozen_by`: pinned, attested, edited, an outcome recorded) stays,
-unless the cause its edges recorded is a provider's terms or the orphaned purge; under a
-privacy cause its history there loses the memory versions that state a text the
-extractor wrote (`EXTRACTOR_ACTORS`), its own text kept as decided and as proposed
-(`decision_cascade_acts.settle_in_shadow`), since the purge of the namespace's name took
-the whole decision, its versions there included. That purge took the decision's records
-too, so the two forms come from the row's text alone (`decision_purge.own_forms`,
-`decision_statement.stage_forms`). A served row
-whose author is not read waits for a later read: the frozen rule is never guessed. Under
-a provider's terms the rows derived from the decision go first (`purge_derived_of`, over
-its row in the shadow, audited as [terms causes](#terms-causes) describes but naming no
-document, `settle_in_shadow`), and a key whose derived rows are not all confirmed gone
-waits for a later turn.
+(`decision_lineage.frozen_by`: pinned, attested, edited, an outcome recorded), or one
+whose purge marked a restore, stays, unless the cause its edges recorded is a provider's
+terms or the orphaned purge; under a privacy cause its history there loses the memory
+versions that state a text the extractor wrote (`EXTRACTOR_ACTORS`), its own text kept as
+decided and as proposed (`decision_cascade_acts.settle_in_shadow`), since the purge of the
+namespace's name took the whole decision, its versions there included. That purge took the
+decision's records too, so the two forms come from the row's text alone
+(`decision_purge.own_forms`, `decision_statement.stage_forms`). A served row whose author
+is not read waits for a later read: the frozen rule is never guessed. Under a provider's
+terms the rows derived from the decision go first (`purge_derived_of`, over its row in the
+shadow, audited as [terms causes](#terms-causes) describes but naming no document,
+`settle_in_shadow`), and a key whose derived rows are not all confirmed gone waits for a
+later turn.
 Every other row, a tombstone, a row in a status the cascade does not judge or the history
 a purge left, is purged there with every version and copy (`decision_purge.purge_other_name`:
 the org's cached answers and precedents that cite the key first, the vectors at the next

@@ -38460,42 +38460,43 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `decision_sources.shadow_keys`, `decision_purge.purge_decisions`' `kept_there` and
       `restored`, `decision_purge.purge_other_name`'s `held_at`,
       `decision_cascade._residue_leg`).
-      This rule lands in the same release as rule 1432, so the build before N has
-      neither. N's lineage worker reads each namespace's derived shadow, a page of 2,000
-      of the extractor's keys a turn, at a process's first turn of the namespace, at each
-      turn while the last one cut its page or left a key, and every six hours; a cut page
-      marks the pass behind, so a shadow of n extractor keys is read in n / 2,000 passes,
+      This rule lands in the same release as rule 1432, so the build before N has neither.
+      N's lineage worker reads each namespace's derived shadow, a page of 2,000 of the
+      extractor's keys a turn, at a process's first turn of the namespace, at each turn
+      while the last one cut its page or left a key, and every six hours; a cut page marks
+      the pass behind, so a shadow of n extractor keys is read in n / 2,000 passes,
       rounded up, at the worker's behind interval, a key left on the last page reads that
       page again at the next turn, and a restart reads the shadow again from its first
       key. It purges there each key every edge of which under the namespace reads
       `deleted`, one of them naming the memory id of its newest version there, none a
-      decision move's and none marked kept by a restore, whose newest version there is
-      over an hour old and whose head stands at that version, unless a person or a process
-      stands behind its served row there and the cause is neither a provider's terms nor
-      the orphaned purge; such a row stays, and under a privacy cause its history there
-      loses the texts the extractor wrote, its own text kept as decided and as proposed.
-      Under a provider's terms the rows derived from the decision go first. Each head it
-      takes is audited `deleted` under its row's label and counted in the pass's
-      `deleted`. N's cascade and expiry, where they keep the row a person stands behind
-      there and purge the namespace's name alone (rule 1432), write a restore the row's
-      own `kept` edge records, whatever reason comes first, to `kept_by` of the edges
-      they write `deleted`, since the row cannot show it; any other row they keep is
-      judged from the row at each turn and goes once nothing freezes it. N-1 keeps no row beside a purge and writes no `kept_by` on a
-      `deleted` edge, so every row a restore keeps there carries its mark when N reads it.
-      N-1 reads no shadow, and its purges take the namespace's name alone, so while both
-      builds serve, a decision an N-1 replica purged stays served to the shadow's readers,
-      with its text in the shadow's history, until N's worker next reads the namespace: at
-      most six hours after its last reading, and the passes its pages take. N reads at its
-      first turn of each namespace what every purge before the upgrade left there; such a
-      row carries no restore the pass can read, so a pin, an attestation, an edit or an
-      outcome on the row keeps it. A speaker erasure that completes in that time can be
-      reported clean while such a row quotes the person: it finds a decision through the
-      edges that serve it, and a `deleted` edge keeps no address. Neither build finds the
-      rows a purge under an erasure cause left there, since such a purge deletes every
-      edge of its keys. A turn an N-1 worker takes of a namespace reads no page, and N
-      reads the namespace at its own next turn. A rollback needs no step: N-1 leaves the
-      rows its purges leave, reads no `kept_by` of a `deleted` edge, and N purges those
-      rows once it serves again.
+      decision move's, whose newest version there is over an hour old and whose head
+      stands at that version, unless its served row there is one a person or a process
+      stands behind, or one a purge of the key marked restored, and the cause is neither a
+      provider's terms nor the orphaned purge; such a row stays, and under a privacy cause
+      its history there loses the texts the extractor wrote, its own text kept as decided
+      and as proposed. Under a provider's terms the rows derived from the decision go
+      first. Each head it takes is audited `deleted` under its row's label and counted in
+      the pass's `deleted`. N's cascade and expiry, where they keep the row a person
+      stands behind there and purge the namespace's name alone (rule 1432), write a
+      restore the row's own `kept` edge records, whatever reason comes first, to `kept_by`
+      of the edges they write `deleted`, since the row cannot show it; any other row they
+      keep is judged from the row at each turn and goes once nothing freezes it. N-1 keeps
+      no row beside a purge and writes no `kept_by` on a `deleted` edge, so every row a
+      restore keeps there carries its mark when N reads it. N-1 reads no shadow, and its
+      purges take the namespace's name alone, so while both builds serve, a decision an
+      N-1 replica purged stays served to the shadow's readers, with its text in the
+      shadow's history, until N's worker next reads the namespace: at most six hours after
+      its last reading, and the passes its pages take. N reads at its first turn of each
+      namespace what every purge before the upgrade left there; such a row carries no
+      restore the pass can read, so a pin, an attestation, an edit or an outcome on the
+      row keeps it. A speaker erasure that completes in that time can be reported clean
+      while such a row quotes the person: it finds a decision through the edges that serve
+      it, and a `deleted` edge keeps no address. Neither build finds the rows a purge
+      under an erasure cause left there, since such a purge deletes every edge of its
+      keys. A turn an N-1 worker takes of a namespace reads no page, and N reads the
+      namespace at its own next turn. A rollback needs no step: N-1 leaves the rows its
+      purges leave, reads no `kept_by` of a `deleted` edge, and N purges those rows once
+      it serves again.
       `tests/unit/test_decision_shadow_residue.py`,
       `tests/unit/test_decision_cascade_backfill.py`
       (`test_the_cascade_sweeps_when_its_documents_or_mark_move`),
