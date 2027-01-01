@@ -108,7 +108,7 @@ async def _order_window(
     # distinct units run out.
     if exclude_unit_ids:
         ranked = _exclude(ranked, exclude_unit_ids, work)
-    ranked = _diversify(ranked, top_k)
+    ranked, stable_pool = _diversify(ranked, top_k)
 
     # ---- per-file saturation (code_search_file_saturation; 0 = off): the 2nd, 3rd...
     # unit from one path decays by decay^excess so a single file cannot fill the window
@@ -153,6 +153,7 @@ async def _order_window(
         sort_by,
         min_fan_in,
         allow_forwarded=allow_forwarded,
+        stable_pool=stable_pool,
     )
 
     # Cursor offsets must address the order used for the served page.
@@ -174,13 +175,15 @@ async def _focus_window(
     min_fan_in: int,
     *,
     allow_forwarded: bool,
+    stable_pool: bool,
 ) -> list[CodeUnit]:
     if allow_forwarded:
         ranked = await place_imported(repo, org, ns, st, ranked, query)
         # A cursor retry can expand the prefix that decides file saturation.
         # Keep the ordinary order if a named symbol can change that decision.
         if (
-            ranked
+            stable_pool
+            and ranked
             and ranked[0].path.endswith(".py")
             and not _saturation_skip_reason(
                 route=st.result.route, path_prefix=st.result.path_prefix, query=query, head=ranked
@@ -229,7 +232,8 @@ def _exclude(units: list[CodeUnit], ids: list[str], work: dict[str, int]) -> lis
     return kept
 
 
-def _diversify(ranked: list[CodeUnit], top_k: int) -> list[CodeUnit]:
+def _diversify(ranked: list[CodeUnit], top_k: int) -> tuple[list[CodeUnit], bool]:
+    """A retry can refill duplicates only if the unique results run out before the cursor cap."""
     seen: set[tuple[str, str]] = set()
     unique: list[CodeUnit] = []
     dupes: list[CodeUnit] = []
@@ -237,9 +241,8 @@ def _diversify(ranked: list[CodeUnit], top_k: int) -> list[CodeUnit]:
         key = (u.path, u.symbol or f"#{u.start_line}")
         (dupes if key in seen else unique).append(u)
         seen.add(key)
-    if len(unique) >= top_k:
-        return unique
-    return unique + dupes
+    stable = not dupes or len(unique) >= _POOL_KEEP
+    return (unique if len(unique) >= top_k else unique + dupes), stable
 
 
 def _same_path_in_window(ranked: list[CodeUnit], top_k: int) -> int:

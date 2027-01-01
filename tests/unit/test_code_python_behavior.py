@@ -457,3 +457,26 @@ async def test_async_functions_can_supply_the_same_source(part: str) -> None:
     target.body = target.body.replace(f"def {name}(", f"async def {name}(")
     after = await _window(_state(), rows, query)
     assert [u.unit_id for u in after] == [u.unit_id for u in original]
+
+
+@pytest.mark.parametrize("mechanism", ["generated", "marker"])
+async def test_a_cursor_retry_that_refills_duplicates_preserves_the_first_page(
+    mechanism: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    if mechanism == "generated":
+        pool = _method_pool()
+        rows = [pool[i] for i in (0, 1, 2, 6, 7)]
+        repeated = rows[2]
+        query = _METHOD
+    else:
+        rows = _pool()[:6]
+        repeated = rows[5]
+        query = _MARKER
+    rows.append(repeated.model_copy(update={"unit_id": "continuation", "score": 0.001}))
+    first = await _window(_state(), rows, query, top_k=3)
+    retry = _state()
+    retry.result.page_offset = 3
+    later = await _window(retry, rows, query, top_k=len(rows))
+    assert first[:3] + later[3:] == later
+    assert sorted(u.unit_id for u in later) == sorted(u.unit_id for u in rows)
