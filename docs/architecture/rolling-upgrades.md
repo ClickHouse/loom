@@ -36900,6 +36900,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_change_request_labels.py` and `tests/unit/test_doctor_rollback.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1388. **A file read takes the code links of the derived shadows its caller reads** (no
+      migration, no setting, no stored form, no wire field;
+      `code_plane_reads.lesson_names`). N reads a file's links (`for_file._linked`)
+      under the namespaces it reads and each derived shadow of them where the caller
+      reads a label set, as a symbol's lessons read them. That read serves
+      `memory.for_file` over the namespaces the request addresses and over the caller's
+      other namespaces under the `all_mine` default scope, and the listing a code answer
+      reads beside its windows (`for_file.listing_rows`): its path lessons and the
+      decisions and constraints of the files read. On N a shadow row the caller is
+      served, a row moved there with its text among them, is answered with its code
+      state and brought in by its links when its files do not name the path. N-1 reads
+      links under the namespaces alone, so it answers such a row with no code state,
+      marks its `memory.for_file` line `unlinked` when its text names a file by its
+      path, and leaves it out of the file read and of a code answer's path lessons when
+      only its links name the file. A caller who reads no set of a shadow gets the same
+      answer from both. While both builds serve, a file read or a code answer answers by
+      the replica that served it. A rollback needs no step.
+      `tests/unit/test_for_file_shadow_links.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 1388. **The curator's dry run of a drafted answer, `reflection_distill`'s contrast
       reflection and an instance transfer's import are judged beside only the rows every
       reader of the namespace reads, and no write judged so is told of a pinned row that
