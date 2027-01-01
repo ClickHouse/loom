@@ -167,10 +167,11 @@ class AsksLeft(Exception):
     removes stays in, lacks a request of theirs, such as an ask filed after the move's copy
     or on the copy, which the delete by memory id would take. Under Postgres the
     authority's deletes ran before the check, which follows the wait for the namespace's
-    content sends. `ids`: each such key with every memory id it holds whose requests count,
-    for the caller to copy the requests of before it calls again: a carry raises the key's
-    stamp (`decision_moves._raise_stamps`), which then stands for every request of those
-    ids below it."""
+    content sends. `ids`: each such key with every memory id whose requests count for it
+    (those it holds, or those `purge_keys`'s `asks_of` names), for the caller to copy the
+    requests of before it calls again: a carry raises the key's stamp
+    (`decision_moves._raise_stamps`), which then stands for every request of those ids
+    below it."""
 
     def __init__(self, ids: Mapping[str, Collection[str]]) -> None:
         super().__init__(f"change requests not carried: {', '.join(sorted(ids))}")
@@ -313,8 +314,10 @@ async def purge_keys(
     copy or raised once a carry of the key landed; 0 for a key it leaves out, for every
     one), else AsksLeft names the keys it lacks one of (`_asks_held`): the one a decision
     move carries the keys to, or, for the removal of a move's copy, the one the decision
-    stays in. `asks_of`: the memory ids of each key whose requests count, a copy's at a key
-    that also holds other decisions' leftovers (every id of the key for None). `with_ids`:
+    stays in. `asks_of`: the memory ids whose requests count for each key, in place of
+    those it holds (those for None): a copy's decision's every id, at a key that also holds
+    other decisions' leftovers or whose copy holds only some of its ids, so a carry that
+    raises the decision's stamp stands for each id a later key counts from it. `with_ids`:
     memory ids the caller found at each key beyond those its versions and head hold, as
     records and edges keep them once a retention window took the versions
     (`_purge_group`). Answers the keys confirmed."""
@@ -716,8 +719,8 @@ async def _purge_group(
     (`store.BY_ID_TABLES`); an id a row of the namespace at another key holds is left out of
     every step by id, so that decision keeps what its id names, unless a head of the group's
     keys holds it (`_own_ids`). `asks_in`: the namespace that must hold every change
-    request of the keys' ids written since the key's stamp in `asks_since`, of those
-    `asks_of` names for each key when given, before the ClickHouse deletes run
+    request of the keys' ids written since the key's stamp in `asks_since`, or of the ids
+    `asks_of` names for each key in their place, before the ClickHouse deletes run
     (`_asks_held`)."""
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
@@ -1003,8 +1006,8 @@ async def _asks_held(
     since: Mapping[str, int],
     of: Mapping[str, Collection[str]] | None = None,
 ) -> None:
-    """AsksLeft naming each key whose `ids`, those `of` names for it when given, hold a
-    change request in `namespace`, written at a version newer than the key's stamp in
+    """AsksLeft naming each key whose `ids`, or the ids `of` names for it in their place,
+    hold a change request in `namespace`, written at a version newer than the key's stamp in
     `since` (0 for one it leaves out; an id two keys hold counts from the lower), that
     `held_in` holds at no version as new (`change_requests.not_held_in`). One written
     before the stamp was there for the copy or carry that drew it, and `held_in` lacks it
@@ -1015,7 +1018,7 @@ async def _asks_held(
     a group that finds one left runs neither and answers unconfirmed, for the next call to
     wait again."""
     if of is not None:
-        ids = {k: set(held) & set(of.get(k, ())) for k, held in ids.items()}
+        ids = {k: set(of.get(k, ())) for k in ids}
     every: dict[str, int] = {}
     for key, held in ids.items():
         stamp = since.get(key, 0)

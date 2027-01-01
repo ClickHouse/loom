@@ -783,11 +783,13 @@ async def test_a_purge_of_a_copy_beside_leftovers_keeps_the_copys_requests_where
     of a decision made there (`m-copy`), purged whole with the links to it dropped, since no
     store holds what it holds once its rows here are gone (`decision_moves.purge_left`).
     Fails when its ClickHouse deletes run while the store the copied decision stays in
-    (`asks_in`) lacks a change request of the copy's memory ids written since the move's
-    stamp, such as an ask filed on the copy, which the delete by id would take; when the
-    check counts or names the leftovers' ids, whose requests no store the decision stays in
-    holds; or when it is read outside the fence, or under Postgres before the wait for
-    content sends. Once that store holds them, the purge runs and confirms."""
+    (`asks_in`) lacks a change request of the decision's memory ids written since the
+    move's stamp (`asks_of`), such as an ask filed on the copy, which the delete by id
+    would take; when the check counts or names the leftovers' ids, whose requests no store
+    the decision stays in holds; when it leaves out an id of the decision this key does not
+    hold (`m-earlier`), whose request another key's purge counts from the stamp this
+    key's carry raises; or when it is read outside the fence, or under Postgres before the
+    wait for content sends. Once that store holds them, the purge runs and confirms."""
     moved: list[str | None] = []
 
     async def erase_purged(
@@ -801,7 +803,7 @@ async def test_a_purge_of_a_copy_beside_leftovers_keeps_the_copys_requests_where
     world.instant = True
     world.heads = {(ORG, *_key("team", "decision:a")): _head("m-copy")}
     world.incarnations = {"decision:a": {"m-copy"}}
-    world.asks_left = {"m-copy", "m-left"}
+    world.asks_left = {"m-earlier", "m-left"}
     args: dict[str, Any] = {
         "identity": store.EXTRACTOR,
         "lineage": True,
@@ -812,14 +814,15 @@ async def test_a_purge_of_a_copy_beside_leftovers_keeps_the_copys_requests_where
         "held_at": {"decision:a": 7},
         "with_ids": {"decision:a": {"m-copy", "m-left"}},
         "asks_in": "docs",
-        "asks_of": {"decision:a": {"m-copy"}},
+        "asks_of": {"decision:a": {"m-copy", "m-earlier"}},
         "asks_since": {"decision:a": 100},
     }
     keys = [_key("team", "decision:a")]
+    read = ("team", "docs", ["m-copy", "m-earlier"], {"m-copy": 100, "m-earlier": 100})
     with pytest.raises(app.AsksLeft) as left:
         await app.purge_keys(ORG, keys, **args)
-    assert left.value.ids == {"decision:a": frozenset({"m-copy"})}
-    assert world.asks_read == [("team", "docs", ["m-copy"], {"m-copy": 100})]
+    assert left.value.ids == {"decision:a": frozenset({"m-copy", "m-earlier"})}
+    assert world.asks_read == [read]
     deletes = ("embeddings", "rows", "after_graph", "reviews", "heads_delete", "mutations")
     assert not [step for step in world.log if step.startswith(deletes)]
     fenced = [step for step in world.log if step.endswith("@fence")]
@@ -828,8 +831,51 @@ async def test_a_purge_of_a_copy_beside_leftovers_keeps_the_copys_requests_where
     world.asks_left, world.asks_read = {"m-left"}, []
     world.log.clear()
     assert await app.purge_keys(ORG, keys, **args) == keys
-    assert world.asks_read == [("team", "docs", ["m-copy"], {"m-copy": 100})]
+    assert world.asks_read == [read]
     assert moved == [None]
+
+
+async def test_a_purge_of_a_copy_beside_leftovers_with_a_content_send_left_deletes_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres a change request is a content send, and one still on its way when the
+    wait for the namespace's content sends ends may land after the check and go with the
+    ClickHouse deletes by memory id. Fails when the purge of a key beside leftovers, which
+    drops the links to the key (no `moved_to`) and checks the copy's requests against the
+    store the decision stays in (`asks_in`), checks them or runs a ClickHouse delete with
+    such a send left: the group answers unconfirmed, as a move's purge does."""
+    moved: list[str | None] = []
+
+    async def erase_purged(org: str, ns: str, keys: list[str], *_: Any, **kw: Any) -> list[str]:
+        moved.append(kw.get("moved_to"))
+        return list(keys)
+
+    monkeypatch.setattr(app.decision_lineage_links, "erase_purged", erase_purged)
+    monkeypatch.setattr(app.pg, "enabled", lambda: True)
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-copy")}
+    world.incarnations = {"decision:a": {"m-copy"}}
+    world.sends_left = [["row"]]
+    args: dict[str, Any] = {
+        "identity": store.EXTRACTOR,
+        "lineage": True,
+        "cause": MOVED_CAUSE,
+        "pass_id": "p",
+        "vectors": "now",
+        "leased": {"m-copy", "m-left"},
+        "held_at": {"decision:a": 7},
+        "with_ids": {"decision:a": {"m-copy", "m-left"}},
+        "moved_to": None,
+        "asks_in": "docs",
+        "asks_of": {"decision:a": {"m-copy", "m-earlier"}},
+        "asks_since": {"decision:a": 100},
+    }
+    assert await app.purge_keys(ORG, [_key("team", "decision:a")], **args) == []
+    assert "sends@fence" in world.log
+    assert world.asks_read == []
+    deletes = ("embeddings", "rows", "after_graph", "reviews", "heads_delete", "mutations")
+    assert not [step for step in world.log if step.startswith(deletes)]
+    assert "announce" not in world.log and "residue" not in world.log
+    assert (moved, world.edge_writes, world.released) == ([], [], [True])
 
 
 async def test_a_moves_purge_with_a_content_send_left_checks_and_deletes_nothing(

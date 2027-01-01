@@ -2563,9 +2563,11 @@ what an earlier one left.
   `busy` while that store lacks such a request, the request in place. The narrowing reads
   the stamp once before it clears any key of the decision and passes it to each such
   purge and to its removal of the decision's own copy at another key
-  (`decision_moves.remove_moved`), which carries with it and leaves it stored. It deletes
-  the stamp, as their carries raised it, only once every key is clear, so a key left
-  `busy` finds it at a later run. The purge is confirmed only once none is left; each
+  (`decision_moves.remove_moved`), which carries with it and leaves it stored. Each checks
+  and carries the requests of every memory id of the decision, whichever its key holds: a
+  carry raises the stamp, which then stands for each id a later key counts from it. It
+  deletes the stamp, as their carries raised it, only once every key is clear, so a key
+  left `busy` finds it at a later run. The purge is confirmed only once none is left; each
   link another decision holds to the key is dropped, and the key stays `busy` while one
   still names it or its holders cannot be read, since the decision moved there next would
   be named by it. Such leftovers are no live decision's: a removal not confirmed

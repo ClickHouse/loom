@@ -1548,47 +1548,35 @@ async def _remove_moved(change: _Change, read: _Read, keys: Collection[str], fou
     names the decision in the collection again in each link to the key: never at a key of
     another decision's leftovers, whose links' holders would then name this decision.
     Where another decision's row stands, only the decision's own edges there go. A change
-    request filed on a copy since the stamp the move stored (`decision_moves.move_stamp`)
-    is carried to the collection with it, by a whole purge and a removal alike. The stamp
-    is read once before any key is cleared, passed to each, whose carries raise it in
-    place, and deleted here alone, once every key is clear: a removal leaves it stored, so
-    each key after it, or one left `busy` for a later run, carries with it. '' once none
-    is left; `busy` while one is, or `refused` for one a write made at its key since
-    keeps."""
+    request filed on a copy since the stamp the move stored is carried to the collection
+    with it, by a whole purge and a removal alike. Each key's carry takes the requests of
+    every id of the decision (`found.mine`), not only those the key holds, so a raise one
+    key's carry makes stands for each id a later key counts from it. The stamp is read
+    once before any key is cleared (`decision_moves.copies_of`), passed to each, whose
+    carries raise it in place, and deleted here alone, once every key is clear: a removal
+    leaves it stored, so each key after it, or one left `busy` for a later run, carries
+    with it. '' once none is left; `busy` while one is, or `refused` for one a write made
+    at its key since keeps."""
     if not keys:
         return ""
-    org, memory_id = change.org, str(read.head.memory_id)
-    copy_of = (change.collection, read.memory_key, memory_id)
-    stamps = await decision_moves.move_stamp(
-        org, read.memory_key, memory_id, from_store=change.collection
+    org = change.org
+    copies = await decision_moves.copies_of(
+        org, read.memory_key, str(read.head.memory_id), found.mine, from_store=change.collection
     )
     for at in sorted(keys):
         if at in found.other:
             there = (await decision_moves.extractor_heads(org, change.mirror, [at])).get(at)
             if there is None or str(there.memory_id) in found.mine:
                 left = await decision_moves.purge_left(
-                    org,
-                    change.mirror,
-                    at,
-                    found.every[at],
-                    copy_of=copy_of,
-                    copy_ids=found.mine,
-                    stamps=stamps,
+                    org, change.mirror, at, found.every[at], copy=copies
                 )
                 if left:
                     return left
                 continue
-        left = await decision_moves.remove_moved(
-            org,
-            read.memory_key,
-            from_store=change.collection,
-            to_store=change.mirror,
-            to_key=at,
-            stamps=stamps,
-        )
+        left = await decision_moves.remove_moved(org, copies, to_store=change.mirror, to_key=at)
         if left:
             return left
-    await decision_moves.drop_move_stamp(org, stamps)
+    await decision_moves.drop_move_stamp(org, copies)
     return ""
 
 
