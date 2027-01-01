@@ -47,7 +47,10 @@ _LOCK = (
     "SELECT state, payload FROM loom.jobs WHERE org = $1 AND id = $2 AND kind = $3 "
     "AND namespace = $4 FOR UPDATE"
 )
-_RECORDED = "SELECT bytes FROM loom.job_part_hashes WHERE org = $1 AND job_id = $2 AND seq = $3"
+_RECORDED = (
+    "SELECT payload_hash, bytes FROM loom.job_part_hashes "
+    "WHERE org = $1 AND job_id = $2 AND seq = $3"
+)
 _RECORD = """
 INSERT INTO loom.job_part_hashes (org, job_id, seq, payload_hash, bytes, put_id)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -204,6 +207,11 @@ class OverCap(Exception):
     """The part would take its batch past `code_scip_max_batch_bytes`."""
 
 
+class BatchRuns(Exception):
+    """The part is of an upload of another commit or part count than the one the job's run
+    applies now."""
+
+
 class OtherTier(Exception):
     """The part's producer names another tier than its job's, `producer`."""
 
@@ -247,10 +255,13 @@ async def record_part(
     """Record a part whose bytes have landed, under the job's row lock: its hash row with
     the put that stored it in the bucket (None for ClickHouse), and the job's counts.
     While the job is ready its batch fields follow the upload, as a pending batch's do
-    under the ClickHouse authority, and it falls due once complete; in any other state a
-    part outside its batch is not recorded. Returns the parts received and the batch's
-    part count; None when the job is gone or cancelled. OverCap when the part would take
-    the batch past `cap` bytes."""
+    under the ClickHouse authority, and it falls due once complete. An ended job is ready
+    again for a part that replaces the one recorded, or is one of another part count: its
+    run applied, or failed on, other parts than the upload's. One that repeats the part
+    recorded leaves it ended. Returns the parts received and the batch's part count; None
+    when the job is gone or cancelled. BatchRuns while a run applies the job as another
+    commit or part count, and OverCap when the part would take the batch past `cap`
+    bytes."""
     job = _id(batch.batch_id, namespace)
     async with pg.transaction() as conn:
         found = await conn.fetchrow(_LOCK, org, job, KIND, namespace)
@@ -260,7 +271,15 @@ async def record_part(
         held = str(payload.get("producer") or "")
         if watermark_key_for(held) != watermark_key_for(batch.producer):
             raise OtherTier(held)  # its recorded parts are read as the job's tier
-        if found["state"] == "ready":
+        state, shape = found["state"], (payload["commit_sha"], int(payload["total_parts"]))
+        if state == "running" and shape != (batch.commit_sha, batch.total_parts):
+            raise BatchRuns
+        recorded = await conn.fetchrow(_RECORDED, org, job, seq)
+        replaces = recorded is not None and str(recorded["payload_hash"]) != payload_hash
+        if state in ("done", "failed") and (replaces or shape[1] != batch.total_parts):
+            await conn.execute(_RETRY, org, job, KIND, namespace)
+            state, payload["handed_back"] = "ready", 0
+        if state == "ready":
             if batch.total_parts < int(payload["total_parts"]):
                 gone = await conn.fetchrow(_DROP_FROM, org, job, batch.total_parts)
                 payload["received"] -= int(gone["parts"])
@@ -268,7 +287,6 @@ async def record_part(
             payload |= batch.fields()
         total = int(payload["total_parts"])
         if seq < total:
-            recorded = await conn.fetchrow(_RECORDED, org, job, seq)
             before = 0 if recorded is None else int(recorded["bytes"] or 0)
             size_now = int(payload["bytes"]) - before + size
             if size_now > cap:

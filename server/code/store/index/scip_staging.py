@@ -7,8 +7,9 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
-from typing import Any, NotRequired, TypedDict, cast
+from typing import Any, NamedTuple, NotRequired, TypedDict, cast
 
+from server.code.domain.index.blame_range import sha_text
 from server.code.store.index.base import CodeRepoBase
 from server.core import org_registry
 from server.core.ch import own_write_reads
@@ -49,8 +50,33 @@ class ScipPart(TypedDict):
     stored_at: NotRequired[datetime]
 
 
+class StoredPart(NamedTuple):
+    """The newest copy of one part stored: its content hash, and its stamp; "" and the
+    epoch for a part with none."""
+
+    payload_hash: str
+    stored_at: datetime
+
+
 class ScipStagingMixin(CodeRepoBase):
     """Staged SCIP uploads."""
+
+    async def stored_scip_part(self, org: str, ns: str, batch_id: str, seq: int) -> StoredPart:
+        """The newest copy of the batch's part at `seq`, one another replica stored a moment
+        ago included; its payload is not read."""
+        with own_write_reads():
+            row = await self._ch.query_one(
+                """
+                SELECT toString(argMax(payload_hash, created_at)) AS payload_hash,
+                       max(created_at) AS stored_at
+                FROM loom.code_scip_parts
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND batch_id = {bid:UUID} AND seq = {seq:UInt32}
+                """,
+                {"org": org, "ns": ns, "bid": batch_id, "seq": seq},
+            )
+        assert row is not None  # an aggregate over no row is a row
+        return StoredPart(sha_text(row["payload_hash"]), row["stored_at"])
 
     async def insert_scip_part(
         self,
@@ -60,21 +86,14 @@ class ScipStagingMixin(CodeRepoBase):
         seq: int,
         payload: str,
         payload_hash: str,
+        *,
+        copy: StoredPart | None = None,
     ) -> None:
-        """Store one part, stamped past every copy of it stored: the stamp is in whole
-        seconds of the writer's clock, and a part sent again is the newest (`scip_parts`)
-        in the second of the one it replaces, and from a host whose clock is behind."""
-        with own_write_reads():  # the copy may have landed a moment ago elsewhere
-            row = await self._ch.query_one(
-                """
-                SELECT max(created_at) AS stored FROM loom.code_scip_parts
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND batch_id = {bid:UUID} AND seq = {seq:UInt32}
-                """,
-                {"org": org, "ns": ns, "bid": batch_id, "seq": seq},
-            )
-        now = _now()
-        stored = row["stored"] if row else now - timedelta(seconds=1)  # 1970 for no copy
+        """Store one part, stamped past `copy`, its newest copy stored, read here unless the
+        caller read it: the stamp is in whole seconds of the writer's clock, and a part sent
+        again is the newest (`scip_parts`) in the second of the one it replaces, and from a
+        host whose clock is behind."""
+        copy = copy or await self.stored_scip_part(org, ns, batch_id, seq)
         await self._ch.insert(
             "loom.code_scip_parts",
             [
@@ -85,7 +104,7 @@ class ScipStagingMixin(CodeRepoBase):
                     "seq": seq,
                     "payload": payload,
                     "payload_hash": payload_hash,
-                    "created_at": max(now, stored + timedelta(seconds=1)),
+                    "created_at": max(_now(), copy.stored_at + timedelta(seconds=1)),
                 }
             ],
         )

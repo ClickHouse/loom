@@ -21,6 +21,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.code.api.models_ingest import CodeScipIngestInput, CodeScipIngestOutput
+from server.code.app import ingest
 from server.code.app.index import entry_lock, gitrepo, scip_delta
 from server.code.app.index.compiler_tier import TierDegraded
 from server.code.app.index.output_mask import Unmasked
@@ -48,6 +50,7 @@ from server.code.workers import scip_go_delta as go_worker
 from server.core.ch import get_client, sequential_reads_active
 from server.core.errors import BackendUnavailableError
 from server.core.versions import next_version
+from server.settings import settings
 from tests.integration._resources import own_scip_batches, unique_org
 from tests.unit.code_fixtures import repo_config
 
@@ -6049,6 +6052,8 @@ async def test_parts_replaced_by_others_of_their_commit_and_tier_are_applied_by_
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "pending"
     if when != "moved":  # no move vouched for the parts the upload replaced
         assert await repo.get_state(org, ns, "scip_commit_ts") == ""
+    if when == "read":  # and none of their rows was written
+        assert await _names(repo, org, ns, TS) == set()
     await _apply_uploads(org, monkeypatch, None)
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
     assert await repo.get_state(org, ns, "scip_commit_ts") == C2
@@ -6203,6 +6208,111 @@ async def test_a_named_batch_an_upload_left_half_replaced_fails_and_holds_up_no_
     assert (await repo.get_scip_batch(org, ns, after) or {}).get("status") == "applied"
     assert await repo.get_state(org, ns, "scip_commit_ts") == C2
     assert await repo.scip_stale_paths(org, ns, [TS, other]) == {TS}
+
+
+async def _send(
+    org: str, ns: str, batch: str, commit: str, parts: list[str], seq: int
+) -> CodeScipIngestOutput:
+    """Send the part at `seq` of `parts` through `code.scip_ingest`, as an uploader does."""
+    return await ingest.handle_code_scip_ingest(
+        CodeScipIngestInput(
+            org=org,
+            namespace=ns,
+            batch_id=batch,
+            seq=seq,
+            total_parts=len(parts),
+            commit_sha=commit,
+            payload=parts[seq],
+            producer="scip-typescript",
+        )
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seen", ["sent-again", "lagging-poll"])
+async def test_a_batch_applied_before_a_later_one_is_not_applied_again_over_it(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, seen: str
+) -> None:
+    """A pass applies the batch of `a`, then the one of `b`. The uploader sends `a`'s part
+    once more, the same bytes, as after a request that timed out, and the pass runs between
+    the part and the read of the batch's record after it; or the next poll is answered by
+    a replica that still holds `a`'s batch pending. `a`'s batch stays applied, and the
+    watermark stays at `b`, whose file reads current."""
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS])
+    org, ns = unique_org("scip-ts-repeat"), "code-ts-repeat"
+    _entry(monkeypatch, org, ns, git_dir)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["b"], blobs["b"])
+    batch, later = str(uuid.uuid4()), str(uuid.uuid4())
+    part = ScipDelta(commit=c["a"], files=[_symbol_file(TS, "a.f")]).model_dump_json()
+    newer = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(TS, "b.f")]).model_dump_json()
+    with monkeypatch.context() as patch:  # in this order in the poll
+        patch.setattr(scip_staging, "_now", lambda: _ago(150))
+        await _send(org, ns, batch, c["a"], [part], 0)
+    await _send(org, ns, later, c["b"], [newer], 0)
+    insert, poll = CodeRepo.insert_scip_part, CodeRepo.pending_scip_batches
+    polled: list[Any] = []
+
+    async def lands(self: CodeRepo, *args: Any, **kw: Any) -> None:
+        await insert(self, *args, **kw)
+        await _apply_uploads(org, monkeypatch, None)
+
+    async def polls(self: CodeRepo, **kw: Any) -> Any:
+        polled[:] = polled[:1] or await poll(self, **kw)  # then `a`'s batch alone
+        return polled
+
+    with monkeypatch.context() as patch:
+        if seen == "sent-again":
+            patch.setattr(CodeRepo, "insert_scip_part", lands)
+            assert (await _send(org, ns, batch, c["a"], [part], 0)).complete
+        else:
+            patch.setattr(CodeRepo, "pending_scip_batches", polls)
+            await _apply_uploads(org, monkeypatch, None)
+        await _apply_uploads(org, monkeypatch, None)
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
+    assert await repo.scip_stale_paths(org, ns, [TS]) == set()
+    assert await _names(repo, org, ns, TS) == {"b.f"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("half", ["reads", "does-not-read"])
+async def test_an_upload_a_pass_read_half_of_is_applied_once_it_is_whole(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, half: str
+) -> None:
+    """An upload sends a pending batch of two parts again, and a pass runs between its
+    two. Where its first part reads as a delta beside the old second one, the pass applies
+    the two and the batch is settled; where it does not, and the second comes past the time
+    it is waited for, the batch fails. The second part replaces the one the pass read either
+    way: the batch is pending again, and the next pass applies the upload whole."""
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    org, ns, other = unique_org("scip-ts-halves"), "code-ts-halves", "web/b.ts"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, other], _ago(180))
+
+    def parts(tag: str, cut: int) -> list[str]:
+        files = [_symbol_file(TS, f"app.{tag}"), _symbol_file(other, f"b.{tag}")]
+        whole = ScipDelta(commit=C1, files=files).model_dump_json()
+        at = whole.index(other) + cut
+        return [whole[:at], whole[at:]]
+
+    batch, old = str(uuid.uuid4()), parts("old", 0)
+    new = parts("new", 0 if half == "reads" else len(other) + 1)
+    for seq in (0, 1):
+        await _send(org, ns, batch, C1, old, seq)
+    await _send(org, ns, batch, C1, new, 0)
+    with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
+        patch.setattr(scip_apply, "_PARTS_LAND_S", -2.0)
+        await scip_apply._run(scip_apply.CodeScipApplyResult())
+    settled = "applied" if half == "reads" else "failed"
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == settled
+    assert (await _send(org, ns, batch, C1, new, 1)).complete
+    await _apply_uploads(org, monkeypatch, None)
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await _names(repo, org, ns, TS) == {"app.new"}
+    assert await _names(repo, org, ns, other) == {"b.new"}
+    assert await repo.scip_stale_paths(org, ns, [TS, other]) == set()
 
 
 @pytest.mark.asyncio

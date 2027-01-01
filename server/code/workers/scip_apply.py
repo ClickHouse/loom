@@ -261,10 +261,6 @@ class PartsAtOdds(ValidationError):
     or those of two uploads under its ID, one of them still landing (`_landing`)."""
 
 
-class PartsOfAnotherCommit(PartsAtOdds):
-    """The parts are a delta of another commit."""
-
-
 # not a setting: past the 60 s the uploader gives a part's request (`scip_to_delta.py`)
 _PARTS_LAND_S = 120.0
 
@@ -281,11 +277,12 @@ async def _as_recorded(
 ) -> PendingScipBatch | None:
     """The batch with the version of its record, read after its parts, which the end of its
     apply writes its own record past (`upsert_scip_batch`'s `past`). None, the batch left
-    pending for a poll that reads the record and the parts together, when an upload sent
+    as it is for a poll that reads the record and the parts together, when an upload sent
     the batch again since the poll: the record names another commit, part count or tier
     (the parts name no producer, so the apply would read another tier's as the polled
     one's), or the parts stored are not those of `digest`. None too when either cannot be
-    read."""
+    read, or when the record is settled: a replica behind answered the poll, and the batch
+    applied again could take its tier's watermark back to its commit."""
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
         with own_write_reads():
@@ -298,12 +295,16 @@ async def _as_recorded(
             caller_text(e),
         )
         return None
-    if stored != digest:
+    settled = now is not None and str(now.get("status")) != "pending"
+    if stored != digest or settled or (now is not None and _sent_as(now) != _sent_as(batch)):
+        logger.info(
+            "code_scip_apply: batch %s waits: %s since the poll",
+            batch["batch_id"],
+            "it was settled" if settled else "an upload sent it again",
+        )
         return None
     if now is None:
         return batch
-    if _sent_as(now) != _sent_as(batch):
-        return None
     return cast("PendingScipBatch", {**batch, "version": now.get("version")})
 
 
@@ -317,7 +318,7 @@ def _sent_as(batch: ScipBatch) -> tuple[str, int, str]:
 def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
     """The batch's delta from its parts, in seq order, each checked against its hash, and
     against the tier its producer names and the commit its record names, before the
-    apply writes a row (`PartsOfAnotherCommit`). Either may spell the commit by a prefix of
+    apply writes a row (`PartsAtOdds`). Either may spell the commit by a prefix of
     the other: the delta's commit is then the longer, which the watermark moves to and
     whose ancestry decides whether the batch is late. The parts' commit is a commit id by
     the rule the record's is (`git_sha`), or the watermark would hold a value no build
@@ -350,7 +351,7 @@ def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
         )
     short, full = sorted((named, commit), key=len)
     if not (short and full.startswith(short)):  # either may be an abbreviated id
-        raise PartsOfAnotherCommit(
+        raise PartsAtOdds(
             f"the batch's parts are a delta of {named[:12] or 'none'}, not of the commit its"
             f" record names, {commit[:12]}"
         )

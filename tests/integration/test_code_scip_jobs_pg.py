@@ -456,13 +456,16 @@ async def test_hash_rows_follow_reuploads_and_the_batchs_part_count(ch: _ClickHo
     assert await _due(batch) == "infinity"
     assert await _claim() == []
 
-    # Outside ready, a part past the batch's count is not recorded.
+    # While a run applies the batch, a part of another count is refused, to send again.
     await _upload(batch, 1, total=2, payload="dd")
     (run,) = await _claim()
-    late = await _upload(batch, 2, total=3, payload="ee")
-    assert (late.parts_received, late.total_parts) == (2, 2)
+    with pytest.raises(OverloadedError, match="is being applied"):
+        await _upload(batch, 2, total=3, payload="ee")
     assert sorted(await _hashes(batch)) == [0, 1]
     await jobs.complete(run)
+    late = await _upload(batch, 2, total=3, payload="ee")
+    assert (late.parts_received, late.total_parts, late.complete) == (3, 3, True)
+    assert (await _job(batch))["state"] == "ready"  # its run applied two parts
 
 
 async def test_a_part_of_another_tier_is_refused_and_leaves_the_job_as_it_is(
@@ -504,7 +507,7 @@ async def test_the_upload_lease_is_reported_in_every_state(ch: _ClickHouse) -> N
     }
     for batch in (ready, running, done):
         ch.hold, ch.held = asyncio.Event(), asyncio.Event()
-        upload = asyncio.create_task(_upload(batch, 0, total=2))
+        upload = asyncio.create_task(_upload(batch, 0, total=2 if batch == ready else 1))
         await ch.held.wait()
         leases = await _leases()
         ch.hold.set()
@@ -532,7 +535,10 @@ async def test_a_reupload_during_a_run_keeps_the_runs_lease_and_batch(ch: _Click
     _, (run,) = await jobs.claim(KIND, limit=1, lease_s=120)
     before = await _job(batch)
     for payload in ("{}", DELTA):
-        reply = await _upload(batch, 0, total=3, payload=payload)
+        for other in ({"total": 3}, {"total": 1, "commit": "b" * 40}):
+            with pytest.raises(OverloadedError, match="is being applied"):
+                await _upload(batch, 0, payload=payload, **other)
+        reply = await _upload(batch, 0, total=1, payload=payload)
         assert (reply.parts_received, reply.total_parts) == (1, 1)
         assert (await _hashes(batch))[0][0] == _sha(payload)
     after = await _job(batch)
@@ -817,6 +823,52 @@ async def test_a_batch_sent_again_in_parts_applies_once_the_last_of_them_is_reco
     await _lease_passed(batch)
     assert (await _apply_pass()).batches_applied == 1
     assert (await _status(batch)).status == "applied"
+
+
+@pytest.mark.parametrize("ended", ["done", "failed"])
+@pytest.mark.parametrize("shape", ["the-other-half", "fewer-parts"])
+async def test_an_upload_an_ended_run_read_half_of_is_applied_once_it_is_whole(
+    ch: _ClickHouse, ended: str, shape: str
+) -> None:
+    """A run read the first new part of an upload that sends the batch again beside the old
+    second one, and ended the job, applied or failed, before the second came. That part, or
+    one of a smaller count, replaces what the run read: the job is ready again, and its
+    next run applies the upload whole. The same part sent once more changes nothing."""
+    batch = _batch()
+    for seq, payload in enumerate(_parts(2)):
+        await _upload(batch, seq, payload=payload)
+    newer = DELTA[:-1] + " }"
+    await _upload(batch, 0, payload=newer[:5])
+    (run,) = await _claim()
+    await (jobs.complete(run) if ended == "done" else jobs.fail(run, "VALIDATION_FAILED: x"))
+    seq, total, payload = (1, 2, newer[5:]) if shape == "the-other-half" else (0, 1, newer)
+    reply = await _upload(batch, seq, total=total, payload=payload)
+    assert (reply.parts_received, reply.total_parts, reply.complete) == (total, total, True)
+    job = await _job(batch)
+    assert (job["state"], job["attempts"]) == ("ready", 0)
+    assert (await _apply_pass()).batches_applied == 1
+    assert [commit for _, _, commit in ch.states] == [SHA]
+    await _upload(batch, seq, total=total, payload=payload)
+    assert (await _job(batch))["state"] == "done"
+
+
+async def test_a_part_recorded_after_the_run_that_missed_it_ended_makes_the_job_ready(
+    ch: _ClickHouse,
+) -> None:
+    """The upload takes the running job's lease and stores its part, and the run ends the
+    job done before the part is recorded: the part replaces the one the run applied."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA)
+    (run,) = await _claim()
+    ch.hold, ch.held = asyncio.Event(), asyncio.Event()
+    upload = asyncio.create_task(_upload(batch, 0, total=1, payload=DELTA[:-1] + " }"))
+    await ch.held.wait()
+    assert await pg_scip_jobs.complete(run, {0: _sha(DELTA)})
+    ch.hold.set()
+    assert (await upload).complete
+    ch.hold = None
+    assert (await _job(batch))["state"] == "ready"
+    assert (await _apply_pass()).batches_applied == 1
 
 
 @pytest.mark.parametrize("when", ["applied", "moved"])

@@ -32,6 +32,7 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.compiler_tiers import watermark_key_for
 from server.code.domain.index.scip_jobs import BATCH_STATUS
 from server.code.store.index import CodeRepo, pg_scip_jobs, scip_objects, upload_jobs
+from server.code.store.index.scip_staging import ScipBatch
 from server.core import errors, leases, pg, pg_lease, rmt_carry
 from server.core.background import TaskSet
 from server.core.ch import own_write_reads
@@ -378,25 +379,37 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
         return await _ingest_job(repo, org, ns, input, payload_hash, payload_bytes)
     with own_write_reads():  # a record another replica wrote a moment ago counts
         existing = await repo.get_scip_batch(org, ns, input.batch_id)
-    open_before = existing is None or str(existing.get("status")) == "pending"
+    created = False
     if existing is None:
-        held, created = await _reserve_batch(repo, org, ns, input)
-    else:
-        held, created = str(existing.get("producer") or ""), False
+        existing = await _reserve_batch(repo, org, ns, input)
+        created = existing is None
+    held = str(existing.get("producer") or "") if existing else input.producer
     if watermark_key_for(held) != watermark_key_for(input.producer):
         raise _other_tier(input, held)
-    await repo.insert_scip_part(org, ns, input.batch_id, input.seq, input.payload, payload_hash)
+    copy = await repo.stored_scip_part(org, ns, input.batch_id, input.seq)
+    # What the apply read of the batch, or reads now, is not what the upload sends: the
+    # batch is pending again even where it was settled. A part that repeats the one stored,
+    # as a request sent again does, or that comes once the batch's parts expired, leaves a
+    # settled batch so: applied again it would take the tier's watermark back to its commit.
+    replaces = existing is not None and (
+        int(existing["total_parts"]) != input.total_parts
+        or copy.payload_hash not in ("", payload_hash)
+    )
+    if replaces and not _is_pending(existing):
+        # Before the part: one stored whose insert got no answer is sent again, and then
+        # repeats itself.
+        await _record_batch(repo, org, ns, input, existing)
+    await repo.insert_scip_part(
+        org, ns, input.batch_id, input.seq, input.payload, payload_hash, copy=copy
+    )
     if not created:
         # Upsert the batch bookkeeping row (idempotent re-uploads refresh it), read again
-        # after the part. A batch settled before this part stays so; one the apply settled
-        # while the part landed may have been read without it, so it is pending again. The
-        # record a first upload reserved names this part's fields already.
+        # after the part, as the apply may have settled the batch meanwhile. The record a
+        # first upload reserved names this part's fields already.
         with own_write_reads():
             existing = await repo.get_scip_batch(org, ns, input.batch_id)
-        if open_before or existing is None or str(existing.get("status")) == "pending":
-            await _record_batch(
-                repo, org, ns, input, existing.get("created_at") if existing else None
-            )
+        if replaces or _is_pending(existing):
+            await _record_batch(repo, org, ns, input, existing)
     with own_write_reads():
         received = await repo.scip_parts_received(org, ns, input.batch_id, input.total_parts)
     return CodeScipIngestOutput(
@@ -407,20 +420,24 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
     )
 
 
+def _is_pending(batch: ScipBatch | None) -> bool:
+    return batch is None or str(batch.get("status")) == "pending"
+
+
 # not a setting: with `settle_writes` the block ends `rmt_carry.send_bound_s()` before the
-# TTL (24.5 s at the defaults, 5.5 s of 30 left for the read and the insert); much less
+# TTL (24.5 s at the defaults, 5.5 s of 30 left for the reads and the insert); much less
 # leaves it none, so every first upload of a batch would fail
 _RESERVE_TTL_S = 30.0
-"""The claim on a new batch's ID: one read and one insert run under it, and the insert
+"""The claim on a new batch's ID: two reads and one insert run under it, and the insert
 ends before the claim's TTL or keeps the key until it expires (`settle_writes`), so the
 next holder reads the record."""
 
 
 async def _reserve_batch(
     repo: CodeRepo, org: str, ns: str, input: CodeScipIngestInput
-) -> tuple[str, bool]:
-    """The producer of the batch's record and whether this upload created it. A batch no
-    upload has created yet gets its pending record, naming this upload's producer, before
+) -> ScipBatch | None:
+    """The batch's record as another upload created it, or None where this one did. A batch
+    no upload has created yet gets its pending record, naming this upload's producer, before
     its first part lands, under a claim on its ID: of two first uploads of one ID the
     first reserves the batch's tier, and the other reads that record under the claim and
     is refused, as a job's row is created under the Postgres authority
@@ -436,17 +453,16 @@ async def _reserve_batch(
             )
         with own_write_reads():
             existing = await repo.get_scip_batch(org, ns, input.batch_id)
-        if existing is not None:
-            return str(existing.get("producer") or ""), False
-        await _record_batch(repo, org, ns, input, None)
-    return input.producer, True
+        if existing is None:
+            await _record_batch(repo, org, ns, input, None)
+    return existing
 
 
 async def _record_batch(
-    repo: CodeRepo, org: str, ns: str, input: CodeScipIngestInput, created_at: datetime | None
+    repo: CodeRepo, org: str, ns: str, input: CodeScipIngestInput, held: ScipBatch | None
 ) -> None:
-    """The batch's pending record with the part's fields, keeping `created_at`, or stamped
-    now for None."""
+    """The batch's pending record with the part's fields, created when the record it replaces,
+    `held`, was, or now for None."""
     await repo.upsert_scip_batch(
         org,
         ns,
@@ -456,7 +472,7 @@ async def _record_batch(
         total_parts=input.total_parts,
         status="pending",
         producer=input.producer,
-        created_at=created_at,
+        created_at=held.get("created_at") if held else None,
     )
 
 
@@ -542,6 +558,12 @@ async def _ingest_job(
         raise _over_cap(cap) from None
     except pg_scip_jobs.OtherTier as e:
         raise _other_tier(input, e.producer) from None
+    except pg_scip_jobs.BatchRuns:
+        raise OverloadedError(
+            f"scip batch {input.batch_id} is being applied as another commit or part count;"
+            " send the part again once it has ended, or the upload under a batch_id of its own",
+            retry_after_s=30,
+        ) from None
     if recorded is None:
         raise _batch_gone(input.batch_id)
     received, total = recorded

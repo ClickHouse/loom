@@ -1586,7 +1586,7 @@ memory the workers process has. The full index of such a tree takes about an hou
   a later delta that applies a file ends its mark; under the ClickHouse authority a batch
   the tier's `<watermark>_applying` key still names when it fails, or whose key cannot be
   read then, stays pending instead, and the next pass applies it again. So does a batch an
-  upload sends again under its ID while it applies. One whose parts read as no delta of
+  upload sends again with other parts, while it applies or after. One whose parts read as no delta of
   its commit waits until two minutes after its newest part, as the rest of such an upload
   may follow, and then fails, named by the key or not: the tier's next batch or native pass
   marks the files an earlier attempt of it wrote. Under the Postgres
@@ -3700,13 +3700,19 @@ stale at the batch's commit, until a build that compiled its bytes applies it; w
 read of the mirror fails, the batch waits for one that works before it retires any row
 of the round. Parts sent
 again under a pending batch's ID make another batch to the apply: before it applies them,
-it marks stale the files an earlier attempt of the batch wrote. Parts that are a delta of
-another commit than the batch's record names apply nothing: the batch stays pending when
-the record has moved on to that commit, as the upload that sent them writes it after
-them, and is recorded failed otherwise, as is a batch whose record names no commit. A
-batch whose record, read again after its parts, names another commit or a producer of
-another tier stays pending too, and `code.scip_ingest` refuses a part whose producer
-names another tier than the batch's: its parts name no producer. A batch's first part
+it marks stale the files an earlier attempt of the batch wrote. The batch stays pending,
+and no watermark moves, where the record, read again after its parts, names another
+commit, part count or a producer of another tier, or where an upload replaced a part the
+apply read, until the watermark moves. Parts that are no delta of the commit the record
+names apply nothing: the rest of an upload may follow them, so the batch fails only two
+minutes after its newest part. A batch whose record names no commit fails at once. Once a
+batch is applied or failed, a part that replaces the one stored, or one of another part
+count, makes it pending again, and the next pass applies what is stored then; a part that
+repeats the one stored, or that finds none stored, leaves it as it is. Under the Postgres
+authority `code.scip_ingest` answers 503 to a part of another commit or part count than
+the batch a run is applying: send it again once that run has ended. Under either
+authority it refuses a part whose producer names another tier than the batch's: its
+parts name no producer. A batch's first part
 writes its record, naming its producer, before the part lands, under a claim on the
 batch's ID, so of two first uploads of one ID the later reads the earlier's record and is
 refused.

@@ -15,6 +15,7 @@ store that keeps the parts, and the claim on a new batch's ID, in memory.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -24,6 +25,7 @@ from fastapi.testclient import TestClient
 import server.transport.mcp as mcp
 import server.transport.mcp_call as mcp_call
 from server.code.app import ingest, paths_ingest
+from server.code.store.index.scip_staging import StoredPart
 from server.operations.capabilities import capability_snapshot
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS, MCP_TOOLSETS
@@ -63,9 +65,12 @@ class _Store:
         self.batch: dict[str, Any] | None = None
 
     async def insert_scip_part(
-        self, org: str, ns: str, batch_id: str, seq: int, payload: str, payload_hash: str
+        self, org: str, ns: str, batch_id: str, seq: int, payload: str, payload_hash: str, **_: Any
     ) -> None:
         self.parts[(ns, seq)] = payload
+
+    async def stored_scip_part(self, org: str, ns: str, batch_id: str, seq: int) -> StoredPart:
+        return StoredPart("", datetime(1970, 1, 1))
 
     async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
         return self.batch

@@ -338,10 +338,10 @@ class NamedBatch(NamedTuple):
     """The batch a tier's `applying_key` names (`named_batch`): its ID, "" for none, the
     commit it applies, `owed`, whether its move is still owed ("pending" while it is
     pending with every part in, "expired" once a part or its record expired before its
-    move, or once it was recorded failed with the key still naming it, as a build before
-    this one records it, with no marks, or a job under the Postgres authority whose runs
-    reached their cap, or for a native pass's apply until its move landed; "" when it was
-    recorded applied, or that move landed),
+    move, or once it was recorded failed with the key still naming it, with no marks, as
+    a batch whose parts no apply takes is, or one a build before this one recorded, or a
+    job under the Postgres authority whose runs reached their cap, or for a native pass's
+    apply until its move landed; "" when it was recorded applied, or that move landed),
     `since`, the version the rows of every attempt of it are read from: the earlier of
     the key row's and its upload's (`named_detail`), less the clock margin
     (`named_since`), and `digest`, the digest of the parts its apply read

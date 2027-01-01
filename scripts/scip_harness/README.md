@@ -398,7 +398,8 @@ checkout, where a relative entry would find a file the repository committed.
 `scip_ts_paths.py <checkout>` first — it derives `compilerOptions.paths` from
 the workspace packages' `exports` (dist → src) into each consumer's
 `tsconfig.json` (backups beside them; `--restore` puts them back, those a killed run left
-too, and replaces no config a run did not write; a config that is a
+too, and replaces no config a run did not write; it leaves one a run of an earlier release
+patched, which records no backup: check that one out again; a config that is a
 link is replaced for the run, and the file it leads to is not written; a file of the
 project's own named `<config>.scip-bak` that holds just what the config does is taken for a
 backup, and removed) — or build the
