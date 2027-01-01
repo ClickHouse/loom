@@ -67,6 +67,9 @@ MASKED: Final = {t.removeprefix("content."): s for t, s in CONTENT_MASKS.items()
 DAILY_MASKED: Final = {t.removeprefix("content."): s for t, s in CONTENT_DAILY_MASKS.items()}
 # The staged states whose run hands its keys over.
 DAILY_STATES: Final = frozenset(s for states in DAILY_MASKED.values() for s in states)
+# How long `pass_sets` keeps a run's keys, its TTL: a handed run no daily step reads leaves
+# this long after it was handed over.
+SETS_KEPT: Final = timedelta(days=30)
 # Every table a dropped namespace leaves but its `placement` row, which stays as evidence,
 # and `pass_sets`, whose partitions go by run.
 DROPPED: Final = tuple(
@@ -437,6 +440,24 @@ _HANDED_RUNS = (
 )
 
 
+_OLDEST_HANDED = (
+    "/* content:handed_oldest */ SELECT ins_time FROM pass_sets "
+    f"WHERE org_id = 0 AND ns_id = 0 AND kind = '{HANDED}' ORDER BY ins_time LIMIT 1"
+)
+# A late daily step's keys of one namespace, staged again from its heads whenever they were
+# written: each version whose newest head, read under the decision settings, is in a state
+# the step takes, one row of that state. The step reads no head row below the newest.
+_RESTAGE = """/* content:restage */
+INSERT INTO pass_sets (org_id, ns_id, run, kind, doc_key, content_version, org, namespace)
+SELECT org_id, ns_id, {run:UInt64}, toString(argMax(state, head_version)) AS newest, doc_key,
+       content_version, any(org), any(namespace)
+FROM heads
+WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
+GROUP BY org_id, ns_id, doc_key, content_version
+HAVING newest IN {states:Array(String)}
+"""
+
+
 async def hand_over(c: ch.ContentShardClient, run: int) -> None:
     """Hand run `run`'s keys of `DAILY_STATES` to the daily step: its `handed` row, of org
     and namespace 0, in the partition the run keeps, which the step drops."""
@@ -456,6 +477,20 @@ async def hand_over(c: ch.ContentShardClient, run: int) -> None:
 async def handed_runs(c: ch.ContentShardClient) -> list[int]:
     """The runs that handed their keys over, in order."""
     return [int(r["run"]) for r in await c.query_all(_HANDED_RUNS)]
+
+
+async def oldest_handed(c: ch.ContentShardClient) -> datetime | None:
+    """When the oldest run that handed its keys over and still keeps them did so, or None."""
+    row = await c.query_one(_OLDEST_HANDED)
+    return None if row is None else utc(row["ins_time"])
+
+
+async def restage(c: ch.ContentShardClient, run: int, org_id: int, ns_id: int) -> None:
+    """Stage under run `run` every ended version of namespace `ns_id` of org `org_id` that
+    the daily step takes, by its newest head (`_RESTAGE`)."""
+    params = {"run": run, "org_id": org_id, "ns_id": ns_id, "states": sorted(DAILY_STATES)}
+    # A retry selects again what a cut attempt left, as `stage` does.
+    await c.execute(_RESTAGE, params, dedup=False)
 
 
 async def mask_handed(
@@ -910,11 +945,13 @@ GROUP BY p.org_id
 
 
 # The pass marks of a shard's compaction cadence, under org and namespace 0: when its masked
-# parts were last rewritten (`REWRITE`), when its space pass last ran (`SPACE`) and when the
-# masking pass's daily step last ran (`POSTINGS`).
+# parts were last rewritten (`REWRITE`), when its space pass last ran (`SPACE`), when the
+# masking pass's daily step last ran (`POSTINGS`) and when a late step last staged every
+# ended version on the shard again (`RESTAGED`).
 REWRITE: Final = "rewrite"
 SPACE: Final = "space"
 POSTINGS: Final = "postings"
+RESTAGED: Final = "restaged"
 # The sealed table the space pass rewrites, whose masked rows no compaction does.
 SPACE_TABLE: Final = "segments"
 
@@ -941,7 +978,7 @@ class Share:
 
 
 def shard_mark_row(pass_: str, at: datetime) -> dict[str, Any]:
-    """The shard's `pass_` mark (`REWRITE`, `SPACE`, `POSTINGS`) at `at`."""
+    """The shard's `pass_` mark (`REWRITE`, `SPACE`, `POSTINGS`, `RESTAGED`) at `at`."""
     return mark_row(0, 0, {"org": "", "namespace": ""}, pass_, at, UUID(int=0))
 
 
