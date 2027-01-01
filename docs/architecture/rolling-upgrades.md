@@ -35730,7 +35730,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_knowledge_sources.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1158. **A legal hold's counts go whole only to a caller whose labels hide no document of
+1351. **A legal hold's counts go whole only to a caller whose labels hide no document of
       its namespace, and a source's hold count covers the documents its caller is served**
       (no migration, no setting, no stored form; wire fields `counts_withheld` on a hold
       and on `would_run`, `hold_counts_withheld` on a source entry, and every hold count
@@ -35769,7 +35769,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1160. **A source read answers its governance counts only to a caller whose labels hide no
+1352. **A source read answers its governance counts only to a caller whose labels hide no
       document of the namespace, and in an org that may hold a labelled row a change waits
       its hour by its values alone** (no migration, no setting, no stored form; wire field
       `counts_withheld` on a `knowledge.source.list` entry and on `knowledge.source.inspect`;
