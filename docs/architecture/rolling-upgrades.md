@@ -37805,7 +37805,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       drafts by their address again. `tests/unit/test_draft_reads_own_label.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1413. **`knowledge.inspect` counts a source once, by the document row its caller is
+1415. **`knowledge.inspect` counts a source once, by the document row its caller is
       served, and leaves out a moved document's tombstone while the moved row waits on
       its publication** (no migration, no setting, no wire field; no stored row changes
       shape; `inspect._per_source`, `documents._moved_unpublished`). On N the job reads
