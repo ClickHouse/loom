@@ -426,7 +426,8 @@ export interface CatalogCard {
   /** Set where the server withheld the copies the card and its items counted, and the
    *  spend booked for them, from a caller whose labels may hide a document of the
    *  namespace: `documents`, `cost_30d`, each item's `documents`, `oldest_at` and
-   *  `newest_at` read null. Absent otherwise. */
+   *  `newest_at` read null, and `mode_advice` holds no `signals` and no `demote_live`
+   *  move. Absent otherwise, and when the request asked for none of those parts. */
   counts_withheld?: boolean;
 }
 

@@ -2475,6 +2475,71 @@ def test_the_catalogue_asks_the_label_scope_only_of_a_namespace_with_a_shared_so
     assert seen == asked
 
 
+@pytest.mark.parametrize(
+    ("fields", "admin", "decided"),
+    [
+        (["clocks"], True, False),
+        (["mode"], True, False),
+        (["cost_30d"], False, False),
+        (["cost_30d"], True, True),
+        (["items"], False, True),
+        (["progress"], False, True),
+        (["mode_advice"], False, True),
+    ],
+)
+def test_the_catalogue_decides_a_namespace_s_counts_only_for_a_part_that_reads_them(
+    monkeypatch: pytest.MonkeyPatch, fields: list[Any], admin: bool, decided: bool
+) -> None:
+    """Fails when a catalogue read whose `fields` names no part that reads a figure over
+    every copy of a shared source (the items' counts, the progress, the mode advice, or the
+    spend to a namespace admin) loads the label scope or marks a card `counts_withheld`;
+    or when one that names such a part does not."""
+    world = _World({NS: [SHARED, PRIVATE]}, _stats())
+    world.admin = {NS} if admin else set()
+    world.install(monkeypatch)
+    seen: list[str] = []
+
+    async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
+        seen.append(namespace)
+        return False
+
+    monkeypatch.setattr(served_counts, "counts_whole", counts_whole)
+    out = _ask(fields=fields)
+    assert seen == ([NS] if decided else [])
+    assert _card(out, "chat").counts_withheld is decided
+    assert _card(out, "private").counts_withheld is False
+    shown = _card(out, "chat").model_dump(mode="json")
+    assert ("counts_withheld" in shown) is decided
+
+
+@pytest.mark.parametrize("counted", [True, False], ids=["every_row", "labels_may_hide"])
+def test_a_withheld_namespace_reads_no_count_or_spend_of_its_shared_sources(
+    monkeypatch: pytest.MonkeyPatch, counted: bool
+) -> None:
+    """Fails when the catalogue reads the count generation or the ledger rows of a shared
+    source whose figures the decision withholds, reads it buys nothing with; or when a
+    caller served every row is not read them. The mirrored source beside it is read
+    either way."""
+    world = _World({NS: [SHARED, PRIVATE]}, _stats())
+    world.admin = {NS}
+    world.costs = {SHARED.source_id: (0.3, 0.05), PRIVATE.source_id: (0.01, 0.0)}
+    world.install(monkeypatch)
+
+    async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
+        return counted
+
+    monkeypatch.setattr(served_counts, "counts_whole", counts_whole)
+    out = _ask(fields=["items", "cost_30d"])
+    home = [kinds for nss, kinds in world.stats_reads if nss == [NS] and kinds != ("clocks",)]
+    assert home == [("count", "item") if counted else ("item",)]
+    priced = sorted(i for table, ids in world.cost_reads if table == "home" for i in ids)
+    assert priced == sorted(
+        [SHARED.source_id, PRIVATE.source_id] if counted else [PRIVATE.source_id]
+    )
+    assert (_card(out, "chat").cost_30d is not None) is counted
+    assert _card(out, "private").cost_30d is not None
+
+
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
 def test_an_assigned_source_s_card_counts_its_listing_only_where_labels_hide_no_document(
     world: _World, monkeypatch: pytest.MonkeyPatch, hidden: bool

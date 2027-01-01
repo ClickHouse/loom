@@ -5605,10 +5605,12 @@ async def _require_unshare_settable(src: KnowledgeSource, bound_s: int) -> None:
 
 
 def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
-    """Refuse a page store source's unshare bound below `smallest`, the smallest it holds
-    (`kinds.notion.unshare_min_bound`), saying which binds: its sync turns, which an id
-    pass due every half bound waits for, or its rate budget, a quarter of which two passes
-    a bound over `listing` page ids fit in."""
+    """Refuse a page store source's unshare bound below `smallest`, the floor the caller is
+    held to (`_require_unshare_settable`): the smallest bound the source holds
+    (`kinds.notion.unshare_min_bound`), or the sync turns' floor alone for a caller its
+    page counts are withheld from. The refusal says which binds: its sync turns, which an
+    id pass due every half bound waits for, or its rate budget, a quarter of which two
+    passes a bound over `listing` page ids fit in."""
     if bound_s >= smallest:
         return
     binds = notion_kind.unshare_binds(smallest)

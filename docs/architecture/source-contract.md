@@ -724,7 +724,11 @@ The card's `mode_advice` holds the newest generation's moves that still apply, w
 `computed_at` the time their figures were read: a move shows while its data set is read at
 the move's `current` rung and its `to` is a rung the admin may set now. A move's `signals`
 go to a namespace admin alone, since they include spend, and `applicable` is true for a
-caller with the namespace's admin grant, the check `knowledge.source.update` makes. An admin
+caller with the namespace's admin grant, the check `knowledge.source.update` makes. The
+spend and the reads of a source whose copies live in the namespace are taken over every
+copy, a hidden one's included, so where the card's counts are withheld
+([counts over every document](labels.md#counts-over-every-document)) no move carries
+`signals` and a `demote_live` move, which reads both, is left out. An admin
 applies a move by sending its `to` unchanged, which `RungChoice` takes as it is:
 
 ```bash

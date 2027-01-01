@@ -38923,10 +38923,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `counts_withheld`, for any source whose copies live in the namespace, a worker's
       registration included. `knowledge.catalog` answers the card of any source whose
       copies live in the namespace, a source worker's registration included, no
-      `documents` or `cost_30d`, its items no `documents`, `oldest_at` or `newest_at` and
-      its progress no figure, and marks the card `counts_withheld`; it reads the label
-      scope of each namespace with such a source on every call, where N-1 read it only
-      when `progress` was asked of a namespace with a shared or assigned source.
+      `documents` or `cost_30d`, its items no `documents`, `oldest_at` or `newest_at`, its
+      progress no figure and its `mode_advice` no `signals` and no `demote_live` move, and
+      marks the card `counts_withheld`; it reads the label scope of each namespace with
+      such a source when `fields` asks for `items`, `progress`, `mode_advice`, or `cost_30d`
+      as a namespace admin, and no count generation or ledger row of a source it
+      withholds, where N-1 read the scope only when `progress` was asked of a namespace
+      with a shared or assigned source.
       `knowledge.source.list_org`, `knowledge.source.sync_now`'s `requeued`, and in
       `knowledge.source.update` the channels, a re-derivation's counts and a profile
       preview's backfill `items` decide the same, and each holds back the request's
@@ -38934,7 +38937,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       bound to the sync turns' floor alone and accepts a larger one the source's pages
       cannot hold. N-1 answers every reader those figures, reports its store figures and
       refuses that bound. While both builds serve, the same caller can be answered a
-      source's counts, spend and retirements by N-1 and none by N, and the same unshare
+      source's counts, spend, advice figures, `demote_live` move and retirements by N-1
+      and none by N, and the same unshare
       bound can be refused by N-1 and accepted by N. The dashboard and CLI of N say the
       counts are not shown in place of N's zeros; those of N-1 show a shared source's
       withheld zeros as counts, their mining lines print a withheld spend as $0, and they

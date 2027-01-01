@@ -3192,8 +3192,11 @@ it to choose where to search.
   has its copies counted whole, a copy under a removal entry included, and its spend books
   every copy's writes. To a caller whose labels may hide a document of the namespace, or
   could not be read, its card answers `documents` and `cost_30d` null, each item's
-  `documents`, `oldest_at` and `newest_at` null and `progress` with no figure, and says so
-  with `counts_withheld: true`, left out otherwise
+  `documents`, `oldest_at` and `newest_at` null, `progress` with no figure, and
+  `mode_advice` with no `signals` and no `demote_live` move, which reads the spend and the
+  reads of the copies, and says so with `counts_withheld: true`. The flag is set only when
+  `fields` asks for one of those parts (`items`, `progress`, `mode_advice`, or `cost_30d`
+  to a namespace admin) and left out otherwise
   ([counts over every document](../architecture/labels.md#counts-over-every-document)).
 - `mode_advice` holds the moves of a data set's mode that its reads, live legs and spend
   over a window advise, computed once a day
@@ -3205,8 +3208,9 @@ it to choose where to search.
   `modes`, sending `to.days` as `kind_options.rolling_days`
   ([the admin's choice](../architecture/source-contract.md#the-admins-choice)). Either call
   clears the move, and nothing moves a mode on its own. Only a namespace admin reads a
-  move's figures (`signals`, which include spend), and `applicable` is true for a caller who
-  may set the mode. It is null when no move applies now.
+  move's figures (`signals`, which include spend), and none where the card's counts are
+  withheld (`counts_withheld`), and `applicable` is true for a caller who may set the mode.
+  It is null when no move applies now.
 - An item answers its key, name, follow state, confirmation, listing state, description
   and tags, its copies' count and date range, and `content_state` (`behind` past the
   content bound). A chat channel's `tags` end with the `channel:<name>` facet its copies

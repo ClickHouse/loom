@@ -39,6 +39,9 @@ Reason = Literal[
 ]
 RULES: Final[tuple[Rule, ...]] = get_args(Rule)
 REASONS: Final[tuple[Reason, ...]] = get_args(Reason)
+# The rules that read figures taken over every copy of a source, a hidden one's included:
+# its sync spend, which books every copy's writes, and the reads of its indexed copies.
+COPY_RULES: Final[frozenset[Rule]] = frozenset({"demote_live"})
 
 
 @dataclass(frozen=True, slots=True)

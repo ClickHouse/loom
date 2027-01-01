@@ -379,15 +379,22 @@ def test_a_card_update_of_a_shared_chat_source_makes_no_count_decision(
     """A card update answers a chat source's channel items by their visibility alone
     (`source_items_view.apply_items`), with no walk figure. Fails when it makes the count
     decision, which loads the caller's label scope, holds the request's store figures back
-    and notes a scope it cannot read, for an answer that withholds nothing; or when it
-    leaves the channel item out."""
+    and notes a scope it cannot read, for an answer that withholds nothing; when it reads
+    the source's count rows, which it shows no figure of; or when it leaves the channel
+    item out."""
     decided: list[str] = []
+    counted: list[list[str]] = []
 
     async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
         decided.append(namespace)
         return False
 
+    async def counted_rows(org: str, namespace: str, ids: Sequence[str]) -> dict[str, Any]:
+        counted.append(list(ids))
+        return {}
+
     monkeypatch.setattr(served_counts, "counts_whole", counts_whole)
+    monkeypatch.setattr(catalog, "counted_rows", counted_rows)
     _added(world, NAMESPACE, items=[{"type": "channel", "id": SECRET}])
     work = request_work.RequestWork()
 
@@ -397,7 +404,7 @@ def test_a_card_update_of_a_shared_chat_source_makes_no_count_decision(
 
     items = asyncio.run(answer())["items"]
     assert [i["id"] for i in items if i.get("type") == "channel"] == [SECRET]
-    assert (decided, work.store_parts_withheld) == ([], False)
+    assert (decided, work.store_parts_withheld, counted) == ([], False, [])
 
 
 @pytest.mark.parametrize("options", [MEMBERS, NAMESPACE], ids=["members", "namespace"])

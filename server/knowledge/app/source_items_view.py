@@ -227,9 +227,13 @@ async def read(
         return Seen(admin_of, op, plan, counted=counted)
     proposing = next((s for s in chat if propose_item(s.items) is not None), None)
     proposals = proposing is not None and await admin_role(proposing)
+    # A shared source's rows count every copy, shown only to a read `counted`
+    # (`Seen.turns_shown`), and its items' visibility reads no copy: otherwise they are
+    # not read at all.
+    tallied = [s for s in tallied if counted or not served(s)]
     if plan is None and any(s.access != NAMESPACE_ACCESS for s in tallied):
         plan = await source_access.prepare(org, [namespace])
-    counts = await _counts(org, namespace, tallied, plan, op=op)
+    counts = await _counts(org, namespace, tallied, plan, op=op) if tallied else {}
     team_states = await _team_states(org, namespace, [s for s in tracker if linear_mirrored(s)], op)
     return Seen(admin_of, op, plan, counts, proposals, team_states, counted=counted)
 

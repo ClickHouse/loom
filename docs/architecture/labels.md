@@ -1983,9 +1983,12 @@ the server authorizes. A namespace admin's role holds no removal entry, so it is
 exception. The decision is made before any read, from the label state, and reads no copy; a
 request makes it once for each namespace it answers that holds such a source
 (`knowledge.source.list_org` once for each namespace on its page), and list and inspect
-make it once with their governance counts. The catalogue's card counts every copy, and its
-spend books every copy's writes, so it answers such a caller no `documents` or `cost_30d`
-for such a source, and its progress passes no admitted figure. A removal's counts go as
+make it once with their governance counts. The catalogue's card counts every copy, its
+spend books every copy's writes, and its mode advice reads both, so it answers such a
+caller no `documents` or `cost_30d` for such a source, no advice `signals` and no
+`demote_live` move, and its progress passes no admitted figure; it decides only when the
+request asks for one of those parts, and reads no count or spend of a source it withholds.
+A removal's counts go as
 [counts over every document](#counts-over-every-document) says, and a revocation purge's
 counts and holds only to a request with no principal whose read is not narrowed
 ([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)).
@@ -7219,10 +7222,14 @@ caller counts every row. Where the caller's label scope cannot be read,
   namespace, before it reads a card's counts, and `knowledge.source.list_org` once for
   each namespace with such a source; both answer such a caller no progress or pass counts
   for it. The catalogue counts every copy of any source whose copies live in the
-  namespace, a source worker's registration and an assigned source included, and its
-  ledger books every copy's writes to the source, so of each such source it answers no
-  card `documents` or `cost_30d`, no channel or team item's `documents`, `oldest_at` or
-  `newest_at`, and no progress figure, and marks the card `counts_withheld`; `list_org`
+  namespace, a source worker's registration and an assigned source included, its ledger
+  books every copy's writes to the source, and its mode advice reads that spend and the
+  reads of the copies, so of each such source it answers no card `documents` or
+  `cost_30d`, no channel or team item's `documents`, `oldest_at` or `newest_at`, no
+  progress figure, no advice `signals` and no `demote_live` move, and marks the card
+  `counts_withheld`. It decides only for a request that asks for `items`, `progress`,
+  `mode_advice`, or `cost_30d` as a namespace admin, leaving the flag out otherwise, and
+  reads no count generation or ledger row of a source it withholds; `list_org`
   answers no `detail`, `failed_counts` or `lagging_container`. A retry by
   `knowledge.source.sync_now` answers such a caller no `requeued`. An update answers its
   admin no channel's `documents`, `oldest_seen` or `beyond_api_window`, no lap counts for
