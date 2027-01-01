@@ -714,7 +714,7 @@ class _Inspect:
         try:
             owed, parked = await pg_documents.unpublished(i.org, i.namespace)
         except _PG_NOT_NOW as e:
-            self.down(e.code)
+            self.down(e)
             return
         if owed or parked:
             self.documents_whole = False
@@ -741,7 +741,7 @@ class _Inspect:
             behind, more = await ingest_jobs.unprojected(i.org, i.namespace)
             cancels, more_cancels = await pg_jobs.cancelled_open(i.org, i.namespace, CANCELS_PAGE)
         except _PG_NOT_NOW as e:
-            self.down(e.code)
+            self.down(e)
             self.jobs_not_compared(e.code)
             return
         except BACKEND_NOT_NOW:
@@ -777,15 +777,20 @@ class _Inspect:
             "state"
         )
 
-    def down(self, code: str) -> None:
-        """The Postgres authority could not answer (`code`): said, and not asked again in
-        this call (every later Postgres read of the report reads `pg_not_answered`)."""
+    def down(self, error: pg.PostgresUnavailableError | pg.PgPoolBusyError) -> None:
+        """The Postgres authority could not answer (`error`): said, and not asked again in
+        this call (every later Postgres read of the report reads `pg_not_answered`, and a
+        later section that judges a moved document's tombstone and has no list of the
+        moved addresses yet fails with an error of its class,
+        `documents.authority_unanswered`)."""
+        code = error.code
         self.documents_whole = False
         self.pg_not_answered = code
+        documents_repo.authority_unanswered(self.inp.org, self.inp.namespace, error)
         self.skipped.append(
             f"{DOCUMENTS_PROJECTION}: {code}: {_NOT_ANSWERED[code]}; the document sections "
-            "and the memory sections read what ClickHouse holds, which may miss committed "
-            "writes"
+            "and the memory sections not named in skipped read what ClickHouse holds, which "
+            "may miss committed writes"
         )
 
     async def documents(self) -> DocumentTotals:
@@ -1469,7 +1474,7 @@ class _Inspect:
                 *(documents_repo.get_many_by_uris(i.org, ns, uris) for ns, uris in uris_in.items())
             )
         except _PG_NOT_NOW as e:
-            self.down(e.code)
+            self.down(e)
             return rows
         except BACKEND_NOT_NOW:
             raise

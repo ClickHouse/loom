@@ -335,6 +335,18 @@ def _mail_server(raw: str) -> str:
     return raw
 
 
+def _self_signup_org(value: str) -> str:
+    """`value` as written, `dev` when blank; `-` and `*` (cell.ORG_FREE) are refused,
+    compared stripped. An annotation, not a field validator, so the settings file's value
+    is checked even where the environment shadows it."""
+    name = value.strip()
+    if not name:
+        return "dev"
+    if name in ("-", "*"):
+        raise ValueError("LOOM_SELF_SIGNUP_ORG: name an org; '-' and '*' name none")
+    return value
+
+
 class AuthSettings(BaseModel):
     """Authentication, tokens and identity providers."""
 
@@ -821,8 +833,9 @@ class AuthSettings(BaseModel):
     # allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up).
     self_signup: Literal["off", "open"] = "off"
     # Default org for self-signed tokens, and the only org a sign-up without an org admin's
-    # invitation link makes accounts in.
-    self_signup_org: str = "dev"
+    # invitation link makes accounts in. A blank value takes the default; `*` and `-` are
+    # refused: neither names an org.
+    self_signup_org: Annotated[str, AfterValidator(_self_signup_org)] = "dev"
     # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
     # email, and the verified link creates the org with an owner claim. Off: its routes
     # answer 404 ORG_SIGNUP_DISABLED. Needs mail (LOOM_SMTP_URL), and under the Postgres
@@ -1158,7 +1171,9 @@ class AuthSettings(BaseModel):
     identity_members_in_per_minute: Annotated[int, LIVE] = Field(default=60, ge=1, le=6000)
 
     # Removal entries of one org a read loads to decide which labelled rows to hide. Past
-    # it every row that carries a removal is hidden from every reader (fails closed).
+    # it every row that carries a removal is hidden from every reader (fails closed), and
+    # every document write and delete of the org is refused 503 until it holds fewer
+    # entries or this is raised past them.
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
     # Most rows one governance.declassify call may select; a larger selection is refused
     # 422 SCOPE_TOO_LARGE and is narrowed by run or time range.
@@ -1315,8 +1330,8 @@ class ClickHouseSettings(BaseModel):
     # modes, facts.traverse and identity decisions read that way, and under Postgres so do
     # the conversation reads after a tombstone of its turns landed. Under Postgres a memory
     # search reads no window: its gap read decides, and it reads sequentially only when an
-    # unconfirmed marker stands or it waited for a namespace past the overlay's cap. 0 turns
-    # the window off; the empty-pool retry stays. See
+    # unconfirmed marker stands or it waited for a write it did not overlay. 0 turns the
+    # window off; the empty-pool retry stays. See
     # docs/architecture/clickhouse.md#read-your-writes.
     ch_read_your_writes_window_s: float = 20.0
     # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
@@ -3172,8 +3187,10 @@ class ErasureSettings(BaseModel):
     # `content_compaction_interval_hours`.
     erasure_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1)
     # Seconds one erasure step waits for its mutation (submitted with
-    # mutations_sync=0, polled in system.mutations); past it the saga fails
-    # naming the mutation.
+    # mutations_sync=0, polled in system.mutations until every replica lists it
+    # done); past it the saga fails naming the mutation. A wait inside a worker pass
+    # ends a minute before the worker pass's deadline at the latest, without counting
+    # the attempt, so in the erasure recovery worker a value over about 840 has no effect.
     erasure_mutation_wait_s: int = 3600
     # Seconds erasure waits for this replica's buffered events before deleting them;
     # a timeout leaves the saga retryable. Must be positive and finite.
@@ -10187,8 +10204,8 @@ class StorageSettings(BaseModel):
     # reads to clear them; a longer gap sends the write back to its check.
     pg_admission_gap_rows: int = Field(default=200, ge=1)
     # Revisions per namespace ClickHouse may not hold yet that a memory.search scores
-    # from Postgres beside its legs; a search of a namespace with more waits for the
-    # publication of those not parked.
+    # from Postgres beside its legs, in a namespace its caller's label scope reads whole;
+    # a search of such a namespace with more waits for the publication of those not parked.
     pg_search_overlay_rows: int = Field(default=64, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
     # in another write's check without reading ClickHouse; at least 1.

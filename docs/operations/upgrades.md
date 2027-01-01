@@ -693,6 +693,20 @@ placed, a set of `hnsw` that would place one is refused, no `ivf` band is alloca
 `loom.vector_index.parts` and `loom.vector_index.part_budget` are not reported. Searches,
 writes and placed indexes go on.
 
+## The remote-replica grant for erasure
+
+On a self-hosted replicated cluster, every erasure reads each replica before it records a
+step: `system.mutations` for each delete, a vector index table's partitions before a
+partition drop, and `loom.namespaces` for an org deletion
+([replicated MergeTree tables](./deployment.md#replicated-mergetree-tables)). The user on
+each remote replica needs `SELECT` on `system.mutations` and on the Loom tables. Before
+the upgrade, grant it as step 4 of that section lists, for example
+`GRANT SELECT ON loom.* TO <user>` on each replica beside the system tables it already
+reads. Without it, each erasure step that reads the replicas fails with code 497, every
+attempt counts, and the saga ends abandoned after its attempts: once the grant is in
+place, resume each one with `loom erasure-re-verify --resume`. A deployment on one server,
+or on ClickHouse Cloud, needs no step.
+
 ## Embedding key at boot
 
 Every Loom server and workers process refuses to boot when the embedder it serves needs a
@@ -1212,6 +1226,27 @@ token when the endpoint reads it only from the path. Add an endpoint live
 (`loom settings set rerank_endpoints_json`) only once every replica runs this release: an
 older one does not adopt the override and refuses the name
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 624).
+
+## The self-signup org
+
+`LOOM_SELF_SIGNUP_ORG` (or the settings file's `self_signup_org`) set to `*` or `-`, spaces
+around it included, stops the server, `loom migrate` and the CLI at settings load with
+`LOOM_SELF_SIGNUP_ORG: name an org; '-' and '*' name none`, since neither names an org
+anyone can administer. Before upgrading, set it to a real org name, or leave it blank or
+unset to take the default, `dev`.
+
+On a cell with `LOOM_SELF_SIGNUP=open`, the self-signup org is one of the cell's
+configured orgs, so the configuration fingerprint changes when a blank value, which now
+names `dev`, is kept (a value of spaces always, an empty one only where no other setting
+names `dev`), or when `*` or `-` with spaces around it is replaced: no fingerprint a cell
+serves names either one bare. Before the rollout, reserve the new configuration with the
+new release's `loom cell update --config`, and run its `--finish` once every replica runs
+the new release ([update a cell's configuration](cell-update.md)): a replica whose
+fingerprint matches neither of the cell's values answers 503 to every request but its
+health probes. An org another cell holds refuses the reservation, and a serving later cell
+adds only an org placed on it: where `dev` is held elsewhere or the cell is a later one,
+name an org the cell already holds. An attaching later cell takes no change to its
+configured orgs, so finish its attach first.
 
 ## Credentials in a repository remote
 

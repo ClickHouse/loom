@@ -365,31 +365,25 @@ def _doctor_sealing_check() -> tuple[str, str, str]:
     from server.auth import sealing
     from server.cli import secrets as secrets_cli
     from server.core import secrets_at_rest
-    from server.core.ch import get_client
 
     if config := _doctor_sealing_config_check():
         return config
 
-    async def read() -> tuple[Any, bool] | None:
-        client = get_client()
-        try:
-            await connect_declared(
-                client, org_free=reads("loom doctor counts sealed values"), check_authority=True
-            )
-            await sealing.unwrap_once()
-            if secrets_at_rest.sealing_state() != "ready":
-                return None
-            return await secrets_cli.stored_roots(client)
-        finally:
-            first = sys.exception()
-            try:
-                await disconnect(client)
-            except BaseException:  # keep the diagnostic failure when close also fails
-                if first is None:
-                    raise
+    async def read(client: Any) -> tuple[Any, bool] | None:
+        await sealing.unwrap_once()
+        if secrets_at_rest.sealing_state() != "ready":
+            return None
+        return await secrets_cli.stored_roots(client)
 
     try:
-        found = asyncio.run(asyncio.wait_for(read(), timeout=_SEALING_READ_S))
+        found = asyncio.run(
+            _doctor_client_read(
+                "loom doctor counts sealed values",
+                read,
+                timeout_s=_SEALING_READ_S,
+                check_authority=True,
+            )
+        )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         reason = str(e) or f"no answer within {_SEALING_READ_S:g} s"
         return _sealing_line(WARN, f"not checked: {type(e).__name__}: {reason}")
@@ -573,26 +567,27 @@ def _doctor_pg_read[T](
     read: Callable[[Any], Awaitable[T]], *, statement_s: float = _DOCTOR_PG_STATEMENT_S
 ) -> T:
     """`read(conn)` on a session of this deployment's Postgres, each statement bounded by
-    `statement_s` seconds and the whole read by that and the time left to open the session
-    (`_DOCTOR_PG_READ_S` in all for the default)."""
+    `statement_s` seconds, and the connect and the read by that and the time left to open
+    the session (`_DOCTOR_PG_READ_S` in all for the default). The session's own close,
+    bounded by `pg._RELEASE_TIMEOUT_S`, stays inside that bound; the client's close, and
+    with it the pool's, runs after it (`_doctor_client_read`)."""
     import asyncio
 
     from server.core import pg
-    from server.core.ch import get_client
 
-    async def go() -> T:
-        ch = get_client()
-        try:
-            await connect_declared(
-                ch, org_free=reads("loom doctor reads Postgres"), check_authority=True
-            )
-            async with pg.dedicated(statement_timeout_ms=max(1, int(statement_s * 1000))) as conn:
-                return await read(conn)
-        finally:
-            await disconnect(ch)
+    async def on_session(_client: Any) -> T:
+        async with pg.dedicated(statement_timeout_ms=max(1, int(statement_s * 1000))) as conn:
+            return await read(conn)
 
     opening_s = _DOCTOR_PG_READ_S - _DOCTOR_PG_STATEMENT_S
-    return asyncio.run(asyncio.wait_for(go(), timeout=statement_s + opening_s))
+    return asyncio.run(
+        _doctor_client_read(
+            "loom doctor reads Postgres",
+            on_session,
+            timeout_s=statement_s + opening_s,
+            check_authority=True,
+        )
+    )
 
 
 def _doctor_pg_trusted_proxies_check() -> tuple[str, str, str]:
@@ -1087,31 +1082,26 @@ def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
     `model_configuration_refused`, whose hold stops model work, with that problem's fix."""
     import asyncio
 
-    from server.core.ch import get_client
     from server.insights.app.ops import session_search_checks
 
-    async def read(served: _Served) -> list[Any]:
-        client = get_client()
-        try:
-            await connect_declared(client, org_free=reads("loom doctor reads session search"))
-            return await session_search_checks(
-                client,
-                models_served=served.models_served,
-                saved_embedder=served.saved_embedder,
-                models_unread=served.unread,
-                refused=served.refused,
-            )
-        finally:
-            first = sys.exception()
-            try:
-                await disconnect(client)
-            except BaseException:  # keep the diagnostic failure when close also fails
-                if first is None:
-                    raise
+    async def read(client: Any, *, served: _Served) -> list[Any]:
+        return await session_search_checks(
+            client,
+            models_served=served.models_served,
+            saved_embedder=served.saved_embedder,
+            models_unread=served.unread,
+            refused=served.refused,
+        )
 
     try:
         served = _doctor_models_served()  # outside the read: it runs its own event loop
-        checks = asyncio.run(asyncio.wait_for(read(served), timeout=_SESSION_SEARCH_READ_S))
+        checks = asyncio.run(
+            _doctor_client_read(
+                "loom doctor reads session search",
+                functools.partial(read, served=served),
+                timeout_s=_SESSION_SEARCH_READ_S,
+            )
+        )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [
             ("session_search", WARN, f"not checked: {_read_failure(e, _SESSION_SEARCH_READ_S)}")
@@ -1147,21 +1137,32 @@ def setting_in_force(snapshot: Any, name: str) -> Any:
 
 
 async def _doctor_client_read[T](
-    purpose: str, read: Callable[[Any], Awaitable[T]], *, check_authority: bool = False
+    purpose: str,
+    read: Callable[[Any], Awaitable[T]],
+    *,
+    timeout_s: float,
+    check_authority: bool = False,
 ) -> T:
-    """`read(client)` on a client connected for the org-free read `purpose`, disconnected
-    after. Raises what the read raises, kept when the close raises too."""
+    """`read(client)` on a client connected for the org-free read `purpose`, the connect and
+    the read within `timeout_s` (TimeoutError past it), then disconnected outside that
+    bound, whether the read answered, failed or ran past it: a cut close would leave this
+    loop's Postgres pool registered once `asyncio.run` closes the loop, and every later
+    line's pool close would refuse. Raises what the read raises, kept when the close fails
+    too; a cancel or an interrupt during the close (Ctrl-C) goes through."""
+    import asyncio
+
     from server.core.ch import get_client
 
     client = get_client()
     try:
-        await connect_declared(client, org_free=reads(purpose), check_authority=check_authority)
-        return await read(client)
+        async with asyncio.timeout(timeout_s):
+            await connect_declared(client, org_free=reads(purpose), check_authority=check_authority)
+            return await read(client)
     finally:
         first = sys.exception()
         try:
             await disconnect(client)
-        except BaseException:  # keep the diagnostic failure when close also fails
+        except Exception:  # keep the diagnostic failure when close also fails
             if first is None:
                 raise
 
@@ -1171,8 +1172,9 @@ def _doctor_overrides_read[T](
 ) -> T:
     """`read(client, snapshot)` on a client of the deployment the doctor checks
     (`check_authority`), `snapshot` being its stored overrides (`runtime_overrides.load()`),
-    which `read` takes in (`setting_in_force`, `_doctor_overrides`' adopt), all within
-    `timeout_s`. Raises what the read raises, kept when the close raises too."""
+    which `read` takes in (`setting_in_force`, `_doctor_overrides`' adopt), the connect and
+    both reads within `timeout_s` and the close after it. Raises what the read raises, kept
+    when the close raises too."""
     import asyncio
 
     from server.core import runtime_overrides
@@ -1181,9 +1183,7 @@ def _doctor_overrides_read[T](
         return await read(client, await runtime_overrides.load(ch=client))
 
     return asyncio.run(
-        asyncio.wait_for(
-            _doctor_client_read(purpose, with_overrides, check_authority=True), timeout=timeout_s
-        )
+        _doctor_client_read(purpose, with_overrides, timeout_s=timeout_s, check_authority=True)
     )
 
 
@@ -1340,9 +1340,8 @@ def _doctor_mirror_readiness_check() -> tuple[str, str, str]:
 
     try:
         readiness = asyncio.run(
-            asyncio.wait_for(
-                _doctor_client_read("loom doctor reads mirror readiness", read),
-                timeout=_MIRROR_READINESS_READ_S,
+            _doctor_client_read(
+                "loom doctor reads mirror readiness", read, timeout_s=_MIRROR_READINESS_READ_S
             )
         )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
@@ -1402,13 +1401,11 @@ def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
         # alias model, and a local one as `local` or `local:<alias>`.
         model = saved.model if saved else served_model_label(str(settings.embedding_model))
         counted = asyncio.run(
-            asyncio.wait_for(
-                _doctor_client_read(
-                    "loom doctor counts vector copies",
-                    functools.partial(read, model=model),
-                    check_authority=True,
-                ),
-                timeout=_VECTOR_COPY_READ_S,
+            _doctor_client_read(
+                "loom doctor counts vector copies",
+                functools.partial(read, model=model),
+                timeout_s=_VECTOR_COPY_READ_S,
+                check_authority=True,
             )
         )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
@@ -1632,14 +1629,18 @@ def _doctor_governance_journal_check() -> tuple[str, str, str]:
 
     async def go() -> tuple[Any, list[tuple[str, str]]]:
         try:
-            return await _doctor_client_read("loom doctor reads the governance journal", read)
+            return await _doctor_client_read(
+                "loom doctor reads the governance journal",
+                read,
+                timeout_s=_GOVERNANCE_JOURNAL_READ_S,
+            )
         finally:
             # No pool keyed by this loop stays behind once it closes.
             if journal_store.configured() == "postgres":
                 await pg.close_pool()
 
     try:
-        h, setup = asyncio.run(asyncio.wait_for(go(), timeout=_GOVERNANCE_JOURNAL_READ_S))
+        h, setup = asyncio.run(go())
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return ("governance_journal", FAIL, f"not checked: {type(e).__name__}")
     grade = _DOCTOR_GRADE[h.status()]
@@ -1741,7 +1742,6 @@ def _doctor_tier_failures() -> tuple[Any, ...] | None:
     import asyncio
 
     from server.code.app.index import repo_registry, tier_health
-    from server.core.ch import get_client
     from server.memory.app import event_coverage_gaps
     from server.settings import settings
 
@@ -1749,27 +1749,17 @@ def _doctor_tier_failures() -> tuple[Any, ...] | None:
         return None  # nothing runs a tier, or no ClickHouse to read
     _doctor_overrides()  # the thresholds `/v1/health` grades with
 
-    async def read() -> tuple[Any, ...] | None:
-        client = get_client()
-        try:
-            await connect_declared(client, org_free=reads("reads"))
-            if not repo_registry.registry_read():
-                return None  # which entries are configured is unknown: say nothing
-            await tier_health.refresh_failing()
-            await event_coverage_gaps.refresh()
-            return tier_health.problem_rows()
-        finally:
-            first = sys.exception()
-            try:
-                await disconnect(client)
-            except BaseException:  # keep the diagnostic failure when close also fails
-                if first is None:
-                    raise
+    async def read(_client: Any) -> tuple[Any, ...] | None:
+        if not repo_registry.registry_read():
+            return None  # which entries are configured is unknown: say nothing
+        await tier_health.refresh_failing()
+        await event_coverage_gaps.refresh()
+        return tier_health.problem_rows()
 
     _read_code_registry()  # the self-service entries too; a no-op once a read succeeded
     try:
         # bounded: with ClickHouse down, `clickhouse_reachable` already says so
-        return asyncio.run(asyncio.wait_for(read(), timeout=5))
+        return asyncio.run(_doctor_client_read("reads", read, timeout_s=5))
     except Exception:  # noqa: BLE001 — a doctor line must never crash the doctor
         return None
 
@@ -1779,27 +1769,16 @@ def _read_code_registry() -> None:
     import asyncio
 
     from server.code.app.index import repo_registry
-    from server.core.ch import get_client
     from server.settings import settings
 
     if repo_registry.registry_read() or not settings.ch_host:
         return
 
-    async def read() -> None:
-        client = get_client()
-        try:
-            await connect_declared(client, org_free=reads("reads"))
-            await repo_registry.refresh_db_repos(force=True)
-        finally:
-            first = sys.exception()
-            try:
-                await disconnect(client)
-            except BaseException:  # keep the diagnostic failure when close also fails
-                if first is None:
-                    raise
+    async def read(_client: Any) -> None:
+        await repo_registry.refresh_db_repos(force=True)
 
     try:
-        asyncio.run(asyncio.wait_for(read(), timeout=5))
+        asyncio.run(_doctor_client_read("reads", read, timeout_s=5))
     except Exception:  # noqa: BLE001 — a doctor line must never crash the doctor
         return
 
@@ -1810,28 +1789,19 @@ def _doctor_egress() -> tuple[tuple[Any, ...], bool]:
     when ClickHouse cannot be read within 5 s."""
     import asyncio
 
-    from server.core.ch import get_client
     from server.observability import egress
     from server.settings import settings
 
     if not settings.ch_host:
         return (), False
 
-    async def read() -> tuple[tuple[Any, ...], bool]:
-        client = get_client()
-        try:
-            await connect_declared(client, org_free=reads("loom doctor reads outbound hosts"))
-            return await egress.refusals_for_health(), await egress.egress_state() == "pending"
-        finally:
-            first = sys.exception()
-            try:
-                await disconnect(client)
-            except BaseException:  # keep the diagnostic failure when close also fails
-                if first is None:
-                    raise
+    async def read(_client: Any) -> tuple[tuple[Any, ...], bool]:
+        return await egress.refusals_for_health(), await egress.egress_state() == "pending"
 
     try:
-        return asyncio.run(asyncio.wait_for(read(), timeout=5))
+        return asyncio.run(
+            _doctor_client_read("loom doctor reads outbound hosts", read, timeout_s=5)
+        )
     except Exception:  # noqa: BLE001 — a doctor line must never crash the doctor
         return (), False
 
@@ -1910,38 +1880,32 @@ def _doctor_saved_configurations() -> list[dict[str, Any]] | str:
 
     from server.boot import held_configuration_rows
     from server.core import pg, pg_profile
-    from server.core.ch import BEFORE_MIGRATIONS_CODES, get_client
+    from server.core.ch import BEFORE_MIGRATIONS_CODES
     from server.core.ch_errors import error_code
     from server.settings import settings
 
     if not settings.ch_host:
         return "LOOM_CH_HOST is not set"
 
-    async def read() -> list[dict[str, Any]]:
-        client = get_client()
-        try:
-            await connect_declared(
-                client, org_free=reads("loom doctor reads the saved model configuration")
-            )
-            # The record first in either mode: one naming another authority than this
-            # configuration's is refused, as the boot refuses it.
-            recorded = await pg_profile.recorded_authority(client)
-            if pg.enabled():
-                # No boot has recorded it (`loom migrate` ran, nothing booted): none saved.
-                if recorded is None:
-                    return []
-                await pg_profile.check_configured(client)
-            return await held_configuration_rows(client)
-        finally:
-            first = sys.exception()
-            try:
-                await disconnect(client)
-            except BaseException:  # keep the diagnostic failure when close also fails
-                if first is None:
-                    raise
+    async def read(client: Any) -> list[dict[str, Any]]:
+        # The record first in either mode: one naming another authority than this
+        # configuration's is refused, as the boot refuses it.
+        recorded = await pg_profile.recorded_authority(client)
+        if pg.enabled():
+            # No boot has recorded it (`loom migrate` ran, nothing booted): none saved.
+            if recorded is None:
+                return []
+            await pg_profile.check_configured(client)
+        return await held_configuration_rows(client)
 
     try:
-        return asyncio.run(asyncio.wait_for(read(), timeout=_SAVED_CONFIGURATIONS_READ_S))
+        return asyncio.run(
+            _doctor_client_read(
+                "loom doctor reads the saved model configuration",
+                read,
+                timeout_s=_SAVED_CONFIGURATIONS_READ_S,
+            )
+        )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         # The connection or the authority record: no database or table yet, so the first
         # boot migrates and finds nothing saved; anything else, or the bound, unknown.
@@ -2204,21 +2168,18 @@ def _sql_surface_checks() -> list[tuple[str, str, str]]:
 
     if not pg.enabled():
         return []
-    from server.core.ch import get_client
     from server.insights.app import sql_surface_pg
-
-    async def go() -> list[tuple[str, str, str]]:
-        client = get_client()
-        try:
-            await connect_declared(client, org_free=reads("loom doctor reads the SQL surface"))
-            return await sql_surface_pg.doctor_checks(client)
-        finally:
-            await disconnect(client)
 
     try:
         # Each request of the probe's login and read, in a thread, times out within
         # LOGIN_WITHIN_S (30 s), so the thread ends soon after this gives up.
-        return asyncio.run(asyncio.wait_for(go(), timeout=_SQL_SURFACE_READ_S))
+        return asyncio.run(
+            _doctor_client_read(
+                "loom doctor reads the SQL surface",
+                sql_surface_pg.doctor_checks,
+                timeout_s=_SQL_SURFACE_READ_S,
+            )
+        )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [("sql_surface", WARN, f"not checked: {_read_failure(e, _SQL_SURFACE_READ_S)}")]
 
@@ -2345,9 +2306,14 @@ def _content_compaction_checks() -> list[tuple[str, str, str]]:
         }
         return serving, left
 
-    read = _doctor_client_read("loom doctor reads the content compaction's cursor", waiting)
     try:
-        late, left = asyncio.run(asyncio.wait_for(read, timeout=_CONTENT_READ_S))
+        late, left = asyncio.run(
+            _doctor_client_read(
+                "loom doctor reads the content compaction's cursor",
+                waiting,
+                timeout_s=_CONTENT_READ_S,
+            )
+        )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [("content_compaction", WARN, f"not checked: {_read_failure(e, _CONTENT_READ_S)}")]
     if not late and not left:

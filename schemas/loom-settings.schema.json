@@ -870,7 +870,7 @@
         "ch_read_your_writes_window_s": {
           "default": 20.0,
           "type": "number",
-          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way, and under Postgres so do the conversation reads after a tombstone of its turns landed. Under Postgres a memory search reads no window: its gap read decides, and it reads sequentially only when an unconfirmed marker stands or it waited for a namespace past the overlay's cap. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
+          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way, and under Postgres so do the conversation reads after a tombstone of its turns landed. Under Postgres a memory search reads no window: its gap read decides, and it reads sequentially only when an unconfirmed marker stands or it waited for a write it did not overlay. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
         },
         "ch_reader_user": {
           "default": "",
@@ -4576,7 +4576,7 @@
         "erasure_mutation_wait_s": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations); past it the saga fails naming the mutation."
+          "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations until every replica lists it done); past it the saga fails naming the mutation. A wait inside a worker pass ends a minute before the worker pass's deadline at the latest, without counting the attempt, so in the erasure recovery worker a value over about 840 has no effect."
         },
         "erasure_preview_org_max_namespaces": {
           "default": 100000,
@@ -6629,7 +6629,7 @@
           "maximum": 1000000,
           "minimum": 100,
           "type": "integer",
-          "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed)."
+          "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed), and every document write and delete of the org is refused 503 until it holds fewer entries or this is raised past them."
         },
         "labels_token_run_window_s": {
           "default": 28800,
@@ -9898,7 +9898,7 @@
           "default": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs; a search of a namespace with more waits for the publication of those not parked."
+          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs, in a namespace its caller's label scope reads whole; a search of such a namespace with more waits for the publication of those not parked."
         },
         "pg_statement_timeout_ms": {
           "default": 5000,
@@ -10568,7 +10568,7 @@
         "self_signup_org": {
           "default": "dev",
           "type": "string",
-          "description": "Default org for self-signed tokens, and the only org a sign-up without an org admin's invitation link makes accounts in."
+          "description": "Default org for self-signed tokens, and the only org a sign-up without an org admin's invitation link makes accounts in. A blank value takes the default; `*` and `-` are refused: neither names an org."
         },
         "self_signup_orgs_per_domain": {
           "default": 20,

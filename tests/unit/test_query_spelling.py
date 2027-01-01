@@ -469,11 +469,14 @@ async def test_a_trace_hit_names_the_copied_class_its_row_was_stored_with(monkey
     async def kept(*args):
         return args[-1]
 
+    async def served(_input, found):
+        return found, 0
+
     monkeypatch.setattr(app, "_read_rollup", lookup)
     monkeypatch.setattr(app, "_scan_own_rows", lookup)
     monkeypatch.setattr(trace, "get_embedder", lambda: _FakeEmbedder())
     monkeypatch.setattr(retrieval, "vector_search_trace", hits)
-    monkeypatch.setattr(trace, "_served", kept)
+    monkeypatch.setattr(trace, "_served", served)
     monkeypatch.setattr(trace, "without_withheld_definitions", kept)
     out = await trace.handle_memory_search_trace(
         MemorySearchTraceInput(org="o", namespace="ns", agent="*", query="deploys")

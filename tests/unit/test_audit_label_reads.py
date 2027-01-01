@@ -16,11 +16,13 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, request_work
+from server.core import label_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
-from server.memory.store import reads
+from server.memory.api.models_lifecycle import MemoryEvidenceInput
+from server.memory.app import evidence_reads
+from server.memory.store import pg_memory, reads
 from server.observability.audit import audit_row, input_subject
 
 ORG, TARGET, SHADOW = "acme", "c", "c~derived"
@@ -115,6 +117,72 @@ async def test_a_key_read_notes_the_head_it_serves_and_a_write_read_notes_none(
     assert bag.row_labels == {}
     assert await reads.get_by_key(IDENTITY, "plan", scope=WHOLE_NAMESPACE) is not None
     assert bag.row_labels == NOTED
+
+
+class _KeyHeadCH:
+    """ClickHouse holding `head` as the key's head an open-axis read finds, and no link."""
+
+    def __init__(self, head: dict[str, Any]) -> None:
+        self.head = head
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        return [self.head] if "memory_key = {k:String}" in sql and "FINAL" in sql else []
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_the_evidence_reads_open_axis_head_is_noted_as_a_key_read_notes_it(
+    bag: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """memory.evidence under a concrete agent and a `*` session misses on its exact read
+    and serves the head its open-axis read finds (`evidence_reads._key_head`), on either
+    authority. It is noted as a key read notes the head it serves, so the call's audit
+    rows carry its label and its ledger row keeps no argument. Fails when the head is
+    served unnoted."""
+    # The columns ClickHouse's read selects, its content hash as the padded bytes of a
+    # FixedString, and the authority's head with its org and its hash as text.
+    head: dict[str, Any] = {
+        "memory_id": MEMORY_ID,
+        "memory_key": "plan",
+        "value": "text",
+        "sensitivity": "",
+        "content_sha256": b"h1".ljust(64, b"\x00"),
+        "memory_type": "semantic",
+        "source_resource_id": "",
+        "source_class": "",
+        **WHO,
+        "session_id": "s1",
+        **LABEL,
+    }
+    if authority == "postgres":
+        head |= {"org": ORG, "content_sha256": "h1"}
+
+        async def heads(*_: Any, **__: Any) -> dict[str, dict[str, Any]]:
+            return {"plan": head}
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg_memory, "heads_for_identity", heads)
+
+    async def missed(*_: Any, **__: Any) -> None:
+        return None
+
+    async def trusted(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", missed)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _KeyHeadCH(head))
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", trusted)
+    asked = MemoryEvidenceInput(
+        org=ORG,
+        namespace=TARGET,
+        agent=WHO["agent"],
+        user_id=WHO["user_id"],
+        session_id="*",
+        memory_key="plan",
+    )
+    out = await evidence_reads.handle_memory_evidence(asked)
+    assert bag.row_labels == NOTED
+    assert request_work.touched_labelled()
+    assert (out.found, out.memory_id) == (True, MEMORY_ID)
 
 
 async def test_an_id_read_notes_its_row_a_writer_own_row_too(

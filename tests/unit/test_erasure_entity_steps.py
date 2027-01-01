@@ -721,6 +721,8 @@ async def test_a_user_saga_pins_its_keys_so_its_census_counts_a_record_left_afte
     monkeypatch.setattr(saga_steps, "erase_entity_person", erase)
     monkeypatch.setattr(saga_steps, "folded_spellings", folded)
     monkeypatch.setattr(census, "residue_census", residue)
+    # Every replica has applied the saga's deletes before its census.
+    monkeypatch.setattr(saga_steps, "every_replica_done", nothing)
     monkeypatch.setattr(saga, "checkpoint", checkpoint)
     monkeypatch.setattr(saga, "record_held_waits", nothing)
     monkeypatch.setattr(saga.audit, "emit", nothing)
@@ -880,6 +882,7 @@ async def test_a_replay_after_a_clickhouse_restore_keys_the_hashes_the_saga_pinn
     monkeypatch.setattr(ledger, "trusted_row", none)
     monkeypatch.setattr(ledger, "mirror_mark", none)
     monkeypatch.setattr(replay, "checkpoint", checkpoint)
+    monkeypatch.setattr(replay, "every_replica_done", none)  # every replica caught up
     monkeypatch.setattr(replay.audit, "emit", none)
     monkeypatch.setattr(namespace_write_marks, "bump", none)
     entry = {

@@ -330,7 +330,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | `q` | `str` | `''` | Only runs whose goal, run id or agent holds this text, in any case; "" is no filter. |
 | `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds closed runs that neither used nor wrote a memory, unless they went off the record. |
 | `grade` | `Literal['', 'ungraded', 'graded', 'pass', 'fail']` | `''` | `ungraded` / `graded` / a verdict (`pass`, `fail`); "" = every run. |
-| `served_key` | `str` | `''` | Only the runs whose read receipts name this item: a memory key, a document's source URI or a skill's name, by `served_kind`. "" is no filter. |
+| `served_key` | `str` | `''` | Only the runs whose read receipts name this item, a memory key or by `served_kind` a document's source URI or a skill's name, while you are served it; "" is no filter. |
 | `served_kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `served_key` names; default `memory`. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -340,7 +340,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `runs` | `list[RunRow]` | Matching runs in `order_by` order (newest first by default), projected to `fields` when given; stored key lists not judged in time, after a failed wait, or past 5,000 keys a page answer empty with `stored_keys_unread` in `degraded`. |
 | `total` | `int \| None` | How many runs match the filters; null on a full page after the first. |
-| `coverage` | `Coverage \| None` | With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs. |
+| `coverage` | `Coverage \| None` | With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs and an `access_unchecked` gap when the item was not judged. |
 
 ## `run.progress`
 
