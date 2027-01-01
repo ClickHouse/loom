@@ -14,7 +14,8 @@ replays (`Reader`):
   did not see its heads could have run since, so the replay ends each of its versions whose
   head is an erased user's with an `erased` head, and writes `<erased>` in a person column
   that names the erased user, as the erasure's step would have (`erasure_heads`): the
-  version answers as missing and never serves;
+  version answers as missing and never serves. As that step, the restore skips a document an
+  active legal hold names and writes its `hold_waits` rows instead;
 - the `withdrawn` heads a closing row holds, which the next holder wrote to end a batch
   that did not land.
 
@@ -240,39 +241,41 @@ def unknown_since(found: Sequence[Batch]) -> datetime | None:
 
 
 @dataclass(frozen=True)
-class Erased:
-    """The user erasures that may have run after a batch of unknown outcome was logged:
-    the users whose versions they end, as `heads.user_id` holds them, and every spelling of
-    theirs they scrub from a person column, lower-cased."""
+class Erasure:
+    """A user erasure that may have run after a batch of unknown outcome was logged: its
+    ledger id, the user whose versions it ends, as `heads.user_id` holds them, and every
+    spelling of theirs it scrubs from a person column, lower-cased."""
 
-    users: frozenset[str] = frozenset()
-    names: frozenset[str] = frozenset()
+    id: UUID
+    user: str
+    names: frozenset[str]
 
 
-def erasure_heads(found: Sequence[Batch], erased: Erased, version: int) -> list[dict[str, Any]]:
-    """The heads the erasures `erased` would have written over the versions of each batch
-    of `found` whose outcome is unknown, at head version `version`, above the batch's: an
-    `erased` head for a version whose head is an erased user's, and for another version
-    whose head names an erased user, a head row with `<erased>` in those columns. A batch a
-    record names gets none."""
-    out: dict[tuple[bytes, int], dict[str, Any]] = {}
+def erasure_heads(
+    found: Sequence[Batch], erasures: Sequence[Erasure], version: int
+) -> list[tuple[dict[str, Any], list[Erasure]]]:
+    """The heads the erasures `erasures` would have written over the versions of each batch
+    of `found` whose outcome is unknown, at head version `version`, above the batch's, each
+    with the erasures that reach its version: an `erased` head for a version whose head is
+    an erased user's, and for another version whose head names an erased user, a head row
+    with `<erased>` in those columns. A batch a record names gets none."""
+    out: dict[tuple[bytes, int], tuple[dict[str, Any], list[Erasure]]] = {}
     for b in found:
         if b.recorded:
             continue
         for row in b.rows.get("heads", ()):
-            at = {**row, "head_version": version}
-            if str(row.get("user_id", "")) in erased.users:
-                out[cb.version_of(row)] = cb.head_row(
-                    {**at, "state": "erased", **cb.ERASED_COLUMNS}
-                )
+            user = str(row.get("user_id", ""))
+            person = {c: principal_subject(str(row.get(c, ""))).lower() for c in cb.PERSON_COLUMNS}
+            by = [e for e in erasures if e.user == user or not e.names.isdisjoint(person.values())]
+            if not by:
                 continue
-            named = [
-                c
-                for c in cb.PERSON_COLUMNS
-                if principal_subject(str(row.get(c, ""))).lower() in erased.names
-            ]
-            if named:
-                out[cb.version_of(row)] = cb.head_row({**at, **dict.fromkeys(named, ERASED)})
+            at = {**row, "head_version": version}
+            if any(e.user == user for e in by):
+                head = cb.head_row({**at, "state": "erased", **cb.ERASED_COLUMNS})
+            else:
+                names = frozenset().union(*(e.names for e in by))
+                head = cb.head_row({**at, **{c: ERASED for c, n in person.items() if n in names}})
+            out[cb.version_of(row)] = (head, by)
     return list(out.values())
 
 
@@ -399,7 +402,7 @@ __all__ = [
     "TABLES",
     "WHOLE",
     "Batch",
-    "Erased",
+    "Erasure",
     "LogRow",
     "Reader",
     "Table",

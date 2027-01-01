@@ -129,7 +129,7 @@ class _Store:
 
         return [k for k in self.held if not fenced(k) and not due(k) and served(k)]
 
-    async def _admit(self, *_a: Any) -> None:
+    async def _admit(self, *_a: Any, **_kw: object) -> None:
         self._fail("admit")
 
     async def _directory(self, _org: str, _ns: str, ids: list[Any], *_a: Any, **_k: Any) -> Any:
@@ -216,7 +216,7 @@ async def test_changes_projection_behind_503(monkeypatch: pytest.MonkeyPatch) ->
     delivered: list[tuple[str, list[str], int]] = []
     page_of = store._page
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, **_kw: object) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -232,7 +232,7 @@ async def test_changes_projection_behind_503(monkeypatch: pytest.MonkeyPatch) ->
     assert [c.memory_key for c in out.changes] == ["k1", "k2", "k3", "k4"]
     assert delivered == [("o", ["ns"], pg_memory.MEMORY_ROW)]
 
-    async def _behind(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _behind(org: str, namespaces: list[str], *, owed: int, **_kw: object) -> bool:
         raise ProjectionBehindError("the history is behind")
 
     store.queries = []

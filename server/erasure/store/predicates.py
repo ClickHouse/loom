@@ -21,6 +21,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 from server.core.ch_params import folded_names, spelled
+from server.core.label_scope import WRITER_IDENTITY_PATTERN
 from server.core.naming import SHADOW_SUFFIX, target_sql
 from server.core.pg_registry import folded
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, SERVICE_ACCOUNT, UNMAPPED, USER
@@ -495,8 +496,24 @@ SUGGESTION_PERSON = "(user_id = {uid:String} OR target_user_id = {uid:String})"
 # a team row (a plugin capture names no user) no other column names them.
 SUGGESTION_ACTOR = f"({names_user('decided_by')} OR arrayExists(o -> {names_user('o')}, owners))"
 SUGGESTION_ERASED = f"({SUGGESTION_PERSON} OR {SUGGESTION_ACTOR})"
-# A change request on the user's memory or that they made, under any of their spellings.
-CHANGE_REQUEST_PERSON = f"(user_id = {{uid:String}} OR {names_user('asked_by')})"
+# A label set that holds a person entry, plain, kept or in a bot's form, whose person
+# (`label_scope.person_of`: `<P>` of `user:<P>`, `user:<P>#kept` and `user:<P>/<bot>`,
+# lower-cased, without the `#0` an older build's write appends) is one of the user's
+# lower-cased spellings; a kept entry whose person is spelled like a writer identity is
+# that writer identity's, never a person's. A change request's ask whose label holds one
+# is matched by it too: its label columns are a label set's.
+LABEL_SET_USER = (
+    f"arrayExists(e -> startsWith(lowerUTF8(e), 'user:') AND has({folded_names('spellings')},"
+    " splitByChar('/', replaceRegexpOne(substring(lowerUTF8(e), 6), '#(0|kept)$', ''))[1])"
+    " AND NOT (endsWith(lowerUTF8(e), '#kept')"
+    f" AND match(substring(lowerUTF8(e), 6), '{WRITER_IDENTITY_PATTERN}')),"
+    " input_namespaces)"
+)
+# A change request on the user's memory, that they made, or whose asker's label holds
+# their person entry (a bot read for them), under any of their spellings.
+CHANGE_REQUEST_PERSON = (
+    f"(user_id = {{uid:String}} OR {names_user('asked_by')} OR {LABEL_SET_USER})"
+)
 # A decision of the user's on a request about another's memory.
 CHANGE_REQUEST_DECIDED = names_user("decided_by")
 # Every version of the suggestions a step read, by namespace and fingerprint: a mutation

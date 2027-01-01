@@ -754,7 +754,7 @@ async def test_the_barrier_waits_for_the_callers_kept_captures(
     shadow = _own_kept_scope(monkeypatch, shared=())
     waited: list[list[str]] = []
 
-    async def admit(org: str, namespaces: list[str]) -> bool:
+    async def admit(org: str, namespaces: list[str], **_kw: object) -> bool:
         waited.append(namespaces)
         return False
 

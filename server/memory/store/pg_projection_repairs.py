@@ -83,11 +83,13 @@ async def page(
 
 # The turns the active failures of the namespaces and projections ($2, $3, paired) name, as
 # each user's part of a job's payload records them (`projection_failures._by_user`), each
-# with the failure's projection and the memory ids the part names.
+# with the failure's projection, the memory ids the part names and the links it records of
+# them (NULL when it records none).
 _HELD_TURNS = (
     "SELECT e.eid, j.summary->>'projection' AS projection, ARRAY(SELECT"
     " jsonb_array_elements_text(CASE WHEN jsonb_typeof(u.part->'memory_ids') = 'array'"
-    " THEN u.part->'memory_ids' ELSE '[]'::jsonb END)) AS ids FROM loom.jobs j"
+    " THEN u.part->'memory_ids' ELSE '[]'::jsonb END)) AS ids, u.part->'links' AS links"
+    " FROM loom.jobs j"
     " CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(j.payload->'users') = 'object'"
     " THEN j.payload->'users' ELSE '{}'::jsonb END) AS u(name, part)"
     " CROSS JOIN LATERAL jsonb_array_elements_text("
@@ -101,8 +103,9 @@ _HELD_TURNS = (
 
 async def held_turns(org: str, held: Sequence[tuple[str, str]]) -> list[Any]:
     """The evidence ids the active failures of each (namespace, projection) of `held`
-    name, a row a failure and turn with the failure's `projection` and the memory `ids`
-    its part names, every failure read."""
+    name, a row a failure and turn with the failure's `projection`, the memory `ids` its
+    part names and the `links` it records of them (None when it records none), every
+    failure read."""
     return await pg.fetch(
         _HELD_TURNS,
         org,

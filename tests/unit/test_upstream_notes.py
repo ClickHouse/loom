@@ -273,7 +273,7 @@ def _publication(monkeypatch: pytest.MonkeyPatch, published: Any) -> list[tuple]
 
     waits: list[tuple] = []
 
-    async def admit(org: str, namespaces: list[str], owed: int) -> bool:
+    async def admit(org: str, namespaces: list[str], owed: int, **_kw: object) -> bool:
         waits.append((org, namespaces, owed))
         published()
         return True
@@ -316,7 +316,7 @@ async def test_a_labelled_rows_lagging_history_waits_for_the_shadows_writes(
     store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", revised.version)}
     waits: list[list[str]] = []
 
-    async def admit(org: str, namespaces: list[str], owed: int) -> bool:
+    async def admit(org: str, namespaces: list[str], owed: int, **_kw: object) -> bool:
         waits.append(list(namespaces))
         assert owed == pg_memory.MEMORY_ROW
         if shadow in namespaces:
