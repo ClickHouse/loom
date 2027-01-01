@@ -478,6 +478,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/grant_cache.py:<module>": "pg:server.core.grant_cache._read_in_postgres",
         "server/core/grant_cache.py:_pg_read_sql": "pg:server.core.grant_cache._pg_read_sql",
         "server/core/label_scope.py:<module>": "classification",
+        # The addresses a user erasure's line counts: `loom restore-carry` refuses under
+        # Postgres.
+        "server/cli/restore_carry.py:<module>": "ch_only",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
         # A user erasure's delete, of the copy's frozen rows too under Postgres.

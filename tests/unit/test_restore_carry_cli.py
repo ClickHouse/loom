@@ -5182,15 +5182,16 @@ def test_a_redaction_entry_carries_its_key_s_scrubbed_shared_copies_and_a_kind_s
     sources = [[source, "o/n/a/u1/-/other"], ["o/n/a/u1/-/other"], [source]]
     shared = [c | {"promoted_from": f} for c, f in zip(shared, sources, strict=True)]
     since = {"namespace": "n", "memory_key": "s1", "version": 5, "promoted_from": [source]}
-    record = {"rid": str(uuid.UUID(int=4)), "first_version": 2, "fields": "{}"}
+    record = {"rid": str(uuid.UUID(int=4)), "first_version": 2, "fields": _decision("A")}
+    sha = _decision_sha("A")
     history = [
         {"version": 3, "sha": "e" * 64, "tomb": 0, "red": 1},
-        {"version": 2, "sha": "c" * 64, "tomb": 0, "red": 1},
+        {"version": 2, "sha": sha, "tomb": 0, "red": 1},
     ]
-    decision = {"memory_type": "decision", "head_sha": "", "head_served": ""}
+    decision = {"memory_type": "decision", "sha": sha, "head_sha": "", "head_served": ""}
     # v2's call stopped before its records, and a record was written after its mark.
     stopped = decision | {"ended": 0, "ended_at": None}
-    later = {"rid": str(uuid.UUID(int=5)), "first_version": 10**19, "fields": "{}"}
+    later = {"rid": str(uuid.UUID(int=5)), "first_version": 10**19, "fields": _decision("B")}
     ch = _store(
         shared=shared,
         unscrubbed=[since],
@@ -5211,7 +5212,7 @@ def test_a_redaction_entry_carries_its_key_s_scrubbed_shared_copies_and_a_kind_s
     carries = restore_carry._key_carries(out)
     assert carries["shared_kept"] == {restore_carry._entry_key(first): {("s1", 5)}}
     # Each version with its hash, whether it deletes the key and whether it is redacted.
-    versions = [[2, "c" * 64, False, True], [3, "e" * 64, False, True]]
+    versions = [[2, sha, False, True], [3, "e" * 64, False, True]]
     assert first["key_history"] == versions and "key_history" not in second
     assert len(ch.statements("redacted_at IS NOT NULL AS red")) == 1
     # v2's call stopped: of the store's records, the one first stamped at 2 is v2's, which
@@ -7554,7 +7555,7 @@ def test_a_session_run_that_overlaps_the_backup_is_not_carried_whatever_its_cens
 def test_an_erasure_within_the_skew_runs_again_whatever_the_write_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An erasure completed before `since`, the point less four times the write limit and
+    """An erasure completed before `since`, the point less eight times the write limit and
     the clocks' skew, to the second, is not run again. One within the skew of the point is,
     whatever its scope, even under a write limit that short: its completion is stamped
     on its process's clock, which may lag the backup's, and a session's census is read
@@ -7564,10 +7565,10 @@ def test_an_erasure_within_the_skew_runs_again_whatever_the_write_limit(
     monkeypatch.setattr(ch, "write_limit_s", lambda: 2)
     point = POINT + timedelta(milliseconds=400)
     at = POINT - timedelta(seconds=CLOCK_MARGIN_S - 0.5)
-    assert restore_carry._since(point) == POINT - timedelta(seconds=8 + CLOCK_MARGIN_S)
+    assert restore_carry._since(point) == POINT - timedelta(seconds=16 + CLOCK_MARGIN_S)
     assert restore_carry._runs_again(point, _erasure(at) | _SESSION)
     assert restore_carry._runs_again(point, _erasure(at))
-    early = POINT - timedelta(seconds=8 + CLOCK_MARGIN_S + 1)
+    early = POINT - timedelta(seconds=16 + CLOCK_MARGIN_S + 1)
     assert not restore_carry._runs_again(point, _erasure(early) | _SESSION)
     assert not restore_carry._runs_again(point, _erasure(early))
 

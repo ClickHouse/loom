@@ -429,7 +429,8 @@ def test_a_count_by_key_leaves_the_rows_of_keys_counted_before() -> None:
         (memory_repo.delete_ask_precedents_by_key, "arrayConcat(window_keys, cited_keys)"),
     ):
         ch = _RecCH(count=1)
-        assert asyncio.run(delete("o", "b", apply=False, besides=["a"], ch=ch)) == 1
+        count = delete("o", "b", namespace=None, apply=False, besides=["a"], ch=ch)
+        assert asyncio.run(count) == 1
         ((sql, params),) = ch.queries
         assert sql.endswith(
             f"has({keys}, {{key:String}}) AND NOT hasAny({keys}, {{besides:Array(String)}})"

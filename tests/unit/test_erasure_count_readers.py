@@ -399,6 +399,7 @@ async def test_the_completed_row_holds_the_state_stamped_with_its_completion(
     monkeypatch.setattr(saga.erasure_ledger, "waiting", no_waits)
     monkeypatch.setattr(saga, "checkpoint", checkpoint)
     monkeypatch.setattr(saga.audit, "emit", emit)
+    monkeypatch.setattr(saga.audit, "emit_strict", nothing)
     first = await count_state.with_recorded("", ORG, "namespace", "plain")
     world["labels"] = True  # a labelled row written while the steps ran
     run = saga._Run(
@@ -417,6 +418,7 @@ async def test_the_completed_row_holds_the_state_stamped_with_its_completion(
             "detail": first,
         },
         erasure_id=RUN,
+        run_id=RUN,
         requested_at=ENDED,
         completed=set(),
         scope_value="plain",

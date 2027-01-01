@@ -26,6 +26,8 @@ from typing import Any
 import httpx
 import pytest
 
+from server.memory.domain.labels import LabelSet
+from tests.integration._erasure_counts import derived_outside, nothing_left
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
@@ -620,15 +622,15 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert _count(ch_client, kept_turn, o.org) == 1
     assert kept_session not in await resumable()
     kept_status = await o.call("erasure.status", {"erasure_id": kept_session})
-    assert kept_status["status"] == "completed" and kept_status["residue_count"] == 0
+    assert kept_status["status"] == "completed", kept_status
     # The ledger's `DateTime` keeps the census's second.
     census = datetime.fromisoformat(kept_status["verified_at"])
     assert census.replace(tzinfo=census.tzinfo or UTC) == verified.replace(microsecond=0)
     status = await o.call("erasure.status", {"erasure_id": erasure["erasure_id"]})
-    assert status["status"] == "completed" and status["residue_count"] == 0, status
+    assert status["status"] == "completed", status
+    assert nothing_left(ch_client, erasure["erasure_id"])
     verified = datetime.fromisoformat(status["verified_at"])
     assert (verified if verified.tzinfo else verified.replace(tzinfo=UTC)) >= applied, status
-    assert status["census"], status
     assert not _count(
         ch_client,
         "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND user_id = 'u1'",
@@ -716,19 +718,18 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
 ) -> None:
     """A user saga's steps and census read the user's spellings from the directory, and
     the saga pins their hashes. A miss filed under an email before the backup, the email
-    tied to a login handle, and an erasure by that handle after the backup: the store's
-    saga finds the email's miss through the tie and deletes it. The record's line carries
-    the spellings' hashes and no spelling. Tied after the backup, the copy's directory
-    ties the handle to no email: a run there would leave the miss and count none, so the
-    entry is not carried, its line counts the spelling and names none, and the miss stays
-    for the operator. Tied before it, the copy's directory ties both, and the apply's rerun
-    deletes the miss. Tied before it and untied before the erasure, the store's saga leaves
-    the miss, which the copy's directory would have a run there delete: the entry is not
-    carried, and the miss stays. So too where another email took its place in the account
-    since. An unlink of the email there changes nothing, as the account keeps it; once the
-    copy's directory takes the store's change, the apply run again carries the erasure and
-    leaves the miss. The email is one the account's owner typed, which no link vouches
-    for: a revocation reaches it, and no person hash is pinned for it."""
+    tied to a login handle by the link that verifies it, and an erasure by that handle
+    after the backup: the store's saga finds the email's miss through the tie and deletes
+    it. The record's line carries the spellings' hashes, the email's person hash and no
+    spelling. Tied after the backup, the copy's directory ties the handle to no email: a run
+    there would leave the miss and count none, so the entry is not carried, its line counts
+    the spelling and names none, and the miss stays for the operator. Tied before it, the
+    copy's directory ties both, and the apply's rerun deletes the miss. Tied before it and
+    unlinked before the erasure, the store's saga leaves the miss, which the copy's
+    directory would have a run there delete: the entry is not carried, and the miss stays.
+    So too where another verified email took its place in the account since. Once the copy's
+    directory takes the store's change, the apply run again carries the erasure and leaves
+    the miss."""
     from server.auth import sso_links
     from server.cli import restore_carry
     from server.core import instances
@@ -753,43 +754,35 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
     written = datetime.now(UTC).replace(microsecond=0)
     late, replaced = tied == "after the backup", tied.endswith("replaced since")
     untied = replaced or tied.endswith("untied since")
-    # A password account under the handle, with the email or with none yet.
-    account = {
-        "org": o.org,
-        "namespace": f"home-{handle}",
-        "owner_email": handle,
-        "contact_email": "" if late else email,
-        "password_hash": "a-password-hash",
-        "description": "",
-        "tags": [],
-        "active": True,
-        "visibility": "private",
-        "created_at": written,
-        "updated_at": written,
-    }
+    # A password account under the handle, its email verified or not yet.
+    account = _account(o.org, handle, email, written)
+    home = [(o.org, str(account["namespace"]))]
     seed_namespaces(ch_client, [account])
+    if not late:
+        await sso_links.link(email, home, "operator:drill")
     miss = {"org": o.org, "namespace": o.ns, "asker": email, "normalized": "where is the runbook"}
     ch_client.insert("loom.search_misses", [list(miss.values())], column_names=list(miss))
     misses = "SELECT count() FROM loom.search_misses WHERE org = {o:String} AND asker = {a:String}"
     await asyncio.sleep(1.1)
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)
-    backup = {
-        t: _rows(ch_client, o.org, t) for t in ("namespaces", "search_misses", "erasure_requests")
-    }
+    tables = ("namespaces", "sso_links", "search_misses", "erasure_requests")
+    backup = {t: _rows(ch_client, o.org, t) for t in tables}
     ended = datetime.now(UTC)
 
-    def changed(after: int) -> None:
-        """The account's email set, cleared or replaced, by a row `after` seconds after
-        its first."""
-        email_now = {"contact_email": email if late else other if replaced else ""}
-        since = {"updated_at": written + timedelta(seconds=after)}
-        seed_namespaces(ch_client, [account | email_now | since])
+    async def changed(after: int) -> None:
+        """The account's email verified, unlinked, or replaced by another verified one in a
+        row `after` seconds after the account's first."""
+        if replaced:
+            since = {"contact_email": other, "updated_at": written + timedelta(seconds=after)}
+            seed_namespaces(ch_client, [account | since])
+        change = sso_links.unlink if untied and not replaced else sso_links.link
+        await change(other if replaced else email, home, "operator:drill")
 
     # After the backup: the email's change, then the erasure by the handle, past the
     # backup's end and the clocks' skew after it.
     if late or untied:
-        changed(1)
+        await changed(1)
     past_skew = ended.replace(microsecond=0) + timedelta(seconds=_SKEW_S + 1.1)
     await asyncio.sleep(max(0.0, (past_skew - datetime.now(UTC)).total_seconds()))
     erased = {"scope_type": "user_id", "scope_value": handle, "purge": True, "requester": "drill"}
@@ -802,12 +795,14 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
     entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
     (line,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == erasure["erasure_id"]]
-    found = (handle, other) if replaced else (handle,) if untied else (email, handle)
-    spelled = sorted(person_hash(o.org, "form", s) for s in found)
-    assert (line["spelling_hashes"], line["person_hashes"]) == (spelled, []), line
+    verified = [other] if replaced else [] if untied else [email]
+    spelled = sorted(person_hash(o.org, "form", s) for s in (handle, *verified))
+    people = [person_hash(o.org, "email", s) for s in verified]
+    assert (line["spelling_hashes"], line["person_hashes"]) == (spelled, people), line
+    assert line["naming_hashes"] == spelled, line
     assert email not in record.read_text()
 
-    # The restore: the account and the miss as the backup held them.
+    # The restore: the account, its link and the miss as the backup held them.
     for t, rows in backup.items():
         _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
     assert _count(ch_client, misses, o.org, a=email) == 1
@@ -840,17 +835,14 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
             assert again["status"] == "completed", again
             assert _count(ch_client, misses, o.org, a=email) == 1
         if untied:
-            # An unlink ends the email's sign-ins alone: the account still ties it.
-            home = str(account["namespace"])
-            await sso_links.unlink(email, [(o.org, home)], "operator:drill")
-            assert (await applied())[0] == 3 and _count(ch_client, misses, o.org, a=email) == 1
-            changed(2)
+            await changed(2)
             rc, out, rerun, left = await applied()
             assert (rc, rerun.endswith(": issued, residue 0"), left) == (0, True, 1), out
         return
     assert (rc, rerun.endswith(": issued, residue 0"), left) == (0, True, 0), out
     status = await o.call("erasure.status", {"erasure_id": erasure["erasure_id"]})
-    assert status["status"] == "completed" and status["residue_count"] == 0, status
+    assert status["status"] == "completed", status
+    assert nothing_left(ch_client, erasure["erasure_id"])
 
 
 def _account(org: str, handle: str, email: str, written: datetime) -> dict[str, Any]:
@@ -870,8 +862,8 @@ def _account(org: str, handle: str, email: str, written: datetime) -> dict[str, 
     }
 
 
-@pytest.mark.parametrize("verified", ["since the backup", "until after the backup"])
-async def test_a_user_erasure_is_not_carried_where_the_copy_verifies_another_address(
+@pytest.mark.parametrize("held", ["since the backup", "until after the backup"])
+async def test_a_user_erasure_is_not_carried_where_an_account_holds_its_id_in_one_directory(
     control_plane_url: str,
     mint_test_token: Any,
     store: Any,
@@ -879,17 +871,16 @@ async def test_a_user_erasure_is_not_carried_where_the_copy_verifies_another_add
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    verified: str,
+    held: str,
 ) -> None:
-    """An account names an email, and another person holds an alias at it. An erasure of the
-    account's user takes that alias when the account's link vouches for the email, and
-    leaves it when none does, while the email is one of the user's spellings either way.
-    Linked between the backup and the erasure, the store deleted the alias, and a run in the
-    copy would leave it; unlinked between them, the store kept it, and a run in the copy
-    would delete it. Neither is carried, dry run included, and the alias stays as the backup
-    held it. Once the copy's link is as the store's was, the apply run again carries the
-    erasure: the alias goes, or stays."""
-    from server.auth import sso_links
+    """A user id is an email, and another person holds an alias at it. An erasure of the
+    user takes that alias when the email is an account's login handle, and leaves it when no
+    account holds it, while the id is the user's one spelling either way. Where the account
+    was made between the backup and the erasure, the store deleted the alias, and a run in
+    the copy would leave it; where its login was released between them, the store kept it,
+    and a run in the copy would delete it. Neither is carried, dry run included, and the
+    alias stays as the backup held it. Once the copy's account is as the store's was, the
+    apply run again carries the erasure: the alias goes, or stays."""
     from server.cli import restore_carry
     from server.memory.domain.provenance import cli_actor, pipeline_actor
     from tests.integration._resources import seed_namespaces
@@ -898,13 +889,11 @@ async def test_a_user_erasure_is_not_carried_where_the_copy_verifies_another_add
     monkeypatch.setattr(restore_carry, "margin", lambda: timedelta(seconds=1))
     o = _Org(control_plane_url, mint_test_token)
     tag = uuid.uuid4().hex[:8]
-    handle, email = f"ana-{tag}", f"ana-{tag}@acme.test"
-    since = verified == "since the backup"
-    account = _account(o.org, handle, email, datetime.now(UTC).replace(microsecond=0))
-    home = [(o.org, str(account["namespace"]))]
-    seed_namespaces(ch_client, [account])
+    email, since = f"ana-{tag}@acme.test", held == "since the backup"
+    written = datetime.now(UTC).replace(microsecond=0)
+    account = _account(o.org, email, "", written) | {"namespace": f"home-{tag}"}
     if not since:
-        await sso_links.link(email, home, "operator:drill")
+        seed_namespaces(ch_client, [account])
     alias = {"org": o.org, "person": f"dave-{tag}", "address": email, "origin": "admin"}
     alias |= {"state": "verified", "entered_by": "admin", "version": 1}
     ch_client.insert("loom.person_aliases", [list(alias.values())], column_names=list(alias))
@@ -914,22 +903,27 @@ async def test_a_user_erasure_is_not_carried_where_the_copy_verifies_another_add
     await asyncio.sleep(1.1)
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)
-    tables = ("namespaces", "sso_links", "person_aliases", "erasure_requests")
+    tables = ("namespaces", "person_aliases", "erasure_requests")
     backup = {t: _rows(ch_client, o.org, t) for t in tables}
     ended = datetime.now(UTC)
 
-    change = sso_links.link if since else sso_links.unlink
-    await change(email, home, "operator:drill")
+    def changed(after: int) -> None:
+        """The account made, or its login released, by a row `after` seconds after its
+        first."""
+        login = {"owner_email": email if since else ""}
+        row = account | login | {"updated_at": written + timedelta(seconds=after)}
+        seed_namespaces(ch_client, [row])
+
+    changed(1)
     past_skew = ended.replace(microsecond=0) + timedelta(seconds=_SKEW_S + 1.1)
     await asyncio.sleep(max(0.0, (past_skew - datetime.now(UTC)).total_seconds()))
-    erased = {"scope_type": "user_id", "scope_value": handle, "purge": True, "requester": "drill"}
+    erased = {"scope_type": "user_id", "scope_value": email, "purge": True, "requester": "drill"}
     erasure = await o.call("erasure.request", erased)
     assert erasure["status"] == "completed", erasure
     assert _count(ch_client, aliases, o.org, a=email) == (0 if since else 1)
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
-    assert email not in record.read_text()
 
     for t, rows in backup.items():
         _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
@@ -949,7 +943,7 @@ async def test_a_user_erasure_is_not_carried_where_the_copy_verifies_another_add
         assert rc == 3 and f": not carried: the copy's directory {why}" in line, line
         assert restore_carry.SPELLINGS_DOC in line and email not in line, line
         assert _count(ch_client, aliases, o.org, a=email) == 1
-    await change(email, home, "operator:drill")
+    changed(2)
     rc, line = await applied(True)
     assert rc == 0 and line.endswith(": issued, residue 0"), line
     assert _count(ch_client, aliases, o.org, a=email) == (0 if since else 1)
@@ -1092,7 +1086,8 @@ async def test_a_carried_namespace_erasure_takes_the_rows_other_namespaces_hold_
     assert rc == 0, out
     assert _live_names(ch_client, o.org, key) == [o.ns], out
     status = await o.call("erasure.status", {"erasure_id": erasure["erasure_id"]})
-    assert (status["status"], status["derived_outside_scope"]) == ("completed", 0), status
+    assert status["status"] == "completed", status
+    assert derived_outside(ch_client, erasure["erasure_id"]) == 0
 
 
 @pytest.mark.parametrize("fails", ["nothing", "completed_row", "receipt"])
@@ -2323,8 +2318,10 @@ async def test_a_delete_carried_over_an_older_head_keeps_a_later_write_s_rows(
     key's head. The store then wrote a long value, deleted it and, a second later, wrote
     another, and the backup copied the derived tables, which hold the last one's search
     row and chunks live. The apply tombstones the short head, which the delete removed,
-    and leaves the later write's rows, which it never removed; so it does for a type of
-    the operator's own, whose name holds what no identifier does."""
+    and leaves the later write's chunks, which it never removed; so it does for a type of
+    the operator's own, whose name holds what no identifier does. The later write's search
+    row goes: the copy holds no version of that write, and no deletion leaves a live
+    vector of a key whose head is deleted."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2386,11 +2383,11 @@ async def test_a_delete_carried_over_an_older_head_keeps_a_later_write_s_rows(
         assert rc == 0, out
         (line,) = [x for x in out.splitlines() if f"memory_delete {o.org}/{o.ns} " in x]
         statuses.append(line.split(": ", 1)[1])
-        assert held(_REWRITE) == kept, out
+        assert held(_REWRITE) == (kept | {"search": 0} if apply else kept), out
         assert await o.served("u", key) is not apply, out
     assert statuses == ["would issue", "issued", "skipped: deleted in the copy"]
     # A record of the applied copy names the delete at its own time, not the apply's, and
-    # an apply of it to the copy leaves the later write's rows too.
+    # an apply of it to the copy leaves the later write's chunks too.
     again = tmp_path / "again.jsonl"
     assert await restore_carry.export(store, again, orgs={o.org}) == 0
     entries = [json.loads(x) for x in again.read_text().splitlines()]
@@ -2403,7 +2400,7 @@ async def test_a_delete_carried_over_an_older_head_keeps_a_later_write_s_rows(
         )
     out = capsys.readouterr().out
     assert rc == 0, out
-    assert held(_REWRITE) == kept, out
+    assert held(_REWRITE) == kept | {"search": 0}, out
 
 
 async def test_a_delete_of_another_type_keeps_a_run_recorded_after_a_procedure_s_delete(
@@ -2661,7 +2658,7 @@ async def test_a_carried_sweep_of_a_decision_closes_its_record_and_names_the_kin
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
-    from server.memory.app.decisions import decision_key
+    from server.memory.domain.decision_scope import decision_key
     from server.memory.domain.provenance import cli_actor, pipeline_actor
 
     async def no_worker_ran(ch: Any = None) -> int:
@@ -2754,7 +2751,7 @@ async def test_a_decision_delete_carried_over_an_older_head_retires_only_its_wri
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
-    from server.memory.app.decisions import decision_key
+    from server.memory.domain.decision_scope import decision_key
     from server.memory.domain.provenance import cli_actor, pipeline_actor
 
     async def no_worker_ran(ch: Any = None) -> int:
@@ -3245,6 +3242,7 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
             asked_agent="bot",
             asked_session="",
             now=at.replace(microsecond=0),
+            label=LabelSet((), (), "bot", "agent"),
         )
 
     await change_requests.put([request(_HEAD_SECRET, "asker", naive_utc_now())], ch=store)
@@ -4027,6 +4025,7 @@ async def test_a_request_on_a_profile_built_from_a_redacted_memory_asked_since_s
             asked_agent="bot",
             asked_session="",
             now=naive_utc_now().replace(microsecond=0),
+            label=LabelSet((), (), "bot", "agent"),
         )
 
     later = [request(fact, fact_key, "a", "on-fact"), request(card, card_key, "-", "on-card")]
@@ -4119,6 +4118,7 @@ async def test_a_request_asked_since_and_asked_again_stays(
             asked_agent="bot",
             asked_session="",
             now=naive_utc_now().replace(microsecond=0),
+            label=LabelSet((), (), "bot", "agent"),
         )
 
     await change_requests.put([request()], ch=store)
@@ -4192,6 +4192,7 @@ async def test_a_request_asked_before_the_redaction_and_again_after_it_goes(
             asked_agent="bot",
             asked_session="",
             now=naive_utc_now(),
+            label=LabelSet((), (), "bot", "agent"),
         )
 
     await change_requests.put([request(f"it says {_HEAD_SECRET}")], ch=store)
@@ -4811,7 +4812,7 @@ async def test_a_carried_delete_of_a_decision_in_the_shadow_closes_its_record(
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
-    from server.memory.app.decisions import decision_key
+    from server.memory.domain.decision_scope import decision_key
     from server.memory.domain.provenance import cli_actor, pipeline_actor
 
     async def no_worker_ran(ch: Any = None) -> int:
@@ -4900,7 +4901,7 @@ async def test_a_carried_sweep_of_a_decision_in_the_shadow_closes_what_the_store
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
-    from server.memory.app.decisions import decision_key
+    from server.memory.domain.decision_scope import decision_key
     from server.memory.domain.provenance import cli_actor, pipeline_actor
 
     async def no_worker_ran(ch: Any = None) -> int:

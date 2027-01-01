@@ -2394,7 +2394,9 @@ after its unlock, which the restore lost) and over a person's pin or verificatio
 namespace's `memory_protection` keeps from agents (the store admitted the delete),
 retiring what was derived from the value as the delete retired it, below its version and
 by its time (a backup that copied the derived tables after a later write of the key holds
-that write's rows, which stay), first writing that head's history row where the copy lacks
+that write's rows, which stay but for its search rows: the copy holds no version of the
+write, and a deletion leaves no live search row of a key whose head it deletes), first
+writing that head's history row where the copy lacks
 it (a redaction of its version, or of a version it copies, then reaches the row and the
 tombstone, which copies its text and names that head's version in its trace, so the
 redaction scrubs it on every run, past a later version of other text the copy's history
