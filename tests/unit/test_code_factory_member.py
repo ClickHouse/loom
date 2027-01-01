@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from server.code.app.search.related_methods import place_related
+from server.code.app.search.related_methods import _order, place_related
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.domain.units import CodeUnit
 
@@ -59,6 +59,11 @@ def _place(rows: list[CodeUnit], hidden: list[CodeUnit], query: str = _QUERY) ->
         CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
     )
     return place_related(st, rows, query, hidden)
+
+
+def test_a_cyclic_chain_cannot_take_two_slots_for_the_same_method() -> None:
+    rows, _ = _rows()
+    assert _order(rows, (5, 6, 5), _QUERY, 1) == []
 
 
 def test_a_decorator_can_store_a_callback_in_a_composite() -> None:

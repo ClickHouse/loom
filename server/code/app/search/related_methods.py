@@ -59,6 +59,9 @@ def _eligible(st: _SearchState, ranked: list[CodeUnit], query: str) -> bool:
 
 
 def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed: int) -> list[int]:
+    # A cycle between a decorator and its callback cannot occupy two slots.
+    if len(set(selected)) != len(selected):
+        return []
     # A directly ranked function can have namesakes in its tests. Leave
     # every mentioned hit in place and fill the free slots around them.
     # A type alone cannot settle which competing method the caller means.
