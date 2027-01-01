@@ -529,14 +529,17 @@ async def test_a_delete_of_a_hidden_only_key_records_what_a_missing_key_s_does(
     (`labels.remove_unserved`) and judges the summaries that cite the key under the
     target's label scope (`handlers._judge_unserved_summaries`), whose shadows that scope
     lets in are noted as a read under it notes them; the delete's own read of the key takes
-    the same scope over either key. The caller reads another set of the shadow."""
+    the same scope over either key. The caller reads another set of each target's shadow,
+    so the record names the shadow of each namespace a scope was taken over, and a scope of
+    another namespace taken only beside the hidden version would be noted."""
     _scope(monkeypatch, served=True)
     await mem.handle_memory_set(_body("built from r1", label=LABELLED))
     other = (LABELLED.label_set_id + 1,)
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
-        request_work.note_admitted({SHADOW: other}, {})
-        return label_scope.LabelScope(targets=targets, shadows={SHADOW: other})
+        shadows = {naming.shadow_of(t): other for t in targets or () if not naming.is_shadow(t)}
+        request_work.note_admitted(shadows, {})
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
 
     monkeypatch.setattr(label_scope, "_loader", loader)
 

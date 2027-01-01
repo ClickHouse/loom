@@ -1935,8 +1935,9 @@ decision read, a platform grant's admission (`request_work.platform_access_held`
 audience cut (`reach.withheld_held`), the mark of a read of a mirror that the item
 checks of a decision namespace's label scope make (`request_work.mirror_marks_held`), and
 what it notes for the run's record of the reply's reads (`request_work.rows_apart`): the
-shadows the label scopes of the decisions' namespaces let in and the rows it serves beside
-the reply's own.
+shadows its label scopes let in, those of the namespaces the record's decisions and edges
+name and of the namespaces its hints for a bare decision key read, and the rows it serves
+beside the reply's own.
 Inside the read a held mark reads as made (`request_work.mirror_marked`,
 `request_work.http_mirror_marked`); outside it, the request reads its own mark alone.
 They are noted once the answer serves the row at the address. They are dropped when it serves a

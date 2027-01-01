@@ -68,7 +68,15 @@ from typing import Any, NamedTuple, cast
 import pytest
 
 from server.auth import namespace_labels
-from server.core import label_scope, per_item_scope, pg, request_work, secrets_at_rest, set_ids
+from server.core import (
+    label_scope,
+    naming,
+    per_item_scope,
+    pg,
+    request_work,
+    secrets_at_rest,
+    set_ids,
+)
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import codes_only
 from server.core.errors import ValidationError
@@ -1608,12 +1616,15 @@ async def test_a_hidden_documents_removal_records_what_a_write_at_an_empty_addre
     included (`writes._remove_landed_over`, `document_effects._wave`), and the open marks
     that wave judges take the target's label scope, whose shadows it lets in are noted as
     a read under it notes them; the write's own read of the address takes the same scope.
-    The writer reads another set of the shadow."""
+    The writer reads another set of each target's shadow, so the record names the shadow
+    of each namespace a scope was taken over, and a scope of another namespace taken only
+    beside the hidden document would be noted."""
     docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op, postgres=postgres)
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
-        request_work.note_admitted({SHADOW: (5,)}, {})
-        return label_scope.LabelScope(targets=targets, shadows={SHADOW: (5,)})
+        shadows = {naming.shadow_of(t): (5,) for t in targets or () if not naming.is_shadow(t)}
+        request_work.note_admitted(shadows, {})
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
 
     monkeypatch.setattr(label_scope, "_loader", loader)
 
