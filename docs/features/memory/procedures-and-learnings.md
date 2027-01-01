@@ -331,6 +331,15 @@ with `memory.search(memory_type="reflection")`.
   still waiting when its digest leaves the lookback is never labelled. It pairs confidently
   failed sessions with their nearest successful ones and distils the difference.
 
+The contrast pass leaves out a failed session that already has a reflection at its key,
+`reflection:contrast:<session_id>`. Its own reflection, at the session's identity, counts
+whatever its label, since the pass would rewrite that row. A reflection at the key under
+another identity counts only when it is a plain row with no removal entry, which every
+reader of the namespace reads whatever lapses later. One that carries a removal entry, or
+that the namespace's derived shadow holds, does not stop the pass, which writes the
+session's own reflection beside it: that reflection is read by every reader, so a row some
+of them are not served must not decide whether it exists.
+
 ## Learnings review queue
 
 A learning is a candidate fact with its supporters (`supporter_count`, `supporters`,

@@ -967,7 +967,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.thread_turns:opening_turns",
             # the promotion pass's count of a live source's statement shapes
             "server.live.store.proven:shapes_past",
-            "server.memory.app.session_outcomes:distil_contrasts",
             "server.memory.store.decision_sources:extractor_namespaces",
             "server.memory.store.entities:find_unentitied_keys",
             "server.memory.store.entities:read_unentitied_rows",
@@ -984,6 +983,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records:records_with_maker",
         ),
         _BACKGROUND,
+    ),
+    "server.memory.app.session_outcomes:distil_contrasts": (
+        "reflection_distill's pick of the failed sessions to contrast, a background job that "
+        "serves no caller: a reflection at a session's key leaves it out only when it is the "
+        "session's own, which the pass would rewrite, or a plain row with no removals, which "
+        "every reader reads whatever lapses (`_NEGATIVE_SQL`)"
     ),
     "server.memory.store.usage:_newest_ids": _USAGE_LEDGER,
     "server.memory.store.pg_memory:_newest_heads": _USAGE_LEDGER,

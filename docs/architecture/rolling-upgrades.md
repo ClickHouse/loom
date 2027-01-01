@@ -36480,6 +36480,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_stewardship_target_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1375. **`reflection_distill` passes over a failed session for a reflection at its key only
+      when it is the session's own or a plain row with no removals** (no migration, no
+      setting, no stored form, no wire field; the pick's anti-join in
+      `session_outcomes._NEGATIVE_SQL`). N counts the reflection at the session's own
+      identity whatever its label, and one of another identity at the key only when its
+      `label_set_id` is 0 and its `reach_removed` empty. N-1 counts every live reflection at
+      the key. While both serve, a pass N-1 runs still leaves out a session whose key holds
+      only a peer that carries a removal entry, where N writes the session its reflection
+      beside that peer. N-1 picks no session N does not, so only N writes such a reflection,
+      and once it is written both builds find it at the session's identity and leave the
+      session out. Neither build stores anything new, so a rollback needs no step; a
+      reflection N wrote stays. `tests/unit/test_reflection_pick_label_scope.py` checks
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
