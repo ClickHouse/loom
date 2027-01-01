@@ -38,7 +38,8 @@ from scripts.gates.testsupport.fault_gate.deployment import (
 from scripts.gates.testsupport.fault_gate.oracle import Report
 from server.settings import settings
 
-# The management key the ladder's run and drop delete the services with: no server gets it.
+# The management key the ladder's run and drop delete the services with (CLOUD_KEY in
+# bench/content_scale_hosted.py): no server gets it.
 LADDER_KEY = ("LOOM_LADDER_CLOUD_KEY_ID", "LOOM_LADDER_CLOUD_KEY_SECRET")
 
 

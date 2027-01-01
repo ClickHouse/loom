@@ -509,21 +509,24 @@ _LANDED = (
     "ORDER BY doc_key, chunk LIMIT 1 BY doc_key, chunk) GROUP BY doc_key"
 )
 # The landed vectors of the documents asked for copied into main's vector copy as main
-# keeps a provider vector, all inside ClickHouse: the loaded vector, then zeros to the served
-# width, under each document's address and version in main (`uris[i]`, `main_versions[i]`
-# for the document at `doc_keys[i]`), with the columns a chunk write's copy row sets
-# (`vector_copy.copy_rows`) and the namespace's retention stamps.
+# keeps a provider vector, all inside ClickHouse: the loaded vector, then normal noise of its
+# spread to the served width, under each document's address and version in main (`uris[i]`,
+# `main_versions[i]` for the document at `doc_keys[i]`), with the columns a chunk write's
+# copy row sets (`vector_copy.copy_rows`) and the namespace's retention stamps. Noise, not
+# zeros, so main's vectors take as many bytes to store and read as a provider's; `j` gives
+# each coordinate its own draw, as randNormal's own arguments must be constants.
 _MAIN_VECTORS = (
     "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, set_id, source_uri, "
     "chunk_idx, doc_version, agent, user_id, session_id, embedding, created_at, "
     "retention_days, org_retention_days, warm_days) "
     "SELECT {org:String}, {namespace:String}, {model:String}, {set_id:UInt64}, "
     "{uris:Array(String)}[i], chunk, {main_versions:Array(UInt64)}[i], 'ladder', '-', '-', "
-    "arrayConcat(arrayMap(x -> toFloat32(x * scale), vector), "
-    "arrayWithConstant({pad:UInt32}, toFloat32(0))), now(), {retention_days:UInt16}, "
+    "arrayConcat(head, arrayMap(j -> toFloat32(sd * randNormal(0, 1, j)), "
+    "range({pad:UInt32}))), now(), {retention_days:UInt16}, "
     "{org_retention_days:UInt16}, {warm_days:UInt16} "
-    "FROM (SELECT indexOf({doc_keys:Array(FixedString(16))}, doc_key) AS i, chunk, vector, "
-    "scale FROM {database:Identifier}.vectors WHERE content_version IN {versions:Array(UInt64)} "
+    "FROM (SELECT indexOf({doc_keys:Array(FixedString(16))}, doc_key) AS i, chunk, "
+    "arrayMap(x -> toFloat32(x * scale), vector) AS head, arrayReduce('stddevPop', head) AS sd "
+    "FROM {database:Identifier}.vectors WHERE content_version IN {versions:Array(UInt64)} "
     "AND org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "AND doc_key IN {doc_keys:Array(FixedString(16))} "
     "ORDER BY doc_key, chunk LIMIT 1 BY doc_key, chunk)"
@@ -556,6 +559,17 @@ class Landed:
     version: int
     chunks: int
     width: int
+
+
+@dataclass(frozen=True)
+class Copy:
+    """A landed document whose vectors are copied into main: its key on the kept shard,
+    its address and version in main, and what the load landed of it."""
+
+    doc_key: bytes
+    uri: str
+    version: int
+    landed: Landed
 
 
 @dataclass
@@ -657,21 +671,19 @@ async def landed(
 
 
 async def copy_vectors(
-    main: Main,
-    namespace: str,
-    ns: tuple[int, int],
-    docs: Sequence[tuple[bytes, str, int, Landed]],
+    main: Main, namespace: str, ns: tuple[int, int], copies: Sequence[Copy]
 ) -> None:
-    """The landed vectors of `docs` (doc_key, address and version in main, what landed)
-    written into main's vector copy by statements on the service that holds both, as many
-    documents a statement as a parameter field holds the keys of."""
+    """The landed vectors of `copies` written into main's vector copy by statements on the
+    service that holds both, as many documents a statement as a parameter field holds the
+    keys of."""
     cell = ch.get_client()
     # The stamps a write of the namespace's rows takes (`ch.insert`), read as it reads them.
     stamped: dict[str, Any] = {"org": main.org, "namespace": namespace}
     await retention_stamps.stamp_rows(cell, "loom.chunk_ivf", [stamped])
     stamps = {c: int(stamped.get(c) or 0) for c in retention_stamps.STAMP_COLUMNS}
-    by_key = {key: (uri, version, d) for key, uri, version, d in docs}
+    by_key = {doc.doc_key: doc for doc in copies}
     for keys in ch_params.chunks(sorted(by_key)):
+        part = [by_key[k] for k in keys]
         params = {
             "org": main.org,
             "namespace": namespace,
@@ -682,9 +694,9 @@ async def copy_vectors(
             "org_id": ns[0],
             "ns_id": ns[1],
             "doc_keys": keys,
-            "uris": [by_key[k][0] for k in keys],
-            "main_versions": [by_key[k][1] for k in keys],
-            "versions": sorted({by_key[k][2].version for k in keys}),
+            "uris": [doc.uri for doc in part],
+            "main_versions": [doc.version for doc in part],
+            "versions": sorted({doc.landed.version for doc in part}),
             **stamps,
         }
         # No deduplication token: a retry selects every row again, and a reader of the copy
@@ -719,19 +731,19 @@ async def write_main(
     if not found:
         return
     documents, chunks, heads = [], [], []
-    copied: dict[str, list[tuple[bytes, str, int, Landed]]] = {}
+    copied: dict[str, list[Copy]] = {}
     for namespace, i, text, d in found:
         uri, version = uri_of(i), main.version + i
         document, rows, head = main_rows(main, namespace, uri, version, text, d.chunks)
         documents.append(document)
         chunks += rows
         heads.append(head)
-        copied.setdefault(namespace, []).append((doc_address(uri), uri, version, d))
+        copied.setdefault(namespace, []).append(Copy(doc_address(uri), uri, version, d))
     cell = ch.get_client()
     await cell.insert("documents", documents)
     # A chunk write takes its copy rows first.
-    for namespace, docs in copied.items():
-        await copy_vectors(main, namespace, namespaces[namespace], docs)
+    for namespace, copies in copied.items():
+        await copy_vectors(main, namespace, namespaces[namespace], copies)
     await cell.insert("chunks", chunks)
     async with pg.transaction() as conn:
         await conn.executemany(
@@ -785,18 +797,8 @@ async def fresh_directory() -> None:
 
 
 def migration_refusal(services: Kept) -> str | None:
-    """Why the migration suite may not run on the kept services: a content model that is
-    no cut of the served one, which is all the cutover copies, or main's tables elsewhere
+    """Why the migration suite may not run on the kept services: main's tables elsewhere
     than on the kept writer service, where their vectors are copied from the kept shard's."""
-    try:
-        model = settings.content_provider_model()
-    except ValueError as e:
-        return str(e)
-    if parse_prefix_label(model) is None:
-        return (
-            f"the cutover copies main's vectors cut to the content width, and {model!r} is "
-            "no cut of the served model: unset LOOM_CONTENT_EMBEDDING_PROVIDER"
-        )
     target = f"{settings.ch_host}:{settings.ch_port}"
     if target != services.writer:
         return (
@@ -813,7 +815,7 @@ async def migration(services: Kept, args: argparse.Namespace) -> dict[str, Any]:
     writer service by the cutover, timed."""
     await fresh_directory()
     parsed = parse_prefix_label(settings.content_provider_model())
-    assert parsed is not None  # a cut of the served model (`migration_refusal`)
+    assert parsed is not None  # always a cut of the served model
     dims, model = parsed
     host, _, port = services.writer.rpartition(":")
     ladder = ch.ContentShardClient(host, int(port), services.database)

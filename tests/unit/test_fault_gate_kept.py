@@ -8,6 +8,7 @@ start without its services, its key or the run's user."""
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 from collections.abc import Iterator
@@ -17,9 +18,14 @@ from typing import Any
 import httpx
 import pytest
 
+from bench import content_scale_hosted as hosted
 from scripts.gates import fault_gate
 from scripts.gates.testsupport.fault_gate import census, kept
-from scripts.gates.testsupport.fault_gate.deployment import GateError, PostgresDeployment
+from scripts.gates.testsupport.fault_gate.deployment import (
+    COMPOSE,
+    GateError,
+    PostgresDeployment,
+)
 from scripts.gates.testsupport.fault_gate.kept import KeptDeployment
 
 WRITER = "writer.example.invalid:8443"
@@ -157,6 +163,7 @@ def test_the_servers_take_the_run_s_user_and_the_view_key_but_never_the_ladder_s
     assert not {"LOOM_LADDER_CLOUD_KEY_ID", "LOOM_LADDER_CLOUD_KEY_SECRET", "LOOM_CH_SECURE"} & set(
         env
     )
+    assert kept.LADDER_KEY == hosted.CLOUD_KEY
 
 
 def test_the_gate_s_own_replicas_take_the_run_s_user(
@@ -170,6 +177,13 @@ def test_the_gate_s_own_replicas_take_the_run_s_user(
         "ladder",
         "ladder-secret",
     )
+    # The replicas read each other as that user too: no config they mount names the dev
+    # login, which a run's user would not have.
+    mounts = re.findall(r"- \./(\S+\.xml):/etc/clickhouse-server/", COMPOSE.read_text())
+    assert "clickhouse-replicas/replica.xml" in mounts
+    for mount in mounts:
+        config = (COMPOSE.parent / mount).read_text()
+        assert "loomdev" not in config and ">loom<" not in config, mount
 
 
 def test_the_kept_target_reads_no_shard_itself(deployment: KeptDeployment) -> None:

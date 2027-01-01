@@ -24,6 +24,7 @@ from bench import content_scale_load as load
 from bench import content_scale_suites as suites
 from server.clients import gdrive
 from server.core import pg, retention_stamps
+from server.identity.app import retention_stamp
 from server.settings import settings
 
 pytest_plugins = ("pytester",)
@@ -64,8 +65,9 @@ def test_a_change_replaces_the_list_the_unchanged_files_share() -> None:
     assert up.lists["b"] is shared and shared == suites.permissions_of(suites.KEPT_READER)
 
 
-def test_one_namespace_s_documents_at_h1_are_one_in_ten_of_the_rung_s() -> None:
-    assert suites.PERMISSION_DOCUMENTS * len(load.DEAL) == gates.RUNGS["H1"].documents
+def test_one_namespace_s_documents_at_h1_are_those_the_load_deals_its_second() -> None:
+    dealt = load.DEAL.count(1) * gates.RUNGS["H1"].documents // len(load.DEAL)
+    assert suites.PERMISSION_DOCUMENTS == dealt
 
 
 @pytest.mark.parametrize("n", [1, 3, 7])
@@ -144,9 +146,6 @@ def test_the_migration_suite_writes_main_s_tables_on_the_kept_writer(
     monkeypatch.setattr(settings, "ch_host", "w.invalid")
     monkeypatch.setattr(settings, "ch_port", 8443)
     assert suites.refusal(args) is None
-    # An endpoint's own model is no cut of the served one, which the cutover copies.
-    monkeypatch.setattr(type(settings), "content_provider_model", lambda self: "bge-m3")
-    assert "'bge-m3' is no cut of the served model" in str(suites.refusal(args))
 
 
 def test_the_leakage_suite_runs_against_a_server_on_the_kept_writer(
@@ -244,4 +243,4 @@ def test_the_suite_command_wires_the_process_before_a_suite_runs(
     monkeypatch.setattr(suites, "run", run)
     argv = ["suite", "migration", "--results", str(tmp_path / "h1.json"), "--out", "m.json"]
     assert cli.main([*argv, "--texts", "corpus.jsonl"]) == 0
-    assert stampers != [None] and len(stampers) == 1
+    assert stampers == [retention_stamp.stamp_rows]

@@ -135,27 +135,35 @@ async def _migration(shards: Shards, monkeypatch: pytest.MonkeyPatch, texts: Pat
     assert section["codes_written"] == section["chunks"]
     line = gates.migration({"migration": section}, gates.Model())
     assert line.verdict == "pass" and _unmeasured(line) == []
-    # Main holds each chunk's landed vector, then zeros to the served width, once a chunk.
+    # Main holds each chunk's landed vector once, then noise of the vector's spread to the
+    # served width: a draw of its own for each coordinate and each chunk.
     vectors = await _main_vectors(shards.databases[0])
-    assert vectors["rows"] == vectors["chunks"] == section["chunks"]
+    assert vectors["rows"] == vectors["chunks"] == vectors["tails"] == section["chunks"]
     assert vectors["width"] == settings.embedding_dim
-    assert vectors["head_off"] < 1e-2 and vectors["tail"] == 0
+    assert vectors["head_off"] < 1e-2
+    assert vectors["flat_tails"] == 0
+    assert 0.9 < vectors["spread_low"] <= vectors["spread_high"] < 1.1
 
 
 async def _main_vectors(database: str) -> dict[str, Any]:
-    """What main's vector copy holds of the migration's org: its rows and distinct chunks,
-    their width, the largest gap between a row's leading coordinates and the vector the load
-    landed of its chunk on the ladder's shard `database`, and the largest coordinate past
-    them."""
+    """What main's vector copy holds of the migration's org: its rows, distinct chunks and
+    distinct tails past the leading coordinates, their width, the largest gap between a
+    row's leading coordinates and the vector the load landed of its chunk on the ladder's
+    shard `database`, the rows whose tail holds one value, and the lowest and highest ratio
+    of a row's tail's spread to its leading coordinates'."""
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None
     dims = parsed[0]
     params = {"org": f"{load.ORG}-migration-", "dims": dims, "database": database}
     found = await ch.get_client().query_one(
         "SELECT count() AS rows, uniqExact(source_uri, chunk_idx) AS chunks, "
-        "max(length(embedding)) AS width, max(arrayMax(arrayMap(x -> abs(toFloat32(x)), "
-        "arraySlice(embedding, {dims:UInt32} + 1)))) AS tail "
-        "FROM loom.chunk_ivf WHERE startsWith(org, {org:String})",
+        "uniqExact(tail) AS tails, max(length(embedding)) AS width, "
+        "countIf(arrayUniq(tail) = 1) AS flat_tails, min(spread) AS spread_low, "
+        "max(spread) AS spread_high FROM (SELECT source_uri, chunk_idx, embedding, "
+        "arrayMap(x -> toFloat32(x), arraySlice(embedding, {dims:UInt32} + 1)) AS tail, "
+        "arrayReduce('stddevPop', tail) / arrayReduce('stddevPop', "
+        "arrayMap(x -> toFloat32(x), arraySlice(embedding, 1, {dims:UInt32}))) AS spread "
+        "FROM loom.chunk_ivf WHERE startsWith(org, {org:String}))",
         params,
     )
     off = await ch.get_client().query_one(

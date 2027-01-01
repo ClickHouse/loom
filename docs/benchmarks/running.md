@@ -2711,23 +2711,22 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     another: `listing_rate` is its files a second.
   - `migration`, with a fresh, migrated `LOOM_PG_DSN` of its own, since the cutover places
     its org by the directory, and main's tables in a database of their own on the kept
-    writer service, which `LOOM_CH_HOST` and `LOOM_CH_PORT` must name. Its content model is
-    the served model cut to the content width (`LOOM_CONTENT_EMBEDDING_PROVIDER` unset), as
-    the cutover copies it. The first `--documents` documents of `--texts` that the load
-    landed, 10^8 by default, are written into main's document tables as an org of their own:
-    each document's text and chunks from this host, and each chunk's vector copied inside
-    ClickHouse from the one the load landed on the kept shard, followed by zeros to the
-    served width. So nothing is embedded again, no vector crosses the network, and the copy
-    cuts out the landed vector; the vector codec stores a padded vector in as many bytes as
-    one of noise, 6,540 at 3,072 dimensions. On local stores, with documents of 12,000
-    characters, the writes take 0.4 ms of one core a document here and the copy 75 µs of
-    the writer's CPU a chunk, so at 10^8 documents the seeding holds the kept services about
-    10 more hours, bound by this one process, while the writer spends about 18 CPU-hours
-    over the writes in flight (`--in-flight`); `drop` logs those hours at `--hourly-usd`.
-    The cutover copy then copies the org into a content database of its own (`--database`)
-    on the kept writer service, timed from its start to its last namespace verified:
-    `hours`, with the namespaces whose slice it trained (`trained`) and the code rows it
-    wrote (`codes_written`).
+    writer service, which `LOOM_CH_HOST` and `LOOM_CH_PORT` must name. The first
+    `--documents` documents of `--texts` that the load landed, 10^8 by default, are written
+    into main's document tables as an org of their own: each document's text and chunks from
+    this host, and each chunk's vector copied inside ClickHouse from the one the load landed
+    on the kept shard, followed by normal noise of its spread to the served width, so a row
+    takes as many bytes as a provider's vector, on a plain column as under the vector codec
+    (6,540 at 3,072 dimensions). So nothing is embedded again, no vector crosses the
+    network, and the copy cuts out the landed vector. On local stores, with documents of
+    12,000 characters, the writes take 0.4 ms of one core a document here and the copy about
+    112 µs of the writer's CPU a chunk, 37 µs of it drawing the noise, so at 10^8 documents
+    the seeding holds the kept services about 10 more hours, bound by this one process,
+    while the writer spends about 27 CPU-hours over the writes in flight (`--in-flight`);
+    `drop` logs those hours at `--hourly-usd`. The cutover copy then copies the org into a
+    content database of its own (`--database`) on the kept writer service, timed from its
+    start to its last namespace verified: `hours`, with the namespaces whose slice it
+    trained (`trained`) and the code rows it wrote (`codes_written`).
   - `leakage`: the leakage suite as rung `L` runs it, against a server of this checkout at
     `LOOM_BASE_URL` whose ClickHouse is the kept writer service, which `LOOM_CH_HOST` and
     `LOOM_CH_PORT` must name too, since the suite's content case places its shards there.
