@@ -38021,26 +38021,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1423. **Under the Postgres authority a `memory.search` waits for its caller's own labelled
       writes, and its validation judges a key across its target and derived shadow** (no
       migration, no setting, no wire field; no stored row changes shape). On N a search
-      waits, in each derived shadow of its namespaces that the caller's scope reads a label
-      set of, for the caller's own unpublished revisions, found by their writer as every
-      other read made for a caller finds them, on the deadline of its other waits, then
-      reads sequentially and names a parked live head of the caller's there
-      ([waiting for publication](labels.md#waiting-for-publication)), and answers 503
-      `PROJECTION_BEHIND` past `LOOM_PG_PROJECTION_WAIT_MS` when they stay unpublished. N-1
-      neither overlays nor waits for them, so its search misses the caller's labelled write
-      until it is published. N's validation, `memory.search_trace`, the recent-first and
-      anchor-first tiers, a parked page and `memory.ask`'s pool drop a hit whose head under
-      its own name is the deletion a move made (`labels.SUPERSEDED_TRACE`) while the key's
-      head under the other name is one the caller's scope leaves out, live or newer, as one
-      of a key with no head, counted in no `stale_dropped`; N-1 drops it as stale and counts
-      it. A passage hit that names no row answers so on N also when its writer holds such a
-      move's deletion, on N-1 only when it holds a head left out under the passage's own
-      name. While both builds serve, a search right after a labelled write can
-      read it from an N replica and miss it on an N-1 one, and `stale_dropped` for the same
-      page can differ by those hits. The statements read the tables N-1 reads and write
-      nothing. No operator step is needed and a rollback needs none.
-      `tests/unit/test_search_overlay.py` and `tests/unit/test_pg_memory_reads.py` check N's
-      side; the mixed-version gate does not check this rule.
+      waits, in each derived shadow of its namespaces that the caller's scope reads a
+      label set of, for the caller's own unpublished revisions, found by their writer as
+      every other read made for a caller finds them, on the deadline of its other waits,
+      then reads sequentially and names a parked live head of the caller's there ([waiting
+      for publication](labels.md#waiting-for-publication)), and answers 503
+      `PROJECTION_BEHIND` past `LOOM_PG_PROJECTION_WAIT_MS` when they stay unpublished.
+      N-1 neither overlays nor waits for them, so its search misses the caller's labelled
+      write until it is published. N's validation, `memory.search_trace`, the recent-first
+      and anchor-first tiers, the settled-first window (`settled_first`), the
+      `namespace_scope: taken_up` hits (`taken_up`), a parked page and `memory.ask`'s pool
+      drop a hit whose head under its own name is the deletion a move made
+      (`labels.SUPERSEDED_TRACE`) while the key's head under the other name is one the
+      caller's scope leaves out, live or newer, as one of a key with no head, counted in
+      no `stale_dropped`; N-1 drops it as stale and counts it. A passage hit that names no
+      row answers so on N also when its writer holds such a move's deletion, on N-1 only
+      when it holds a head left out under the passage's own name. While both builds serve,
+      a search right after a labelled write can read it from an N replica and miss it on
+      an N-1 one, and `stale_dropped` for the same page can differ by those hits. The
+      statements read the tables N-1 reads and write nothing. No operator step is needed
+      and a rollback needs none. `tests/unit/test_search_overlay.py` and
+      `tests/unit/test_pg_memory_reads.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

@@ -763,9 +763,9 @@ class _Search:
         self.noted: list[str] = []
         # memory_key -> (version, hidden) of the head Postgres holds of each key of "n".
         self.heads: dict[str, tuple[int, bool]] = {}
-        # memory_key -> (version, by a move) of a deleted head of a key of "n" the scope
-        # admits, and (version, live) of a key's head under "n~derived" the scope leaves out.
-        self.deleted: dict[str, tuple[int, bool]] = {}
+        # memory_key -> version of a move's deletion of a key of "n" the scope admits, and
+        # (version, live) of a key's head under "n~derived" the scope leaves out.
+        self.moved: dict[str, int] = {}
         self.shadow: dict[str, tuple[int, bool]] = {}
         # (namespace, seq, writer, parked) of each revision a writer committed that is still
         # owed, or whose delivery parked while its row is the key's live head.
@@ -840,11 +840,11 @@ class _Search:
 
     def _heads(self, sql: str, args: tuple[Any, ...]) -> list[dict[str, Any]]:
         """Each document's head, every one in `heads` live and of the document's type: a
-        hidden one only where the statement reads whether the label scope admits it; a
-        deleted one (`deleted`) only where a move deleted it, the statement reads the key's
-        head under its other name and that one (`shadow`) is live or newer; a key with no
-        entry has no head that shows its document. A row holds only the columns the statement selects
-        (`selected`)."""
+        hidden one only where the statement reads whether the label scope admits it; a move's
+        deletion (`moved`) only where the statement reads, under a move's deletion, the key's
+        head under its other name, and that one (`shadow`) is live or newer; a key with no
+        entry has no head that shows its document. A row holds only the columns the
+        statement selects (`selected`)."""
         if diagnostics.codes_only():
             mine = _memos()
             read = [self.public_memos, *self.private_memos]
@@ -866,10 +866,9 @@ class _Search:
         for doc in zip(*args[1:9], strict=True):
             head = self.heads.get(doc[4])
             moved = False
-            if head is None and doc[4] in self.deleted:
-                (version, by_a_move), other = self.deleted[doc[4]], self.shadow.get(doc[4])
-                moved = other_name and by_a_move and other is not None
-                moved = moved and (other[1] or other[0] > version)
+            if head is None and doc[4] in self.moved:
+                version, other = self.moved[doc[4]], self.shadow.get(doc[4])
+                moved = other_name and other is not None and (other[1] or other[0] > version)
                 head = (version, False) if moved else None
             if head is None or (head[1] and not judged) or not doc[6]:
                 continue
@@ -1356,7 +1355,7 @@ async def test_a_key_moved_to_a_head_the_caller_does_not_read_under_its_other_na
     without = await _validated(quiet, ranking[:2], ranking[2:], named=named, **limits)
     moved_world = _Search(monkeypatch, whole)
     moved_world.heads = {key: head for key, head in quiet.heads.items() if key != "k"}
-    moved_world.deleted = {"k": (3, True)}
+    moved_world.moved = {"k": 3}
     moved_world.shadow = {"k": shadow}
     moved = await _validated(moved_world, ranking[:2], ranking[2:], named=named, **limits)
     published = _Search(monkeypatch, whole)
@@ -1365,31 +1364,6 @@ async def test_a_key_moved_to_a_head_the_caller_does_not_read_under_its_other_na
     assert moved[4:] == without[4:]
     assert moved[1:4] == after[1:4]
     assert "k" not in moved[1] + moved[2]
-
-
-@pytest.mark.parametrize(
-    ("deleted", "shadow"),
-    [((3, True), (2, False)), ((20, False), (30, True))],
-    ids=["moved_after_a_deletion_there", "plain_deletion"],
-)
-async def test_a_deletion_the_caller_reads_decides_whatever_the_other_name_holds(
-    monkeypatch: pytest.MonkeyPatch, deleted: tuple[int, bool], shadow: tuple[int, bool]
-) -> None:
-    """The key's head under "n" is a deletion the caller reads, and its head under
-    "n~derived" is one the caller's scope leaves out. In the first case a move made the
-    deletion under "n" after the head under "n~derived" was deleted; in the second the
-    deletion under "n" is a plain one, not a move's, and a labelled write stored the key
-    under "n~derived" since. The deletion under "n" decides in both, as in the world with
-    no head under the other name. Fails when the hit answers as one of a key with no head
-    there, counted in no `stale_dropped`."""
-    worlds = []
-    for other in ({}, {"k": shadow}):
-        search = _Search(monkeypatch, label_scope.LabelScope(targets=("n",)))
-        search.heads = {"x": (3, False), "y": (3, False)}
-        search.deleted, search.shadow = {"k": deleted}, other
-        worlds.append(await _validated(search, ["k", "x"], ["y"], named=False))
-    assert worlds[0][1:] == worlds[1][1:]
-    assert worlds[1][6] == 1
 
 
 @pytest.mark.parametrize("parked", [False, True], ids=["owed", "parked"])

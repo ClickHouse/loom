@@ -5479,9 +5479,10 @@ async def chunk_heads(
     live head under any session: what a chunk of that writer is checked by. By default only
     the heads search serves: unexpired, servable, and inside the request's label scope,
     and apart the writers that hold a head under some session the scope leaves out,
-    whatever it holds, deleted or expired too, or a move's deletion there whose key holds
-    such a head under its other name (`naming.other_key_name`), as `live_versions` reports a
-    document's: what a passage whose row its hit does not name is judged by
+    whatever it holds, deleted or expired too, or a move's deletion there whose key's head
+    of that session under its other name (`naming.other_key_name`) is one the scope leaves
+    out that is live or newer than the deletion, as `live_versions` reports a document's:
+    what a passage whose row its hit does not name is judged by
     (`pg_validation.stale_flags`). A redaction (`servable` False) reads every live head,
     whatever its caller may read, and reports none apart."""
     if not ids:
