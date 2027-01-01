@@ -35730,7 +35730,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_knowledge_sources.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1348. **A Postgres commit judges its gap under the label scope its verdict's peers are read
+1351. **A Postgres commit judges its gap under the label scope its verdict's peers are read
       under** (no migration, setting, stored form or wire field; `pg_admission.peer_scope`,
       `pg_admission.set_gap_check`, `pg_admission.batch_gap_check`,
       `pg_admission.gap_is_clear`, `pg_admission.absorb`, `conflicts.admits_peer`). Under
