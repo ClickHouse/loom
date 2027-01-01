@@ -346,10 +346,11 @@ saved later, a failed load is answered from memory for a minute before the next 
 (`TokenEncoderUnavailable` is a `ProviderUnavailableError`): an op gets
 `PROVIDER_UNAVAILABLE`, nothing is sent, and the embedding workers' probe goes unanswered,
 so a knowledge pass, an ingest job and the memory embedding drain hold their items with no
-attempt spent. A save of such an embedder in Settings → Models & keys where the file does
-not load answers `unsupported_provider`, naming `TIKTOKEN_CACHE_DIR`. The fake embedder
-reads no file. A batch's counts are taken on a worker thread, and a span estimates a cache
-hit's tokens at four characters a token.
+attempt spent, as a deferred `memory.set_from_messages` replay holds its row. A save of
+such an embedder in Settings → Models & keys where the file does not load answers
+`unsupported_provider`, naming `TIKTOKEN_CACHE_DIR`. The fake embedder reads no file. A
+batch's counts are taken on a worker thread, and a span estimates a cache hit's tokens at
+four characters a token.
 
 - **Refused.** `embed_many` refuses an input past the limit with `EmbedderInputTooLarge`
   before any call, never cutting it. A provider's answer to a request of one input whose

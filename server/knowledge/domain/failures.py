@@ -53,7 +53,6 @@ DEPENDENCY_BY_NAME: Mapping[str, Dependency] = {
     "RetryBudgetExhaustedError": "embedder",
     "EmbedderKeyMissing": "embedder",
     "EmbedderExtraMissing": "embedder",
-    "TokenEncoderUnavailable": "embedder",
     "BackendUnavailableError": "store",
     "BackendTimeoutError": "store",
     "PostgresUnavailableError": "store",
