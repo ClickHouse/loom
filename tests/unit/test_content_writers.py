@@ -3744,6 +3744,35 @@ async def test_a_caller_that_gives_up_leaves_its_batchs_other_callers_their_answ
     assert sorted(r["chunk"] for r in _inserted(fakes)["vectors"]) == [0, 1]
 
 
+async def test_vectors_queued_while_the_batch_runs_land_in_the_next_with_no_later_change(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    running, go_on = asyncio.Event(), asyncio.Event()
+    batch = cw._batch
+
+    async def held(*args: Any) -> Any:
+        running.set()
+        await go_on.wait()
+        return await batch(*args)
+
+    monkeypatch.setattr(cw, "_batch", held)
+    first = asyncio.create_task(cw.take_vectors("acme", "team", 0, [_vector(100)]))
+    await running.wait()
+    # Queued once the batch took the queue, as `submit_vectors` queues a step after its
+    # bucket's lock was let go, and no change after it.
+    later = asyncio.create_task(cw._vectors_on(b, [_vector(100, chunk=1)]))
+    await asyncio.sleep(0)
+    go_on.set()
+
+    assert await asyncio.wait_for(asyncio.gather(first, later), 5) == [[True], [True]]
+    assert b.batch == 2 and len(_logs(fakes)) == 2 and not b.vectors
+    inserted = [r["chunk"] for n, rows in fakes.calls if n == "vectors" for r in rows]
+    assert inserted == [0, 1]
+
+
 async def test_a_change_to_a_document_of_another_bucket_is_refused(fakes: _Fakes) -> None:
     b = _bucket(VECTORS_TWO, 0)
     own, other = _two_buckets()

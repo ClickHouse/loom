@@ -1096,26 +1096,29 @@ def _schedule(b: Bucket) -> None:
 
 
 async def _flush(b: Bucket) -> None:
-    await asyncio.sleep(float(settings.content_writer_batch_seconds))
-    async with b.lock:
-        queued, b.queue = b.queue, []
-        returned, b.vectors = b.vectors, []
-        if not queued and not returned:
-            return
-        try:
-            results, landed = await _batch(b, [e for e, _ in queued], [v for v, _ in returned])
-        except Exception as e:  # noqa: BLE001 — every queued caller gets the batch's error
-            for f in [f for _, f in queued] + [v for _, v in returned]:
+    # A change queued while a batch runs finds this task running (`_schedule`), so it runs
+    # the next batch too: nothing else would start it.
+    while b.queue or b.vectors:
+        await asyncio.sleep(float(settings.content_writer_batch_seconds))
+        async with b.lock:
+            queued, b.queue = b.queue, []
+            returned, b.vectors = b.vectors, []
+            if not queued and not returned:
+                return
+            try:
+                results, landed = await _batch(b, [e for e, _ in queued], [v for v, _ in returned])
+            except Exception as e:  # noqa: BLE001 — every queued caller gets the batch's error
+                for f in [f for _, f in queued] + [v for _, v in returned]:
+                    if not f.done():
+                        f.set_exception(e)
+                continue
+            # A caller that gave up cancelled its future.
+            for (_, f), r in zip(queued, results, strict=True):
                 if not f.done():
-                    f.set_exception(e)
-            return
-        # A caller that gave up cancelled its future.
-        for (_, f), r in zip(queued, results, strict=True):
-            if not f.done():
-                f.set_result(r)
-        for (_, v), lands in zip(returned, landed, strict=True):
-            if not v.done():
-                v.set_result(lands)
+                    f.set_result(r)
+            for (_, v), lands in zip(returned, landed, strict=True):
+                if not v.done():
+                    v.set_result(lands)
 
 
 async def run(b: Bucket, entries: list[Entry]) -> list[Refusal | None]:
