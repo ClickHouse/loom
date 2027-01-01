@@ -2615,6 +2615,31 @@ def test_every_pass_refuses_the_org_calls_without_a_token_write_in_while_auth_is
         absorb("acme", "sandbox")
 
 
+def test_a_pass_of_a_landed_absorb_is_not_refused_while_auth_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass of an absorb that landed `self_signup_org` is refused while auth is
+    off here: it only finishes its fence and deletes nothing here."""
+    key = "absorb:d:acme"
+    monkeypatch.setattr(settings, "self_signup_org", "acme")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: False)
+    monkeypatch.setattr(ia, "_checked", lambda request, say: _checked())
+    monkeypatch.setattr(
+        cc,
+        "recorded",
+        lambda client, db, k: (
+            {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)} if k == key else {}
+        ),
+    )
+    monkeypatch.setattr(
+        ia, "_move_row", lambda client, db, k, role: {"state": "moved"} if k == key else None
+    )
+    lines: list[str] = []
+    request = ia.Request(clickhouse="http://source:8123", orgs=["acme"], dry_run=True)
+    assert ia.absorb(request, say=lines.append).orgs == ["acme"]
+    assert lines[-1] == "✓ acme were absorbed here already"
+
+
 def test_a_pass_refuses_while_a_process_of_the_source_beats_in_its_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

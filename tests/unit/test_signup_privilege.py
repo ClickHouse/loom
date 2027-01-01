@@ -16,7 +16,6 @@ from fastapi import HTTPException
 import server.auth.self_signup as ss
 from server.auth import login
 from server.auth.jwt import verify_token
-from server.core import org_admins
 from server.core.errors import BackendUnavailableError
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.operations.base import Role
@@ -54,7 +53,6 @@ def ch(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> _CH:
     password_sessions(monkeypatch)
     fake = _CH()
     monkeypatch.setattr(ss, "get_client", lambda: fake)
-    monkeypatch.setattr(org_admins, "get_client", lambda: fake)  # the absorb's claim read
     return fake
 
 

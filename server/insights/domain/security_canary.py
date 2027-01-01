@@ -63,8 +63,6 @@ TIMEOUT: Final = "timeout"
 REQUEST_CAP: Final = "request_cap"
 SEED_PENDING: Final = "seed_pending"
 AUTH_OFF: Final = "auth_off"
-# An absorb begun here brings the canary's org and has not landed it (`absorbs_here`).
-ABSORB_UNLANDED: Final = "absorb_unlanded"
 BASE_URL_UNSET: Final = "public_base_url_unset"
 NAMESPACE_TAKEN: Final = "namespace_taken"
 PRINCIPAL_ELSEWHERE: Final = "principal_in_other_org"

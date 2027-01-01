@@ -529,23 +529,35 @@ async def test_whoami_waits_for_the_absorb_that_claims_its_org(
     assert (await private_notes.availability(ann, org))["available"]
 
 
-async def test_no_canary_round_starts_in_an_org_an_absorb_claims(ch_client: Any) -> None:
+async def test_no_canary_round_starts_in_an_org_an_absorb_claims(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when a security canary round takes its lease in an org an absorb begun here
-    claims: the round would store nothing, so the run is refused with the reason. Once the
-    absorb lets the org go, no claim stops the start."""
+    claims: the absorb's next pass would delete what the round made and stored, so the run
+    is refused with the reason. Once the absorb lets the org go, the round starts."""
     from server.cli import consolidate_ch as cc
     from server.insights.app import security_canary
 
+    async def no_round(org: str, round_id: str) -> dict[str, Any]:
+        return {}
+
+    spawned: list[Any] = []
+    monkeypatch.setattr(security_canary, "run_round", no_round)
+    monkeypatch.setattr(security_canary._tasks, "spawn", lambda coro, **kw: spawned.append(coro))
     org = unique_org("canary")
     key = f"absorb:d2:{org}"
     cc.claim_orgs(ch_client, "loom", key, [org])
     try:
         with pytest.raises(security_canary.OrgAbsorbing):
             await security_canary.start_or_attach(org)
-        assert await security_canary.running() == ""
+        assert await security_canary.running() == "" and spawned == []
     finally:
         cc.forget_claim(ch_client, "loom", key)
-    assert not await org_admins.absorb_brings(org)
+    round_id, started = await security_canary.start_or_attach(org)
+    assert started and len(spawned) == 1
+    assert await security_canary.running() == round_id
+    await spawned[0]  # no round runs, and the round's lease is released
+    assert await security_canary.running() == ""
 
 
 async def test_an_org_update_holding_the_orgs_lease_refuses_the_absorb_that_claimed_it_meanwhile(

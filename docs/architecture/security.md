@@ -6895,16 +6895,17 @@ round runs anywhere.
 The principal is the bot `sa:loom-canary` in `security_canary_org`, viewer on namespace A,
 with no key: nothing signs in as it. Its namespaces A and B (`security_canary_namespaces`)
 carry the tag `loom-security-canary`, name the principal as their owner and hold no grant.
-The first round makes them. Under the ClickHouse authority with no router, no round runs
+The first round makes them. Under the ClickHouse authority with no router, no round starts
 while an absorb begun here brings `security_canary_org`, since each of its passes deletes
 the org's rows here: the worker skips it (`absorb_unlanded` on its Health → Workers row),
 `loom doctor --security` is refused with 409 `PRECONDITION_FAILED`, reason
 `canary_org_absorbing`, and Health warns `security_canary_stale` until a round after the
-absorb lands. A round that starts as the absorb claims the org reads the claim first and
-makes and stores nothing; its log line names its checks not run (`absorb_unlanded`). A name
-that holds another principal's data or grants, a row without the tag or of another owner
-(anyone may tag a namespace), or a grant on a canary name to anyone but the principal, is
-never used, and the round's checks do not run. A grant to the principal is a widening
+absorb lands. A round already running when the absorb claims the org is not stopped: the
+absorb's next pass deletes what it made and stored
+([absorbing an installation](deployment-moves.md#absorbing-an-installation)). A name that
+holds another principal's data or grants, a row without the tag or of another owner (anyone
+may tag a namespace), or a grant on a canary name to anyone but the principal, is never
+used, and the round's checks do not run. A grant to the principal is a widening
 `canary_reach` reports. When `security_canary_namespaces` names another pair, the next round
 makes it and moves the principal to its first namespace; any other change to the principal's
 roles is left for `canary_reach` to report. Bot names are the deployment's: the principal a

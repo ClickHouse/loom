@@ -537,9 +537,9 @@ async def test_a_started_round_belongs_to_no_request(monkeypatch) -> None:
 
 async def test_no_round_starts_while_an_absorb_brings_the_canary_org(claims, monkeypatch) -> None:
     """Fails when a start takes the round's lease while an absorb begun here brings the
-    org: the round would store nothing, and `loom doctor --security` would wait out its
-    deadline for rows no round wrote. An absorb of another org starts the round, and under
-    the Postgres authority or on a cell no claim is read."""
+    org: the absorb's next pass would delete what the round made and stored. An absorb of
+    another org starts the round, and under the Postgres authority or on a cell no claim is
+    read."""
     from server.core import org_admins
 
     taken: list[str] = []
@@ -1066,65 +1066,6 @@ async def test_auth_off_or_no_address_sends_nothing(round_env, monkeypatch) -> N
     assert "server" not in round_env
 
 
-async def test_a_round_waits_while_an_absorb_brings_the_canary_org(
-    round_env, claims, monkeypatch
-) -> None:
-    """Fails when a round writes a row in an org an absorb begun here brings, its own
-    results or the canary's namespaces and principal: each of the absorb's passes deletes
-    the org's rows here as its own copies. Its checks still count as not run. No round
-    reads the claim under the Postgres authority or on a cell, where no pass deletes rows."""
-    from server.core import org_admins
-
-    claims["absorbs"] = [CLAIM]
-    got = await app.run_round(ORG, ROUND)
-    assert set(got.values()) == {("not_run", "absorb_unlanded")}
-    assert round_env["rows"] == [] and round_env["ensured"] == [] and "server" not in round_env
-    assert round_env["counted"] == [(check, "not_run") for check in got]
-    assert claims["reads"] == 1
-    monkeypatch.setattr(org_admins, "local", lambda: False)
-    await app.run_round(ORG, ROUND)
-    assert claims["reads"] == 1 and round_env["ensured"] == [(A, B)]
-    assert _results(round_env)["canary_reach"][0] == "pass"
-
-
-@pytest.mark.parametrize("why", ["auth_off", "public_base_url_unset"])
-async def test_a_round_its_settings_stop_stores_nothing_while_an_absorb_brings_the_org(
-    round_env, claims, monkeypatch, why
-) -> None:
-    """Fails when a round that auth off or an unset public_base_url stops before its checks
-    stores its rows in an org an absorb begun here brings: the claim is read first. Once
-    no absorb brings the org, the round stores its rows with the setting's reason."""
-    if why == "auth_off":
-        monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    else:
-        monkeypatch.setattr(settings, "public_base_url", "")
-    claims["absorbs"] = [CLAIM]
-    got = await app.run_round(ORG, ROUND)
-    assert set(got.values()) == {("not_run", "absorb_unlanded")}
-    assert round_env["rows"] == [] and claims["reads"] == 1
-    claims["absorbs"] = []
-    got = await app.run_round(ORG, ROUND)
-    assert set(_results(round_env).values()) == {("not_run", why)}
-    assert len(round_env["rows"]) == len(got) and claims["reads"] == 2
-
-
-async def test_a_round_that_could_not_read_the_claims_stores_nothing(
-    round_env, monkeypatch
-) -> None:
-    """Fails when a round whose read of the claims failed stores its rows: an absorb may
-    bring the org. Its checks count as not run (`error`)."""
-
-    class _Down:
-        async def query_all(self, sql, params=None, **_):
-            raise ConnectionError("no answer")
-
-    monkeypatch.setattr(app.org_admins, "get_client", _Down)
-    got = await app.run_round(ORG, ROUND)
-    assert set(got.values()) == {("not_run", "error")}
-    assert round_env["rows"] == [] and round_env["ensured"] == []
-    assert round_env["counted"] == [(check, "not_run") for check in got]
-
-
 async def test_the_request_cap_stops_the_round(round_env, monkeypatch) -> None:
     monkeypatch.setattr(settings, "security_canary_round_requests_max", 5)
     await app.run_round(ORG, ROUND)
@@ -1603,8 +1544,7 @@ async def test_the_routes_on_a_cell_without_the_org_answer_409(monkeypatch) -> N
 
 
 async def test_a_run_while_an_absorb_brings_the_org_answers_409(monkeypatch) -> None:
-    """`loom doctor --security` prints the reason at once instead of waiting out a round
-    that stores no rows."""
+    """`loom doctor --security` prints the reason at once, and no round starts."""
     from server.insights.app import admin_routes
 
     async def admin(request):

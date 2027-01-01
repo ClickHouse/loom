@@ -689,20 +689,13 @@ async def _retire(tokens: list[_Tokens]) -> None:
 
 
 async def _finish(
-    org: str,
-    round_id: str,
-    started_at: datetime,
-    ran: list[str],
-    results: dict[str, Verdict],
-    *,
-    stored: bool,
+    org: str, round_id: str, started_at: datetime, ran: list[str], results: dict[str, Verdict]
 ) -> None:
     rows = canary.round_rows(org, round_id, started_at, utc_now(), results, ran)
-    if stored:
-        try:
-            await store.insert_round(rows)
-        except Exception as e:  # noqa: BLE001 — the round's verdicts still reach the metrics
-            log.warning("security canary round %s: its rows were not stored: %s", round_id, e)
+    try:
+        await store.insert_round(rows)
+    except Exception as e:  # noqa: BLE001 — the round's verdicts still reach the metrics
+        log.warning("security canary round %s: its rows were not stored: %s", round_id, e)
     for row in rows:
         metrics.record_security_canary_check(row["check"], row["result"])
     out = canary.outcome(rows)
@@ -714,40 +707,30 @@ async def _finish(
         [f"{check} ({why})" for check, why in out.not_run],
         extra={"round_id": round_id, "passed": len(out.passed), "failed": list(out.failed)},
     )
-    if stored:
-        with own_write_reads():  # read straight after this process wrote the round
-            await refresh()
+    with own_write_reads():  # read straight after this process wrote the round
+        await refresh()
 
 
 async def run_round(org: str, round_id: str) -> dict[str, Verdict]:
-    """One round of the planned checks in `org`, its rows stored whatever happens to it
-    once its first read finds no absorb begun here that brings the org; while one does, the
-    round runs no check and stores nothing, since the absorb's next pass would delete the
-    rows (`absorb_unlanded`, in its log line). A check it did not finish by its deadline is
-    not_run (`timeout`)."""
+    """One round of the planned checks in `org`, its rows stored whatever happens to it: a
+    check it did not finish by its deadline is not_run (`timeout`)."""
     set_query_tag("security_canary.round")
     started_at = utc_now()
     ran = planned()
     results: dict[str, Verdict] = {}
     tokens: list[_Tokens] = []
-    stored = False  # until the claim read finds no absorb that brings the org
     timeout = settings.security_canary_round_timeout_s
     try:
         async with asyncio.timeout(timeout):
-            # Read again: an absorb may have claimed the org since `start_or_attach` read.
-            if await org_admins.absorb_brings(org):
-                _fill(results, ran, canary.ABSORB_UNLANDED)
-            else:
-                stored = True
-                await _round(org, round_id, ran, results, tokens, time.monotonic() + timeout)
+            await _round(org, round_id, ran, results, tokens, time.monotonic() + timeout)
     except TimeoutError:
         log.info("security canary round %s: past its %d s deadline", round_id, timeout)
-    except Exception as e:  # a round reports its verdicts whatever failed in it
+    except Exception as e:  # a round stores its rows whatever failed in it
         log.warning("security canary round %s stopped on a failure", round_id, exc_info=e)
         _fill(results, ran, canary.ERROR)
     finally:
         await _retire(tokens)
-        await _finish(org, round_id, started_at, ran, results, stored=stored)
+        await _finish(org, round_id, started_at, ran, results)
     return results
 
 

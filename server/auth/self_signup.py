@@ -302,7 +302,7 @@ async def _wait_for_absorb(org: str, limit: Attempts, address: str) -> None:
 
     if known_over(limit, address):
         return
-    if await org_admins.absorb_brings(org):
+    if await org_admins.absorb_brings(org, get_client()):
         raise BackendUnavailableError(
             f"an absorb from another deployment brings org {quoted_name(org)} here and has "
             "not landed it: sign up once it lands",
