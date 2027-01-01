@@ -672,14 +672,15 @@ def test_the_words_the_plan_reads_leave_the_pair_reads_their_room() -> None:
     common = postings.term_id("common")
     scope = replace(cut, terms={**cut.terms, common: {1: _held(20_000, 10)}})
     spare = [postings.term_id(f"spare{i}") for i in range(postings.STATEMENT_WORDS)]
+    setting = 12
 
     def pair_reads(words: int, *more: int) -> int:
         terms = [ALPHA, BETA, GAMMA, *spare[: words - 3], *more]
-        return len(_pair_plan(scope, terms, THREE).pair_reads)
+        return len(_pair_plan(scope, terms, THREE, max_pair_reads=setting).pair_reads)
 
-    fits = postings.STATEMENT_WORDS - 12 * postings.PAIR_READ_WORDS
-    assert pair_reads(fits) == pair_reads(fits, common) == 12
-    assert pair_reads(fits + 1) == 11
+    fits = postings.STATEMENT_WORDS - setting * postings.PAIR_READ_WORDS
+    assert pair_reads(fits) == pair_reads(fits, common) == setting
+    assert pair_reads(fits + 1) == setting - 1
     one = postings.STATEMENT_WORDS - postings.PAIR_READ_WORDS
     assert pair_reads(one) == 1 and pair_reads(one + 1) == 0
 

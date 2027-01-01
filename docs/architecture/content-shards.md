@@ -635,8 +635,8 @@ whole and four times its pair reads come to at most 66, measured on ClickHouse 2
 plan counts each term it reads, the query's and a glossary definition's names', as one read
 whole, and reads at most a quarter of what the terms leave of 64 in pairs
 (`content_postings.STATEMENT_WORDS`): a definition of many names takes pair reads away,
-never the statement's answer. The setting allows 12, which five query terms beside a
-definition's eight name words keep, and reads 6 by default.
+and pair reads never cost the statement its answer. The setting allows 12, which five query
+terms beside a definition's eight name words keep, and reads 6 by default.
 
 The pairs read within the words' budget. With u terms under the cap and p pairs read in a
 namespace, every target there, a term's or a pair's, is u / (u + p) of the words' target,
