@@ -691,6 +691,9 @@ export function useMemoryListRead({
   // The rows the current read last painted: a refresh repaints when the answer lists other
   // rows than these, one of them at another version, or another order of them.
   const shownRows = useRef<MemoryListEntry[]>([]);
+  // The filter whose answer the rows on the page were last painted from. A refresh's paint
+  // sets it too, which `readFor` does not follow.
+  const paintedFor = useRef<ListFilter | null>(null);
   // Values the list response did not carry (a server predating the preview
   // field), read back in ONE memory.bulk_get for the page instead of one
   // memory.get per card.
@@ -735,9 +738,14 @@ export function useMemoryListRead({
   useAbortableEffect(
     (signal, live) => {
       const scope = `${identity.org}/${identity.namespace}/${identity.agent}/${showDeleted}`;
-      // The rows on the page were read for this filter, and stay up marked busy while this
-      // read is on its way: a write started it.
-      const kept = shownScope.current === scope && filterRead && entries !== null && loadError === null;
+      // The rows on the page were painted from this filter's answer, and stay up marked busy
+      // while this read is on its way: a write started it.
+      const kept =
+        shownScope.current === scope &&
+        paintedFor.current !== null &&
+        sameFilter(paintedFor.current, filter) &&
+        entries !== null &&
+        loadError === null;
       if (shownScope.current !== scope) {
         shownScope.current = scope;
         setEntries(null);
@@ -750,6 +758,13 @@ export function useMemoryListRead({
       setBulkValues(new Map());
       shownRows.current = [];
       setNewRows(new Set());
+      // The rows on the page from here on: what the next refresh compares its answer with,
+      // and the filter they were read for.
+      const paint = (rows: MemoryListEntry[]) => {
+        shownRows.current = rows;
+        paintedFor.current = filter;
+        setEntries(rows);
+      };
 
       const fillMissingValues = async (rows: MemoryListEntry[]) => {
         const missing = rows.filter((e) => e.value === undefined).map((e) => e.memory_key);
@@ -777,9 +792,12 @@ export function useMemoryListRead({
       let hiddenProfiles = 0;
       // The page shows a failed read: the next answer, a refresh's too, is painted as a first one.
       let failed = false;
-      // The first read's answer was held: the next answer painted, a refresh's too, is painted
-      // as a first one, so the rows show what the write changed.
+      // The last answer was held: the next one is painted whatever it lists, a refresh's too,
+      // and as a first one, so the rows show what a write changed.
       let owed = false;
+      // The rows on the page were painted from an answer that could not read their
+      // instruction-file refs: the next answer that read them is painted for every row.
+      let refsOwed = false;
       const notesKey = [identity, memoriesVersion, showDeleted, filter];
       const notesOwed = () => notesKey.some((k, i) => k !== notesFor.current[i]);
       const request = listRequest(filter, showDeleted);
@@ -839,22 +857,28 @@ export function useMemoryListRead({
             if (off === 0) takeNotes(r);
             return;
           }
-          // An ended list whose ends the server could not read lists no row and says so. Over
-          // rows read for this filter (at a refresh, and at the first read a write starts) that
-          // is no word that the rows or the reader's notes left: the page keeps what it shows,
-          // and follows the next answer that lists a row or has no such note. Held or painted,
-          // the answer is not taken: an earlier refresh still on its way says more of the list.
+          // An ended list lists no row and carries the note in two states: the server could not
+          // read which scopes ended, or it read them in a namespace of more scoped lines than
+          // it reads and none of those ended. The first passes and the second is the list, and
+          // the answer does not say which. Over rows read for this filter (at a refresh, and at
+          // the first read a write starts) the page holds one such answer and keeps what it
+          // shows, then paints the answer after it, the same one too. Held or painted, the
+          // answer is not taken: an earlier refresh still on its way says more of the list.
           const endsUnread =
             request.applies === "ended" &&
             r.entries.length === 0 &&
             (r.degraded ?? []).some((note) => note.includes("fact_scope_unverified"));
-          if (endsUnread && !failed && (!isFirst || kept)) {
+          if (endsUnread && !failed && !owed && (!isFirst || kept)) {
+            owed = true;
             if (isFirst) {
-              owed = true;
               setRefreshing(false);
+              // A refresh may have painted the rows it keeps, which does not say so.
+              setReadFor(filter);
             }
             return;
           }
+          // An answer that could not read the rows' instruction-file refs lists none.
+          const refsUnread = (r.degraded ?? []).some((note) => note.includes("instruction_refs_unread"));
           // Fill before painting so a list without values never sends 100 cards to
           // their per-card fallback while the one bulk read is in flight.
           await fillMissingValues(r.entries);
@@ -903,9 +927,9 @@ export function useMemoryListRead({
           if (isFirst || failed || owed || hiddenProfiles !== (r.hiddenProfiles ?? 0)) {
             failed = false;
             owed = false;
+            refsOwed = refsUnread;
             hiddenProfiles = r.hiddenProfiles ?? 0;
-            shownRows.current = r.entries;
-            setEntries(r.entries);
+            paint(r.entries);
             setListedIn(`${identity.org}/${identity.namespace}`);
             setEntriesAt(at);
             setReadFor(filter);
@@ -920,20 +944,29 @@ export function useMemoryListRead({
             // renders again.
             const idOf = (e: MemoryListEntry) => rowIdOf(identity.namespace, e);
             const before = shownRows.current;
-            const shown = new Map(before.map((e) => [idOf(e), e]));
-            const fresh = new Set(r.entries.map(idOf).filter((id) => !shown.has(id)));
+            const beforeIds = before.map(idOf);
+            const ids = r.entries.map(idOf);
+            const shown = new Map(before.map((e, i) => [beforeIds[i], e]));
+            const fresh = new Set(ids.filter((id) => !shown.has(id)));
             const moved =
-              r.entries.length !== before.length ||
-              r.entries.some((e, i) => idOf(e) !== idOf(before[i]) || e.version_text !== before[i].version_text);
+              (refsOwed && !refsUnread) ||
+              ids.length !== beforeIds.length ||
+              r.entries.some((e, i) => ids[i] !== beforeIds[i] || e.version_text !== before[i].version_text);
             if (moved) {
               // The repaint is of every row, as the answer says it; a row that says what it
-              // said keeps its object, so its card does not render again.
-              const rows = r.entries.map((e) => {
-                const was = shown.get(idOf(e));
-                return was !== undefined && JSON.stringify(was) === JSON.stringify(e) ? was : e;
+              // said keeps its object, so its card does not render again. Refs the answer
+              // could not read are not refs that left: a row on the page keeps the ones it
+              // shows, and is compared by the rest of what it says.
+              const said = (e: MemoryListEntry) =>
+                JSON.stringify(refsUnread ? { ...e, instruction_refs: undefined } : e);
+              const rows = r.entries.map((e, i) => {
+                const was = shown.get(ids[i]);
+                if (was === undefined) return e;
+                if (said(was) === said(e)) return was;
+                return refsUnread ? { ...e, instruction_refs: was.instruction_refs } : e;
               });
-              shownRows.current = rows;
-              setEntries(rows);
+              refsOwed = refsUnread;
+              paint(rows);
               setEntriesAt(at);
             }
             if (fresh.size > 0) {
@@ -960,7 +993,7 @@ export function useMemoryListRead({
             setRefreshing(false);
             setStatusServed(false);
             setTruncated(false);
-            setEntries([]);
+            paint([]);
             setFirstNotes(NO_NOTES);
             setReadFor(filter);
             setLoadError(null);
