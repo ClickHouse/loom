@@ -356,7 +356,7 @@ class ProvisioningContracts(unittest.TestCase):
         # The docs promise an hour; serve.sh's own default closes an idle one after 5 s.
         self.assertGreaterEqual(int(env["LOOM_KEEP_ALIVE_S"]), 3600)
         serve = (ROOT / "scripts/serve.sh").read_text()
-        self.assertIn('--timeout-keep-alive "${LOOM_KEEP_ALIVE_S:-5}"', serve)
+        self.assertRegex(serve, r"--timeout-keep-alive \"\$\{LOOM_KEEP_ALIVE_S\b")
 
     def test_cleanup_never_removes_a_resource_with_another_owner(self):
         self.provision._record("created", kind="container", name="exact-owned-name", id="c" * 64)

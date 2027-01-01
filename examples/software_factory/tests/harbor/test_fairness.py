@@ -255,17 +255,27 @@ class NativeTreatment(TestCase):
             frozen = {"tree_sha256": tree_sha256(tree)}
             loaded = dict.fromkeys(PLUGIN_FLAGS, True)
             absent = dict.fromkeys(PLUGIN_FLAGS, False)
-            self.assertIs(plugin_treatment(loaded, tree, frozen, loaded=True), True)
-            self.assertIs(plugin_treatment(absent, tree, frozen, loaded=False), True)
-            self.assertIs(plugin_treatment(absent, tree, frozen, loaded=True), False)
-            self.assertIs(plugin_treatment(loaded, tree, frozen, loaded=False), False)
+
+            def treated(result, *, loaded, memory=True):
+                return plugin_treatment(result, tree, frozen, loaded=loaded, memory=memory)
+
+            self.assertIs(treated(loaded, loaded=True), True)
+            self.assertIs(treated(absent, loaded=False, memory=False), True)
+            self.assertIs(treated(absent, loaded=True), False)
+            self.assertIs(treated(loaded, loaded=False, memory=False), False)
             for flag in PLUGIN_FLAGS:
                 for value in (False, None):
                     with self.subTest(flag=flag, value=value):
-                        partial = {**loaded, flag: value}
-                        self.assertIs(plugin_treatment(partial, tree, frozen, loaded=True), False)
+                        self.assertIs(treated({**loaded, flag: value}, loaded=True), False)
+            # The plugin prints no primer for a code-only session whose connection carries
+            # the code scope, and a scope line when its lookup was slower: either passes.
+            for primer in (False, True):
+                with self.subTest(primer=primer):
+                    code_only = {**loaded, "loom_primer_delivered": primer}
+                    self.assertIs(treated(code_only, loaded=True, memory=False), True)
+            self.assertIs(treated({**absent, "loom_primer_delivered": True}, loaded=False), False)
             (tree / "hooks/session.mjs").write_text("export const changed = 1\n")
-            self.assertIs(plugin_treatment(loaded, tree, frozen, loaded=True), False)
+            self.assertIs(treated(loaded, loaded=True), False)
 
 
 class PublicPromptBytes(TestCase):

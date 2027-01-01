@@ -71,6 +71,17 @@ class ReviewContracts(unittest.TestCase):
         public["pricing"]["source"] = "https://platform.claude.com/docs/en/about-claude/pricing"
         self.assertEqual(public_metadata(public)["implementation"], implementation)
         self.assertEqual(public_metadata(public)["loom_mcp"], protocol["loom_mcp"])
+        for catalog in (
+            {"schema_profile": "compact", "tool_catalog_sha256": {"code": "2" * 64}},
+            {"schema_profile": "plugin", "tool_catalog_sha256": {}},
+            {"schema_profile": "plugin", "tool_catalog_sha256": "2" * 64},
+            {"schema_profile": "plugin", "tool_catalog_sha256": {"memory": "2" * 64}},
+        ):
+            with (
+                self.subTest(catalog=catalog),
+                self.assertRaisesRegex(ValueError, "plugin catalog"),
+            ):
+                public_metadata({**public, "loom_mcp": catalog})
         public["implementation"]["controller_files"] = {"/private/token.env": "a" * 64}
         with self.assertRaises(ValueError):
             public_metadata(public)

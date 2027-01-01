@@ -13,8 +13,9 @@ PROXY_ENV = dict.fromkeys(
     ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"), ""
 )
 PLUGIN_NAME = "clickhouse-loom"
-# The task env variable that carries a Loom attempt's `--settings` text for the plugin
-# (plugin_agent.FactoryClaudeCode passes it on the command line, not in the env).
+# The task env variable that carries a Loom attempt's `--settings` text for the plugin.
+# plugin_agent.FactoryClaudeCode takes it out of the agent's env and passes it as
+# `--settings`; the container's env, which Harbor starts from the task env, still holds it.
 PLUGIN_SETTINGS = "FACTORY_PLUGIN_SETTINGS"
 
 

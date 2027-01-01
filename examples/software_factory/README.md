@@ -33,11 +33,12 @@ before the next repetition starts.
 All arms use the same model, pinned Claude Code version, issue, base checkout,
 resources and hidden verifier. Loom-enabled arms load the plugin, which brings
 its own MCP server, with scoped credentials. Code-only arms run it on the code
-plane alone and have no memory namespace. Each memory attempt
-has its own writable namespace seeded with the same 30 historical facts, 14
-linked to code. Facts come from public sources before the issue's base revision;
-none are inserted into the issue prompt. The memory contrast measures both access
-to historical knowledge and native memory capability, rather than linking alone.
+plane alone and have no memory namespace. Each memory attempt has its own
+writable namespace seeded with the same 30 historical facts, 14 linked to code.
+Facts come from public sources before the issue's base revision; the issue
+prompt holds none, and the plugin may add recalled ones beside it. The memory
+contrast measures both access to historical knowledge and native memory
+capability, rather than linking alone.
 
 All arms start from the same agent image, which carries Node for the plugin's
 hooks. The four Loom arms add two image layers: the plugin checkout and
