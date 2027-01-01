@@ -467,6 +467,44 @@ async def test_stopping_before_or_during_parse_keeps_the_direct_call(
     assert main not in threads
 
 
+async def test_a_refill_cannot_reorder_the_first_page_when_the_parser_is_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    paint = _unit("View::Paint", 100, "func (v *View) Paint() {}")
+    pool = [
+        u.model_copy(update={"unit_id": str(i), "via": "both", "score": 1 / (i + 1)})
+        for i, u in enumerate([*_POOL, paint, paint])
+    ]
+
+    async def page(size: int, offset: int) -> list[str]:
+        st = _state()
+        st.result.page_offset = offset
+        order = await _order_window(
+            cast(Any, Mock(spec_set=[])),
+            "o",
+            "ns",
+            st,
+            pool,
+            query="What happens when I call v.Draw()?",
+            top_k=size,
+            path_prefix="",
+            sort_by="score",
+            min_fan_in=0,
+            exclude_unit_ids=None,
+            allow_forwarded=True,
+        )
+        return [u.unit_id for u in order[offset:size]]
+
+    first = await page(3, 0)
+    token = bounded_parse.LOCK_WAIT.set(bounded_parse.LockWait(0))
+    try:
+        remaining = await page(len(pool), 3)
+    finally:
+        bounded_parse.LOCK_WAIT.reset(token)
+    assert first + remaining == ["0", "5", "1", "2", "3", "4", "6", "7", "8"]
+
+
 def test_the_resolver_observes_the_callers_parse_deadline() -> None:
     wait = bounded_parse.LockWait(0)
     token = bounded_parse.LOCK_WAIT.set(wait)

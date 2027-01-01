@@ -2303,7 +2303,9 @@ growth and judges every gate of a rung against its pass and fail line. The hoste
 services' endpoints and `--approve-spend`, and create nothing. The harness runs rungs `H1`
 ([below](#rung-h1)) and `H2` ([below](#rung-h2)), and judges rung `H3` ([below](#rung-h3)),
 whose legs are not in the harness yet and which waits for searches served from content
-shards. A gate whose section no leg or suite writes fails as not measured.
+shards. A gate whose section no leg or suite writes fails as not measured, with two
+exceptions: a load gate at rung `L` records its missing figures as it records the rest, and
+a gate held back until the build holds what it needs shows `held`.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
@@ -2755,6 +2757,50 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   above, needs a larger size measured, which does not fit, and needs the setting the run
   read to be the size it picked. The leg refuses to start with the setting at 0, which has
   no sizes around it.
+- The `visibility`, `statements` and `erasure` legs come after the others and write the
+  sections their gates read. The load lands each document's vectors itself, so before the
+  visibility or erasure leg the run empties the embedding queue the load's writes filled: a
+  drain would embed the corpus again. The legs write their own documents into an `ingest`
+  namespace, in a group no reader is granted, placed once the latency leg is done.
+- `visibility`: this process starts a writer listener and the embedding drain runs in a
+  process of its own, a pass every `content_embed_drain_interval_seconds`, as its worker
+  runs. The leg writes 2,000 documents, a synchronous write each and 8 at once, with their
+  chunks queued for embedding as a product write queues them. Each document's time runs from
+  its write's answer until a read of the search service finds a code row for each of its
+  chunks (`vector_p99_s`); a document still unread 10 minutes after the last answer counts
+  the time waited, and their count is recorded. The writes' batches are timed as rung `L`'s
+  write chain times one (`write_p99_ms`). Then a process of its own takes the lease of a
+  directory namespace bucket by writing to it, and is killed with SIGKILL: a write to that
+  bucket is timed to its first answer, `writer_starting` when the lease still names the dead
+  holder, and sent again until taken (`holder_killed`), for as long as a take of a dead
+  holder's lease runs and a minute more.
+- `statements`: rung `L`'s counter on the rung's shard. It runs complete searches of each
+  class, gets of documents the load landed in the first namespace and writes to the `ingest`
+  namespace, each call under a tag of its own. A call's statements are counted from the
+  query log of every replica of the shard's services and of the cell, each service once,
+  after `SYSTEM FLUSH LOGS ON CLUSTER`.
+- `erasure`: first each namespace of the shard has its masking watermark moved to the
+  recount's settle time ago, where a masking run that had just run would leave it, so the
+  timed run stages the leg's own window as an hourly run stages its hour, not every version
+  of the load. Then one document in 1,000 of the directory namespace has its live version
+  ended, half deleted and half superseded by a new version. Once they are past the recount's
+  settle time, the masking pass runs on the shard, then the compaction pass, and the leg
+  reads every replica's query and part logs. The hourly masking run and the daily posting
+  step are timed apart. A lightweight delete on `postings` or `pair_postings`, under either
+  pass's tag, is the daily step's: its CPU is `daily_mask_cpu_s` and its time
+  `daily_mask_s`, judged against the model's line for a shard-day. Every other statement of
+  the masking pass is the hourly run's: its CPU over the tables it deleted from is
+  `masking_cpu_s`, a (shard, table)-hour, and its time `masking_s`. A delete's CPU counts
+  its statement and its mutation's rewrites. Each table's new part versions come from the
+  parts it gained in its delete's span. The patch parts on `vectors` and `chunk_terms` count
+  as written from the part log; as applied when a read finds the superseded versions' rows
+  before the masking pass and none after; and as folded when no patch part masks a part
+  after the compaction. A read that applies no patch part after the compaction gives the
+  rows left (`compacted_left`). Once `old_parts_lifetime` and a minute have passed, the leg
+  counts the cached keys whose file segments no object names on every replica
+  (`stale_cache_keys`), then drops one cached key (`cache_drop_accepted`). The merge rates
+  of `heads` and `postings` are rows read a thread-second over every merge the part log
+  holds.
 - The results and the points are saved after the load, each checkpoint and each leg, so a
   run that fails keeps what it measured. On the way out, whether the run ended or failed,
   it logs its spend and stops its services, then deletes them one at a time in the
