@@ -350,7 +350,7 @@ def test_close_takes_every_pull_request_group_without_running_code(merged: bool)
     assert "concurrency" in listener["jobs"]["cleanup"]
     job = listener["jobs"]["retire"]
     assert "needs" not in job and "concurrency" not in job
-    assert job["uses"] == "./.github/workflows/pr-retire.yml"
+    assert job["uses"] == "$/.github/workflows/pr-retire.yml"
     assert job["with"] == {"prefix": "${{ matrix.prefix }}"}
     assert job["if"] == (
         "github.event_name == 'pull_request' && github.event.action == 'closed' "
