@@ -993,9 +993,17 @@ class RunRow(ProjectedRow):
     grade_reason: Annotated[str, CONTENT] = ""
     grade_ref: str = ""
     graded_at: str = ""
+    # The memory_keys the run's client reported it used. Like `misled`, `likely_used` and
+    # a run.list row's `memories_written`, empty when your labels may hide a row of the
+    # namespace, else each key only while every row stored at it is one you read; on
+    # run.list, empty too when the page's judgment of them did not end within the op's
+    # budget, ClickHouse lagged behind Postgres past the request's wait or the wait found
+    # Postgres down or busy, or the page stored more than 5,000 keys (`degraded` names
+    # `stored_keys_unread`); Postgres failing after the wait fails run.list with a 503.
     memories_used: list[str] = Field(default_factory=list)
     # The version the client named beside each key of `memories_used`, in the same
-    # order, as decimal text ("0" = none named); empty when the report named no version.
+    # order, as decimal text ("0" = none named); empty when the report named no version
+    # for any of those keys.
     used_versions: list[str] = Field(default_factory=list)
     # The memory_keys the run's client said misled it, and those it judged likely used.
     # Metadata past its limit loses the last of them; the usage events keep every one.
@@ -1013,6 +1021,10 @@ class RunRow(ProjectedRow):
     # The budget run.begin set; 0 = none.
     budget_usd: float = 0.0
     budget_seconds: int = 0
+    # True on a curator pass's row when your labels may hide a row of the namespace: the
+    # pass reads every row, so `completed_at` is "", `duration_ms` 0 and `metadata` holds
+    # only `mode`, not what the pass did. Absent on every other row.
+    counts_withheld: bool = Field(default=False, exclude_if=operator.not_)
 
 
 class RunGradeInput(BaseModel):
@@ -1162,7 +1174,7 @@ class RunGetOutput(HoldsPrivateNotes, AudienceEcho):
     # Summed model cost in USD of those turns; 0 as for `turns`.
     cost_usd: float = 0.0
     # Seconds from started_at to completed_at (to now while active), on the
-    # server's clock; not duration_ms.
+    # server's clock; not duration_ms. 0 on a curator pass whose `counts_withheld` is true.
     elapsed_seconds: int = 0
     # The budgets the run has gone past: `cost` (cost_usd > budget_usd) and
     # `time` (elapsed_seconds > budget_seconds). Empty when within budget or
@@ -1627,8 +1639,12 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
 
 
 class RunListOutput(HoldsPrivateNotes, AudienceEcho):
-    # Matching runs in `order_by` order (newest `started_at` first by default),
-    # projected to `fields` when given.
+    # Matching runs in `order_by` order (newest first by default), projected to `fields`
+    # when given; stored key lists not judged in time, after a failed wait, or past 5,000
+    # keys a page answer empty with `stored_keys_unread` in `degraded`. Those lists hold
+    # only keys whose every row you read, judged in one read for the page within the op's
+    # budget, after one wait for ClickHouse under the Postgres authority, which fails with
+    # Postgres down or busy as with ClickHouse behind.
     runs: list[RunRow]
     # How many runs match the filters; null on a full page after the first.
     total: int | None = None

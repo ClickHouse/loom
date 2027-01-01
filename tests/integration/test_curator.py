@@ -1942,7 +1942,8 @@ async def test_the_walk_with_ten_thousand_misses_reads_the_range_once(
         monkeypatch.setattr(curator_questions.gates, "mirrored_source", registered)
         tag = f"walk-misses-{uuid.uuid4().hex}"
         with query_tag(tag):
-            walk = await curator_questions.walk(org.org, team, time.monotonic())
+            today = datetime.now(UTC).date()
+            walk = await curator_questions.walk(org.org, team, time.monotonic(), today)
         assert walk is not None and walk.marked_only is mirrored
         ch_client.command("SYSTEM FLUSH LOGS query_log")
         read = ch_client.query(

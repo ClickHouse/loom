@@ -71,6 +71,7 @@ import pytest_asyncio
 
 from tests import _loop_state
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
+from tests._run_record_gate import _run_reads_gate_never_opened  # noqa: F401 — a fixture
 from tests.integration import _moved_tables, _session_protection
 from tests.integration._bisect_links import bisect_world  # noqa: F401 — a fixture
 from tests.integration._fake_notes import notes  # noqa: F401 — a fixture

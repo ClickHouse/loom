@@ -18,12 +18,13 @@ same, with no key. Under the Postgres memory authority the reads start once Clic
 holds every revision the namespace committed (`pg_validation.published_reads`); past
 that wait, or with Postgres down, the call answers that 503.
 
-A proposal stored in the derived shadow is passed over, since the worker never asks about
-one, and of an id's other rows the caller reads, the one the worker would read is judged.
-The request row holds ids, keyed hash prefixes and counts. The requester is named in the
-audit row alone, which holds counts and the request's id, and carries the removal entries
-of the row judged of each id, whether asked about or passed over, so that no reader whose
-label scope leaves one out is served counts that turn on it
+A proposal stored in the derived shadow is passed over, since the worker never asks
+about one, and of an id's other rows the caller reads, the newest a model may be sent is
+judged: the request files its content's prefix, and the worker asks about the copy that
+holds it. The request row holds ids, keyed hash prefixes and counts. The requester is
+named in the audit row alone, which holds counts and the request's id, and carries the
+removal entries of the row judged of each id, whether asked about or passed over, so
+that no reader whose label scope leaves one out is served counts that turn on it
 (docs/architecture/curator.md). The label scope decides the call's store figures before
 its first read, as for `curator.status`.
 """
@@ -239,8 +240,9 @@ async def _plan(
     namespace reads as a missing one. An id that is no UUID is not bound. A row stored
     in the derived shadow is passed over: the worker reads the namespace under the plain
     filter, which holds no shadow row, so it would never ask about one. Of an id's rows
-    under the namespace's own name that the caller reads, the one the worker would read
-    is judged: the newest that is neither marked `high` nor `scoped`, else the newest."""
+    under the namespace's own name that the caller reads, the newest that is neither
+    marked `high` nor `scoped` is judged, else the newest: `curator.status` judges the
+    same copy, and the worker asks about the copy whose content has the prefix filed."""
     sent = list(dict.fromkeys(memory_ids))
     found = await store.chosen_rows(org, namespace, [i for i in sent if codes.is_memory_id(i)])
     # Each id's rows, newest first as the statement answers them.
@@ -257,12 +259,12 @@ async def _plan(
         read = next((r for r in held if not r["high"] and not r["scoped"]), held[0])
         judged[memory_id] = read
         # A row without a content hash names no content an opinion could be stored on,
-        # and the worker reads no older row in its place.
+        # and `curator.status` judges that row, so no older row is judged in its place.
         if read["content_sha256"]:
             rows[memory_id] = read
     sendable = [r for r in rows.values() if not r["high"] and not r["scoped"]]
     stored: set[tuple[str, str, int]] = set()
-    texts: dict[str, str] = {}
+    texts: dict[tuple[str, int], str] = {}
     if sendable:
         stored, texts = await asyncio.gather(
             curator_opinions.opinion_keys(org, namespace),
@@ -280,7 +282,7 @@ async def _plan(
             plan.passed_over.append(_passed(memory_id, codes.PASSED_NOT_PENDING))
             continue
         prefix = curator_opinions.hash_prefix(row["content_sha256"])
-        text = texts.get(memory_id)
+        text = texts.get((memory_id, row["version"]))
         why = _why_passed(row, text, (memory_id, prefix, guide.revision) in stored)
         if why:
             # A row that reads as not pending answers no key, as a missing one.

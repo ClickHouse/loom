@@ -610,10 +610,10 @@ write moved into the derived shadow under a set the caller does not read, so a m
 link whose thread the caller cannot read names its channel-day, as when no thread is
 stored, and the request is filed about the day, with the same reads, or answers 404. A
 document whose turn map names no author, and a memory that is not a decision from a
-meeting or a chat, are refused 422 with `reason` `not_discussion`. `remove_what` is `item` (keep the meeting, thread or page
-out of Loom) or `my_words` (remove the requester's words from it), and `note` holds up to
-2,000 characters for the admins. A token that names no person cannot file one while auth
-is required.
+meeting or a chat, are refused 422 with `reason` `not_discussion`. `remove_what` is
+`item` (keep the meeting, thread or page out of Loom) or `my_words` (remove the
+requester's words from it), and `note` holds up to 2,000 characters for the admins. A
+token that names no person cannot file one while auth is required.
 
 The report's id hashes the org, the namespace, the requester, the target and
 `remove_what`, and not the note: the same person asking the same thing about the same

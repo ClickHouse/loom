@@ -346,8 +346,9 @@ def _row_label(kept: Mapping[str, Any] | None, read: Titled | None) -> dict[str,
     none, so the record takes what any row of its namespace could carry
     (`Served.fallback_shadows`, `fallback_targets`): a revision stored between the label
     check and the titles read, whose title the reply serves, or a namespace whose rows the
-    condition leaves none out in an org that holds no labelled row, where the label check
-    reads nothing. In an org that may hold one the check reads every replacer's row, so
+    condition leaves none out, where the label check reads nothing: in an org that holds
+    no labelled row, or a mirror or a code store, whose check judges no deleted head.
+    Outside those, in an org that may hold one, the check reads every replacer's row, so
     its own label columns are noted."""
     if kept is None or (read is not None and read.version != int(kept.get("version") or 0)):
         return {"label_set_id": None, "reach_removed": None}

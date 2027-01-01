@@ -282,12 +282,19 @@ async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...])
     already, which stores nothing, so there is nothing to record.
 
     A kept row whose label also names namespaces is copied into the target's shadow, under
-    the kept row's own name: there the copy is that row's next version. A decision's or
-    another kind's row whose copy would be stored there is refused 422 `label_too_wide`,
-    cause `record`, as memory.set refuses one (`MemorySetInput._kind_row`): its typed
-    record is stored in the namespace. The preview and the confirm refuse the row they
-    read (`disclosure.kind_disclosure_refusal`); this judges the version the write is
-    served, and refuses in the disclosure's words."""
+    the kept row's own name: there the copy is that row's next version, and memory.set
+    retires the row's links to the turns its capture stored beside it right before the copy
+    is stored (`labels.retire_narrowed_links`), since the copy drops the kept entry those turns
+    were read under. A copy into the target reads no link of the shadow, and a copy into
+    the shadow refused before that step stores nothing, so the kept row keeps its links; one
+    refused after it leaves them retired, as failing closed takes: contention past the
+    admission deadline, the write fence, a Postgres commit refusal, or under Postgres a
+    verdict gone stale at the commit whose next round merges the copy, 409
+    `already_stated`. A decision's or another kind's row whose copy would be stored there
+    is refused 422 `label_too_wide`, cause `record`, as memory.set refuses one
+    (`MemorySetInput._kind_row`): its typed record is stored in the namespace. The preview
+    and the confirm refuse the row they read (`disclosure.kind_disclosure_refusal`); this
+    judges the version the write is served, and refuses in the disclosure's words."""
     held = fenced_class(row.source_class)
     copy = set_input_from_row(
         row,

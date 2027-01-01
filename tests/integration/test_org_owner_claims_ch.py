@@ -5,9 +5,9 @@ a redeem spends its claim once under the org's lease and makes the owner's accou
 again, a sign-up refuses a name already in use (a table the first attach scans holds it),
 removing an org admin ends only that org's org_admin tokens of the subject, an absorb
 counts an org that holds only the row a start gave it as new here, deleting that row once it
-claims the org, a create that names an owner address keeps it and mails a claim bound to it,
-under a test mailer, and an org in use with no row has no owner address while a name in no
-use answers 404. Needs LOOM_CH_HOST."""
+claims the org, while whoami's private notes wait for it, a create that names an owner
+address keeps it and mails a claim bound to it, under a test mailer, and an org in use with
+no row has no owner address while a name in no use answers 404. Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ from server.auth import (
     revocation,
     self_signup,
 )
-from server.auth.jwt import TokenError, mint_token, verify_token
+from server.auth.jwt import AuthInfo, TokenError, mint_token, verify_token
 from server.auth.passwords import hash_password_off_loop
 from server.core import ch_names, org_admins, rmt_carry
 from server.core.ch import get_client
@@ -400,7 +400,9 @@ async def test_an_absorb_counts_an_org_that_holds_only_its_start_row_as_new_here
     assert cc.held_orgs(ch_client, "loom", [with_admin, reissued]) == {}
     ia._target_checks(ch_client, "loom", None, [with_admin, reissued])
     await org_admins.grant(with_admin, "ann")
-    with pytest.raises(ia.AbsorbRefused, match=rf"holds rows of {with_admin} \(.*org_admins 1"):
+    with pytest.raises(
+        ia.AbsorbRefused, match=rf"holds rows of org '{with_admin}' \(.*org_admins 1"
+    ):
         ia._target_checks(ch_client, "loom", None, [with_admin])
     with acting_as(ADMIN):
         await handlers.handle_update(
@@ -427,10 +429,9 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
     names the org and its checks passed (`instance_absorb._drop_started`). Until the absorb
     lands, the host's command in both forms, org.update, org.admin.add, a reissue, a start
     and an admin grant find no row or the claim and refuse or write nothing, so the landing
-    replaces nothing done here meanwhile. The
-    start's audit row, the deployment's, stays. Once the absorb no longer claims the org,
-    the run that let it go gives it the start's row back
-    (`instance_absorb.give_rows_back`)."""
+    replaces nothing done here meanwhile. The start's audit row, the deployment's, stays.
+    Once the absorb no longer claims the org, the run that let it go gives it the start's
+    row back (`instance_absorb.give_rows_back`)."""
     from server import boot
     from server.cli import consolidate_ch as cc
     from server.cli import instance_absorb as ia
@@ -494,6 +495,71 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
     assert (got.origin, got.version, got.owner_claim_version) == ("config", 1, 0)
 
 
+async def test_whoami_waits_for_the_absorb_that_claims_its_org(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when whoami tells a person with no own namespace in an org an absorb begun here
+    claims that a private note can be kept, while the save that makes the namespace answers
+    503. Once the absorb lets the org go, the note can be kept."""
+    from server.cli import consolidate_ch as cc
+    from server.memory.app import private_notes
+
+    async def ready() -> bool:
+        return True  # no server heartbeats here
+
+    org = unique_org("whoami")
+    key = f"absorb:d2:{org}"
+    monkeypatch.setattr(private_notes, "ready", ready)
+    ann = AuthInfo(
+        subject="ann@example.test",
+        org=org,
+        namespaces=["*"],
+        roles=[Role.WRITER],
+        is_service_account=False,
+    )
+    cc.claim_orgs(ch_client, "loom", key, [org])
+    try:
+        assert await private_notes.availability(ann, org) == {
+            "available": False,
+            "why": "absorb",
+            "fix": private_notes._REFUSED["absorb"],
+        }
+    finally:
+        cc.forget_claim(ch_client, "loom", key)
+    assert (await private_notes.availability(ann, org))["available"]
+
+
+async def test_no_canary_round_starts_in_an_org_an_absorb_claims(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a security canary round takes its lease in an org an absorb begun here
+    claims: the absorb's next pass would delete what the round made and stored, so the run
+    is refused with the reason. Once the absorb lets the org go, the round starts."""
+    from server.cli import consolidate_ch as cc
+    from server.insights.app import security_canary
+
+    async def no_round(org: str, round_id: str) -> dict[str, Any]:
+        return {}
+
+    spawned: list[Any] = []
+    monkeypatch.setattr(security_canary, "run_round", no_round)
+    monkeypatch.setattr(security_canary._tasks, "spawn", lambda coro, **kw: spawned.append(coro))
+    org = unique_org("canary")
+    key = f"absorb:d2:{org}"
+    cc.claim_orgs(ch_client, "loom", key, [org])
+    try:
+        with pytest.raises(security_canary.OrgAbsorbing):
+            await security_canary.start_or_attach(org)
+        assert await security_canary.running() == "" and spawned == []
+    finally:
+        cc.forget_claim(ch_client, "loom", key)
+    round_id, started = await security_canary.start_or_attach(org)
+    assert started and len(spawned) == 1
+    assert await security_canary.running() == round_id
+    await spawned[0]  # no round runs, and the round's lease is released
+    assert await security_canary.running() == ""
+
+
 async def test_an_org_update_holding_the_orgs_lease_refuses_the_absorb_that_claimed_it_meanwhile(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -530,7 +596,9 @@ async def test_an_org_update_holding_the_orgs_lease_refuses_the_absorb_that_clai
         assert not step.done()  # it waits for the update's lease
         go_on.set()
         assert (await update).version == 2
-        with pytest.raises(ia.AbsorbRefused, match=rf"holds rows of {org} \(org_directory 1\)"):
+        with pytest.raises(
+            ia.AbsorbRefused, match=rf"holds rows of org '{org}' \(org_directory 1\)"
+        ):
             await step
     finally:
         cc.forget_claim(ch_client, "loom", key)

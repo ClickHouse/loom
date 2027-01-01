@@ -812,7 +812,7 @@ def _store(
             raise kept
         return (kept or [])[:limit]
 
-    monkeypatch.setattr(curator_citing.decision_sources, "kept_edges", kept_edges)
+    monkeypatch.setattr(curator_citing.decision_lineage, "kept_edges", kept_edges)
 
     async def revisions_for(
         org: str,
@@ -1694,7 +1694,7 @@ _READS = (
     (store, "citing_rows"),
     (store, "cited_evidence"),
     (curator_citing, "head_states"),
-    (curator_citing.decision_sources, "kept_edges"),
+    (curator_citing.decision_lineage, "kept_edges"),
     (store, "usage_labelled"),
     (store, "used_since"),
     (curator_status, "statuses_by_ids"),
@@ -3942,7 +3942,7 @@ async def test_citations_do_not_cross_restored_copies(
 
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     monkeypatch.setattr(curator_citing, "head_states", heads)
-    monkeypatch.setattr(curator_citing.decision_sources, "kept_edges", kept)
+    monkeypatch.setattr(curator_citing.decision_lineage, "kept_edges", kept)
     findings, cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
     assert not cut
     assert [(f.ref, f.at_key, f.version) for f in findings] == [
@@ -6215,7 +6215,15 @@ async def test_the_lookback_is_read_once_a_call(monkeypatch: pytest.MonkeyPatch)
 
     async def opinion_rows(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
         # Proposal 1 still waits, on the content the model read.
-        return [{"id": _id(1), "memory_key": "k1", "version": 1, "content_sha256": _sha(1)}]
+        return [
+            {
+                "id": _id(1),
+                "memory_key": "k1",
+                "version": 1,
+                "content_sha256": _sha(1),
+                "namespace": NS,
+            }
+        ]
 
     monkeypatch.setattr(run, "pass_rows", passes)
     monkeypatch.setattr(run, "request_rows", requests)

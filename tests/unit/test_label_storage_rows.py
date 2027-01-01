@@ -17,7 +17,8 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import label_scope
+from server.core import ch as ch_module
+from server.core import diagnostics, label_scope
 from server.core.errors import ValidationError
 from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
@@ -34,7 +35,7 @@ from server.memory.app.write import _set_build_memory_row
 from server.memory.app.write_notes import Noted
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.domain.labels import LabelSet, Pair
-from server.memory.store import search_document_row
+from server.memory.store import apart_turns, search_document_row
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
 NOW = datetime(2026, 1, 2, 3, 4, 5)
@@ -871,7 +872,10 @@ async def test_a_memory_set_stores_its_label_state_only_right_before_its_row(
     assert recorded == []
 
     def write(label: LabelSet | None, **kw: Any) -> Any:
-        return SimpleNamespace(input=_body(label, **kw), label=label, pair=None)
+        body = _body(label, **kw)
+        return SimpleNamespace(
+            input=body, label=label, pair=None, existing=None, head=None, memory_row={}
+        )
 
     await memory_write._store_label_state(write(LABELLED, dry_run=True))
     await memory_write._store_label_state(write(None))
@@ -940,6 +944,166 @@ async def test_a_labelled_set_stores_its_label_state_before_its_row(
     assert "memory" in events
     assert ("memory_embeddings" in events) is (memory_type == "semantic")
     assert _shadow_head(store)["label_set_id"] == LABELLED.label_set_id
+
+
+async def _deleted_kept_head(store: MemoryStore) -> str:
+    """A key that holds a shared version in `c`, Alice's, and her kept version in the shadow
+    under the same id, which she deleted; that id."""
+    await memory_write.handle_memory_set(_body(None, user_id="alice", classify=False))
+    shared = store.head(memory_key="k", namespace="c")
+    assert shared is not None
+    kept = {
+        **shared,
+        "namespace": "c~derived",
+        "version": int(shared["version"]) + 1,
+        "input_namespaces": ["r1#0", label_scope.kept_entry("alice")],
+        "label_set_id": OTHER.label_set_id,
+        "tombstoned_at": NOW,
+    }
+    store.insert("loom.memory", [kept])
+    return str(shared["memory_id"])
+
+
+async def test_a_labelled_set_over_a_deleted_kept_head_retires_its_links_around_its_row(
+    stored: tuple[MemoryStore, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key holds a shared version in `c` and Alice's kept version in the shadow under the
+    same id, which she deleted. Her labelled write, served the shared version, lands in the
+    shadow on the deleted head under that id without the kept entry, so memory.set retires
+    the id's links to the turns stored beside the kept version
+    (`labels.retire_narrowed_links`) right before its row and again once it is in. Fails
+    when only the version the write is served is checked, which is in `c`."""
+    store, events = stored
+    memory_id = await _deleted_kept_head(store)
+    events.clear()
+    retired: list[tuple[str, ...]] = []
+
+    async def retire(org: str, shadow: str, rows: list[Any], **kw: Any) -> None:
+        events.append("retire")
+        for key, mid in rows:
+            retired.append(
+                (org, shadow, key, mid, diagnostics.codes_only(), ch_module._op_named_var.get())
+            )
+
+    monkeypatch.setattr(apart_turns, "retire_links_of", retire)
+    await memory_write.handle_memory_set(
+        _body(LABELLED, user_id="alice", value="w", per_item_outcome="labelled", classify=False)
+    )
+    row = _shadow_head(store)
+    assert (str(row["memory_id"]), row["tombstoned_at"]) == (memory_id, None)
+    assert "user:alice#kept" not in row["input_namespaces"]
+    # Over a version the write is not served: as private work under the op's name, so the
+    # request's counted work does not tell the version is there.
+    assert retired == [("acme", "c~derived", "k", memory_id, True, True)] * 2
+    assert events[0] == "retire" and events[-1] == "retire" and "memory" in events[1:-1]
+
+
+@pytest.mark.parametrize("failing", ["after_set", "insert_answer"])
+async def test_a_set_whose_step_after_its_insert_fails_still_retires_again(
+    stored: tuple[MemoryStore, list[str]], monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """A labelled write over Alice's deleted kept head whose hypothesis status step fails
+    once the row is in, or whose insert is sent and lands but its answer is lost: the
+    write fails, and the id's links are retired again whatever it failed at. Fails when
+    the second retirement is skipped with the step, or waits for an insert answered; or
+    when the insert not confirmed in records no `memory_belief_sources_retire` failure,
+    whose repair covers a row that lands after the retirement."""
+    from server.memory.app import projection_failures as pf
+
+    store, events = stored
+    memory_id = await _deleted_kept_head(store)
+    retired: list[str] = []
+
+    async def retire(org: str, shadow: str, rows: list[Any], **kw: Any) -> None:
+        retired.extend(mid for _, mid in rows)
+
+    recorded: list[dict[str, Any]] = []
+
+    async def record(**kw: Any) -> str:
+        recorded.append(kw)
+        return "f1"
+
+    monkeypatch.setattr(apart_turns, "retire_links_of", retire)
+    monkeypatch.setattr(pf, "record_projection_failure", record)
+    monkeypatch.setattr(labels, "naive_utc_now", lambda: NOW)
+    if failing == "after_set":
+        monkeypatch.setattr(memory_write.kind_status, "after_set", _unavailable)
+    else:
+        insert = store.insert
+
+        def lost(table: str, rows: list[dict[str, Any]]) -> None:
+            insert(table, rows)
+            if table == "loom.memory":
+                raise RuntimeError("the backend is unavailable once the insert was sent")
+
+        monkeypatch.setattr(store, "insert", lost)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await memory_write.handle_memory_set(
+            _body(LABELLED, user_id="alice", value="w", per_item_outcome="labelled", classify=False)
+        )
+    row = _shadow_head(store)
+    assert (str(row["memory_id"]), row["tombstoned_at"]) == (memory_id, None)
+    assert row["label_set_id"] == LABELLED.label_set_id
+    assert retired == [memory_id] * 2
+    if failing == "after_set":
+        assert recorded == []
+    else:
+        (failure,) = recorded
+        assert (failure["projection"], failure["error"], failure["payload"]) == (
+            pf.LINKS_RETIRE,
+            labels.UNCONFIRMED,
+            {"memory_ids": [memory_id], "through": NOW.isoformat()},
+        )
+
+
+async def _unavailable(*a: Any, **kw: Any) -> None:
+    raise RuntimeError("the backend is unavailable")
+
+
+async def test_a_set_whose_second_retirement_fails_answers_and_records_it(
+    stored: tuple[MemoryStore, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retirement once the row is in fails: memory.set answers the row it stored and a
+    `memory_belief_sources_retire` failure names it under the shadow, for the repair to
+    retire its links. Fails when the write answers an error for a stored row, or nothing
+    is recorded."""
+    from server.memory.app import projection_failures as pf
+
+    store, events = stored
+    memory_id = await _deleted_kept_head(store)
+    calls: list[str] = []
+
+    async def second_fails(*a: Any, **kw: Any) -> None:
+        calls.append("retire")
+        if len(calls) == 2:
+            raise RuntimeError("the backend is unavailable")
+
+    recorded: list[dict[str, Any]] = []
+
+    async def record(**kw: Any) -> str:
+        recorded.append(kw)
+        return "f1"
+
+    monkeypatch.setattr(apart_turns, "retire_links_of", second_fails)
+    monkeypatch.setattr(pf, "record_projection_failure", record)
+    monkeypatch.setattr(labels, "naive_utc_now", lambda: NOW)
+    out = await memory_write.handle_memory_set(
+        _body(LABELLED, user_id="alice", value="w", per_item_outcome="labelled", classify=False)
+    )
+    assert out.memory_id == memory_id and calls == ["retire", "retire"]
+    (failure,) = recorded
+    assert {
+        k: failure[k]
+        for k in ("org", "namespace", "agent", "projection", "memory_keys", "payload", "user_id")
+    } == {
+        "org": "acme",
+        "namespace": "c~derived",
+        "agent": "a",
+        "projection": pf.LINKS_RETIRE,
+        "memory_keys": ["k"],
+        "payload": {"memory_ids": [memory_id], "through": NOW.isoformat()},
+        "user_id": "alice",
+    }
 
 
 async def test_a_set_refused_before_its_row_stores_no_label_state(

@@ -511,7 +511,7 @@ async def known_uris(
     scope = await judged_scope(org, namespace)
     if not source_uris:
         return set()
-    both = await _judges_deleted_heads(org, namespace, True)
+    both = await may_hold_moved(org, namespace)
     return set((await _by_label(org, namespace, source_uris, scope, ch, deleted_heads=both))[0])
 
 
@@ -910,7 +910,7 @@ async def label_judged(
         await request_work.withhold_store_parts_under(org, scope)
     if not source_uris:
         return {}, set()
-    both = await _judges_deleted_heads(org, namespace, deleted_heads)
+    both = deleted_heads and await may_hold_moved(org, namespace)
     if not scope.leaves_out(namespace) and not both:
         return {}, set()
     kept, hidden = await _by_label(
@@ -919,24 +919,16 @@ async def label_judged(
     return {uri: rows[0] for uri, rows in kept.items()}, hidden
 
 
-async def _judges_deleted_heads(org: str, namespace: str, asked: bool) -> bool:
-    """Whether a read that `asked` to answer from deleted heads judges `namespace`'s under
-    its derived shadow too (`label_hidden`'s `deleted_heads`): a labelled write lands in
-    the shadow of a namespace a caller writes, never of a reserved name (a mirror, a code
-    store, a shadow), and only in an org that may hold a labelled row. Decided by the name
-    and the org's label state, never by a row."""
-    return (
-        asked and not is_reserved_name(namespace) and await label_scope.may_hold_labelled_rows(org)
-    )
-
-
 async def may_hold_moved(org: str, namespace: str) -> bool:
     """Whether an address of `namespace` may hold a tombstone a labelled write left when it
-    stored the document in the derived shadow (`_judges_deleted_heads`), decided by the
-    name and the org's label state, never by a row: a write or delete that decides over
-    such a tombstone as over a head it is not served reads the target's holds wherever
-    this holds, whatever its addresses hold."""
-    return await _judges_deleted_heads(org, namespace, True)
+    stored the document in the derived shadow, so a read that answers from deleted heads
+    judges the namespace's under the shadow too (`label_hidden`'s `deleted_heads`): a
+    labelled write lands in the shadow of a namespace a caller writes, never of a reserved
+    name (a mirror, a code store, a shadow), and only in an org that may hold a labelled
+    row. Decided by the name and the org's label state, never by a row: a write or delete
+    that decides over such a tombstone as over a head it is not served reads the target's
+    holds wherever this holds, whatever its addresses hold."""
+    return not is_reserved_name(namespace) and await label_scope.may_hold_labelled_rows(org)
 
 
 async def moved_away(
@@ -3170,7 +3162,7 @@ async def moved_and(
     judges, its values already in `params`. The term reads the shadow's rows whatever
     label they carry, so the request's store figures are held back first
     (`request_work.withhold_store_parts`). '' where a read judges no deleted head under both
-    names (`_judges_deleted_heads`): under a reserved name, and in an org that holds no
+    names (`may_hold_moved`): under a reserved name, and in an org that holds no
     labelled row, where no shadow row can outrank a tombstone and the figures are kept."""
     if not await may_hold_moved(org, namespace):
         return ""

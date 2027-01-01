@@ -1181,9 +1181,9 @@ can say what was used. These lists travel on `run.complete`:
 [per-item decision](../architecture/decision-lineage.md#per-item-decisions) that its
 namespace does not hold, whoever begins or closes the run: its key is taken out of every list above, of
 `metadata.recalled_keys` and of `reflection.evidence`. Such a decision is served only to the
-people its item's list admits, and a run is read by every viewer of the namespace. `run.get`
-serves no such key that a stored row holds unless the namespace holds a row at it that you
-read. The plugins send no key served with `access: "per_item"` in
+people its item's list admits, and a run is read by every viewer of the namespace. `run.get`,
+`run.list` and `run.reliance` serve no such key that a stored row holds unless the namespace
+holds a row at it that you read. The plugins send no key served with `access: "per_item"` in
 `recalled_keys` or `memories_likely_used`.
 
 **Labelled rows.** The search trace log and a run's `recalled_keys` list what a search served
@@ -1196,12 +1196,42 @@ when your labels hide no row of the namespace, and is left out whatever rows are
 it when they may hide one. A memory key, chunk or summary no row holds any more is left out
 too. A run whose stored `recalled_keys` are all hidden from you answers with no
 `recalled_keys` in its `metadata`, as one that stored none does.
-`run.list` leaves `recalled_keys` out of each run's `metadata`: judging them would read the
-namespace's rows at every key a page of runs stores.
-`run.complete` counts its recalled keys before it writes anything, and what the run wrote
-before it credits the memories you name, so a count that fails fails the call with nothing
-credited, and the call can be sent again. A failed wait for Postgres is the exception: the
-close is stored and `recalled` is `-1`.
+`run.list` leaves `recalled_keys` out of each run's `metadata`: nothing reads them from
+`run.list`, and up to 500 keys a run would add up to 100,000 keys to the page's read.
+The keys of the report a run's row stores, in `memories_used`, `misled` and `likely_used`,
+and on `run.list` the `memories_written` its close counted, name no row either, and are
+served by the same rule: none while your labels may hide a row of the namespace, and
+otherwise each key only while every row stored at it is one you read. A key left out
+answers as if the list never held it, and so does its version in `used_versions`.
+`run.get` judges them in the read that judges its recalled keys, and `run.reliance` judges
+its report's keys by the same rule, so a key you are not served is left out of its report
+too (a receipt of that key lists it as served unreported). `run.list` judges every key of a
+page in one read, made when `fields` asks for one of those lists or for `used_versions`, or
+names no field, as the SDKs' default does: one statement for the keys, a read of the derived
+shadow's live label sets, and a scan of the shadow's stored memory rows for one of a set no
+longer stored, whose work grows with the labelled rows the shadow holds, within what is left
+of the op's latency budget (at least 100 ms). A per-item decision's key adds a read of
+whether the namespace holds its live row. Under the Postgres memory authority the request
+first waits for ClickHouse once, as `run.get` does, for its lists and its `memory_activity`
+filter alike. When the read does not end in time, ClickHouse lags past the wait, the wait
+finds Postgres down or every connection to it busy, or the page stores more than 5,000
+distinct keys, the lists the fields ask for answer empty and `degraded` names
+`stored_keys_unread`; the runs are still listed, and a key is never served unjudged. The
+same Postgres failure after the wait, at the read of the shadow's label sets, fails the
+request with a 503 instead. Raising the op's budget (`LOOM_LATENCY_BUDGET_OVERRIDES`) gives
+a large namespace's pages more time; a smaller `limit` keeps a page under the key bound. The
+dashboard draws such a page's Used and Wrote figures as unread, and so the lists of a run
+opened from it until the run's own read answers. While your labels may hide a row of the
+namespace, `run.list` with `memory_activity` and its `relied_on_*` orders read every run's
+lists as empty, as its rows answer them: `with` keeps only the active runs and those off the
+record, `without` every other run, and the relied-on orders fall to start time. So they do
+too while the namespace's derived shadow holds a label set you do not read, or a labelled
+row whose set an erasure took, and while ClickHouse lags behind Postgres past the wait or
+the wait finds Postgres down or busy, which `degraded` names as `stored_keys_unread`.
+Otherwise they read the lists as stored. `run.complete` counts its recalled keys before it
+writes anything, and what the run wrote before it credits the memories you name, so a count
+that fails fails the call with nothing credited, and the call can be sent again. A failed
+wait for Postgres is the exception: the close is stored and `recalled` is `-1`.
 
 **Your private notes.** A run's row names the memories of its namespace alone. A key of your
 own [private notes](namespaces-and-sharing.md#private-notes) is taken out of every list
@@ -2732,9 +2762,11 @@ these shapes stores the brief and fills no summary.
 
 `run.grade` on the id of a curator pass or of a request answers the same way, and a grade
 addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a pass's
-row to whoever may read the namespace's runs. Neither curator row is an agent's work, so
-three reads leave both out: `run.list(grade="ungraded")`, the run count of
-`namespace.inventory`, and the runs manifest of a context pack.
+row to whoever may read the namespace's runs, and its figures only to a reader whose
+labels hide no row of the namespace ([withheld figures](#withheld-figures-of-a-pass)).
+Neither curator row is an agent's work, so three reads leave both out:
+`run.list(grade="ungraded")`, the run count of `namespace.inventory`, and the runs
+manifest of a context pack.
 
 ### Curator passes
 
@@ -2742,14 +2774,15 @@ The curator's worker writes one row for each [scheduled pass](../architecture/cu
 over a namespace, so the ledger shows when the curator looked and how the pass ended.
 `run.list(agent="loom-curator")` lists a namespace's passes, newest first by default.
 
-| Field                               | A pass's row                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_id`                            | `cur-` and the pass's start in epoch seconds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `agent`, `user_id`, `session_id`    | `loom-curator`, `-`, `-`: the row is the worker's, filed under no user and no session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `environment`, `goal`               | `worker`, `Curator pass (scheduled)`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `status`                            | `active` while the pass runs, then `completed` or `failed`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `memories_used`, `memories_written` | Empty. `run.list(memory_activity="with")` therefore leaves a finished pass out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `metadata`                          | `mode`, `outcome`, `counts` and `unavailable` by section, `duration_ms`, and `findings_stored`: whether the pass stored the namespace's [finding counts](../architecture/curator.md#the-finding-counts), none of which the row holds. It holds no key, value or question. A pass in `assist` mode adds how its model calls ended, the model's [opinions](../architecture/curator.md#the-pass-row) and the proposals it has no opinion on: proposal ids and codes, no value. It also adds `questions`: a count for each code of [the question walk](../architecture/curator.md#the-question-walk), and each question's code under a keyed hash of its gap's id, never the question. |
+| Field                                       | A pass's row                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_id`                                    | `cur-` and the pass's start in epoch seconds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `started_at`, `completed_at`, `duration_ms` | The start of the tick that ran the pass, the same for every pass of the tick; the start plus the time the pass ran; and that time, from the write of the row to the write that closed it, or for a row a later tick closed as `abandoned` from its start to the start of the pass that followed it. The worker reads the start before any work of the tick, so none of these times counts the requests and passes the tick ran before the pass. Which tick a pass runs in still follows the work ahead of it ([the pass's start](../architecture/curator.md#the-passs-start) lists what does).                                                                                     |
+| `agent`, `user_id`, `session_id`            | `loom-curator`, `-`, `-`: the row is the worker's, filed under no user and no session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `environment`, `goal`                       | `worker`, `Curator pass (scheduled)`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `status`                                    | `active` while the pass runs, then `completed` or `failed`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `memories_used`, `memories_written`         | Empty. `run.list(memory_activity="with")` therefore leaves a finished pass out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `metadata`                                  | `mode`, `outcome`, `counts` and `unavailable` by section, `duration_ms`, and `findings_stored`: whether the pass stored the namespace's [finding counts](../architecture/curator.md#the-finding-counts), none of which the row holds. It holds no key, value or question. A pass in `assist` mode adds how its model calls ended, the model's [opinions](../architecture/curator.md#the-pass-row) and the proposals it has no opinion on: proposal ids and codes, no value. It also adds `questions`: a count for each code of [the question walk](../architecture/curator.md#the-question-walk), and each question's code under a keyed hash of its gap's id, never the question. |
 
 `agent` is a label any caller's `run.begin` can carry. A row is a pass when its
 `run_id` has the reserved shape.
@@ -2768,6 +2801,45 @@ one with no row, and a reference to a run under it, in a report, a suite's origi
 skill's evidence, reads as a reference to no run. The request's state is the `request`
 field of the `opinions` section of `curator.status`, which a namespace's administrators
 read.
+
+#### Withheld figures of a pass
+
+The worker has no caller and reads every row of the namespace, a row that carries a
+removal included, so what a pass's row records counts rows a reader may not be served:
+with a pending proposal the reader is not served, a pass counts one more proposal, asks
+a model about it, pays for the call, names it among its opinions and runs longer.
+`run.get` and `run.list` serve those figures only to a reader whose label scope keeps
+every row of the namespace and of its derived shadow, the rule
+[`curator.status`](../architecture/curator.md#withheld-figures) applies to the newest
+pass. A request with no caller, as under auth off, is served them.
+
+Any other reader, one whose label state cannot be read included, is served a pass's row
+with `completed_at` empty, `duration_ms` 0, `metadata` holding only `mode`, and
+`counts_withheld: true`. The row's id, agent, user, session, goal, environment, status
+and start are served as stored. `run.get` answers `elapsed_seconds` 0 for it. A sort by
+duration places such a pass as a run of 0 ms, so the order of a page says nothing of how
+long a pass ran, and `fields` keeps `counts_withheld` whatever it names. The answer
+holds its store figures back from `Server-Timing` and the request ledger, since they grow
+with the row's metadata. The decision is read from the reader's label state before the
+ledger is read: by `run.list` on every call, and by `run.get` when the id has a pass's
+shape. No other run's row carries `counts_withheld`.
+
+A reader served the figures has the store figures held back too where the org may hold a
+labelled row, and so has a `run.get` of any other id. A request's row sorts beside the
+passes, and the read takes its metadata, the proposals its filer chose, before it leaves
+the row out.
+
+The start and the status are still served, as `curator.status` serves them. A pass
+starts once the earlier requests and passes of the worker's
+[tick](../architecture/curator.md#a-tick) finish, so its start follows how long they
+took. Its status turns from `active` when it closes, so a reader who polls
+`run.list(status="active")` learns when a pass closed, and so how long it ran, to within
+the poll's interval.
+
+`loom runs show` prints a `figures` line under the start of such a pass, `withheld: your
+labels may hide a row of the namespace`, and `withheld` as its elapsed time. In the
+dashboard its duration reads "withheld", and its replay says "Figures withheld: your
+labels may hide a fact or document of this namespace."
 
 ## A link to a run
 
@@ -2853,14 +2925,17 @@ ungraded, graded, passed or failed runs (`run.list(grade=...)`). The **Used** an
 wrote once its close names and counts them, and the run's replay reads its writes live. A
 session heading's sums count its closed runs only.
 
-By default, History hides closed runs with no reported memory use or writes, except
-runs marked **Off the record**. A hidden run may have received a memory without
-reporting that it used it. Select **Show runs with no reported memory use or writes**
-to include these runs, then open a run to check what it received. A link
-that names an agent includes these runs too. Picking a status shows them as well,
-and **Clear filters** shows every run. The page does not write its agent filter to
-the address: picking an agent, **Every agent** and **Clear filters** remove `agent`, and so
-does switching namespace.
+By default, History hides closed runs with no reported memory use or writes, except runs
+marked **Off the record**. A hidden run may have received a memory without reporting that it
+used it. Select **Show runs with no reported memory use or writes** to include these runs,
+then open a run to check what it received. A link that names an agent includes these runs
+too. Picking a status shows them as well, and **Clear filters** shows every run. When the
+server answers a page without reading its runs' memory use (`stored_keys_unread`), closed
+runs may not be shown: the page says so over its runs and on an empty page, with
+**Show hidden runs** to list every run, and beside a search that finds nothing, whose row
+then says that nothing is shown for it rather than that no run matches. The page does not
+write its agent filter to the address: picking an agent, **Every agent** and
+**Clear filters** remove `agent`, and so does switching namespace.
 
 The page reads the run with `run.get` under the reader's own token, whether or not the
 list shows it. A run id the namespace holds no run for and a run the reader may not read
