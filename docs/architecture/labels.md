@@ -1786,8 +1786,34 @@ target's own name is not kept unread, at most 201 names a statement; where no na
 judgement statement is sent. Each slice's scope is built apart from the request
 (`namespace_labels.judged_apart`), in memos of its own: its label-state reads (the namespaces'
 incarnations, by key) are sent for each slice, twice for a slice judged only in part, and the
-candidates' scopes note nothing on the request or on the run's record. Inspect's repository totals
-take every candidate the caller reads, with no such judgement.
+candidates' scopes note nothing on the request or on the run's record.
+
+`knowledge.inspect`'s repository totals and flag precision judge their candidates the same way,
+and the namespaces of a repository's trend by the mark events the scope serves under each name
+(`document_marks.served_event_namespaces`). Each count then takes only what the scope serves,
+under the names and shadow sets it reads, a shadow's row only where its episode is served, and a
+row under a readable shadow's name or a target whose own rows the scope leaves out only where the
+condition admits its document, while a target it keeps whole passes by its name: a repository's
+open code marks (`repo_open_count`), its trend's openings and closings (`daily_events`), the flag
+precision's closed parts and its open marks older than the window (`precision_counts`), and the
+namespace's open marks by state (`namespace_states`). An event carries no label, so a shadow's
+event is judged by its episode, which carries the label of the document version it describes,
+and every event by its document. A mark or event of a document hidden from the caller counts
+nowhere and takes no place of either cap, and removals that could not be read leave out every row
+that carries one, as under any read of the condition. Each count loads its scope through
+`request_work.decided_scope`, one statement per piece of the names one form field carries
+(`label_scope.pieces`).
+
+`knowledge.inspect`'s `postings` block counts every chunk of the namespace's own name
+(`chunk_terms.postings`), those left live below the tombstone a labelled write leaves when it
+moves its document into the derived shadow included, where its `chunks` take the caller's
+condition, so the two would differ by the chunks the caller's labels hide. The block and the
+`lexical_ranks_from_text` finding go only to a caller whose label scope keeps every row of the
+namespace and of its shadow (`label_scope.keeps_every_row`), decided by the label state before
+the postings are read, as [a count over every document](#counts-over-every-document) is. Any
+other caller, one whose removals could not be read included, is answered a null block, the rule
+skipped and a `skipped` line that names no count. A label state the loader cannot read fails the
+report with a 503, as the report's other reads of the same scope do.
 
 Each other table that stores a shadow's rows beside its target's sorts them the same way,
 under a key that starts with `(org, namespace)`: the documents with their chunks, copies,
@@ -3397,27 +3423,48 @@ waited for, whoever wrote it, rather than overlaid, so a slow publication lane c
 503 `PROJECTION_BEHIND` there. A parked write the caller reads is named in
 `writes_parked` but is not scored from its staged vectors. And a scope whose removals
 could not be read, or number more than `LOOM_LABEL_REMOVALS_MAX` (`summary_unread`), may
-leave out rows of every namespace, so no search of that org is overlaid.
+leave out rows of every namespace, so no search of that org is overlaid. No gap read
+covers a derived shadow either: in each one the search serves that its scope reads a
+label set of, it waits for the caller's own revisions alone, by their writer, as the
+reads above wait for a shadow they serve and do not list, and names a parked live head
+of the caller's there in `writes_parked`. So a search right after the caller's labelled
+write reads it, and another writer's revision there holds nothing. That wait ends at
+the same deadline, so a slow publication lane can answer 503 `PROJECTION_BEHIND` past
+`LOOM_PG_PROJECTION_WAIT_MS` right after the caller's labelled write.
 
 A search then judges each hit by its key's head, as a read by key does: a hit whose key's
 head the caller's scope leaves out answers as one of a key with no head, as `memory.get`
 answers that key, whatever the head holds and whether or not it is published
 (`pg_validation.Verdict.HIDDEN`). It is dropped, so the older revision ClickHouse still
-holds is not served, and it is not counted in `stale_dropped`. Its place is filled as a
-stale hit's place is. Whether the check reads the rest of the remainder, what it counts in
+holds is not served, and it is not counted in `stale_dropped`. A key is one row across
+a target and its shadow ([one current version per key](#one-current-version-per-key)),
+and a labelled write stored under one name deletes the key's version under the other
+(`labels.SUPERSEDED_TRACE`), which ClickHouse serves until the deletion is published.
+So a hit whose head under its own name is such a move's deletion answers so too when
+the key's head under the other name is one the scope leaves out that is live, or
+newer than that deletion, whatever it holds; otherwise the count would follow a write
+the caller does not read. A deletion no move made decides as any deletion the caller
+reads, whatever the other name holds, and so does a deletion newer than a deleted
+head under the other name. Its place is filled as a stale hit's place is. Whether
+the check reads the rest of the remainder, what it counts in
 `stale_dropped` and the names it reports rejected or replacing are decided as if such hits
 were served. Where only their places send a page on, or leave it shorter than it is if
 they were served, it reads the rest as private work that judges as the request did and
 keeps what it notes to itself (`namespace_labels.judged_apart`): no count or
 `Server-Timing` part counts it; only the search's time grows by it
-([search](storage-authority.md#search)). So neither `stale_dropped` nor the statements
-validation sends tell a key with such a head from one whose readable head still shows the
-document. A passage whose row its hit names is judged by that row's head, so a head the
+([search](storage-authority.md#search)). So `stale_dropped` does not tell a
+key with such a head from one whose readable head still shows the document,
+and of the statements validation sends, only its counted journal statement does
+(`pg_memory._same_content_below`): it reads a key whose readable head holds the document's
+content above the document's version, and no key with such a head. A passage whose
+row its hit names is judged by that row's head, so a head the
 scope leaves out under another session of its writer changes neither. One whose row the
 hit does not name is judged by its writer, as no session is known to judge it by: when no
 head the scope admits cuts it, it answers as hidden, uncounted, if the writer holds a head
 under some session the scope leaves out, whatever that head holds, deleted or expired too,
-and as stale, counted, if it holds none. For such a passage alone, `stale_dropped`,
+or a move's deletion there whose key's head of that session under the other
+name is one the scope leaves out that is live or newer, and as stale, counted,
+if it holds none. For such a passage alone, `stale_dropped`,
 whether validation sends its second, counted heads statement (`_reads_on` on the page as
 it is if hidden hits were served) and the rejected name and replacements it reports
 (`served_kept`, `named_replacements`) can tell a writer holding a head the caller does not
@@ -6067,8 +6114,8 @@ holds name a source, that check sends the label read for every address the delet
 whatever each holds, before the claim. Under the claim the check runs again only for an
 address whose served document is stored in the shadow, and the delete sends the label read
 again for the addresses where its caller is served no live document. As at any address
-that holds a hidden document, the delete and a single write still remove the moved
-document as private work; a bulk write reads the namespace alone and leaves it.
+that holds a hidden document, a delete, single or bulk, and a single write still remove the
+moved document as private work; a bulk write reads the namespace alone and leaves it.
 `knowledge.inspect` leaves such a tombstone out of its one-document read, its deleted
 count and earlier revisions, its retired versions and the longer addresses it names,
 leaves the chunks left live below it out of its chunk totals, and reads its source's jobs
@@ -9154,44 +9201,58 @@ tombstoned one included.
   stays fails the call, since it would be served next: a hold placed since the check keeps
   it (423), as do holds that cannot be read (503), a head that moved since its read or one
   ClickHouse does not hold (409, [storage
-  authority](storage-authority.md#knowledge-documents)) and a failure removing it.
-  `knowledge.bulk_delete` reads each address under the target and, when the caller's scope
-  reads it, the shadow, and deletes the served document under the name it is stored under,
-  judged by the target's rules. It leaves the other name's document, which is then served,
-  and every document the caller is not served: an address where the caller is served no
-  live document answers as a missing one, judging, deleting and counting nothing of a
+  authority](storage-authority.md#knowledge-documents)) and a failure removing it. A
+  tombstone that committed with its publication still owed removes the other documents as
+  one that published does, then answers 503 `PUBLICATION_PENDING`.
+  `knowledge.bulk_delete` removes at each address what `knowledge.delete` removes there.
+  It reads each address under the target and the shadow, the shadow's read uncounted
+  whatever the caller's scope reads there, and deletes the served document under the name
+  it is stored under, judged by the target's rules. An older document under the other name
+  that the caller reads, which reads would serve next, is judged with the served one, so a
+  protected one refuses the call first, and goes once the call's passes went, under a
+  governance removal of its own and with its chunks uncounted, the target's holds read
+  once for all of them; one that stays fails the call as it fails `knowledge.delete`.
+  Beside a person's kept version nothing else goes. An address where the caller is
+  served no live document answers as a missing one, judging and counting nothing of a
   hidden document, and is read, checked for a head ClickHouse does not hold and counted as
-  a missing one is, its figures dropped. The target's deleted head at such an address is
-  judged by the request's scope too, and one the caller is not served, or one a labelled
-  write left whose moved row the caller does not read, reads as no document: the call does
-  not delete it again, so the chunks left below its tombstone are neither retired nor
-  answered, its datasets stay, and its governance record goes as for
-  an empty address. Under the Postgres authority a head of the target above the row the
-  call's read of the address answered, one ClickHouse does not hold, is judged by the
-  removals its head read returns. At an address where the caller is served no live
-  document under the target, one it is not served refuses nothing: the address goes as it
-  goes without that head, left as it is where the read answered a hidden head, and deleted
-  again where it answered a deleted head the caller is served. One it is served refuses
-  the call 409. The chunks at an address under a head the caller is not served, live or
-  deleted, are neither answered nor retired, so the address answers as one that holds
-  none, and they stay for whoever is served that head. A served deleted head deleted again
-  below a head the caller is not served has its datasets cleared by a read of the dataset
-  ids up to the version it retires (`datasets._ids`), so the hidden head's catalog row
-  adds no statement. One residual stays: any such head over a live document the caller is
-  served refuses the call 409, served or not, as the commit of that document's tombstone
-  would, where the same call without the head deletes the document. The request holds its
-  store figures back from its first statement in an org that may hold a labelled row,
+  a missing one is, its figures dropped. Once the passes decided the answer, still under
+  the claims and before the answer goes out, the live documents the caller is not served
+  at the named addresses, beside a served document or at an address served none, go as
+  private work, with one read of the target's holds and one commit per name: a hold on one
+  keeps it, and a failure is logged from no request and leaves it, so the answer, the audit
+  row and every figure the request counts are those of the call without them. The target's
+  deleted head at an address served no live document is judged by the request's scope too,
+  and one the caller is not served, or one a labelled write left whose moved row the caller
+  does not read, reads as no document: the call does not delete it again, so the chunks left
+  below its tombstone are neither retired nor answered, its datasets stay, and its
+  governance record goes as for an empty address. Under the Postgres authority a head of
+  the target above the row the call's read of the address answered, one ClickHouse does not
+  hold, is judged by the removals its head read returns. At an address where the caller is
+  served no live document under the target, one it is not served refuses nothing: the
+  address goes as it goes without that head, left as it is where the read answered a hidden
+  head, and deleted again where it answered a deleted head the caller is served. One it is
+  served refuses the call 409. The chunks at an address under a head the caller is not
+  served, live or deleted, are neither answered nor retired, so the address answers as one
+  that holds none, and they stay for whoever is served that head. A served deleted head
+  deleted again below a head the caller is not served has its datasets cleared by a read of
+  the dataset ids up to the version it retires (`datasets._ids`), so the hidden head's
+  catalog row adds no statement. One residual stays: any such head over a live document the
+  caller is served refuses the call 409, served or not, as the commit of that document's
+  tombstone would, where the same call without the head deletes the document. The request
+  holds its store figures back from its first statement in an org that may hold a labelled
+  row,
   since its hold check before the claims and the target's read under them take each
   address's head whatever label columns it carries. It checks the target's legal
   holds as `knowledge.delete` does, before its claims and again on the own source tags of
-  each served shadow document it deletes, and deletes the served shadow documents in a
+  each shadow document it deletes, and deletes the served shadow documents in a
   commit of their own before the
-  target's, so a refusal of the second leaves the first in place: the call can partly
-  succeed, and a resend of it then deletes the target's document at an address whose
-  shadow document went, which `knowledge.delete` removes in its first call. A shadow
-  commit whose publication is still owed lets the target's pass run, and the call then
-  answers 503 `PUBLICATION_PENDING`; a refused target pass answers its own refusal
-  instead, since a committed 503 would tell the caller the target's documents went. Its
+  target's, so a refusal of the second leaves the first in place and removes nothing
+  after them: the call can partly succeed, and a resend of it then deletes the target's
+  document at an address whose shadow document went, which `knowledge.delete` removes in
+  its first call. A pass whose publication is still owed lets what follows it run, the
+  removals after the passes included, and the call then answers 503
+  `PUBLICATION_PENDING`; a refused target pass answers its own refusal instead, since a
+  committed 503 would tell the caller the target's documents went. Its
   governance record is filed under the target. The in-process removals that call it (a
   privacy removal's tombstones, a source's retirement, a released hold's deletes) delete
   the target's documents whatever a reader may see. `knowledge.update_metadata` edits the
@@ -9375,9 +9436,9 @@ tombstoned one included.
   `knowledge.bulk_add`, `knowledge.delete`, `knowledge.bulk_delete`, the code drafter):
   503 `label_state_unavailable`, `retryable` as raised before the op ran, and past
   `label_removals_max` `LabelSetsPastBound`, refused again until the org holds fewer
-  removals or an operator raises the setting past them. Otherwise a write or
-  `knowledge.delete` would remove a document its caller reads, past that document's
-  protection, and `knowledge.bulk_delete` would leave it and answer it as missing. A
+  removals or an operator raises the setting past them. Otherwise a write,
+  `knowledge.delete` or `knowledge.bulk_delete` would remove a document its caller reads,
+  past that document's protection, and a bulk delete would answer it as missing. A
   scope that reads the shadow short instead, more label sets than one read loads
   (`capped`, `SETS_READ_MAX`) or more sets that carry items, or item rows, than one check
   takes (`items_past_bound`, `SHADOW_IDS_BOUND_MAX`, `LABEL_ITEM_ROWS_LOADED_MAX`), is

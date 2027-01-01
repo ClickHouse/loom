@@ -8,10 +8,12 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
-from server.core import pg
+from server.core import label_scope, pg
+from server.core.label_scope import LabelScope
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_connection
 from tests.integration._pg_plans import Statement, plan_nodes, record_statements
@@ -179,6 +181,89 @@ async def test_live_versions_serve_a_document_only_while_its_head_shows_it(conn:
         _doc("missing", 10),
     ]
     assert await pg_memory.live_versions("o", served + refused) == (set(served), set())
+
+
+async def test_live_versions_report_apart_a_key_moved_to_a_head_left_out_under_its_other_name(
+    conn: Any,
+) -> None:
+    """With no principal the condition is the plain filter of "n", which leaves out every
+    row of "n~derived". A document whose head under "n" is the deletion a move made is
+    reported apart where the key's head under "n~derived" is live, or deleted under a newer
+    version, and refused where that head was deleted before the one under "n", or is of
+    another session, where the head under "n" is live, or where it is a plain deletion,
+    whatever the head under "n~derived" holds."""
+    shadow = {"namespace": "n~derived"}
+    move = {"tombstoned_at": PAST, "source_trace": "superseded:label"}
+    for key in ("moved", "moved_deleted", "deleted_after", "other_session"):
+        await _written(conn, key, (10, SHA_A), (30, SHA_A), **move)
+    await _head(conn, "moved", 20, SHA_B, **shadow)
+    await _head(conn, "moved_deleted", 40, SHA_B, tombstoned_at=PAST, **shadow)
+    await _head(conn, "deleted_after", 20, SHA_B, tombstoned_at=PAST, **shadow)
+    await _head(conn, "other_session", 20, SHA_B, session="s2", **shadow)
+    await _written(conn, "live_here", (10, SHA_A), (30, SHA_B))
+    await _head(conn, "live_here", 20, SHA_B, **shadow)
+    await _written(conn, "plain_deleted", (10, SHA_A), (20, SHA_A), tombstoned_at=PAST)
+    await _head(conn, "plain_deleted", 30, SHA_B, **shadow)
+    hidden = [_doc("moved", 10), _doc("moved_deleted", 10)]
+    refused = [
+        _doc("deleted_after", 10),
+        _doc("other_session", 10),
+        _doc("live_here", 10),
+        _doc("plain_deleted", 10),
+    ]
+    assert await pg_memory.live_versions("o", hidden + refused) == (set(), set(hidden))
+
+
+async def test_chunk_heads_report_apart_a_writer_holding_a_head_left_out_under_the_other_name(
+    conn: Any,
+) -> None:
+    """A writer whose key's head under "n" is the deletion a move made and whose head of
+    that session under "n~derived", which the plain filter of "n" leaves out, is live, or
+    deleted under a newer version than the move's deletion, is reported apart. A head
+    there deleted before the move's deletion is not, a plain deletion under "n" is not a
+    move's, a head of another session under "n~derived" is not the one a move left, and a
+    head under another namespace's shadow, of the same session too, is not the key's."""
+    move = {"tombstoned_at": PAST, "source_trace": "superseded:label"}
+    shadow, foreign = {"namespace": "n~derived"}, {"namespace": "m~derived"}
+    await _head(conn, "k", 3, session="s1", value="one", **move)
+    await _head(conn, "k", 2, session="s1", value="two", **shadow)
+    await _head(conn, "j", 3, session="s1", value="three")
+    await _head(conn, "j", 4, session="s2", value="four", **foreign)
+    await _head(conn, "plain", 3, session="s1", value="five", tombstoned_at=PAST)
+    await _head(conn, "plain", 4, session="s1", value="six", **shadow)
+    await _head(conn, "elsewhere", 3, session="s1", value="seven", **move)
+    await _head(conn, "elsewhere", 2, session="s2", value="eight", **shadow)
+    await _head(conn, "since", 3, session="s1", value="nine", **move)
+    await _head(conn, "since", 5, session="s1", value="ten", tombstoned_at=PAST, **shadow)
+    await _head(conn, "before", 3, session="s1", value="eleven", **move)
+    await _head(conn, "before", 2, session="s1", value="twelve", tombstoned_at=PAST, **shadow)
+    await _head(conn, "other_target", 3, session="s1", value="thirteen", **move)
+    await _head(conn, "other_target", 2, session="s1", value="fourteen", **foreign)
+    await seal_as_boot(conn)
+    writers = {
+        key: ("n", "a", "u", key)
+        for key in ("k", "j", "plain", "elsewhere", "since", "before", "other_target")
+    }
+    served, apart = await pg_memory.chunk_heads("o", list(writers.values()))
+    assert list(served) == [writers["j"]]
+    assert apart == {writers["k"], writers["since"]}
+
+
+async def test_live_versions_refuse_a_moved_key_whose_head_under_the_other_name_is_read(
+    conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller whose scope reads label set 7 of "n~derived" reads the key's head there,
+    so a move's deletion under "n" decides as any deletion it reads: the document is
+    refused, not reported apart. A head of another set there is one the scope leaves out."""
+    reads_the_set = LabelScope(targets=("n",), shadows={"n~derived": (7,)})
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=reads_the_set))
+    move = {"tombstoned_at": PAST, "source_trace": "superseded:label"}
+    for key in ("read_there", "left_out_there"):
+        await _written(conn, key, (10, SHA_A), (30, SHA_A), **move)
+    await _head(conn, "read_there", 20, SHA_B, namespace="n~derived", label_set_id=7)
+    await _head(conn, "left_out_there", 20, SHA_B, namespace="n~derived", label_set_id=8)
+    read, left_out = _doc("read_there", 10), _doc("left_out_there", 10)
+    assert await pg_memory.live_versions("o", [read, left_out]) == (set(), {left_out})
 
 
 async def test_chunk_heads_read_each_writers_heads_in_every_session(conn: Any) -> None:

@@ -15,7 +15,7 @@ from typing import Any, Final, Literal, Protocol
 
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.core.datetimes import UNIX_EPOCH
-from server.core.naming import key_names
+from server.core.naming import other_key_name
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
@@ -158,7 +158,7 @@ def purged_label(head: Any) -> PurgedLabel:
     rows admits the other name."""
     namespace = str(column(head, "namespace"))
     if left_by_a_move(head):
-        return (next(n for n in key_names(namespace) if n != namespace), ())
+        return (other_key_name(namespace), ())
     return (namespace, tuple(str(e) for e in column(head, "reach_removed") or ()))
 
 
