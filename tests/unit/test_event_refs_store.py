@@ -168,7 +168,7 @@ LAPSED = "team#0:everyone"
 HIDING = {
     "unheld": LabelScope(targets=("n",), unheld={"n": (LAPSED,)}),
     "unread": LabelScope(targets=("n",), summary_unread=True),
-    "shadows_only": LabelScope(targets=("n",), shadows_only=True),
+    "shadows_only": LabelScope(targets=("n",), shadows_only=frozenset({"n"})),
 }
 
 

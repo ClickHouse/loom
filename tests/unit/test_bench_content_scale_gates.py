@@ -373,6 +373,11 @@ def _embedder(outcome: str, dollars: float, p99: float = 20.0) -> dict[str, Any]
     }
 
 
+def _reach() -> dict[str, Any]:
+    means = dict(zip(gates.REACH_COUNTS, (6.5, 71.0, 0.8, 1.4, 1.5), strict=True))
+    return {"rows": 100, "means": means, "per_query": {}}
+
+
 def passing_h1() -> dict[str, Any]:
     """A rung H1 whose every gate with a line on this build passes."""
     results = passing_results()
@@ -406,9 +411,9 @@ def passing_h1() -> dict[str, Any]:
         "failed_statements": 0,
     }
     results["answers"] = {
-        gates.ANSWER_DISTRACTOR: {"set-a": {"lower": -1.0, "queries": 300}},
-        "the self-hosted model": {"set-a": {"lower": 0.5, "queries": 300}},
-        "agents": {"verdict": "pass", "detail": "within noise"},
+        gates.ANSWER_DISTRACTOR: {"set-a": {"lower": -1.0, "queries": 300, "reach": _reach()}},
+        gates.ANSWER_SELF_HOSTED: {"set-a": {"lower": 0.5, "queries": 300}},
+        gates.ANSWER_AGENTS: {"verdict": "pass", "detail": "within noise"},
     }
     results["embedder"] = _embedder("pass", 0.01)
     # Both runs' spend: the real corpus's and the generator's, each a results file.
@@ -2091,8 +2096,8 @@ def test_h1_latency_takes_a_figure_no_statement_gave_as_not_measured() -> None:
 
 def test_h1_answers_name_what_follows_each_miss() -> None:
     results = passing_h1()
-    results["answers"]["the self-hosted model"]["set-a"]["lower"] = -4.0
-    results["answers"]["agents"] = {"verdict": "fail", "detail": "two tasks lost"}
+    results["answers"][gates.ANSWER_SELF_HOSTED]["set-a"]["lower"] = -4.0
+    results["answers"][gates.ANSWER_AGENTS] = {"verdict": "fail", "detail": "two tasks lost"}
 
     found = _h1_line("answers", results)
 
@@ -2100,9 +2105,31 @@ def test_h1_answers_name_what_follows_each_miss() -> None:
         "the self-hosted model is not the default; the cutover does not merge; swap stages "
         "back to find the one that fails"
     )
-    del results["answers"]["agents"]
+    del results["answers"][gates.ANSWER_AGENTS]
     checks = {c.name: c for c in _h1_line("answers", results).checks}
     assert checks["agents' tasks"].detail == "not measured"
+
+
+def test_h1_answers_record_each_distractor_sets_reach_and_fail_without_it() -> None:
+    results = passing_h1()
+    results["answers"][gates.ANSWER_DISTRACTOR]["set-b"] = {"lower": 0.0, "queries": 300}
+
+    found = _h1_line("answers", results)
+
+    checks = {c.name: c for c in found.checks}
+    reach = checks[f"{gates.ANSWER_DISTRACTOR}: set-a, the distractors' reach"]
+    assert reach.verdict == "recorded"
+    assert reach.detail == (
+        "corpus documents 6.5 in the top 10 and 71.0 in the top 100; relevant documents "
+        "0.8 in the top 10 and 1.4 in the top 100 of 1.5"
+    )
+    # A distractor set's row without its reach fails as not measured.
+    missing = checks[f"{gates.ANSWER_DISTRACTOR}: set-b, the distractors' reach"]
+    assert (missing.verdict, missing.detail) == ("fail", "not measured")
+    assert found.verdict == "fail"
+    assert found.then == "the cutover does not merge; swap stages back to find the one that fails"
+    del results["answers"][gates.ANSWER_DISTRACTOR]["set-b"]
+    assert _h1_line("answers", results).verdict == "pass"
 
 
 @pytest.mark.parametrize(

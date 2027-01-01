@@ -27,10 +27,10 @@ _TABLES = [fence.Fenced("db", "t", "ReplicatedMergeTree"), fence.Fenced("db", "u
 
 
 @pytest.mark.asyncio
-async def test_a_sync_on_a_cluster_sends_no_status_rows() -> None:
-    """Fails when the sync sends 'throw': its status rows go out before the error of a
-    replica that did not finish, which then comes mid-body, and the client takes it for a
-    dropped connection and sends the sync again, spending its time twice."""
+async def test_a_sync_on_a_cluster_is_bounded_by_the_time_given() -> None:
+    """Fails when the sync of a replicated table waits past the seconds it was given, on the
+    server or for the DDL task (tests/integration/test_cell_move_fence_ch.py runs it with a
+    replica down)."""
     client = _Recorder()
     await fence.sync(fence.Side(client, "c", 2), _TABLES, 7.9)
     assert client.sent == [
@@ -39,7 +39,6 @@ async def test_a_sync_on_a_cluster_sends_no_status_rows() -> None:
             {
                 "max_execution_time": 7,
                 "receive_timeout": 7,
-                "distributed_ddl_output_mode": "none",
                 "distributed_ddl_task_timeout": 7,
             },
         )
@@ -51,13 +50,12 @@ async def test_a_sync_on_a_cluster_sends_no_status_rows() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_settle_sends_its_flush_with_no_status_rows() -> None:
-    """Fails when the flush takes the server's default 'throw': a replica whose DDL queue is
-    held (an earlier sync still running there) answers no status while the others do, so
-    the error comes mid-body and the client sends the flush again."""
+async def test_a_settle_flushes_every_server_within_the_time_given() -> None:
+    """Fails when the flush of the async insert queues reaches one server of a cluster only,
+    or runs past the seconds it was given."""
     client = _Recorder()
     await fence.settle(fence.Side(client, "c", 2), 7.9)
-    bounded = {"max_execution_time": 7, "distributed_ddl_output_mode": "none"}
+    bounded = {"max_execution_time": 7}
     assert client.sent == [("SYSTEM FLUSH ASYNC INSERT QUEUE ON CLUSTER c", bounded)]
     alone = _Recorder()
     await fence.settle(fence.Side(alone), 7.9)

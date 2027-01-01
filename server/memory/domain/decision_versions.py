@@ -198,6 +198,10 @@ class VersionRead:
     changed_by: str = ""
     # The version as its memory row states it (`stated_value`); '' for a pending proposal.
     statement: str = ""
+    # The content hashes a row stating it can carry, decided and proposed
+    # (`redaction_lineage.statement_hashes`); none for a proposal and for a version a
+    # removal stripped.
+    statement_hashes: frozenset[str] = frozenset()
     source_gone: bool = False
     scrubbed: bool = False
     proposal: bool = False  # a pending proposal, listed after the versions

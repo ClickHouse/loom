@@ -1533,15 +1533,15 @@ async def withhold_store_parts_under(org: str, scope: label_scope.LabelScope) ->
     the key or in the namespace, a version of another label set in the shadow;
     `Server-Timing` and the ledger row would tell that row from no row: it holds them
     back (`withhold_store_parts`). Any other read, under the plain filter of its
-    targets, over a derived shadow's own name, which keeps every row there, or with a
-    write's own-writer clause, which reads every shadow, holds them back where the org
-    may hold a labelled row (`withhold_store_parts_in`). The plain filter names no
-    shadow, but a table sorts by namespace name, so once its parts merge, a granule at
-    the edge of a namespace's rows can hold rows of a derived shadow sorted beside it,
-    and a read at a key or a scan there reads them too, their values' bytes included,
-    whatever key it asks: no condition prunes inside a granule. The org check covers
-    every shadow, beside whichever namespace it sorts. An org that holds no labelled row
-    holds no shadow row, and its reads keep their figures."""
+    targets, over a derived shadow's own name with no caller, which keeps every row
+    there, or with a write's own-writer clause, which reads every shadow, holds them
+    back where the org may hold a labelled row (`withhold_store_parts_in`). The plain
+    filter names no shadow, but a table sorts by namespace name, so once its parts
+    merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow
+    sorted beside it, and a read at a key or a scan there reads them too, their values'
+    bytes included, whatever key it asks: no condition prunes inside a granule. The org
+    check covers every shadow, beside whichever namespace it sorts. An org that holds no
+    labelled row holds no shadow row, and its reads keep their figures."""
     if scope.reads_labels:
         withhold_store_parts()
     else:

@@ -1246,11 +1246,10 @@ async def test_a_cache_drop_on_a_cluster_waits_for_its_replicas_at_most_the_time
     monkeypatch: pytest.MonkeyPatch, cluster: str
 ) -> None:
     """Fails when the drop `ON CLUSTER` waits for a replica that is down for the server's
-    `distributed_ddl_task_timeout`, or a profile's output mode hides one that did not
-    finish, rather than fail within the org's share of the pass, when the mode sends status
-    rows before the timeout, which the client then retries as a dropped connection, or when
-    `max_execution_time` fires first, whose error does not say a replica did not finish
-    (tests/integration/test_org_delete_content_pg.py runs it with a replica down)."""
+    `distributed_ddl_task_timeout` rather than fail within the org's share of the pass, or
+    when `max_execution_time` fires first, whose error does not say a replica did not finish
+    (tests/integration/test_org_delete_content_pg.py runs it with a replica down; `execute`
+    gives the statement its output mode)."""
     monkeypatch.setattr(settings, "ch_cluster", cluster)
     c = _Service()
     for wait_s, bound in ((7.9, 7), (0.2, 1)):
@@ -1258,7 +1257,6 @@ async def test_a_cache_drop_on_a_cluster_waits_for_its_replicas_at_most_the_time
         await org_content.drop_cache(c, wait_s)  # type: ignore[arg-type]
         [(_, _, sent)] = c.sent
         bounds = {
-            "distributed_ddl_output_mode": "none",
             "distributed_ddl_task_timeout": bound,
             "max_execution_time": bound + 3,
         }
