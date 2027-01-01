@@ -36,6 +36,7 @@ from server.memory.workers import pg_retention_sweep as memory_worker
 from server.observability import pg_pipeline
 from server.settings import settings
 from server.workers import pass_context, pg_sweep
+from tests.integration._eventually import eventually
 from tests.integration._pg_database import own_database
 
 pytestmark = pytest.mark.asyncio
@@ -487,24 +488,33 @@ async def test_the_horizon_read_needs_no_grant_and_leaves_a_running_vacuum_out(
     async with _authority(monkeypatch) as (dsn, admin):
         await admin.execute(_KEYS, "x", "2 days", 50_000)
         async with _role_without_stats(admin, dsn) as reader:
-            # Nothing holds the horizon.
-            assert (await reader.fetchrow(pg._DATABASE_STATS))["backend"] == 0
+
+            async def unheld() -> bool:
+                return bool((await reader.fetchrow(pg._DATABASE_STATS))["backend"] == 0)
+
+            # An autovacuum's ANALYZE holds the horizon while it runs; wait for it to end.
+            await eventually(unheld, description="no backend to hold the horizon")
             vacuum = await asyncpg.connect(dsn)
             try:
                 await admin.execute("DELETE FROM loom.idempotency")
                 await vacuum.execute("SET vacuum_cost_delay = 100")
                 await vacuum.execute("SET vacuum_cost_limit = 1")
+                pid = vacuum.get_server_pid()
                 running = asyncio.create_task(vacuum.execute("VACUUM loom.idempotency"))
-                for _ in range(100):
-                    if await reader.fetchval("SELECT count(*) FROM pg_stat_progress_vacuum"):
-                        break
-                    await asyncio.sleep(0.05)
-                xmin = await reader.fetchval(
-                    "SELECT count(*) FROM pg_stat_activity WHERE backend_xmin IS NOT NULL "
-                    "AND pid IN (SELECT pid FROM pg_stat_progress_vacuum)"
-                )
-                assert xmin == 1  # the vacuum shows a backend_xmin
-                assert (await reader.fetchrow(pg._DATABASE_STATS))["backend"] == 0
+
+                async def vacuuming() -> bool:
+                    """Whether the vacuum runs and shows a backend_xmin."""
+                    return bool(
+                        await reader.fetchval(
+                            "SELECT count(*) FROM pg_stat_activity WHERE backend_xmin IS NOT NULL "
+                            "AND pid = $1 AND pid IN (SELECT pid FROM pg_stat_progress_vacuum)",
+                            pid,
+                        )
+                    )
+
+                await eventually(vacuuming, description="the vacuum to run")
+                await eventually(unheld, description="the running vacuum to be left out")
+                assert await vacuuming()
                 holder = await _hold_horizon(dsn)
                 try:
                     await admin.fetchval("SELECT txid_current()")

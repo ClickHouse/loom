@@ -26,7 +26,7 @@ from server.memory.app.decision_trust import (
     apply_trust,
     declared_trust_fields,
     facts_of,
-    trust_fields,
+    trust_by_row,
 )
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.protected_marks import mark_protected
@@ -433,10 +433,11 @@ async def _hit_trust(
     *,
     parked: bool,
 ) -> dict[int, TrustFields]:
-    """hit index -> the trust fields of each decision hit served, under `timeout_s`. Under
-    the input's `_serve_quotes` each one's quote too, with the facts of the documents they
-    quote, kept on the hit (`_quote`): search.query's memory section serves where the
-    quote was said from it. A parked page reads no quote: its hits' `memory.get` does."""
+    """hit index -> the trust fields of each decision hit served, its own stored row's
+    (`trust_by_row`), under `timeout_s`. Under the input's `_serve_quotes` each one's quote
+    too, with the facts of the documents they quote, kept on the hit (`_quote`):
+    search.query's memory section serves where the quote was said from it. A parked page
+    reads no quote: its hits' `memory.get` does."""
     rows = {
         i: row
         for i, hit in enumerate(hits)
@@ -445,14 +446,14 @@ async def _hit_trust(
     quotes = input._serve_quotes and not parked
     # The people fields always: their records read also finds the active records a mined
     # decision's edges speak by, beside the edge read rather than after it.
-    trust = await trust_fields(
+    trust = await trust_by_row(
         input.org,
         list(rows.values()),
         with_links=quotes,
         want=_QUOTED_HIT_TRUST if quotes else _HIT_TRUST,
         timeout_s=timeout_s,
     )
-    by_hit = {i: trust[mid] for i, r in rows.items() if (mid := str(r["memory_id"])) in trust}
+    by_hit = {i: t for i, t in zip(rows, trust, strict=True) if t is not None}
     if quotes:
         for i, t in by_hit.items():
             hits[i]._quote = t

@@ -601,6 +601,10 @@ export interface NamespaceFindingsHistory {
   days: StoredFindingDay[];
   /** The stored keys of worklist kinds whose count the caller is not shown: named, with no count. */
   not_shown: string[];
+  /** True when the caller's labels may hide a row of the namespace or of its shadow: the pass
+   *  counted every row, so `codes`, `days` and `not_shown` are empty, not read. A server without
+   *  the field sends none. */
+  counts_withheld?: boolean;
 }
 
 /** The windows the audit card offers for the stored counts, in days, and the op's default. */

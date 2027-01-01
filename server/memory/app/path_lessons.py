@@ -201,16 +201,16 @@ async def paths_with_matched_links(
     ]
     if not matches:
         return set()
-    candidates = sorted({(link["namespace"], link["mid"]) for link in matches})
+    candidates = sorted({code_links.stored_at(link) for link in matches})
     heads = await code_links.path_hint_heads(org, candidates, until=until)
     current = {
-        (head["namespace"], head["mid"]): (inputs_now(org, head), code_change.clear_times(head))
+        code_links.stored_at(head): (inputs_now(org, head), code_change.clear_times(head))
         for head in heads
     }
     return {
         link["path"]
         for link in matches
-        if (now := current.get((link["namespace"], link["mid"]))) is not None
+        if (now := current.get(code_links.stored_at(link))) is not None
         and now[0] == link["inputs_hash"]
         and _vouched(code_change.standing([link], *now[1])[0]["state"])
     }
@@ -281,8 +281,7 @@ async def _confirmed_omissions(
     source: SourceSpans | None,
 ) -> set[tuple[str, StoredAt]]:
     """Path reads miss pending links. Check only the rows being considered for omission,
-    each (path, row) by the links stored at the row's name and id
-    (`code_links.stored_at`)."""
+    each (path, row) by the links made from that stored row (`code_links.stored_at`)."""
     omitted = {
         (path, code_links.stored_at(hit))
         for path, hit in candidates
@@ -294,7 +293,7 @@ async def _confirmed_omissions(
         return set()
     try:
         async with asyncio.timeout(timeout_s):
-            links = await code_links.for_memories(org, sorted({mid for _, (_, mid) in omitted}))
+            links = await code_links.for_memories(org, sorted({at.memory_id for _, at in omitted}))
     except Exception as error:  # noqa: BLE001 — without confirmation, keep the lessons
         logger.debug("Scope check unavailable for code lessons: %s", type(error).__name__)
         return set()

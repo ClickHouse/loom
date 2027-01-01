@@ -23733,6 +23733,7 @@ type NamespaceFindingsHistoryOutput struct {
 	Codes          []StoredFindingCode `json:"codes"`
 	Days           []StoredFindingDay  `json:"days"`
 	NotShown       []string            `json:"not_shown"`
+	CountsWithheld *bool               `json:"counts_withheld,omitempty"`
 }
 
 // NamespaceGetInput is the request to namespace.get.
