@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 
-from server.code.app.search.constructors import _initializer
+from server.code.app.search.constructors import _initializer, named_owner
 from server.code.app.search.factory_member import _wildcard, decorator_call
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.public_import import (
@@ -271,6 +271,8 @@ def select_local_helpers(
         or not name.isidentifier()
         or name not in query
         or root.symbol.count("::") not in (1, 2)
+        # A deeper cursor retry can give the named constructor priority.
+        or named_owner(ranked, query) is not None
         or not (fn := _function(root))
     ):
         return None

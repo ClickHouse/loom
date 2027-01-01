@@ -10,6 +10,7 @@ import pytest
 from server.code.app.search.related_methods import place_related
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.app.search.window import _order_window
 from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
@@ -91,6 +92,36 @@ def _case(method: bool) -> list[CodeUnit]:
         row.score, row.vector_rank = 1 / i, i
     rows[-1].via = "vector"
     return rows
+
+
+async def test_named_constructor_keeps_the_same_prefix_on_a_deeper_retry() -> None:
+    rows = _case(True)
+    rows[1], rows[4] = rows[4], rows[1]
+    for i, unit in enumerate(rows, 1):
+        unit.score = 1 / i
+
+    async def order(offset: int) -> list[CodeUnit]:
+        st = _state()
+        st.result.page_offset = offset
+        return await _order_window(
+            cast(Any, Mock(spec_set=[])),
+            "o",
+            "ns",
+            st,
+            list(rows),
+            query="I use the Writer constructor. What does packets.Writer().render(row) return?",
+            top_k=offset + 3,
+            path_prefix="",
+            sort_by="score",
+            min_fan_in=0,
+            exclude_unit_ids=None,
+            allow_constructor=True,
+            allow_forwarded=True,
+        )
+
+    first, retry = await order(0), await order(3)
+    assert first[:3] == retry[:3]
+    assert len({u.unit_id for u in first[:3] + retry[3:6]}) == 6
 
 
 @pytest.mark.parametrize("method", [False, True])
