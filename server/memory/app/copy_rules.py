@@ -821,8 +821,8 @@ async def evaluated(
     )
     # The failed writes of the candidates that carry no removal entry, which every reader
     # of the source reads, unless a write of the run, before or after the failure,
-    # labelled a copy of a memory of the same name and label columns as one some reader
-    # of the destination does not read: the run record counts only those.
+    # labelled the copy of a memory of the same name and label columns as a copy some
+    # reader of the destination does not read: the run record counts only those.
     failed_plain = sum(
         1
         for row, m in zip(judged.rows, made, strict=True)
@@ -1275,11 +1275,13 @@ def _hands_on(row: Any, outcome: Outcome, bound: LabelBound) -> bool:
     apart as a kind's or a decision's row. Any other refusal of a write of a copy so
     labelled keeps its place. That write was attempted only because its label had room,
     so handing its place on would let that label's bound decide which later row is
-    written, a copy of another label among them. Such a refusal that repeats every run, a
-    collision at the write with a memory the caller does not read or a lock or a pin on
-    a copy it does not read, then holds its place in every run, and enough of them stop
-    the rule's later matches until its conditions are narrowed: handing their places on
-    would turn on those rows, which the caller does not read."""
+    written, a copy of another label among them. Such a refusal that repeats every run
+    then holds its place in every run, and enough of them stop the rule's later matches
+    until its conditions are narrowed: a collision at the write with a memory the caller
+    does not read, a lock or a pin on a copy the write would replace, or a value an
+    earlier deletion in the destination refuses (`removed`). None can be judged before
+    the label's bound: the collision and the lock turn on rows the caller may not read,
+    and the deletion's refusal is judged inside the insert's fence."""
     if outcome.status != "refused":
         return False
     return outcome.reason in _REFUSED_BEFORE_ANY_BOUND or not _labelled_apart(row, bound)

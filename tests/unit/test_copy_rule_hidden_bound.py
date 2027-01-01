@@ -866,6 +866,46 @@ async def test_a_labelled_match_refused_by_a_hidden_collision_keeps_its_place_ev
     assert proposing.inserted == []
 
 
+async def test_a_labelled_match_held_by_a_pin_the_caller_reads_keeps_its_place_every_run(
+    proposing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule has room for one proposal. `l0`'s copy carries the removal r1, whose label
+    has room, and the destination holds a rejected copy of an earlier text of `l0`, which
+    the caller reads and someone pinned. The evaluation judges no lock or pin, so `l0`
+    takes the place beside that copy in each of two runs, and its write is refused `held`
+    in each, keeping the place: `l1`, whose copy carries r3, is deferred in both. Fails
+    when a refusal after a label had room hands its place on because the caller reads the
+    row that refused it."""
+    import server.memory.store as memory_repo
+
+    rejected = str(uuid.uuid5(uuid.NAMESPACE_URL, "pinned-copy-of-l0"))
+    proposing.source(
+        _memory("l0", reach_removed=["r1#0:everyone"], content_sha256=H2),
+        _memory("l1", reach_removed=["r3#0:everyone"]),
+    )
+    proposing.held = [_held_copy("l0", memory_id=rejected, status="rejected", tombstoned_at=None)]
+    proposing.label_of = {("r1#0:everyone",): OF_R1, ("r3#0:everyone",): OF_R3}
+    proposing.copies.update(pending=MAX_PENDING - 1, shared=MAX_PENDING - 1)
+
+    async def heads(keys: list[Any], **named: Any) -> dict[Any, Any]:
+        # The rejected copy, pinned, under the destination's own name.
+        proposing.sent["heads"] += 1
+        copy = _shared_proposal(keys[0][-1], rejected)
+        return {keys[0]: copy.model_copy(update={"status": "rejected", "pinned": True})}
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    for _ in range(2):
+        proposing.run_rows.clear()
+        out = await run(ALICE, dry_run=False, revision=3)
+        assert [(r.memory_key, r.status, r.reason, r.target_memory_id) for r in out.rows] == [
+            ("l0", "refused", "held", rejected),
+            ("l1", "noop", "deferred", ""),
+        ]
+        (row,) = proposing.run_rows
+        assert _recorded(row) == ("ran", "", 0, 0, MAX_PENDING - 1)
+    assert proposing.inserted == []
+
+
 @pytest.mark.parametrize("held", [MAX_PENDING - 2, MAX_PENDING], ids=["room", "full"])
 async def test_a_match_refused_before_its_write_computes_a_label_keeps_a_known_labels_place(
     proposing: Any, held: int

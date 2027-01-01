@@ -8960,19 +8960,19 @@ tombstoned one included.
     match is written, a copy of another label, whose readers need not read the first,
     among them. The cost is that such a refusal holds its place for the rest of the run,
     and in every run where it repeats: collisions at the write with memories the caller
-    does not read, or locks or pins on copies it does not read, can stop the rule's later
-    matches until its conditions are narrowed ([copy
-    rules](copy-rules.md#refusals-and-failures)). A write that replaces or supersedes a
-    proposal every reader reads waits for no label's bound. So whether a run writes a
-    proposal turns on no label's bound but that of the proposal's own label, and no count
-    of its record turns on any. The run's audit row carries every label a write of the run
-    computed for a copy, and a write computes its copy's label before it judges that
-    label's bound, so the row carries the label whether its bound deferred the match or
-    not: only a reader of the label, who can count its proposals, is served the row. Under
-    the ClickHouse authority a run on another replica within its watermark poll of a new
-    label set (`acl_watermark_poll_seconds`) may not read the proposal just written under
-    that set, and writes the source's proposal again over it, one more version and audit
-    row.
+    does not read, locks or pins on the copies a write would replace, or values an earlier
+    deletion in the destination refuses can stop the rule's later matches until its
+    conditions are narrowed ([copy rules](copy-rules.md#refusals-and-failures)). A write
+    that replaces or supersedes a proposal every reader reads waits for no label's bound.
+    So whether a run writes a proposal turns on no label's bound but that of the
+    proposal's own label, and no count of its record turns on any. The run's audit row
+    carries every label a write of the run computed for a copy, and a write computes its
+    copy's label before it judges that label's bound, so the row carries the label whether
+    its bound deferred the match or not: only a reader of the label, who can count its
+    proposals, is served the row. Under the ClickHouse authority a run on another replica
+    within its watermark poll of a new label set (`acl_watermark_poll_seconds`) may not
+    read the proposal just written under that set, and writes the source's proposal again
+    over it, one more version and audit row.
   - **A move's `old_edges_kept`.** `memory.move` answers `old_edges_kept: false` when only
     a row its caller cannot read keeps the old key's edges, so a live link out of the old
     key beside that answer tells the caller that such a row rests there
