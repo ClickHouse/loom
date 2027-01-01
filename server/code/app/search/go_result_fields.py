@@ -21,7 +21,6 @@ from server.code.app.search.go_callbacks import (
 from server.code.app.search.go_evidence import _INERT, _QUOTED, _declaration, _lines
 from server.code.app.search.go_method_path import _field as field_type
 from server.code.app.search.go_method_path import _members, receiver_body
-from server.code.app.search.go_observations import _possible_writes
 from server.code.app.search.state import _POOL_KEEP
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.deadline import Budget
@@ -33,13 +32,13 @@ from server.code.domain.units import CodeUnit, budget_units
 
 def _observed(
     query: str, producer: CodeUnit, method: CodeUnit, reader: CodeUnit, helper: CodeUnit
-) -> set[str]:
+) -> tuple[str, str] | None:
     """One method reuses the package function, then both paths index the same field."""
     text = _QUOTED.sub("_", query).replace("`", "")
     read = bare_name(reader.symbol)
     objects = re.findall(rf"(?<![\w.])(\w+)\.{read}\(", text)
     if len(objects) != 1:
-        return set()
+        return None
     obj = objects[0]
     fields = re.findall(rf"(?<![\w.]){obj}\.([A-Z]\w*)\b(?!\s*[=(])", text)
     if (
@@ -50,7 +49,7 @@ def _observed(
         or not (inner := _declaration(helper))
         or not (delegate := receiver_body(inner))
     ):
-        return set()
+        return None
     name = bare_name(producer.symbol)
     field = fields[0]
     call = re.fullmatch(
@@ -62,18 +61,76 @@ def _observed(
         or re.search(rf"\b{call[1]}\b(?!\.)|\b{call[1]}\.{field}\b", call[2])
         or not re.search(rf"(?<![\w.]){delegate[0]}\.{field}\b", delegate[1])
     ):
-        return set()
+        return None
     left = set(re.findall(rf"(?<![\w.]){call[1]}\.(\w+)\[", call[2]))
     right = set(re.findall(rf"(?<![\w.]){delegate[0]}\.(\w+)\[", delegate[1]))
     shared = left & right
     if len(shared) != 1 or field in shared:
-        return set()
+        return None
     indexed = next(iter(shared))
-    # Updating elements preserves the list. Replacing it, even in a tuple, does not.
-    without_elements = re.sub(rf"\b{call[1]}\.{indexed}\[", "item[", decl[1])
-    if indexed in _possible_writes(without_elements):
-        return set()
-    return {field, indexed}
+    return field, indexed
+
+
+def _preserved(unit: CodeUnit, indexed: str, deadline: Budget | None, *, adjusts: bool) -> bool:
+    """The outer method can adjust individual offsets. Neither method can replace the list."""
+    if not (fn := _parse(unit, 0, deadline)) or not (steps := _body(fn.node)):
+        return False
+    obj = fn.receiver
+    if adjusts:
+        obj = _text(_returned(steps[-1]))
+        if not obj or _binding(steps[0])[0] != obj:
+            return False
+    for use in named_descendants(_field(fn.node, "body")):
+        if adjusts and (
+            use.start_byte < steps[0].end_byte or use.start_byte >= steps[-1].start_byte
+        ):
+            continue
+        if use.type in {"defer_statement", "go_statement", "func_literal"}:
+            return False
+        if use.type != "identifier" or _text(use) != obj:
+            continue
+        selector = use.parent
+        if selector.type != "selector_expression":
+            return False
+        site = selector.parent
+        if _text(selector, "field") == indexed:
+            if site.type == "argument_list" and _text(site.parent, "function") in {"len", "cap"}:
+                continue
+            if site.type in {"range_clause", "binary_expression"}:
+                continue
+            if site.type != "index_expression":
+                return False
+            site = site.parent
+        if adjusts and _text(site.parent, "operator") in {"+=", "-="}:
+            continue
+        if site.type in {
+            "unary_expression",
+            "parenthesized_expression",
+            "call_expression",
+        } or site == _field(site.parent, "left"):
+            return False
+    return True
+
+
+def _delegates(reader: CodeUnit, deadline: Budget | None) -> bool:
+    """Only early returns can precede the verified delegation."""
+    if not (fn := _parse(reader, 0, deadline)) or not (steps := _body(fn.node)):
+        return False
+    result = _returned(steps[-1])
+    if not result or any(
+        n.type == "unary_expression" and _text(n, "operator") == "&"
+        for n in named_descendants(fn.node)
+    ):
+        return False
+    prefix = steps[:-1] if result.type == "call_expression" else steps[:-2]
+    return all(
+        step.type == "if_statement"
+        and not _field(step, "initializer")
+        and not _field(step, "alternative")
+        and len(body := _body(step, "consequence")) == 1
+        and body[0].type == "return_statement"
+        for step in prefix
+    )
 
 
 def _accumulates(block: Any, loop: Any, outputs: dict[str, str]) -> bool:
@@ -116,7 +173,11 @@ def _collects(branch: Any, result: str, fields: set[str]) -> bool:
     """Both fields take their values from different lists built in the same loop."""
     targets = {f"{result}.{field}" for field in fields}
     outputs: dict[str, str] = {}
-    for step in reversed(_body(branch, "consequence")):
+    steps = _body(branch, "consequence")
+    # The window ends at the guard. A fallthrough can replace both fields afterward.
+    if not steps or steps[-1].type != "return_statement":
+        return False
+    for step in reversed(steps):
         if step.type == "for_statement":
             names = set(outputs.values())
             return (
@@ -139,29 +200,53 @@ def _collects(branch: Any, result: str, fields: set[str]) -> bool:
 
 
 def _branch(
-    node: Any, position: int, typ: str, member: str, fields: set[str]
-) -> list[tuple[int, int]]:
+    node: Any, calls: dict[str, int], typ: str, member: str, fields: set[str]
+) -> list[tuple[int, int]] | None:
+    """An unverified helper cannot establish that another helper is the only writer."""
     params = _params(node)
+    position = calls[_text(node, "name")]
     if position >= len(params) or params[position][1] != "*" + typ:
-        return []
+        return None
     obj = params[position][0]
-    if obj in {"", "_"}:
+    if obj == "_":
         return []
     matches = []
-    for block in named_descendants(_field(node, "body"), stop_at="func_literal"):
-        # Check every name, including later names in a grouped declaration.
-        if (
-            block.type == "identifier"
-            and _text(block) == obj
-            and block.parent.type not in {"selector_expression", "argument_list"}
-        ):
-            return []
-        if block.type == "if_statement" and _collects(block, f"{obj}.{member}", fields):
+    seen = set()
+    for use in named_descendants(_field(node, "body"), stop_at="func_literal"):
+        if use.type in {"defer_statement", "go_statement"}:
+            return None
+        if use.type == "func_literal":
+            # A closure can populate the pair without a visible loop in this body.
+            seen.update(fields)
+        if use.type == "identifier" and _text(use) == obj:
+            parent = use.parent
+            if parent.type == "binary_expression" and "nil" in {
+                _text(parent, "left"),
+                _text(parent, "right"),
+            }:
+                continue
+            if parent.type == "argument_list":
+                # Follow recursion among the helpers covered by this same check.
+                if calls.get(_text(parent.parent, "function")) != _parts(parent).index(use):
+                    return None
+                continue
+            if parent.type != "selector_expression" or parent == _field(parent.parent, "function"):
+                return None
+            if _text(parent, "field") == member:
+                selector = parent.parent
+                field = _text(selector, "field")
+                if field and selector != _field(selector.parent, "function"):
+                    seen.add(field)
+                else:
+                    seen.update(fields)
+        if use.type == "if_statement" and _collects(use, f"{obj}.{member}", fields):
             # Keep a guard enclosing the loop so the reader can identify its input.
-            parent = block.parent.parent.parent
-            if parent.type == "if_statement" and _body(parent, "consequence")[:1] == [block]:
-                block = parent
-            matches.append((block.start_point.row, block.end_point.row))
+            parent = use.parent.parent.parent
+            if parent.type == "if_statement" and _body(parent, "consequence")[:1] == [use]:
+                use = parent
+            matches.append((use.start_point.row, use.end_point.row))
+    if not matches and fields <= seen:
+        return None
     return matches
 
 
@@ -234,10 +319,17 @@ def _writer(
     ranked: list[CodeUnit],
     duplicates: Sequence[CodeUnit],
     producer: CodeUnit,
-    method: CodeUnit,
-    fields: set[str],
+    path: tuple[int, ...],
+    observed: tuple[str, str],
     deadline: Budget | None,
 ) -> tuple[int, ...]:
+    method, reader, helper = (ranked[i] for i in path)
+    if (
+        not _preserved(method, observed[1], deadline, adjusts=True)
+        or not _delegates(reader, deadline)
+        or not _preserved(helper, observed[1], deadline, adjusts=False)
+    ):
+        return ()
     if not (source := _parse(producer, 0, deadline)) or not (steps := _body(source.node)):
         return ()
     result = _returned(steps[-1])
@@ -267,7 +359,7 @@ def _writer(
     if not 1 <= len(calls) <= 4:
         return ()
     matches = []
-    for name, position in calls.items():
+    for name in calls:
         symbol = f"{package}::{name}"
         if re.search(rf"(?<![\w.]){name}\b(?!\()", declaration):
             return ()
@@ -278,12 +370,15 @@ def _writer(
         if not (fn := _parse(unit, i, deadline, previous_chunk=head)):
             return ()
         base = (head or unit).start_line
-        for start, end in _branch(fn.node, position, typ, member, fields):
-            if any(
-                n.type == "field_identifier" and _text(n) == bare_name(ranked[0].symbol)
-                for n in named_descendants(fn.node)
-            ):
-                return ()
+        if any(
+            n.type == "field_identifier" and _text(n) == bare_name(ranked[0].symbol)
+            for n in named_descendants(fn.node)
+        ):
+            return ()
+        branches = _branch(fn.node, calls, typ, member, set(observed))
+        if branches is None:
+            return ()
+        for start, end in branches:
             if base + start < unit.start_line or base + end > unit.end_line:
                 return ()
             matches.append((i, base + start, base + end))
@@ -323,7 +418,7 @@ async def result_writer(
     ):
         return ()
     return await callback_lookup(
-        lambda: _writer(ranked, duplicates, producer, method, fields, deadline), deadline
+        lambda: _writer(ranked, duplicates, producer, steps, fields, deadline), deadline
     )
 
 

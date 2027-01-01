@@ -337,3 +337,98 @@ async def test_the_writer_header_can_call_the_leading_method() -> None:
     _pin(st, rows[4])
     order = await place_related(st, rows, _QUERY, [head])
     assert order[0] == rows[0] and not st.go_result_windows
+
+
+@pytest.mark.parametrize(
+    ("slot", "before", "after"),
+    [
+        (5, "return r", "p := &r.Starts; *p = nil; return r"),
+        (5, "return r", "clear(r.Starts); return r"),
+        (5, "return r", "p := &(r.Starts); *p = nil; return r"),
+        (5, "return r", "r.Reset(); return r"),
+        (6, "return s.items()", "s.Text, s.Starts = replacement(); return s.items()"),
+        (6, "return s.items()", "p := &s.Text; *p = empty; return s.items()"),
+        (6, "return s.items()", "s = replacement(); return s.items()"),
+        (6, "return s.items()", "s.Reset(); return s.items()"),
+        (6, "return s.items()", "if reset(&s.Starts) { return nil }; return s.items()"),
+        (7, "list := unpack", "s.Text, s.Starts = replacement(); list := unpack"),
+        (7, "list := unpack", "p := &s.Starts; *p = nil; list := unpack"),
+        (7, "list := unpack", "s = replacement(); list := unpack"),
+        (9, "return\n    }", "log(mode)\n    }\n    b.sheet = fallback"),
+        (9, "var words", "defer clearSheet(b)\n        var words"),
+    ],
+)
+async def test_the_observed_fields_reach_the_final_return(
+    slot: int, before: str, after: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _rows()
+    unit = rows[slot]
+    assert before in unit.body
+    rows[slot] = _unit(unit.unit_id, unit.body.replace(before, after), unit.start_line)
+    await _keeps_lead(rows, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "    if b == nil { return }\n" + _BRANCH,
+        "    if nil == b { return }\n" + _BRANCH,
+        "    alias := b\n" + _BRANCH.replace("b.", "alias."),
+        "    b.sheet.Summary()\n",
+        "    report := b.sheet.Summary\n    report()\n",
+        "    b.sheet = replacement()\n",
+        "    reset(b)\n",
+        "    b.Reset()\n",
+        "    b.sheet.Reset()\n",
+        "    f := func() { b.sheet = replacement() }; f()\n",
+        "    b.sheet.Text, b.sheet.Starts = replacement()\n",
+    ],
+)
+async def test_a_second_helper_can_hide_the_observed_result(
+    other: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _rows()
+    producer = rows[4]
+    body = producer.body.replace("collect(b, mode)", "collect(b, mode); emit(b, mode)")
+    rows[4] = _unit("Load", body, producer.start_line)
+    rows.append(_unit("emit", "func emit(b *builder, mode string) {\n" + other + "}", 1000))
+    await _keeps_lead(rows, monkeypatch)
+
+
+async def _keeps_lead(rows: list[CodeUnit], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    st, baseline = _state(), _state()
+    _pin(st, rows[4])
+    _pin(baseline, rows[4])
+    # Rebinding the receiver can also invalidate the reader's private delegate.
+    expected = await place_related(baseline, rows, _QUERY, [], allow_callback=False)
+    order = await _order(st, rows, _QUERY)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=2400,
+        question=_QUERY,
+        track_path="",
+        embedder=None,
+    )
+    assert order == expected
+    assert order[0] == rows[0] and order[4] == rows[4]
+    assert [u.unit_id for u in st.result.units] == [u.unit_id for u in expected[:5]]
+    assert not st.go_result_windows
+    assert st.result.tokens_returned <= 2400
+
+
+async def test_a_nil_guard_and_an_adjustment_to_another_field_keep_the_writer() -> None:
+    rows, st = _rows(), _state()
+    writer = rows[9].body.replace(_HEADER, _HEADER + "\n    if b == nil { return }")
+    rows[9] = _unit("collect", writer, rows[9].start_line)
+    body = rows[5].body.replace("return r", "r.Offset += s.Offset; return r")
+    rows[5] = _unit("Sheet::Filter", body, rows[5].start_line)
+    _pin(st, rows[4])
+    order = await place_related(st, rows, _QUERY, [])
+    assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
