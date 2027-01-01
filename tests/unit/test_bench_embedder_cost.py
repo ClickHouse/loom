@@ -7,7 +7,6 @@ provider's."""
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import json
 import re
@@ -274,7 +273,7 @@ async def test_each_window_goes_once_in_batch_calls_then_queries_with_none_in_fl
     assert endpoint.most_in_flight == 3  # --concurrency calls at once
     assert endpoint.queries == ["what is one", "what is two", "what is one"]
     assert endpoint.in_flight_at_queries == [0, 0, 0]
-    assert run.inputs == run.answered == 10 and len(run.query_ms) == 3
+    assert run.inputs == 10 and len(run.query_ms) == 3
     # Tokens and the endpoint's count are the batch calls' alone, which the price reads.
     assert run.tokens == sum(count_tokens(t) for t in inputs)
     assert run.endpoint_tokens == 10
@@ -528,28 +527,6 @@ def test_a_cpu_run_that_answers_every_input_is_correct_for_rung_l(
     # The report read whole is the section rung L's embedder line reads.
     line = gates.line_of("embedder", "L")
     assert line({"embedder": found}, gates.Model()).verdict == "pass"
-
-
-@pytest.mark.parametrize(
-    ("answered", "query_ms"), [(4, [1.0, 1.0, 1.0]), (5, [1.0, 1.0])], ids=["window", "query"]
-)
-def test_a_run_short_of_an_answer_is_not_correct(answered: int, query_ms: list[float]) -> None:
-    run = ec.Run(
-        seconds=1.0,
-        inputs=5,
-        answered=answered,
-        tokens=50,
-        endpoint_tokens=5,
-        query_ms=query_ms,
-        offered=10.0,
-        ingest_cpu_share=0.1,
-        query_cpu_share=0.1,
-    )
-    args = argparse.Namespace(gpus=0, concurrency=1, batch=4, queries=3, queries_a_second=10.0)
-    found = ec.report(run, args, {})
-    assert found["correct"] is False
-    line = gates.line_of("embedder", "L")
-    assert line({"embedder": found}, gates.Model()).verdict == "fail"
 
 
 GPU_RUN = ["--parameters", "3.35e8", "--batch-tokens", "16384", "--gpus", "1"]

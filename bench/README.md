@@ -763,8 +763,8 @@ Latency, throughput and storage at scale.
   rung `L`'s answers section: BEIR sets written onto content shards from the windows the
   server stored, searched both ways and paired with `knowledge.search` query by query.
   `content_scale_clickhouse_only.py` writes its clickhouse_only section: the analyzer
-  corpus's shapes on the ClickHouse-only stack and a fixed workload's rows read a call
-  beside the baseline its `--record` writes, which is committed
+  corpus's shapes on a fresh ClickHouse-only stack and a fixed workload's read statements a
+  call beside the baseline its `--record` writes, which is committed
   ([running](../docs/benchmarks/running.md#content-scale-ladder)).
 - **`graph_read_cost.py`** — what the graph reads cost: writes five namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in

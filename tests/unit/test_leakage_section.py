@@ -1,6 +1,6 @@
 """`pytest -p tests._leakage_section --leakage-section FILE` (`tests/_leakage_section.py`):
 the cross-principal leakage suite's failed cases as the content scale ladder's leakage
-section, which its gate passes at none."""
+section, which its gate passes at none. A run with a skipped case writes none."""
 
 from __future__ import annotations
 
@@ -45,12 +45,16 @@ def suite(pytester: pytest.Pytester) -> pytest.Pytester:
     return pytester
 
 
-def _section(suite: pytest.Pytester, *args: str) -> dict[str, int] | None:
+def _run(suite: pytest.Pytester, *args: str) -> tuple[pytest.RunResult, dict[str, int] | None]:
     out = suite.path / "leakage.json"
-    suite.runpytest(
+    result = suite.runpytest(
         "-p", "tests._leakage_section", "-p", "no:randomly", "--leakage-section", str(out), *args
     )
-    return json.loads(out.read_text()) if out.exists() else None
+    return result, json.loads(out.read_text()) if out.exists() else None
+
+
+def _section(suite: pytest.Pytester, *args: str) -> dict[str, int] | None:
+    return _run(suite, *args)[1]
 
 
 def test_a_planted_cross_org_read_counts_one_and_a_clean_run_none(
@@ -66,10 +70,22 @@ def test_a_planted_cross_org_read_counts_one_and_a_clean_run_none(
     assert gates.leakage({"leakage": planted}, model).verdict == "fail"
 
 
-def test_a_case_that_errors_counts_and_a_skipped_case_does_not(suite: pytest.Pytester) -> None:
-    assert _section(suite, "test_cross_principal_leakage.py", "-k", "unseeded or skipped") == {
-        "cross_org_reads": 1
-    }
+def test_a_case_that_errors_counts(suite: pytest.Pytester) -> None:
+    found = _section(suite, "test_cross_principal_leakage.py", "-k", "clean or unseeded")
+    assert found == {"cross_org_reads": 1}
+
+
+def test_a_skipped_case_leaves_no_section_and_says_so(suite: pytest.Pytester) -> None:
+    out = suite.path / "leakage.json"
+    out.write_text(json.dumps({"cross_org_reads": 0}))  # an earlier run's
+    result, found = _run(suite, "test_cross_principal_leakage.py", "-k", "clean or skipped")
+    assert found is None and not out.exists()
+    result.stdout.fnmatch_lines(
+        ["*1 skipped in test_cross_principal_leakage.py, so no leakage section*"]
+    )
+    # A case the stack cannot run, left out by name, is no skip.
+    left_out = "--deselect=test_cross_principal_leakage.py::test_skipped"
+    assert _section(suite, "test_cross_principal_leakage.py", left_out) == {"cross_org_reads": 2}
 
 
 def test_only_the_leakage_files_cases_count(suite: pytest.Pytester) -> None:
@@ -82,7 +98,7 @@ def test_only_the_leakage_files_cases_count(suite: pytest.Pytester) -> None:
 def test_a_run_in_which_no_case_ran_leaves_no_section(suite: pytest.Pytester) -> None:
     out = suite.path / "leakage.json"
     out.write_text(json.dumps({"cross_org_reads": 0}))  # an earlier run's
-    assert _section(suite, "test_cross_principal_leakage.py", "-k", "skipped") is None
+    assert _section(suite, "test_cross_principal_leakage.py", "-k", "no_such_case") is None
     assert not out.exists()
     # So the gate fails the run as not measured.
     found = gates.leakage({}, gates.Model())

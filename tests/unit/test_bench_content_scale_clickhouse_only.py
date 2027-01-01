@@ -1,7 +1,7 @@
 """Rung L's clickhouse_only section (`bench/content_scale_clickhouse_only.py`): the analyzer
 corpus's shapes against tests/analyzer/shapes.txt on the ClickHouse-only stack, and each op's
-rows read a call of the fixed workload beside the committed baseline's, as the gate reads
-them."""
+read statements a call of the fixed workload beside the committed baseline's, as the gate
+reads them. A run refuses a stack that is not fresh."""
 
 from __future__ import annotations
 
@@ -81,11 +81,14 @@ def test_the_reads_are_the_baselines_then_the_runs_and_the_gate_holds_them_equal
     )
 
 
-def test_an_op_that_read_nothing_reads_zero_a_call() -> None:
-    rows = [{"op": "memory.set", "rows": 1234}, {"op": "memory.get", "rows": 400}]
-    assert co.rows_a_call(rows) == {
-        "memory.set": 123,
-        "memory.get": 40,
+def test_an_ops_reads_are_its_calls_median_and_a_call_with_no_read_counts_zero() -> None:
+    calls = [(op, f"{op}-{i}") for op in co.WORKLOAD for i in range(co.CALLS)]
+    found = {f"memory.set-{i}": 4 for i in range(co.CALLS)}
+    found["memory.set-0"] = 9  # the first call filled a cache
+    found |= {f"memory.get-{i}": 2 for i in range(co.CALLS // 2 + 1)}
+    assert co.reads_a_call(calls, found) == {
+        "memory.set": 4,
+        "memory.get": 2,
         "memory.search": 0,
         "memory.delete": 0,
     }
@@ -93,12 +96,14 @@ def test_an_op_that_read_nothing_reads_zero_a_call() -> None:
 
 class Stack:
     """A ClickHouse-only server and its ClickHouse: each call answers 200 under a request id
-    of its own, and the query log holds `rows` read by each op's requests."""
+    of its own, and the query log holds `reads` read statements for each request of an op.
+    `used` is what the fresh-stack check finds before the run."""
 
     def __init__(self, authority: str = "clickhouse") -> None:
         self.authority = authority
         self.sent: list[tuple[str, dict[str, Any]]] = []
-        self.rows = {"memory.set": 1000, "memory.get": 300, "memory.search": 2500}
+        self.reads = {"memory.set": 10, "memory.get": 3, "memory.search": 25}
+        self.used = 0
         self.flushed = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -109,13 +114,21 @@ class Stack:
         return httpx.Response(200, json={}, headers={"X-Request-Id": f"r{len(self.sent)}"})
 
     # The ClickHouse client's side.
-    def command(self, sql: str) -> None:
+    def command(self, sql: str) -> int | None:
+        if sql == co.USED:
+            assert self.flushed
+            return self.used
         self.flushed = sql == "SYSTEM FLUSH LOGS query_log"
+        return None
 
     def query(self, sql: str, parameters: dict[str, Any]) -> Any:
         assert self.flushed and sql == co.READS
         assert parameters["ids"] == [f"r{n}" for n in range(1, len(self.sent) + 1)]
-        rows = [{"op": op, "rows": n} for op, n in self.rows.items()]
+        rows = [
+            {"request": f"r{n}", "reads": self.reads[op]}
+            for n, (op, _) in enumerate(self.sent, 1)
+            if op in self.reads
+        ]
         return type("Result", (), {"named_results": lambda _: rows})()
 
 
@@ -140,9 +153,9 @@ def test_a_run_against_its_own_baseline_passes_the_gate(stack: Stack, tmp_path: 
     baseline, out = tmp_path / "reads.json", tmp_path / "clickhouse_only.json"
     assert co.main(["--org", "o", "--record", str(baseline)]) == 0
     assert json.loads(baseline.read_text()) == {
-        "memory.set": 100,
-        "memory.get": 30,
-        "memory.search": 250,
+        "memory.set": 10,
+        "memory.get": 3,
+        "memory.search": 25,
         "memory.delete": 0,
     }
     # Each op in order, each call with the same body on every run.
@@ -156,14 +169,14 @@ def test_a_run_against_its_own_baseline_passes_the_gate(stack: Stack, tmp_path: 
     assert stack.sent == first
     found = json.loads(out.read_text())
     assert found["shapes"] == "pass"
-    assert found["reads"]["memory.search"] == [250, 250]
+    assert found["reads"]["memory.search"] == [25, 25]
     assert gates.clickhouse_only({"clickhouse_only": found}, gates.Model()).verdict == "pass"
 
-    stack.rows["memory.get"] = 310  # a change that moved a read
+    stack.reads["memory.get"] = 4  # a change that added a read
     stack.sent.clear()
     assert co.main(["--org", "o", "--out", str(out), "--baseline", str(baseline)]) == 0
     moved = json.loads(out.read_text())
-    assert moved["reads"]["memory.get"] == [30, 31]
+    assert moved["reads"]["memory.get"] == [3, 4]
     assert gates.clickhouse_only({"clickhouse_only": moved}, gates.Model()).verdict == "fail"
 
 
@@ -183,3 +196,16 @@ def test_the_section_needs_a_baseline_and_a_clickhouse_only_server(
             unset.delenv(name)
             assert co.main(["--org", "o", "--record", str(tmp_path / "r.json")]) == co.REFUSED
     assert stack.sent == [] and not (tmp_path / "r.json").exists()
+
+
+@pytest.mark.parametrize("out", ["--record", "--out"])
+def test_a_stack_that_served_memory_requests_or_holds_memories_is_refused(
+    stack: Stack, tmp_path: Path, out: str
+) -> None:
+    baseline = tmp_path / "reads.json"
+    baseline.write_text(json.dumps(dict.fromkeys(co.WORKLOAD, 1)))
+    found = tmp_path / "found.json"
+    stack.used = 1  # an earlier run's request, or a memory
+    argv = ["--org", "o", out, str(found), "--baseline", str(baseline)]
+    assert co.main(argv) == co.REFUSED
+    assert stack.sent == [] and not found.exists()

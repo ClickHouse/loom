@@ -1,31 +1,19 @@
 """Rung L's clickhouse_only section (`bench/content_scale_gates.py` `clickhouse_only`): the
-ClickHouse-only statement shapes, and each op's rows read a call of a fixed workload, as
-before.
+ClickHouse-only statement shapes, and each op's read statements a call of a fixed workload,
+as before.
 
     LOOM_ENV_FILE= PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale_clickhouse_only \
         --org <org> --out clickhouse_only.json
     LOOM_ENV_FILE= PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale_clickhouse_only \
         --org <org> --record bench/content_scale_clickhouse_only_reads.json
 
-Both run on the ladder's ClickHouse-only stack, fresh and migrated: a Loom server at
-LOOM_BASE_URL under the ClickHouse authority, a token in LOOM_API_KEY that writes
-`--namespace` in `--org`, and the server's ClickHouse at LOOM_CH_*. The workload sends each
-op of `WORKLOAD` `CALLS` times, one call at a time, with the same bodies on every build. An
-op's rows read a call are the rows its requests' statements read, from system.query_log,
-joined by each call's request id as `bench/ch_cost_by_op.py` joins a request's statements,
-over the calls. `--record` writes them, the baseline, which is committed; a change that
-moves an op's reads on purpose records it again on the same stack, and its diff is
-reviewed as tests/analyzer/shapes.txt's is.
-
-`--out` writes the section: `reads` holds each op's rows a call in the baseline and in this
-run, None where one lacks the op, and `shapes` is `pass` when the analyzer corpus renders
-the shapes tests/analyzer/shapes.txt holds, no more and no fewer, and each passes the
-analyzer on the stack's migrated ClickHouse: the checks of tests/analyzer/test_corpus.py
-that read the file and the stack. The corpus renders with the settings the environment
-gives, so run it as the corpus's `--write` runs, with `LOOM_ENV_FILE=` and LOOM_CH_*
-exported. Exit 0 once the file is written, whatever it holds: `judge` gives the verdict.
-Exit 2 on a refusal: no baseline for `--out`, LOOM_BASE_URL, LOOM_API_KEY or LOOM_CH_HOST
-unset, or a server under another authority.
+Each run takes a fresh, migrated ClickHouse-only stack: a server at LOOM_BASE_URL, a
+person's token in LOOM_API_KEY (`loom mint-token --user-token`; a bot's write must declare
+what it derives from) that writes `--namespace` in `--org`, and the server's ClickHouse at
+LOOM_CH_*. Exit 0 once the file is written (`judge` gives the verdict) and 2 on a refusal:
+no baseline for `--out`, a variable unset, a server under another authority, or a stack
+that already served a memory request or holds a memory. What it counts:
+docs/benchmarks/running.md#content-scale-ladder.
 """
 
 from __future__ import annotations
@@ -35,8 +23,9 @@ import asyncio
 import json
 import os
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from statistics import median_low
 from typing import Any
 
 import httpx
@@ -51,19 +40,36 @@ CALLS = 10
 AGENT = "bench"
 REFUSED = 2
 
-# Each op's rows read over the finished initial statements of the calls' requests, whose
-# `log_comment` is "<op> <request id>", on Loom's database and not on system tables, as
-# `bench/ch_cost_by_op.py` counts them.
+# Each request's read statements: its finished initial SELECTs, whose `log_comment` is
+# "<op> <request id> <call tag>", on Loom's database and not on system tables, as
+# `bench/ch_cost_by_op.py` filters a request's statements. Statements, not rows read: the
+# rows a statement reads from a small table follow the parts background merges have left,
+# so two runs of one build on two fresh stacks read different rows. Reads of the lock table
+# are left out too: a write's work after its answer polls a lock that other calls' work
+# may hold, as often as the wait takes.
 READS = """
-SELECT splitByChar(' ', log_comment)[1] AS op, sum(read_rows) AS rows
+SELECT splitByChar(' ', log_comment)[2] AS request, count() AS reads
 FROM system.query_log
 WHERE type = 'QueryFinish'
   AND event_date >= yesterday()
   AND is_initial_query
+  AND query_kind = 'Select'
   AND has(databases, currentDatabase())
+  AND NOT has(tables, concat(currentDatabase(), '._migration_lock'))
   AND query NOT ILIKE '%system.%'
-  AND splitByChar(' ', log_comment)[2] IN {ids:Array(String)}
-GROUP BY op
+  AND request IN {ids:Array(String)}
+GROUP BY request
+"""
+# Nonzero on a stack that served a memory request or holds a memory: an earlier run's
+# deletion refuses the workload's keys, and another org's rows change what it reads. A
+# request's statements carry its id after the op; a loop's carry the op alone.
+USED = """
+SELECT (SELECT count() FROM memory) + (
+    SELECT count() FROM system.query_log
+    WHERE has(databases, currentDatabase())
+      AND startsWith(log_comment, 'memory.')
+      AND splitByChar(' ', log_comment)[2] != ''
+)
 """
 
 
@@ -79,31 +85,44 @@ def body(op: str, org: str, namespace: str, i: int) -> dict[str, Any]:
     return {**identity, "memory_key": key}
 
 
-def workload(client: httpx.Client, base_url: str, token: str, org: str, ns: str) -> list[str]:
-    """Send the workload; each call's request id."""
-    ids = []
+def workload(
+    client: httpx.Client, base_url: str, token: str, org: str, ns: str
+) -> list[tuple[str, str]]:
+    """Send the workload; each call's op and request id."""
+    calls = []
     for op in WORKLOAD:
         for i in range(CALLS):
             url = f"{base_url.rstrip('/')}/v1/{op}"
             r = _http.post(client, url, body(op, org, ns, i), token=token)
-            ids.append(r.headers["X-Request-Id"])
-    return ids
+            calls.append((op, r.headers["X-Request-Id"]))
+    return calls
 
 
-def rows_a_call(rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
-    """Each workload op's rows read a call from `READS`'s rows; 0 for an op that read
-    none."""
-    found = {str(r["op"]): int(r["rows"]) for r in rows}
-    return {op: round(found.get(op, 0) / CALLS) for op in WORKLOAD}
+def reads_a_call(calls: Sequence[tuple[str, str]], found: Mapping[str, int]) -> dict[str, int]:
+    """Each workload op's read statements a call from each request's in `found`: the median
+    over its calls, so a call that fills a cache does not move it. A call that read nothing
+    counts 0."""
+    return {
+        op: median_low([found.get(request, 0) for o, request in calls if o == op])
+        for op in WORKLOAD
+    }
 
 
-def reads(client: Any, ids: Sequence[str]) -> dict[str, int]:
-    """The workload's rows read a call, once the query log holds its requests."""
+def used(client: Any) -> bool:
+    """Whether the stack already served a memory request or holds a memory."""
     client.command("SYSTEM FLUSH LOGS query_log")
-    rows = list(client.query(READS, parameters={"ids": list(ids)}).named_results())
-    if not rows:
+    return bool(client.command(USED))
+
+
+def reads(client: Any, calls: Sequence[tuple[str, str]]) -> dict[str, int]:
+    """The workload's read statements a call, once the query log holds its requests."""
+    client.command("SYSTEM FLUSH LOGS query_log")
+    ids = [request for _, request in calls]
+    rows = client.query(READS, parameters={"ids": ids}).named_results()
+    found = {str(r["request"]): int(r["reads"]) for r in rows}
+    if not found:
         raise SystemExit("the query log holds no statement of the workload's requests")
-    return rows_a_call(rows)
+    return reads_a_call(calls, found)
 
 
 def shapes_verdict(
@@ -150,9 +169,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         authority = health.get("storage_authority")
         if authority != "clickhouse":
             return refuse(f"the server runs under the {authority} authority, not ClickHouse's")
-        ids = workload(http, base_url, token, args.org, args.namespace)
-    ch = corpus.ch_client()
-    after = reads(ch, ids)
+        ch = corpus.ch_client()
+        if used(ch):
+            return refuse(
+                "the stack already served a memory request or holds a memory: run on a fresh one"
+            )
+        calls = workload(http, base_url, token, args.org, args.namespace)
+    after = reads(ch, calls)
     if args.record:
         args.record.write_text(json.dumps(after, indent=2) + "\n")
         return 0

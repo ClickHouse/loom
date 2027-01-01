@@ -73,7 +73,7 @@ def test_a_case_with_no_target_or_an_unknown_one_is_refused() -> None:
 async def _run_cases(problems: dict[str, list[str]]) -> Runner:
     """Each registered case run as the content profile runs it, its child answering
     `problems` (none for a case it does not name), then the oracle's record of the
-    violations they left."""
+    violations they left, in a run that reached its end."""
     d = object.__new__(ContentDeployment)
     d.shard_ports = {"pooled-1": 1}
     d.child = lambda command, payload: {
@@ -81,10 +81,11 @@ async def _run_cases(problems: dict[str, list[str]]) -> Runner:
         "problems": problems.get(payload["case"], []),
     }
     runner = Runner(d, cast(Workload, None), 0)
-    for name, case in cases.CASES.items():
-        runner.phase = name  # as run_phase sets it
+    for case in cases.CASES.values():
+        runner.phase = case.phase.name  # as run_phase sets it
         await runner.child_case(**case.phase.steps[0].args)
     runner.report["oracles"].append({"violations": [str(v) for v in runner.violations]})
+    runner.report["elapsed_min"] = 1.0
     return runner
 
 
@@ -121,17 +122,32 @@ async def test_a_violation_no_case_names_leaves_no_case_held() -> None:
     assert not any(c["held"] for c in section["cases"].values())
 
 
-@pytest.mark.parametrize("ended", ["error", "no oracle", "case not run"])
+def test_a_case_is_read_from_its_own_phase(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A phase named apart from its case, as a case of several steps may have.
+    case = Case("feed-gap", "content-writers", "a gap is planted", ("process",), Phase("feeds", 2))
+    monkeypatch.setattr(cases, "CASES", {case.name: case})
+    report = {
+        "faults": {"feeds": {"feed-gap": [], "warm_s": 3.0}},
+        "oracles": [{"violations": []}],
+        "elapsed_min": 1.0,
+    }
+    assert cases.faults_section(report) == {"cases": {"feed-gap": {"held": True, "warm_s": 3.0}}}
+
+
+@pytest.mark.parametrize("ended", ["error", "interrupted", "no oracle", "case not run"])
 async def test_a_case_the_run_did_not_judge_is_not_held(ended: str) -> None:
     runner = await _run_cases({})
     report = runner.report
     name = next(iter(cases.CASES))
-    if ended == "error":
-        report["error"] = "harness: RuntimeError: a shard stopped answering"
+    if ended in ("error", "interrupted"):
+        # Only a run that reached its end records its minutes.
+        del report["elapsed_min"]
+        if ended == "error":
+            report["error"] = "harness: RuntimeError: a shard stopped answering"
     elif ended == "no oracle":
         report["oracles"] = []
     else:
-        del report["faults"][name]
+        del report["faults"][cases.CASES[name].phase.name]
     held = {n: c["held"] for n, c in cases.faults_section(report)["cases"].items()}
     others = [h for n, h in held.items() if n != name]
     assert not held[name]
@@ -157,6 +173,58 @@ def test_a_content_run_whose_setup_failed_writes_every_case_not_held(
     args = argparse.Namespace(profile="content", self_check=False, faults_section=str(out))
 
     assert asyncio.run(fault_gate._main(args, tmp_path, "r", 1, ())) == 2
+    found = json.loads(out.read_text())
+    assert found == {"cases": {n: {"held": False, "warm_s": None} for n in cases.CASES}}
+
+
+def test_a_content_run_interrupted_after_an_oracle_writes_every_case_not_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Stack:
+        servers: dict[str, object] = {}
+        two_stores = False
+        peak_gb = 0.0
+        facts = {"lowered": [], "off": [], "d_s": 0}
+
+        def __init__(self, run_id: str, out: Path) -> None:
+            pass
+
+        def setup(self) -> dict[str, float]:
+            return {"setup": 0.0}
+
+        def teardown(self) -> None:
+            pass
+
+    class Load:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.client = self
+            self.ledger = self
+
+        async def stop(self) -> None:
+            pass
+
+        async def close(self) -> None:
+            pass
+
+        def dump(self, path: Path) -> None:
+            pass
+
+    async def interrupted(runner: Runner, phases: object) -> None:
+        # Every case ran and the first oracle judged them; Ctrl-C arrives before the second.
+        for case in cases.CASES.values():
+            runner.report["faults"][case.phase.name] = {case.name: []}
+        runner.report["oracles"].append({"violations": []})
+        raise asyncio.CancelledError
+
+    monkeypatch.setitem(fault_gate.PROFILES, "content", Stack)
+    monkeypatch.setattr(fault_gate, "Workload", Load)
+    monkeypatch.setattr(fault_gate, "_run", interrupted)
+    monkeypatch.setattr(fault_gate, "write_artifact", lambda path, runner: None)
+    out = tmp_path / "faults.json"
+    args = argparse.Namespace(profile="content", self_check=False, faults_section=str(out))
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(fault_gate._main(args, tmp_path, "r", 1, (Phase("setup", 10),)))
     found = json.loads(out.read_text())
     assert found == {"cases": {n: {"held": False, "warm_s": None} for n in cases.CASES}}
 

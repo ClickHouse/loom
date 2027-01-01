@@ -2171,10 +2171,11 @@ acknowledge leaves the feed's cursor and drained time, and the next drain applie
 
 With `--faults-section FILE` a `content` run also writes its cases as the content scale
 ladder's faults section ([running](../benchmarks/running.md#content-scale-ladder)), whatever
-the run's outcome. A case is held when it recorded no problem and the run's oracle judged
-it. A run that ended in an error, or whose oracle named a violation that names no case,
-leaves no case held. Beside each case stands the time it recorded for a restarted or added
-replica's searches to reach the warm figures, where it timed one.
+the run's outcome. A case is held when it recorded no problem and the run reached its end
+with its oracle's judgement. A run that stopped early, on an error or an interrupt, or whose
+oracle named a violation that names no case, leaves no case held. Beside each case stands
+the time it recorded for a restarted or added replica's searches to reach the warm figures,
+where it timed one.
 
 The full timelines run each night and on dispatch. Each phase has a budget
 (`schedule.py`), which adds up to an hour on Lite and five to six hours on the others. A
