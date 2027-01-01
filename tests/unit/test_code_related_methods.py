@@ -147,6 +147,22 @@ async def test_an_explicit_second_method_keeps_its_slot(monkeypatch: pytest.Monk
     assert [u.unit_id for u in order[:3]] == ["Count", "Plant", "nodes"]
 
 
+async def test_a_later_named_method_cannot_change_the_served_prefix_on_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    rows = _rows("CountAll")
+    for row, score in zip(rows, [1, 0.5, 0.4, 0.35, 0.2, 0.15, 0.1, 0.05], strict=True):
+        row.score = score
+    for row in rows[2:5]:
+        row.path = row.unit_id + ".go"
+    query = "What does tree.CountAll() return? What if I also use Plant?"
+    first = await _order(_state(), rows, query, k=5)
+    retry = await _order(_state(), rows, query, k=8)
+    served = [u.unit_id for u in first[:5] + retry[5:]]
+    assert sorted(served) == sorted(u.unit_id for u in rows)
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -166,6 +182,7 @@ async def test_an_explicit_second_method_keeps_its_slot(monkeypatch: pytest.Monk
         "history",
         "other_definition",
         "caller",
+        "helper_caller",
         "file",
     ],
 )
@@ -206,6 +223,8 @@ async def test_only_plain_unambiguous_questions_can_change_the_window(
         st.work["named_definitions"] = 1
     if case == "caller":
         query = "What wraps tree.Count()?"
+    if case == "helper_caller":
+        query = "What does tree.Count() return? When is nodes called?"
     if case == "file":
         query = "Which file declares tree.Count()?"
     token = FANOUT_MEMBER.set(case == "fanout")

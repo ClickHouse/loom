@@ -171,8 +171,9 @@ def select_go(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
     receiver, code = decl
     body = code.partition("{")[2]
     # A nested parameter can repeat the receiver with the same written type.
+    # In a grouped declaration only the last name carries that type.
     if receiver in {"", "_"} or re.search(
-        rf"\b{receiver}(?:,\s*\w+)*\s*:=|\b{receiver}[ \t]+(?!\*?{typ}\b)\*?\w+", body
+        rf"\b{receiver}(?:\s*,\s*\w+)*(?:\s*:=|[ \t]+(?!\*?{typ}\b(?!\.))[\w*\[<])", body
     ):
         return ()
     sites = _range_sites(ranked, root, body, receiver)
