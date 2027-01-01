@@ -163,18 +163,27 @@ def _method(source: ScriptCalls, root: CodeUnit) -> bool:
     return True
 
 
-def _matches(sources: dict[str, bytes], chain: list[CodeUnit], lines: list[int]) -> bool:
+def matching_text(sources: dict[str, bytes], chain: list[CodeUnit]) -> dict[str, str]:
+    """A matching path and name are insufficient if a chunk moved since the search."""
     try:
         text = {path: data.decode() for path, data in sources.items()}
     except UnicodeDecodeError:
-        return False
+        return {}
     for u in chain:
         excerpt = retained_source_lines(
             dict(content=u.body, start_line=u.start_line, end_line=u.end_line)
         )
+        if u.path not in text:
+            return {}
         actual = text[u.path].split("\n")[u.start_line - 1 : u.end_line]
         if not excerpt or "".join(excerpt).removesuffix("\n") != "\n".join(actual):
-            return False
+            return {}
+    return text
+
+
+def _matches(sources: dict[str, bytes], chain: list[CodeUnit], lines: list[int]) -> bool:
+    if not (text := matching_text(sources, chain)):
+        return False
     root = chain[0]
     if root.path.endswith(".py"):
         return callback_methods(text[root.path], chain)
@@ -201,14 +210,13 @@ def _matches(sources: dict[str, bytes], chain: list[CodeUnit], lines: list[int])
     return True
 
 
-async def verified(
+async def verified_sources(
     org: str,
     ns: str,
     head: str,
     files: dict[str, dict[str, Any]],
-    chain: list[CodeUnit],
-    lines: list[int],
-) -> bool:
+    paths: list[str],
+) -> dict[str, bytes]:
     """Use the same paths and hashes as the graph, with no additional index query."""
     cfg = repo_for_namespace(org, ns)
     if not cfg or externally_indexed(cfg) or not (directory := await present_dir(cfg)):
@@ -216,7 +224,9 @@ async def verified(
     sources = {}
     remaining = _MAX_BYTES
     async with aclosing(gitrepo.LocalBlobBatch(directory)) as batch:
-        for path in dict.fromkeys(u.path for u in chain):
+        for path in dict.fromkeys(paths):
+            if path not in files:
+                raise graph._Gap("stale definition")
             expected = files[path].get("blob_sha")
             # An oversized file still returns a bounded prefix to the reader.
             if not expected or remaining < gitrepo.OVERSIZE_HEAD_BYTES:
@@ -228,4 +238,16 @@ async def verified(
                 raise graph._Gap("stale definition")
             sources[path] = data
             remaining -= len(data)
+    return sources
+
+
+async def verified(
+    org: str,
+    ns: str,
+    head: str,
+    files: dict[str, dict[str, Any]],
+    chain: list[CodeUnit],
+    lines: list[int],
+) -> bool:
+    sources = await verified_sources(org, ns, head, files, [u.path for u in chain])
     return await asyncio.to_thread(_matches, sources, chain, lines)

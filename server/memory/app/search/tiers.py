@@ -199,6 +199,8 @@ async def _served(
         if not refused:
             kept.append(hit)
             continue
+        if refused == pg_validation.Verdict.HIDDEN:
+            continue  # answers as a row of a key with no head: not counted
         if hit._row_identity is None:  # refused unread: counted, never keyed
             stale += 1
             continue

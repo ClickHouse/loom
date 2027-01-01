@@ -354,11 +354,24 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
     assert await _leg(org, ns) == 0
 
 
+def _shadow_set(ch_client: Any, org: str, ns: str, entry: str) -> int:
+    """The label set of `entry` in `ns`'s derived shadow, stored as a server stores one
+    (`sequential_quorum_insert_settings`), so a sequentially consistent read on any replica
+    sees it; its id. Stored before a test's first call, a process that keeps the org's
+    label state reads the org as one that may hold a labelled row."""
+    set_id = set_ids.set_id((entry,))
+    ch_client.insert(
+        "loom.label_sets",
+        [[org, shadow_of(ns), set_id, [entry], "test-suite", 0]],
+        column_names=["org", "namespace", "label_set_id", "input_namespaces", "actor", "removed"],
+        settings=sequential_quorum_insert_settings(),
+    )
+    return set_id
+
+
 def _shadow_document(ch_client: Any, org: str, ns: str, uri: str, entry: str) -> None:
     """The document at `uri` stored again in `ns`'s derived shadow labelled `entry`, with
-    the label set it needs, stored as a server stores one
-    (`sequential_quorum_insert_settings`), so a sequentially consistent read on any replica
-    sees it."""
+    the label set it needs (`_shadow_set`)."""
     set_id = set_ids.set_id((entry,))
     ch_client.command(
         "INSERT INTO loom.documents SELECT * REPLACE ({shadow:String} AS namespace,"
@@ -374,12 +387,7 @@ def _shadow_document(ch_client: Any, org: str, ns: str, uri: str, entry: str) ->
             "sid": set_id,
         },
     )
-    ch_client.insert(
-        "loom.label_sets",
-        [[org, shadow_of(ns), set_id, [entry], "test-suite", 0]],
-        column_names=["org", "namespace", "label_set_id", "input_namespaces", "actor", "removed"],
-        settings=sequential_quorum_insert_settings(),
-    )
+    _shadow_set(ch_client, org, ns, entry)
 
 
 @pytest.mark.slow
