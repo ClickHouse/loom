@@ -137,13 +137,8 @@ async def run_tier[R: TierResult](
     attempted nothing: the entry was not due) the entry gets an ok record only if it
     holds none (`tier_health.owned`), so the tier's records count the entries it owns.
     An entry the tier does not own, or one another Loom instance indexes (no tier of
-    this deployment runs it), drops its record (`tier_health.forget`).
-
-    In both modes the entry's run holds its checkout's lock file from its first git step
-    there, also without waiting (`git_locks.holding`): a process of this host that holds
-    it, a git job that outlived its worker included, makes the entry a skip too, and
-    under it a git lock a stopped git left there is removed once it is older than the
-    git steps' timeout."""
+    this deployment runs it), drops its record (`tier_health.forget`). In both modes an
+    entry whose checkout another process works in is a skip too (`_visit`)."""
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
 
@@ -255,11 +250,13 @@ async def _visit[R: TierResult](
     *,
     entry_locked: bool,
 ) -> None:
-    """Run one entry under what it holds (`_entry_held`) and, inside that, from its first
-    git step to its end, its `producer` checkout's lock (`git_locks.holding`), taken
-    without waiting: a held entry or checkout is a skip, any other failure the entry's
-    error. A run that applied a delta or failed is noted with how long it took
-    (`_note_run`). The mirror sweep keeps the entry's mirror and checkout while it runs
+    """Run one entry under what it holds (`_entry_held`) and, inside that, its `producer`
+    checkout's lock (`git_locks.holding`), taken without waiting once the tier accepted the
+    checkout (`_prepare_checkout`) or at its first git step there: a held entry or checkout
+    is a skip, any other failure the entry's error. Under that lock a git lock a stopped git
+    left in the checkout is removed once it is older than the git steps' timeout
+    (`git_locks.before_git`). A run that applied a delta or failed is noted with how long it
+    took (`_note_run`). The mirror sweep keeps the entry's mirror and checkout while it runs
     (`shards.running`)."""
     applied, failed, started = result.deltas_applied, len(result.errors), time.monotonic()
     checkout = checkout_for(cfg, producer)
@@ -595,9 +592,10 @@ def _share_mirror_packs(checkout: Path, bare: Path) -> None:
 
 
 def _prepare_checkout(checkout: Path, bare: Path) -> str | None:
-    """Initialize only empty directories; an existing tree must own its Git root. With
-    `code_compiler_share_mirror_packs`, a valid checkout shares the mirror `bare`'s
-    packs (`_share_mirror_packs`)."""
+    """Initialize only empty directories; an existing tree must own its Git root. A pass
+    `holding` the checkout takes its lock once it is valid (`git_locks.take`: `CheckoutHeld`
+    when another process holds it). With `code_compiler_share_mirror_packs`, a valid
+    checkout shares the mirror `bare`'s packs (`_share_mirror_packs`)."""
     from server.code.app.index.gitrepo import auth_env
 
     if not checkout.exists():
@@ -628,6 +626,8 @@ def _prepare_checkout(checkout: Path, bare: Path) -> str | None:
         return f"checkout unavailable: {caller_text(e)}"
     except subprocess.TimeoutExpired:
         return "checkout Git command timed out"
+    # Accepted: a checkout another process holds is a skip before anything is written.
+    git_locks.take(checkout)
     if settings.code_compiler_share_mirror_packs:
         _share_mirror_packs(checkout, bare)
     return None

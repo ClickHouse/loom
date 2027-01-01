@@ -67,6 +67,9 @@ FORWARDED_WITHHELD = b"output withheld: a forwarded value is too short to mask r
 # How long a killed job's pipes may stay open. Outside the sandbox a process that
 # left the job's session (setsid) can hold them for as long as it runs.
 _REAP_GRACE_S = 5.0
+# How long past its own timeout a job that holds a lock (`hold_fds`) runs, then how long
+# after the SIGTERM it gets before the SIGKILL, when no worker is left to end it.
+_HELD_JOB_GRACE_S = 30
 
 # Read-only from the host: programs, libraries, CA certificates and the user
 # database ssh and git look themselves up in. Nothing else of /etc.
@@ -926,9 +929,10 @@ class JobOptions(TypedDict, total=False):
     (`compiler_tier.forwarded_values`); each is masked in every spelling
     `output_mask.spellings` gives, in stdout and stderr alike. When one is too short to
     mask (`output_mask.maskable`), both read FORWARDED_WITHHELD instead.
-    `hold_fds`: descriptors a plain or Seatbelt job inherits, so that a lock they hold
-    lasts as long as any process of the job (a checkout's lock, `git_locks`): such a job
-    can outlive its worker. A bwrap job cannot, and gets none."""
+    `hold_fds`: descriptors a plain or Seatbelt job inherits, so that a lock they hold lasts
+    as long as any process of the job (a checkout's lock, `git_locks`): such a job can
+    outlive its worker, so it also ends itself past its timeout (`_deadline_argv`). A bwrap
+    job cannot outlive it, and gets none."""
 
     env: Required[Mapping[str, str]]
     timeout_s: Required[float]
@@ -1055,12 +1059,30 @@ async def _start_seatbelt(
     profile = _seatbelt_profile(writable, readonly, network)
     relay = (listener.fileno(),) if listener is not None else ()
     return await asyncio.create_subprocess_exec(
+        *_deadline_argv(job),
         *_seatbelt_argv(argv, profile),
         env=env,
         cwd=job.get("cwd") or scratch,
         pass_fds=(*relay, *job.get("hold_fds", ())),
         **_pipes(job),
     )
+
+
+def _deadline_argv(job: JobOptions) -> list[str]:
+    """For a job that holds a lock (`hold_fds`), coreutils' `timeout` ending its process
+    group `_HELD_JOB_GRACE_S` past the job's own timeout, so a job that outlived its worker
+    keeps the lock at most a minute longer than the worker would have let it run. While the
+    worker lives its own kill comes first. Nothing for any other job, or where `timeout` is
+    not on PATH (stock macOS)."""
+    if not job.get("hold_fds") or (timeout := _timeout()) is None:
+        return []
+    limit = job["timeout_s"] + _HELD_JOB_GRACE_S
+    return [timeout, "-k", str(_HELD_JOB_GRACE_S), f"{limit:.0f}"]
+
+
+@functools.cache
+def _timeout() -> str | None:
+    return shutil.which("timeout")
 
 
 def _pipes(job: JobOptions) -> dict[str, Any]:
@@ -1344,6 +1366,7 @@ async def _run_plain(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResul
         env, secrets = await git_proxy.job_env(env, job["network_git"])
     proc = await asyncio.create_subprocess_exec(
         *oom_argv(),
+        *_deadline_argv(job),
         *argv,
         env=env,
         cwd=job.get("cwd"),

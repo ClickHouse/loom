@@ -11,6 +11,7 @@ import fcntl
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -121,10 +122,8 @@ async def _ts_steps(repo: Any, cfg: Any, result: _Result) -> None:
         return
     target = git(bare, "rev-parse", "main").strip()
     fetch_s = compiler_tier.fetch_timeout_s()
-    await compiler_tier.git(
-        checkout, *compiler_tier.checkout_fetch_args(bare, target), local_remote=bare,
-        timeout_s=fetch_s,
-    )  # fmt: skip
+    fetch = compiler_tier.checkout_fetch_args(bare, target)
+    await compiler_tier.git(checkout, *fetch, local_remote=bare, timeout_s=fetch_s)
     await compiler_tier.git(checkout, "checkout", "--force", target, timeout_s=fetch_s)
     result.deltas_applied += 1
 
@@ -281,8 +280,9 @@ async def test_a_git_job_that_outlived_its_worker_keeps_the_checkout_until_it_ex
 async def test_a_second_pass_of_this_process_skips_the_checkout_the_first_holds(
     world: _World,
 ) -> None:
-    """The first pass holds the checkout from its fetch on; a stale lock that shows up
-    while it waits is its own to judge at its next step, not the second pass's."""
+    """The first pass holds the checkout from the moment it accepted it; a stale lock
+    that shows up while it waits is its own to judge at its next step, not the second
+    pass's."""
     fetched, release = asyncio.Event(), asyncio.Event()
 
     async def blocked_after_fetch(repo: Any, cfg: Any, result: _Result) -> None:
@@ -303,6 +303,69 @@ async def test_a_second_pass_of_this_process_skips_the_checkout_the_first_holds(
     release.set()
     done = await first
     assert not done.errors and not index_lock.exists() and _head(world) == world.target
+
+
+@pytest.mark.asyncio
+async def test_each_git_step_of_a_pass_hands_its_job_the_checkout_lock(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass's own git jobs inherit the checkout lock, so one that outlives a killed
+    worker keeps the checkout; outside a pass a git step hands none."""
+    steps: list[tuple[str, list[int]]] = []
+    run_job = compiler_tier.run_job
+
+    async def observed(argv: list[str], **job: Any) -> Any:
+        held = [os.fstat(fd).st_ino for fd in job.get("hold_fds", ())]
+        steps.append((argv[argv.index("maintenance.auto=false") + 1], held))
+        return await run_job(argv, **job)
+
+    monkeypatch.setattr(compiler_tier, "run_job", observed)
+    result = await _pass(world.cfg, _Store())
+    assert not result.errors and result.deltas_applied == 1
+    lock = os.stat(world.git_dir / CHECKOUT_LOCK).st_ino
+    assert steps == [("fetch", [lock]), ("checkout", [lock])]
+
+    steps.clear()
+    await compiler_tier.git(world.checkout, "checkout", "--force", world.first, timeout_s=60)
+    assert steps == [("checkout", [])]
+
+
+@pytest.mark.asyncio
+async def test_a_plain_job_that_holds_a_lock_ends_itself_past_its_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker killed mid-job leaves a git job that nobody waits on or kills: it ends
+    itself a grace past its own timeout, so the lock it inherited is not kept for as
+    long as a stalled network read hangs."""
+    if sandbox._timeout() is None:
+        pytest.skip("coreutils timeout not installed")
+    monkeypatch.setattr(sandbox, "_HELD_JOB_GRACE_S", 1)
+    started: list[Any] = []
+
+    async def worker_gone(proc: Any, job: Any, secrets: Any) -> sandbox.JobResult:
+        started.append(proc)
+        return sandbox.JobResult(0, b"", b"")
+
+    monkeypatch.setattr(sandbox, "_result", worker_gone)
+    lock = tmp_path / "lock"
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        await sandbox.run_job(
+            ["sleep", "30"], env={"PATH": "/usr/bin:/bin"}, timeout_s=1, hold_fds=[fd]
+        )
+    finally:
+        os.close(fd)
+    (proc,) = started
+    try:
+        assert try_lock(str(lock)) is None, "the job holds the lock its caller let go"
+        await asyncio.wait_for(proc.wait(), timeout=15)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    again = try_lock(str(lock))
+    assert again is not None
+    os.close(again)
 
 
 @pytest.mark.asyncio
@@ -342,11 +405,14 @@ async def test_a_bwrap_job_gets_no_held_descriptor_and_a_seatbelt_job_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A bwrap job ends with its worker (--die-with-parent, its own pid namespace), so it
-    needs none; a Seatbelt job can outlive it, as a plain one can."""
+    needs none; a Seatbelt job can outlive it, as a plain one can, so it also ends itself
+    past its timeout."""
     seen: list[tuple[int, ...]] = []
+    argvs: list[tuple[str, ...]] = []
 
-    async def capture(*_argv: Any, **kw: Any) -> Any:
+    async def capture(*argv: str, **kw: Any) -> Any:
         seen.append(tuple(kw["pass_fds"]))
+        argvs.append(argv)
         raise OSError("not started")
 
     monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", capture)
@@ -365,6 +431,10 @@ async def test_a_bwrap_job_gets_no_held_descriptor_and_a_seatbelt_job_does(
     (bwrap,), seatbelt = seen[0], seen[1]
     assert bwrap != held, "bwrap gets its seccomp descriptor alone"
     assert seatbelt == (relay, held)
+    timeout = sandbox._timeout()
+    assert timeout not in argvs[0]
+    if timeout is not None:
+        assert argvs[1][:4] == (timeout, "-k", "30", "35")
 
 
 # ---------------------------------------------------------------------------
@@ -438,7 +508,7 @@ async def test_the_checkout_gc_removes_a_stale_lock_first_and_holds_the_checkout
         return 0
 
     monkeypatch.setattr(mirrors, "_low_priority_git", low_priority_git)
-    packed = _lock(world.git_dir / "packed-refs.lock")
+    _lock(world.git_dir / "packed-refs.lock")
     async with git_locks.holding(world.checkout, WORKER):
         await compiler_tier.gc_tier_checkout(world.cfg, PRODUCER)
     assert runs == [("gc", True, False)]

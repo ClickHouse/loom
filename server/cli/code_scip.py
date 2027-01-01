@@ -162,8 +162,8 @@ def _scip_full_paths(args: argparse.Namespace, cfg: Any) -> tuple[Path, Path, Pa
 
 async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: Any) -> int:
     """One entry's full compiler-tier run; the caller holds the entry lock. The run
-    holds the checkout's lock too (`git_locks.holding`), as the tier's pass does: 1
-    without running when another process holds it."""
+    holds the checkout's lock too (`git_locks.holding`), as the tier's pass does, and
+    returns 1 without running when another process holds it."""
     from server.code.app.index import disk_reserve, git_locks, scip_full, tier_health
     from server.code.app.index.compiler_tier import SANDBOX_REQUIRED_SKIP, unsandboxed_skip
     from server.code.app.index.entry_lock import EntryLockLost

@@ -7,15 +7,16 @@ killed in between leaves the lock, and every later git that needs the file fails
 fails every pass until someone deletes it.
 
 A pass holds `<checkout>/.git/loom-tier-lock` (`CHECKOUT_LOCK`), a whole-file flock, from
-its first git step in the checkout to its end (`holding`), and hands it to each git job
-it starts there (`before_git`, `JobOptions.hold_fds`). That first step comes after the
-tier accepted the checkout, so nothing is written into one it refuses (a `.git` another
-repository shares, a tree the tier did not create). The kernel keeps a flock until the
-last process sharing it exits, across containers, so while a pass holds the lock no git
-Loom started runs in the checkout, a job that outlived its worker included. A lock file
-there that is also older than the timeout of Loom's git steps is one a stopped git
-left: a shell's or an agent's git does not live that long. `remove_stale` removes
-those, and leaves a younger one, whose step then fails as before."""
+the moment the tier accepted the checkout (`take`) to its end (`holding`), and hands it to
+each git job it starts there (`before_git`, `JobOptions.hold_fds`). So nothing is written
+into a checkout the tier refuses (a `.git` another repository shares, a tree the tier did
+not create), and a checkout another process holds is a skip before the pass records a start
+or moves the tree. The kernel keeps a flock until the last process sharing it exits, across
+containers, so while a pass holds the lock no git Loom started runs in the checkout, a job
+that outlived its worker included (such a job ends shortly after its own timeout,
+`sandbox.JobOptions`). A lock file there that is also older than the timeout of Loom's git
+steps is one a stopped git left: a shell's or an agent's git does not live that long.
+`remove_stale` removes those, and leaves a younger one, whose step then fails as before."""
 
 from __future__ import annotations
 
@@ -55,7 +56,7 @@ class _Hold:
     checkout: str  # real path
     who: str
     fd: int | None = None
-    # Whether a take found `.git` there: until then the next git step tries again.
+    # Whether a take found `.git` there: until then the next one tries again.
     settled: bool = False
 
 
@@ -64,10 +65,10 @@ _hold: ContextVar[_Hold | None] = ContextVar("loom_checkout_hold", default=None)
 
 @contextlib.asynccontextmanager
 async def holding(checkout: Path | str, who: str, *, at_once: bool = False) -> AsyncIterator[None]:
-    """Hold `checkout`'s lock from the block's first `before_git` to its end, or with
-    `at_once` from its start (a wrapper that runs no git step itself), when `.git` is a
-    real directory then. `CheckoutHeld` when another process, or another block of this
-    one, holds it. `who` names the holder in the log."""
+    """Hold `checkout`'s lock from the block's first `take` or `before_git` to its end, or
+    with `at_once` from its start (a wrapper that runs no git step itself), when `.git` is a
+    real directory then. `CheckoutHeld` when another process, or another block of this one,
+    holds it. `who` names the holder in the log."""
     hold = _start(checkout, who, at_once=at_once)
     token = _hold.set(hold)
     try:
@@ -79,6 +80,7 @@ async def holding(checkout: Path | str, who: str, *, at_once: bool = False) -> A
 
 
 def _start(checkout: Path | str, who: str, *, at_once: bool) -> _Hold:
+    # Not in `holding`: realpath reads the filesystem, which an async function must not.
     hold = _Hold(os.path.realpath(checkout), who)
     if at_once:
         _take(hold)
@@ -129,19 +131,26 @@ def _not_taken(hold: _Hold, error: OSError) -> None:
     )
 
 
+def take(checkout: Path | str) -> None:
+    """Take the running pass's lock of `checkout` now, the tier having accepted the tree
+    (`compiler_tier._prepare_checkout`), unless the pass took it already. Nothing when the
+    pass is not `holding` `checkout`; `CheckoutHeld` when another holds it."""
+    _held(checkout)
+
+
 async def before_git(checkout: Path | str, bound_s: float) -> tuple[int, ...]:
     """What a git job in `checkout` holds: the running pass's checkout lock, taken now
     when the pass has not yet, once the git locks there at least `bound_s` old are
     removed (`remove_stale`). () when the running pass is not `holding` `checkout`, or
     could not take its lock. `CheckoutHeld` when another holds it."""
-    hold = _taken(checkout)
+    hold = _held(checkout)
     if hold is None or hold.fd is None:
         return ()
     await asyncio.to_thread(remove_stale, Path(hold.checkout, ".git"), bound_s, who=hold.who)
     return (hold.fd,)
 
 
-def _taken(checkout: Path | str) -> _Hold | None:
+def _held(checkout: Path | str) -> _Hold | None:
     """The running pass's hold when it is of `checkout`, its lock taken now when the pass
     has not yet; None when the pass is not `holding` `checkout`."""
     hold = _hold.get()
@@ -152,12 +161,12 @@ def _taken(checkout: Path | str) -> _Hold | None:
     return hold
 
 
-def remove_stale(git_dir: Path, bound_s: float, *, who: str) -> int:
-    """Remove each git lock file in `git_dir` whose mtime is at least `bound_s` ago, and
-    return how many went: `_TOP_LOCKS` at its top, every `*.lock` under its refs/, and
-    the same in each submodule store under its modules/ (as `submodule_stores` finds
-    them). Only regular files are removed, by name relative to a directory opened
-    without following a link, so nothing outside `git_dir` is read or removed.
+def remove_stale(git_dir: Path, bound_s: float, *, who: str) -> None:
+    """Remove each git lock file in `git_dir` whose mtime is at least `bound_s` ago:
+    `_TOP_LOCKS` at its top, every `*.lock` under its refs/, and the same in each submodule
+    store under its modules/ (as `submodule_stores` finds them). Only regular files are
+    removed, by name relative to a directory opened without following a link, so nothing
+    outside `git_dir` is read or removed.
 
     The caller holds the directory's host lock, which every Loom git there holds too, so
     no git Loom started can take a lock here meanwhile; `check_held()` before each
@@ -167,17 +176,15 @@ def remove_stale(git_dir: Path, bound_s: float, *, who: str) -> int:
     try:
         top = os.open(git_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
-        return 0
-    removed = 0
+        return
     try:
-        removed += _remove_in(top, str(git_dir), bound_s, who)
+        _remove_in(top, str(git_dir), bound_s, who)
         for path, dirs, files, fd in _walk(top, "modules"):
             if "HEAD" in files and "objects" in dirs:
-                removed += _remove_in(fd, os.path.join(git_dir, path), bound_s, who)
+                _remove_in(fd, os.path.join(git_dir, path), bound_s, who)
                 dirs[:] = ["modules"] if "modules" in dirs else []
     finally:
         os.close(top)
-    return removed
 
 
 def _walk(folder: int, name: str) -> Iterator[tuple[str, list[str], list[str], int]]:
@@ -187,29 +194,29 @@ def _walk(folder: int, name: str) -> Iterator[tuple[str, list[str], list[str], i
         yield from os.fwalk(name, dir_fd=folder, follow_symlinks=False)
 
 
-def _remove_in(git_fd: int, git_dir: str, bound_s: float, who: str) -> int:
+def _remove_in(git_fd: int, git_dir: str, bound_s: float, who: str) -> None:
     """`remove_stale` of one repository's own locks: its top ones and those under refs/."""
-    removed = sum(_remove_if_stale(git_fd, name, git_dir, bound_s, who) for name in _TOP_LOCKS)
+    for name in _TOP_LOCKS:
+        _remove_if_stale(git_fd, name, git_dir, bound_s, who)
     for path, _, files, fd in _walk(git_fd, "refs"):
         for name in files:
             if name.endswith(".lock"):
-                removed += _remove_if_stale(fd, name, os.path.join(git_dir, path), bound_s, who)
-    return removed
+                _remove_if_stale(fd, name, os.path.join(git_dir, path), bound_s, who)
 
 
-def _remove_if_stale(folder: int, name: str, where: str, bound_s: float, who: str) -> bool:
+def _remove_if_stale(folder: int, name: str, where: str, bound_s: float, who: str) -> None:
     try:
         st = os.stat(name, dir_fd=folder, follow_symlinks=False)
     except OSError:
-        return False
+        return
     age = time.time() - st.st_mtime  # a future mtime is young
     if not stat.S_ISREG(st.st_mode) or age < bound_s:
-        return False
+        return
     check_held()
     try:
         os.unlink(name, dir_fd=folder)
     except FileNotFoundError:
-        return False
+        return
     logger.warning(
         "%s: removed git lock %s (%.0f s old, past the %.0f s bound of a git step); no git "
         "Loom started on this host runs there",
@@ -218,4 +225,3 @@ def _remove_if_stale(folder: int, name: str, where: str, bound_s: float, who: st
         age,
         bound_s,
     )
-    return True

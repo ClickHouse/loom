@@ -11,6 +11,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -493,8 +494,10 @@ async def test_entry_lock_with_a_tier_holds_its_checkout_but_hands_the_command_n
     monkeypatch, tmp_path
 ) -> None:
     """While a pass holds the TypeScript checkout, `entry-lock --tier typescript` runs
-    nothing and exits 75; otherwise it holds the checkout for the run, and a daemon its
-    command leaves behind does not keep it."""
+    nothing and exits 75; otherwise it holds the checkout while its command runs (the
+    command's own try at the lock fails), and a daemon the command leaves behind does
+    not keep it."""
+    import shlex
     import signal
 
     from server.cli import code_scip
@@ -507,23 +510,31 @@ async def test_entry_lock_with_a_tier_holds_its_checkout_but_hands_the_command_n
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [cfg])
     monkeypatch.setattr(_Health, "writes", [])
     monkeypatch.setattr("server.code.store.index.CodeRepo", _Health)
-    pid = tmp_path / "pid"
+    lock, pid = checkout / ".git" / git_locks.CHECKOUT_LOCK, tmp_path / "pid"
+    try_it = (
+        "import fcntl, os, sys; "
+        "fcntl.flock(os.open(sys.argv[1], os.O_RDONLY), fcntl.LOCK_EX | fcntl.LOCK_NB)"
+    )
+    command = tmp_path / "command.sh"
+    command.write_text(
+        # exits 9 when it can take the checkout lock: the wrapper does not hold it
+        f"{shlex.join([sys.executable, '-c', try_it, str(lock)])} 2>/dev/null && exit 9\n"
+        f"sleep 30 >/dev/null 2>&1 &\necho $! > {shlex.quote(str(pid))}\n"
+    )
     args = argparse.Namespace(
-        org="acme",
-        namespace="code-web",
-        tier="typescript",
-        command=["sh", "-c", f"sleep 30 >/dev/null 2>&1 & echo $! > {pid}"],
+        org="acme", namespace="code-web", tier="typescript", command=["sh", str(command)]
     )
     async with git_locks.holding(checkout, "code_scip_ts_delta", at_once=True):
         assert await code_scip._entry_locked(args) == code_scip.ENTRY_HELD_EXIT
     assert not pid.exists() and _Health.writes == []
     try:
         assert await code_scip._entry_locked(args) == 0
-        lock = try_lock(str(checkout / ".git" / git_locks.CHECKOUT_LOCK))
-        assert lock is not None, "the command's daemon keeps the checkout"
-        os.close(lock)
+        free = try_lock(str(lock))
+        assert free is not None, "the command's daemon keeps the checkout"
+        os.close(free)
     finally:
-        os.kill(int(pid.read_text()), signal.SIGKILL)
+        if pid.exists():
+            os.kill(int(pid.read_text()), signal.SIGKILL)
 
 
 _JVM_YIELD = ">> code-web: the code_scip_jvm_delta worker owns the jvm tier — skipping"
