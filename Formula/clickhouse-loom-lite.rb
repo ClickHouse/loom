@@ -18,9 +18,23 @@ class ClickhouseLoomLite < Formula
   preserve_rpath
 
   def install
-    virtualenv_create(libexec, "python3.13", system_site_packages: false)
+    venv = virtualenv_create(libexec, "python3.13", system_site_packages: false)
     system "python3.13", "-m", "pip", "--python", libexec/"bin/python", "install",
            "--only-binary=:all:", "--no-compile", "clickhouse_loom_lite-#{version}-py3-none-any.whl"
+    # Homebrew changes the stub library's ID. The Python helpers must still
+    # load the copy beside them, even when the wheel links to its build path.
+    if OS.mac?
+      require "macho"
+      (venv.site_packages/"chdb").glob("libpybind11nonlimitedapi_chdb_*.dylib").each do |helper|
+        stub = MachO::Tools.dylibs(helper).find do |path|
+          path.start_with?("/") && path.end_with?("/libpybind11nonlimitedapi_stubs.dylib")
+        end
+        next unless stub
+
+        MachO::Tools.change_install_name(helper, stub, "@loader_path/#{File.basename(stub)}")
+        MachO.codesign! helper
+      end
+    end
     bin.install_symlink libexec/"bin/loom", libexec/"bin/clickhouse-loom-lite"
   end
 
