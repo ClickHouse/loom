@@ -1205,8 +1205,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   whose references reach it, or one a link names, or a `package.json` an `extends` entry
   that is no file path looks for, such as the nearest one to its config, a created or
   deleted one included; and of each member a changed `package.json` above it is the
-  nearest one to at either end of the window, as TypeScript reads a file's `type`,
-  `imports` and self-named `exports` from that one; and of every member when a changed
+  nearest one to at either end of the window, or whose indexer runs compile a file it is
+  the nearest one to, wherever the file lies, such as one the member's `include` names in
+  another package, as TypeScript reads a file's `type`, `imports` and self-named
+  `exports` from that one; and of every member when a changed
   `package.json` outside `node_modules` and dot-directories moves a package's `name`,
   `exports`, `types`, `typings`, `typesVersions`, `module` or `main`, from which the
   workspace `paths` rewrite writes an alias into each other member's config, and by which,

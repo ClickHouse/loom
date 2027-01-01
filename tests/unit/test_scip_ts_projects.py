@@ -8518,6 +8518,172 @@ def test_a_hash_import_counts_for_a_project_whose_extends_chain_includes_its_fil
     assert out.returncode == (0 if moves else 1), out.stderr
 
 
+@pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("layout", ["sibling-base", "inherited-files", "own-include-first"])
+def test_a_manifest_selects_a_project_that_lists_a_file_it_is_nearest_to(
+    tmp_path: Path, layout: str, rewrite: bool
+) -> None:
+    """`app`'s config builds `lib`'s `src/use.ts`, which imports `#feature`, and no
+    `node_modules` links to `lib`. The window changes `packages/lib/package.json` alone, to
+    map `#feature` to `./src/two.js` in place of `./src/index.js`, which moves that import
+    (tsc 5.9.3 `--traceResolution`), so it selects `app`, whose directory the manifest is
+    neither in nor above. Where `app`'s own `include` leaves `lib` out it selects none."""
+    configs, listed = _APP_CONFIGS[layout]
+
+    def manifest(target: str) -> None:
+        data = {"name": "@x/lib", "imports": {"#feature": target}}
+        _write(tmp_path, "packages/lib/package.json", json.dumps(data))
+
+    manifest("./src/index.js")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    for rel, config in configs.items():
+        _write(tmp_path, rel, json.dumps(config))
+    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/lib/src/two.ts", "export const f = 2;\n")
+    _write(tmp_path, "packages/lib/src/use.ts", 'import { f } from "#feature";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    manifest("./src/two.js")
+    _commit(tmp_path, "retargeted")
+    flags = ["--base", base, *(["--workspace-paths"] if rewrite else []), "--", "packages/app"]
+    for cmd in ("has-config", "filter"):
+        out = _run(cmd, tmp_path, "packages/lib/package.json", *flags)
+        assert out.returncode == 0, out.stderr
+    assert out.stdout == (b"packages/app\0" if listed else b"")
+
+
+_LIB, _NESTED, _ABOVE = (f"packages/{at}package.json" for at in ("lib/", "lib/src/", ""))
+
+
+@pytest.mark.parametrize(
+    ("held", "changed", "window", "selected"),
+    [
+        ([_LIB, _NESTED], _LIB, "edited", []),
+        ([_LIB, _NESTED], _NESTED, "edited", ["packages/app"]),
+        ([_LIB, _NESTED], _NESTED, "deleted", ["packages/app"]),
+        ([_LIB], _NESTED, "added", ["packages/app"]),
+        ([_LIB], _LIB, "deleted", ["packages/app"]),
+        ([_LIB, _ABOVE], _ABOVE, "edited", []),
+        ([_ABOVE], _ABOVE, "edited", ["packages/app"]),
+        ([_LIB, "packages/lib/test/package.json"], "packages/lib/test/package.json", "edited", []),
+        (["node_modules/dep/package.json"], "node_modules/dep/package.json", "edited", []),
+        (["node_modules/up/package.json"], "node_modules/up/package.json", "edited", ["tools"]),
+        (["node_modules/package.json"], "node_modules/package.json", "edited", ["tools"]),
+        ([_LIB], "packages/app/package.json", "edited", ["packages/app"]),
+        ([_LIB], "packages/web/package.json", "edited", ["packages/web"]),
+    ],
+    ids=[
+        "past-a-nearer-one",
+        "nearer-one",
+        "nearer-one-deleted",
+        "nearer-one-added",
+        "deleted",
+        "above-past-a-nearer-one",
+        "above",
+        "beside-the-listed-directory",
+        "dependency-not-listed",
+        "dependency-listed",
+        "above-a-dependency-listed",
+        "the-project-s-own",
+        "another-project-s",
+    ],
+)
+def test_a_manifest_selects_the_projects_that_list_a_file_in_its_scope_alone(
+    tmp_path: Path, held: list[str], changed: str, window: str, selected: list[str]
+) -> None:
+    """`app` lists its own `src` and `../lib/src`, `web` its own `src`, and `tools` a file of
+    the dependency `up` in the checkout's `node_modules`, which git tracks. A window that
+    edits, adds or deletes one `package.json` selects the projects that list a file it is
+    the nearest one to at either end, one in a `node_modules` or above it included (tsc
+    5.9.3, `getPackageScopeForPath`), and no other."""
+    for project, config in {
+        "packages/app": {"include": ["src", "../lib/src"]},
+        "packages/web": {"include": ["src"]},
+        "tools": {"files": ["../node_modules/up/src/u.ts"]},
+    }.items():
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps(config))
+    for directory in ("packages/app", "packages/web", "tools"):
+        _write(tmp_path, f"{directory}/package.json", json.dumps({"private": True}))
+    for name in ("packages/app/src/a", "packages/web/src/w", "packages/lib/src/use"):
+        _write(tmp_path, f"{name}.ts", "export const a = 1;\n")
+    _write(tmp_path, "packages/lib/test/t.ts", "export const t = 1;\n")
+    for name in ("up/src/u", "dep/src/d"):
+        _write(tmp_path, f"node_modules/{name}.ts", "export const d = 1;\n")
+    for manifest in held:
+        _write(tmp_path, manifest, json.dumps({"imports": {"#feature": "./one.js"}}))
+    base = _commit(tmp_path, "base")
+    if window == "deleted":
+        (tmp_path / changed).unlink()
+    else:
+        _write(tmp_path, changed, json.dumps({"imports": {"#feature": "./two.js"}}))
+    _commit(tmp_path, window)
+    listed_as = "--deleted-file-list" if window == "deleted" else "--changed-file-list"
+    projects = ["packages/app", "packages/web", "tools"]
+    out = _run("filter", tmp_path, changed, "--base", base, "--", *projects, listed_as=listed_as)
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == selected
+
+
+@pytest.mark.parametrize(
+    ("case", "projects", "selected"),
+    [
+        ("directory-link", ["packages/app"], ["packages/app"]),
+        ("linked-manifest", ["packages/app"], ["packages/app"]),
+        ("referenced", ["packages/app"], ["packages/app"]),
+        ("referenced-member", ["packages/app", "packages/lib"], ["packages/lib"]),
+        ("listed-by-two", ["packages/app", "packages/lib"], ["packages/app", "packages/lib"]),
+        ("refused", ["packages/app"], []),
+    ],
+    ids=[
+        "directory-link",
+        "linked-manifest",
+        "referenced",
+        "referenced-member",
+        "listed-by-two",
+        "refused",
+    ],
+)
+def test_a_manifest_selects_each_member_whose_runs_compile_a_file_in_its_scope(
+    tmp_path: Path, case: str, projects: list[str], selected: list[str]
+) -> None:
+    """`packages/lib/package.json` is the nearest one to `lib`'s `src/use.ts`. `app` lists
+    that file through its own directory link `linked`, or the manifest is a link to
+    `packages/lib.json`, which the window changes in its place. Or `app` references `lib`,
+    whose project runs for `app` where no member names it, and for `lib` alone where one
+    does, or each of the two lists the file. A project whose config holds a diagnostic,
+    which scip-typescript refuses, is selected for none."""
+    include = {
+        "directory-link": ["linked/src"],
+        "referenced": ["src"],
+        "referenced-member": ["src"],
+    }
+    config: dict[str, Any] = {"include": include.get(case, ["src", "../lib/src"])}
+    if case.startswith("referenced"):
+        config["references"] = [{"path": "../lib"}]
+    if case == "refused":
+        config["compilerOptions"] = {"module": "none such"}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/package.json", json.dumps({"private": True}))
+    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "packages/lib/src/use.ts", "export const u = 1;\n")
+    if case in ("referenced", "referenced-member", "listed-by-two"):
+        leaf = {"compilerOptions": {"composite": True}, "include": ["src"]}
+        _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(leaf))
+    if case == "directory-link":
+        (tmp_path / "packages/app/linked").symlink_to("../lib")
+    changed = "packages/lib/package.json"
+    if case == "linked-manifest":
+        (tmp_path / changed).symlink_to("../lib.json")
+        changed = "packages/lib.json"
+    _write(tmp_path, changed, json.dumps({"imports": {"#feature": "./one.js"}}))
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, changed, json.dumps({"imports": {"#feature": "./two.js"}}))
+    _commit(tmp_path, "retargeted")
+    out = _run("filter", tmp_path, changed, "--base", base, "--", *projects)
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == selected
+
+
 _LIB_INDEX = {"name": "@x/lib", "exports": {".": "./src/index.js"}}
 
 

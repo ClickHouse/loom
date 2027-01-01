@@ -33,10 +33,12 @@ cannot read it fails with a message. This module turns the oracle into:
   import a package's own files make by its name, or a `#` import, adds the members
   whose configs make it (`sources_moved_for`). A changed source
   that lies in no member's directory selects the members whose compiler file
-  list holds it, and a changed or deleted config the members that run each
-  project that can own a file it listed, or one a reference it dropped named
-  (`taken_over`); a file it leaves to a project whose config scip-typescript
-  refuses, which no run indexes, is written out for the converter to skip.
+  list holds it, a changed `package.json` those whose runs compile a file it is
+  the nearest one to (`_scoped_runs`), and a changed or deleted config the
+  members that run each project that can own a file it listed, or one a
+  reference it dropped named (`taken_over`); a file it leaves to a project whose
+  config scip-typescript refuses, which no run indexes, is written out for the
+  converter to skip.
 * `plan`: each project of the members' reference closures runs once; a
   project with references runs through a generated config that extends it
   without them, and the merge is told which members' walks reached each run.
@@ -2089,9 +2091,10 @@ _ALIAS_FIELDS = ("name", "exports", "types", "typings", "typesVersions", "module
 # The fields the imports of a package's own files resolve by, a `#` import (`imports`) and
 # the conditions of the format `type` gives them: they move another member's program where
 # a link it reads leads to those files (`sources_moved_for`, `_Links.leads_into`), and the
-# members whose nearest manifest it is (`_nearest_above`). A limit: a member that reaches
-# them through a `paths` alias alone, its own or the rewrite's, moves too, but the check,
-# which reads no member's import specifiers, does not select it
+# members whose directory, or a file their runs compile, it is the nearest manifest to
+# (`_nearest_above`, `_scoped_runs`). A limit: a member that reaches them through a `paths`
+# alias alone, its own or the rewrite's, moves too, but the check, which reads no member's
+# import specifiers, does not select it
 _SCOPE_FIELDS = ("imports", "type")
 
 # The fields the compiler tells two copies of one package apart by (its package id): a
@@ -5048,18 +5051,21 @@ def members_listing(
     """The members whose runs emit a changed source's document as the merge keeps it, or
     that of a file one of `owners` owns (`taken_over`): the document comes from the
     project `ownership_of` names, wherever the file lies, and the plan says which members
-    run that project (`ProjectRun.emitter`). `select_projects_for_delta` looks only at
-    directories, and a config may list a file from anywhere."""
+    run that project (`ProjectRun.emitter`). Also those a run of which compiles a file a
+    changed `package.json` is the nearest one to (`_scoped_runs`). The directory rule,
+    `select_projects_for_delta`, reads neither, and a config may list a file from
+    anywhere."""
     owner_of = ownership_of(tree, checkout, projects)
     wanted = {
         *owners,
         *(owner_of.get(posix_path(path)) for path in changed_paths if is_typescript_path(path)),
     }
     runs, merge = plan_project_runs(checkout, projects, tree=tree)
+    scoped = _scoped_runs(tree, checkout, runs, changed_paths)
     emitting = {
         member
         for index, member in merge
-        if project_identity(runs[index].emitter, checkout) in wanted
+        if index in scoped or project_identity(runs[index].emitter, checkout) in wanted
     }
     # the plan holds no run of a member the harness indexes through a config it generates
     emitting.update(
@@ -5068,6 +5074,45 @@ def members_listing(
         if project_identity(member, checkout) in wanted
     )
     return [project for project in projects if project in emitting]
+
+
+def _scoped_runs(
+    tree: _Tree, checkout: Path, runs: list[ProjectRun], changed_paths: Iterable[str]
+) -> set[int]:
+    """The indexes of `runs` that compile a file one of `changed_paths` is the nearest
+    `package.json` to at either end of the window, wherever the file lies: the compiler
+    resolves the file's `#` imports and its package's own name by that manifest and reads
+    its `type` there, as `_nearest_above` reads for a member's own directory. The files are
+    those the run's config lists, or a generated config's own (`residual_files`), each at
+    the path it lists: one below a link to a directory has the manifest the link leads to
+    (`_reported_names`), and one in a `node_modules` the manifests above that too (tsc
+    5.9.3, `getPackageScopeForPath`). A run whose config scip-typescript refuses counts for
+    none, as it would fail (`taken_over`)."""
+    manifests = {p for p in map(posix_path, changed_paths) if Path(p).name == "package.json"}
+    if not manifests:
+        return set()
+    root = checkout.resolve()
+
+    @functools.cache
+    def scoped(directory: PurePosixPath) -> bool:
+        manifest = checkout / directory / "package.json"
+        if not manifests.isdisjoint(_reported_names(manifest, checkout, root)):
+            return True  # the nearest at the head, or at the base where the head lacks it
+        if directory == directory.parent or os.path.isfile(manifest):
+            return False
+        return scoped(directory.parent)
+
+    def files(run: ProjectRun) -> Iterable[str]:
+        entry = tree.entry(_member_config(run.emitter, checkout))
+        if entry is None or not entry["parsed"] or entry["errors"]:
+            return ()
+        return entry["fileNames"] if run.residual_files is None else run.residual_files
+
+    return {
+        index
+        for index, run in enumerate(runs)
+        if any(scoped(PurePosixPath(name).parent) for name in files(run))
+    }
 
 
 class ProjectRun(NamedTuple):

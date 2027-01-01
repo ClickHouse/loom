@@ -1517,6 +1517,38 @@ def test_an_imports_change_in_a_package_json_above_a_member_reindexes_that_membe
     assert "--changed-files" not in _convert_args(log)
 
 
+@pytest.mark.parametrize("rewrite", ["0", "1"], ids=["linked", "rewrite"])
+def test_an_imports_change_in_a_package_json_of_a_listed_file_reindexes_the_member_listing_it(
+    tmp_path: Path, rewrite: str
+) -> None:
+    """`packages/app`, the one member, includes `../shared/src`, whose `use.ts` imports
+    `#feature` through `packages/shared/package.json`, in no member's directory and above
+    none: moving its target selects `app` and converts its whole index, though no
+    TypeScript file changed."""
+    repo = tmp_path / "repo"
+    manifest = {"name": "@x/shared", "imports": {"#feature": "./src/index.js"}}
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": [{"path": "packages/app"}]}),
+        "packages/app/package.json": json.dumps({"name": "@x/app"}),
+        "packages/app/tsconfig.json": json.dumps({"include": ["../shared/src"]}),
+        "packages/shared/package.json": json.dumps(manifest),
+        "packages/shared/src/index.ts": "export const f = 1;\n",
+        "packages/shared/src/two.ts": "export const f = 2;\n",
+        "packages/shared/src/use.ts": 'import { f } from "#feature";\nexport const u = f;\n',
+    }
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    base = _commit(repo, "feature to index")
+    manifest["imports"] = {"#feature": "./src/two.js"}
+    (repo / "packages/shared/package.json").write_text(json.dumps(manifest))
+    head = _commit(repo, "feature to two")
+    log = _run(tmp_path, repo, base, head, {"SCIP_TS_PATHS": rewrite})
+    assert _targets(_runs(log)) == ["packages/app"]
+    assert "--changed-files" not in _convert_args(log)
+
+
 @pytest.mark.parametrize("change", ["edit", "delete"])
 @pytest.mark.parametrize("layout", ["umbrella", "workspace"])
 def test_a_change_to_a_config_a_member_extends_converts_every_member(
