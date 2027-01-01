@@ -1210,10 +1210,11 @@ tombstone heads; save and unsave write saved heads and version rows of the
   projection's versions per key under the same grants, a key any version tombstones left
   out, a turn row that carries a label removal left out as in the migrations' text, and a
   saver shown as the turn's user. The migration runner installs it after a file that
-  redefines the view, once the tables it reads exist, and at the end of every run, when
-  the stored `as_select` differs from the variant formatted by the same server. Under the
-  Postgres authority `pending_names` lists `view:sql_v1_conversations` while it differs,
-  so a boot runs the runner. A ledger holding a file this build lacks keeps its view.
+  redefines the view, once the tables and columns it reads exist, and at the end of every
+  run, when the stored `as_select` differs from the variant formatted by the same server.
+  Under the Postgres authority `pending_names` lists `view:sql_v1_conversations` while it
+  differs, so a boot runs the runner. A ledger holding a file this build lacks keeps its
+  view.
 - **The projection.** It serves every live read, the saved-only scans and the census.
   It has no TTL: its rows leave with retention and erasure. A row says whether its head
   holds a release (`released`), not whose, so a Postgres restore keeps a released head that

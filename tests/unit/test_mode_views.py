@@ -96,11 +96,15 @@ def test_the_variant_leaves_out_tombstoned_turns_and_shows_the_saver() -> None:
 @needs_clickhouse
 def test_the_check_tells_the_variant_from_the_clickhouse_only_text() -> None:
     """The stored SELECT and the variant go through the same formatter: the variant is
-    current, the ClickHouse-only text is stale, and a missing table holds the step back."""
+    current, the ClickHouse-only text is stale, and a missing table or a missing column
+    holds the step back."""
     assert mode_views.stale(_Local(*TABLES, mode_views.statement(NAME))) == []
     assert mode_views.stale(_Local(*TABLES, _clickhouse_only_view())) == [NAME]
     without_states = [t for t in TABLES if "conversation_states" not in t]
     assert mode_views.stale(_Local(*without_states)) == []
+    assert mode_views.stale(_Local(*TABLES)) == [NAME]  # no view yet, every table there
+    before_labels = "ALTER TABLE loom.conversations DROP COLUMN reach_removed"
+    assert mode_views.stale(_Local(*TABLES, before_labels)) == []
 
 
 def test_every_migration_that_defines_the_view_is_detected() -> None:

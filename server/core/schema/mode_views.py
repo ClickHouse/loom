@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 class ModeView:
     select: str  # the Postgres-mode SELECT
     reads: tuple[str, ...]  # the loom tables and views it reads
+    # The `table.column` names it reads that a later file than the table's own adds: a
+    # fresh run reaches a file that redefines the view before the file that adds them.
+    columns: tuple[str, ...] = ()
 
 
 # The SQL surface's scope and restricted namespaces, each source read once per query as a
@@ -96,14 +99,19 @@ MODE_VIEWS: dict[str, ModeView] = {
             "sql_surface_scope",
             "sql_surface_restricted",
         ),
+        columns=("conversations.reach_removed",),
     ),
 }
 
-# How many of the tables the variant reads exist, and whether the stored view is the
-# variant. Both texts go through the same server's formatter, so layout does not count.
+# How many of the tables and columns the variant reads exist, and whether the stored view
+# is the variant. Both texts go through the same server's formatter, so layout does not
+# count.
 _CHECK = """SELECT
     (SELECT count() FROM system.tables
-     WHERE database = {db:String} AND name IN {reads:Array(String)}),
+     WHERE database = {db:String} AND name IN {reads:Array(String)})
+    + (SELECT count() FROM system.columns
+       WHERE database = {db:String}
+         AND concat(table, '.', name) IN {columns:Array(String)}),
     (SELECT countIf(as_select = formatQuerySingleLine({select:String})) FROM system.tables
      WHERE database = {db:String} AND name = {name:String})"""
 
@@ -122,17 +130,18 @@ def redefined(sql: str) -> list[str]:
 
 
 def stale(ch: Client) -> list[str]:
-    """The MODE_VIEWS views not holding their variant whose tables all exist."""
+    """The MODE_VIEWS views not holding their variant whose tables and columns all exist."""
     out = []
     for name, view in MODE_VIEWS.items():
         params = {
             "db": ch_names.database(),
             "reads": list(view.reads),
+            "columns": list(view.columns),
             "select": ch_names.qualify(view.select),
             "name": name,
         }
         present, same = ch.query(_CHECK, parameters=params).result_rows[0]
-        if present == len(view.reads) and not same:
+        if present == len(view.reads) + len(view.columns) and not same:
             out.append(name)
     return out
 

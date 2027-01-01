@@ -929,7 +929,7 @@ def _install_views(ch: Client, names: list[str]) -> None:
 
 def _finish_views(ch: Client, report: LedgerReport) -> int:
     """The end of a run under the migration lease: the variant of each `mode_views` view
-    that lacks it, so a file that redefined the view before its tables existed, or a
+    that lacks it, so a file that redefined the view before what it reads existed, or a
     switch to Postgres with nothing pending, leaves the variant live. 1 when a replace
     fails: the boot then refuses to serve."""
     global FAILED_MIGRATION
@@ -1027,7 +1027,8 @@ def _apply_pending(
         )
         if unpartitioned and (views := mode_views.redefined(f.read_text())):
             # Under Postgres a view the file redefined takes its variant back before the
-            # file is recorded; its tables may not exist yet, and then the run's end does.
+            # file is recorded; a table or a column it reads may not exist yet, and then
+            # a later file that redefines it or the run's end does.
             _install_views(ch, [name for name in mode_views.stale(ch) if name in views])
         record(f)
         print(f"  ✓ {f.name}")
