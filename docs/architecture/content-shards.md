@@ -480,10 +480,11 @@ content namespace's description, hidden-text columns and change note are not rea
 
 ## Postings and term counts
 
-A version's `postings` rows and its `term_df` delta are built in
+A version's `postings` and `pair_postings` rows and its `term_df` delta are built in
 `server/knowledge/domain/content_postings.py`, by a writer's batch before it inserts the
-head, and by a restore or a move's rebuild alike. The version's `chunk_terms` rows (the
-shard's table, not the cell's `loom.chunk_terms`) hold the same terms by chunk.
+head, a restore's included, and by the cutover copy, which recounts `term_df` whole instead
+of adding a delta. The version's `chunk_terms` rows (the shard's table, not the cell's
+`loom.chunk_terms`) hold the same terms by chunk.
 
 A posting is one distinct term of one chunk version. A chunk is split into words as the
 cell's postings split text (`loom.chunk_terms`): lower-cased, between ASCII whitespace and
@@ -511,10 +512,18 @@ order, so a table keyed by the full key reads a posting's document as the range 
 start with those bytes (`content_postings.full_keys`), and a range of posting keys is the
 range of full keys between them.
 
-`pair_postings` holds a chunk's kept-term pairs, two adjacent words its postings keep, with
-the columns and key of `postings`; no writer fills it yet. Every path that carries
-`postings` carries it in the same role and by the same document keys: the batch and its
-log, the cutover copy, a move, a restore and the erasure passes.
+`pair_postings` holds a chunk's kept-term pairs, with the columns and key of `postings`
+(`content_postings.posting_rows`). A pair is two adjacent terms in the chunk's words,
+context then text, once the words that are no term are dropped: "the season of america"
+pairs "the season" and "season america". Its id is the term id of the two terms joined by
+one space, which no word holds, so no pair's id is a word's. A pair row is one distinct pair
+of one chunk version, with the pair's count in the chunk, its level from that count and the
+chunk's length as a term's, the version's access-group index and the chunk's `hidden` flag
+and passage. A chunk with fewer than two terms has no pair, and neither does a chunk with no
+postings; no corpus row is written. Pairs add nothing to `chunk_terms` or `term_df`: they
+have no statistics, and no search reads them yet. Every path that carries `postings` carries
+`pair_postings` in the same role and by the same document keys: the batch and its log, the
+cutover copy, a move, a restore and the erasure passes.
 
 `chunk_terms` holds one row a chunk version: the low 32 bits of each of its term ids
 (`terms`), each term's count in the chunk at the same position (`tfs`) and the chunk's
@@ -1608,7 +1617,7 @@ yet. For a namespace it:
    (`loom.chunk_ivf`, or the chunk row in a derived shadow): its first 1,024 coordinates
    (all of a narrower one) renormalised as int8, inserted in content version order within a
    page. Superseded versions get none, and no vector main holds is embedded again. Live
-   heads get their postings, `chunk_terms` rows, queue rows for chunks main never embedded
+   heads get postings, pairs, `chunk_terms` rows, queue rows for chunks main never embedded
    and the access groups they name. A document is sealed under its source: a mirrored copy's
    by its `source-id:` tag or the `#<id>` its address ends in, any other by its
    `source:<name>` tag, an inactive source or one being deleted included, so that source's
@@ -3018,22 +3027,24 @@ last step. A move an erasure aborted stays unfinished until its target copy is `
    that hold a row, and the empty ones are skipped, such as the years between the queue's
    parked rows, at the epoch, and the rest. A copy is an `INSERT … SELECT` on the target's
    writer service that inserts the source's rows of the range whose hash of every column the
-   target lacks there, so one sent again adds nothing. On one service it reads the source's
-   database; across services it reads through `remoteSecure` (`remote` without TLS) at the
-   source writer's native port (`content_move_native_port`, else 9440 for 8443 and 9000),
-   with the deployment's credentials passed as query parameters. Each range is then checked:
-   of the source's distinct rows in it, how many the target lacks, which must be none, else
-   the range is copied again, up to `content_move_check_attempts` times, past which the run
-   stops. The check compares rows, not a count and a hash of each side: a source row a merge
-   replaced since its copy is not read, so a target that also holds it passes. `postings`,
-   then `pair_postings`, which carry no `ins_time`, are copied the same way once `t0` is
-   read, by ranges of `content_move_postings_rows` of the source's rows of the table in the
-   order of their key's `term`, `level` and `doc_key8`. A read of the source in that order
-   finds the key each range ends at, so the corpus term every chunk has, or a common word,
-   spreads over several ranges, and no statement holds the hashes of more of the target's
-   rows in memory than a range and the rows of one document that share its last key. These
-   ranges are not checked: the source takes writes meanwhile, which no insert time bounds,
-   and step 3 replays every posting and pair the writers logged after the copy read.
+   target lacks there, so one sent again adds nothing. It keeps every row it inserts
+   (`optimize_on_insert = 0`), as the check counts them: a replacing table's insert would
+   keep one row a key. On one service it reads the source's database; across services it
+   reads through `remoteSecure` (`remote` without TLS) at the source writer's native port
+   (`content_move_native_port`, else 9440 for 8443 and 9000), with the deployment's
+   credentials passed as query parameters. Each range is then checked: of the source's
+   distinct rows in it, how many the target lacks, which must be none, else the range is
+   copied again, up to `content_move_check_attempts` times, past which the run stops. The
+   check compares rows, not a count and a hash of each side: a source row a merge replaced
+   since its copy is not read, so a target that also holds it passes. `postings`, then
+   `pair_postings`, which carry no `ins_time`, are copied the same way once `t0` is read, by
+   ranges of `content_move_postings_rows` of the source's rows of the table in the order of
+   their key's `term`, `level` and `doc_key8`. A read of the source in that order finds the
+   key each range ends at, so the corpus term every chunk has, or a common word, spreads
+   over several ranges, and no statement holds the hashes of more of the target's rows in
+   memory than a range and the rows of one document that share its last key. These ranges
+   are not checked: the source takes writes meanwhile, which no insert time bounds, and step
+   3 replays every posting and pair the writers logged after the copy read.
 3. The ranges again from `t0` less the send bound up to the clock now, `t1`: a row inserted
    before `t0` lands within the send bound. The postings and pairs come from the [batch
    logs](content-writers.md#the-batch-log) the writers wrote since an hour before `t0`, what

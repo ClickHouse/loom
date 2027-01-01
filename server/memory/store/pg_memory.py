@@ -32,7 +32,7 @@ import logging
 import math
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -835,21 +835,26 @@ class Barrier:
     marked: int = 0
 
 
-def _parked_exists(kind: Parked | None, *, scoped: bool) -> str:
-    """EXISTS over the parked deliveries of org $1 owing one of the targets $2 (`kind` as
-    `Parked` says; None: any), in the namespaces $3 when `scoped`, read through
-    memory_deliveries_parked, which holds only parked rows."""
+def _parked_kind(kind: Parked | None) -> tuple[str, str]:
+    """The joins and the condition, on alias `d`, that keep the parked deliveries of the
+    kind `kind` names (`Parked`; None: any)."""
     if kind is None:
-        joins, which = "", ""
-    elif kind == "heads":
+        return "", ""
+    if kind == "heads":
         joins = (
             f" JOIN loom.memory_journal j ON {_POINTED}"
             " JOIN loom.memory_current c ON c.org = j.org AND c.memory_id = j.memory_id"
             " AND c.namespace = j.namespace AND c.seq = j.seq"
         )
-        which = " AND c.row->>'tombstoned_at' IS NULL"
-    else:
-        joins, which = "", f" AND d.last_error <> '{PAYLOAD_CLEARED}'"
+        return joins, " AND c.row->>'tombstoned_at' IS NULL"
+    return "", f" AND d.last_error <> '{PAYLOAD_CLEARED}'"
+
+
+def _parked_exists(kind: Parked | None, *, scoped: bool) -> str:
+    """EXISTS over the parked deliveries of org $1 owing one of the targets $2 (`kind` as
+    `Parked` says; None: any), in the namespaces $3 when `scoped`, read through
+    memory_deliveries_parked, which holds only parked rows."""
+    joins, which = _parked_kind(kind)
     in_namespaces = " AND d.namespace = ANY($3::text[])" if scoped else ""
     return (
         f"EXISTS (SELECT 1 FROM loom.memory_deliveries d{joins} WHERE d.org = $1"
@@ -920,7 +925,7 @@ async def barrier(
 
 class Unpublished(NamedTuple):
     """A revision a read of ClickHouse waits for (`unpublished`): one whose delivery owes
-    ClickHouse a target (`marker` 0), or, on self-managed replicas, one whose publication
+    ClickHouse a target (`marker` 0), or, on a replicated ClickHouse, one whose publication
     left a marker (`marker`, its id)."""
 
     namespace: str
@@ -928,53 +933,282 @@ class Unpublished(NamedTuple):
     marker: int
 
 
-# not a setting: the most revisions and markers one wait over chosen revisions reads
-# (`unpublished`); a wait that finds more refuses, as one past its deadline does
+class Pending(NamedTuple):
+    """What `unpublished` found: the revisions a read waits for, and whether one of the
+    revisions it follows holds a parked delivery."""
+
+    revisions: list[Unpublished]
+    parked: bool
+
+
+# not a setting: the most owed deliveries, and the most markers, of each name that one wait
+# over chosen revisions reads (`unpublished`), whoever reads them, and the most of those its
+# caller reads in all; a wait that finds more reads again until its deadline, then refuses,
+# as one past its deadline does. It reads as many parked deliveries of each name, and one
+# that finds more counts one as its caller's
 UNPUBLISHED_MAX: Final = 1000
 
 
+async def unpublished_any(
+    org: str, namespaces: Sequence[str], owed: int, *, marked: bool, parked: bool
+) -> bool:
+    """Whether `namespaces` hold anything `unpublished` could find, whoever reads it: a
+    delivery owing ClickHouse one of the `owed` targets, but a document whose vectors
+    follow, with `marked` a delivery marker of a revision, and with `parked` a parked
+    delivery owing one of `owed`. One statement, each name one probe of
+    memory_deliveries_owed and of memory_deliveries_parked that stops at its first row, and
+    the markers' primary key, so a wait over the revisions its caller reads sends
+    `unpublished` only when there is something to judge. Its answer turns on rows the caller
+    may not read, so that caller runs it as private work."""
+    held = sorted({n for n in namespaces if not pg.unstorable(n)})
+    if pg.unstorable(org) or not held:
+        return False  # Postgres holds no such scope, so nothing of it is owed
+    args: list[Any] = [org, owed, held]
+    found = (
+        "SELECT 1 FROM loom.memory_deliveries d WHERE d.org = g.org AND d.namespace = g.scope "
+        "AND d.targets & $2 <> 0 AND "
+    )
+    each = f"EXISTS ({found}{_OWED_SEARCHABLE})"
+    if parked:
+        each = f"({each} OR EXISTS ({found}{_PARKED_DELIVERY}))"
+    sql = (
+        "SELECT EXISTS (SELECT 1 FROM loom.scope_generations g "
+        f"WHERE g.org = $1 AND g.scope = ANY($3::text[]) AND {each})"
+    )
+    if marked:
+        args.append(list(unconfirmed.DELIVERED))
+        sql += (
+            f" OR EXISTS (SELECT 1 FROM {unconfirmed.TABLE} u WHERE u.org = $1 "
+            "AND u.namespace = ANY($3::text[]) "
+            f"AND u.tbl = ANY(${len(args)}::text[]) AND u.seq IS NOT NULL)"
+        )
+    return bool(await pg.fetchval(sql, *args))
+
+
 async def unpublished(
-    org: str, namespaces: Sequence[str], owed: int, *, marked: bool, scope: LabelScope
-) -> list[Unpublished] | None:
+    org: str,
+    namespaces: Sequence[str],
+    owed: int,
+    *,
+    marked: bool,
+    scope: LabelScope,
+    parked: Parked | None = None,
+) -> Pending | None:
     """The revisions of `namespaces` whose journal row `scope` admits, as
     `label_scope.admits` judges the row a delivery publishes, that a read at their barrier
     waits for: each whose delivery owes ClickHouse one of the `owed` targets, but a document
-    whose vectors follow (`barrier`, `search_backlog`), and with `marked` (self-managed
-    replicas) each delivery marker of them (`unconfirmed.DELIVERED`; a direct write's names
-    no revision). A revision whose journal row is not found is read too. None when there are
-    more than `UNPUBLISHED_MAX`. One statement, for a wait over the revisions its caller
-    reads (`pg_validation.admit_readable`); each listed namespace is one range of
-    memory_deliveries_owed, and of the markers' primary key, and each row found one probe of
-    the journal's. Its condition passes over rows the caller does not read, so that caller
-    runs it as private work."""
-    held = [n for n in namespaces if not pg.unstorable(n)]
+    whose vectors follow (`barrier`, `search_backlog`), and with `marked` (a replicated
+    ClickHouse) each delivery marker of them (`unconfirmed.DELIVERED`; a direct write's
+    names no revision). A revision whose journal row is not found is read too. With
+    `parked`, also whether such a revision holds a parked delivery owing one of `owed`, of
+    the kind `Parked` names; a "heads" revision is judged by its journal row, so one whose
+    row is not found is not, and a delivery parked with PAYLOAD_CLEARED, which never sends,
+    does not count. One statement, for a wait over the revisions its caller reads
+    (`pg_validation.admit_readable`), sent once `unpublished_any` found something. It reads
+    the deliveries and markers name by name: each name is one range of
+    memory_deliveries_owed, of memory_deliveries_parked and of the markers' primary key,
+    each read no further than `UNPUBLISHED_MAX` rows whoever reads them (the parked ones in
+    no order, as their index holds them, so none is sorted, and past those parked with
+    PAYLOAD_CLEARED, which that index does not tell apart), and each row read one probe of
+    the journal's. So no plan scans the deployment's unsettled deliveries through
+    memory_deliveries_due, and a backlog the caller does not read costs at most that many
+    probes a name. None when a name holds more than that many owed deliveries or markers,
+    whoever reads them, or the names hold more than `UNPUBLISHED_MAX` the caller reads in
+    all; a name holding more parked deliveries than that holds a parked one of either kind,
+    whoever reads them. Its condition passes over rows the caller does not read, so that
+    caller runs it as private work."""
+    # Each name once: the statement reads the deliveries once for each name listed.
+    held = sorted({n for n in namespaces if not pg.unstorable(n)})
     if pg.unstorable(org) or not held:
-        return []  # Postgres holds no such scope, so nothing of it is owed
-    args: list[Any] = [org, held, owed]
+        return Pending([], False)  # Postgres holds no such scope, so nothing of it is owed
+    args: list[Any] = [org, owed]
     bind = label_scope.binder(args)
+    names = f"unnest({bind(held)}::text[]) AS n(namespace)"
+    most = bind(UNPUBLISHED_MAX)
+    scanned = bind(UNPUBLISHED_MAX + 1)
     admitted = label_scope.pg_namespaces(
         scope, bind, alias="j", row="payload->'row'", table="loom.memory"
     )
     read = f"(j.seq IS NULL OR {admitted})"
-    sql = (
-        "SELECT d.namespace, d.seq, 0::bigint AS marker FROM loom.memory_deliveries d "
-        f"LEFT JOIN loom.memory_journal j ON {_POINTED} "
-        f"WHERE d.org = $1 AND d.namespace = ANY($2::text[]) AND {_OWED_SEARCHABLE} "
-        f"AND d.targets & $3 <> 0 AND {read}"
+
+    def first(table: str, alias: str, where: str, columns: str, order: str = "") -> str:
+        # The first rows of the name whoever reads them, numbered, so a row past the bound
+        # says the name holds more; the limit inside keeps the planner from merging the
+        # names back into one scan. In `order`, or with '' in the index's own order.
+        ordered = f"ORDER BY {alias}.{order}" if order else ""
+        return (
+            f"(SELECT {columns}, row_number() OVER ({ordered}) AS nth "
+            f"FROM {table} {alias} WHERE {alias}.org = $1 AND {alias}.namespace = n.namespace "
+            f"AND {where} {ordered} LIMIT {scanned}) {alias}"
+        )
+
+    def kept(rows: str, columns: str = "o.namespace, o.seq, o.marker, o.kind") -> str:
+        # The rows `rows` reads of each name that are kept or say the name holds more.
+        return (
+            f"SELECT {columns} FROM {names} CROSS JOIN LATERAL ({rows}) o WHERE o.kind IS NOT NULL"
+        )
+
+    deliveries = first(
+        "loom.memory_deliveries",
+        "d",
+        f"{_OWED_SEARCHABLE} AND d.targets & $2 <> 0",
+        "d.org, d.namespace, d.seq, d.committed_at",
+        "seq",
+    )
+    sql = kept(
+        "SELECT d.namespace, d.seq, 0::bigint AS marker, CASE WHEN d.nth > "
+        f"{most} THEN 'past' WHEN {read} THEN 'owed' END AS kind FROM {deliveries} "
+        f"LEFT JOIN loom.memory_journal j ON {_POINTED}"
     )
     if marked:
-        sql += (
-            f" UNION ALL SELECT u.namespace, u.seq, u.id FROM {unconfirmed.TABLE} u "
-            "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) = "
-            "(u.org, u.namespace, u.seq, u.committed_at) "
-            "WHERE u.org = $1 AND u.namespace = ANY($2::text[]) "
-            f"AND u.tbl = ANY({bind(list(unconfirmed.DELIVERED))}::text[]) "
-            f"AND u.seq IS NOT NULL AND {read}"
+        markers = first(
+            unconfirmed.TABLE,
+            "u",
+            f"u.tbl = ANY({bind(list(unconfirmed.DELIVERED))}::text[]) AND u.seq IS NOT NULL",
+            "u.org, u.namespace, u.seq, u.id, u.committed_at",
+            "id",
         )
-    rows = await pg.fetch(f"{sql} LIMIT {bind(UNPUBLISHED_MAX + 1)}", *args)
-    if len(rows) > UNPUBLISHED_MAX:
+        sql += " UNION ALL " + kept(
+            f"SELECT u.namespace, u.seq, u.id AS marker, CASE WHEN u.nth > {most} THEN 'past' "
+            f"WHEN {read} THEN 'marker' END AS kind FROM {markers} "
+            "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) = "
+            "(u.org, u.namespace, u.seq, u.committed_at)"
+        )
+    if parked is not None:
+        joins = f"LEFT JOIN loom.memory_journal j ON {_POINTED}"
+        which = read
+        if parked == "heads":
+            joins += (
+                " LEFT JOIN loom.memory_current c ON c.org = j.org AND c.memory_id = j.memory_id"
+                " AND c.namespace = j.namespace AND c.seq = j.seq"
+            )
+            which = f"(c.seq IS NOT NULL AND c.row->>'tombstoned_at' IS NULL AND {admitted})"
+        held_parked = first(
+            "loom.memory_deliveries",
+            "d",
+            f"{_PARKED_DELIVERY} AND d.targets & $2 <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}'",
+            "d.org, d.namespace, d.seq, d.committed_at",
+        )
+        # One row, for the first name holding a parked revision it follows or more parked
+        # deliveries than it reads, which nothing drains: a parked one of either kind.
+        sql += (
+            " UNION ALL ("
+            + kept(
+                f"SELECT CASE WHEN d.nth > {most} OR {which} THEN 'parked' END AS kind "
+                f"FROM {held_parked} {joins}",
+                "NULL::text, NULL::bigint, NULL::bigint, o.kind",
+            )
+            + " LIMIT 1)"
+        )
+    # One row past the bound, and the parked row, which does not count toward it.
+    rows = await pg.fetch(f"{sql} LIMIT {bind(UNPUBLISHED_MAX + 2)}", *args)
+    counted = [r for r in rows if r["kind"] != "parked"]
+    if len(counted) > UNPUBLISHED_MAX or any(r["kind"] == "past" for r in counted):
         return None
-    return [Unpublished(r["namespace"], int(r["seq"]), int(r["marker"])) for r in rows]
+    return Pending(
+        [
+            Unpublished(r["namespace"], int(r["seq"]), int(r["marker"]))
+            for r in rows
+            if r["kind"] in ("owed", "marker")
+        ],
+        any(r["kind"] == "parked" for r in rows),
+    )
+
+
+async def other_sets_unpublished(
+    org: str, shadow: str, sets: Iterable[int], tables: Collection[str]
+) -> bool:
+    """Whether `shadow` holds rows ClickHouse may not show yet, on every replica, that may
+    be of a label set other than `sets`: a revision of another set or whose journal row
+    is not found, whose delivery still owes its memory row, is parked owing it (but with
+    PAYLOAD_CLEARED, which never sends), or left a memory row's marker no confirm has
+    seen on every replica; and any unconfirmed marker of a direct write to one of
+    `tables` (the ClickHouse tables the read judges, values of
+    `reads.SHADOW_ROW_TABLES`), which names no revision and so no set. False, with no
+    statement, when `tables` leaves out loom.memory: a delivery publishes there alone,
+    entity summaries leave no marker, and a chunk is judged with its parent's memory
+    rows (`key_holders._judged_tables`). For a read that judges the shadow's rows in
+    `tables` against every set stored now (`key_holders.trace_hits_read`, which judges a
+    run's stored keys too, and `key_holders.names_served`) after a wait that leaves out
+    the revisions its caller does not read, waits for no parked delivery and confirms no
+    direct write's marker: a user's erasure deletes sets without waiting for the rows
+    that carry them, so such a row can still be in flight. One statement whatever it
+    finds, each kind one range of its index: memory_deliveries_owed and the markers'
+    primary key each read no further than `UNPUBLISHED_MAX` + 1 rows, whatever target or
+    table a row names; memory_deliveries_parked, in no order, as far as
+    `UNPUBLISHED_MAX` + 1 parked deliveries owing the memory row and past those parked
+    with PAYLOAD_CLEARED or owing no memory row, which that index does not tell apart.
+    Each row read is one probe of the journal's. A kind holding more than
+    `UNPUBLISHED_MAX` such rows answers True, since the rows past the bound are not
+    judged. It reads set ids alone, and its condition passes over rows the caller does
+    not read, so that caller runs it as private work."""
+    if pg.unstorable(org) or pg.unstorable(shadow):
+        return False  # Postgres holds no such scope, so nothing of it is owed
+    if "loom.memory" not in tables:
+        return False  # nothing Postgres holds bears on the rows judged
+    args: list[Any] = [org, shadow, MEMORY_ROW]
+    bind = label_scope.binder(args)
+    most, scanned = bind(UNPUBLISHED_MAX), bind(UNPUBLISHED_MAX + 1)
+    known = bind(sorted(sets))
+    # A marker names its table without the schema; entity summaries leave none.
+    named = {t.removeprefix("loom.") for t in tables}
+    marked = bind(sorted(named & set(unconfirmed.TABLES)))
+    outside = (
+        "j.seq IS NULL OR NOT coalesce((j.payload->'row'->>'label_set_id')::numeric "
+        f"= ANY({known}::numeric[]), false)"
+    )
+
+    def judged(table: str, alias: str, where: str, counts: str, order: str = "") -> str:
+        # The first rows of the kind in its index, numbered, so a row past the bound
+        # answers; each pointed at its journal row as the wait's read points it
+        # (`unpublished`), a direct write's marker at none; only those `counts` keeps are
+        # judged.
+        ordered = f"ORDER BY {alias}.{order}" if order else ""
+        rows = (
+            f"SELECT {alias}.org, {alias}.namespace, {alias}.seq, {alias}.committed_at, "
+            f"{counts} AS counts, row_number() OVER ({ordered}) AS nth FROM {table} {alias} "
+            f"WHERE {alias}.org = $1 AND {alias}.namespace = $2{where} {ordered} "
+            f"LIMIT {scanned}"
+        )
+        return (
+            f"EXISTS (SELECT 1 FROM ({rows}) d LEFT JOIN loom.memory_journal j ON {_POINTED} "
+            f"WHERE d.nth > {most} OR (d.counts AND ({outside})))"
+        )
+
+    owing = "d.targets & $3 <> 0"
+    kinds = (
+        judged("loom.memory_deliveries", "d", f" AND {_OWED_DELIVERY}", owing, "seq"),
+        judged(
+            "loom.memory_deliveries",
+            "d",
+            f" AND {_PARKED_DELIVERY} AND {owing} AND d.last_error <> '{PAYLOAD_CLEARED}'",
+            "true",
+        ),
+        judged(unconfirmed.TABLE, "u", "", f"u.tbl = ANY({marked}::text[])", "id"),
+    )
+    return bool(await pg.fetchval(f"SELECT {' OR '.join(kinds)}", *args))
+
+
+async def parked_among(
+    org: str, namespace: str, seqs: Sequence[int], owed: int, kind: Parked
+) -> bool:
+    """Whether one of the revisions `seqs` of `namespace` holds a parked delivery owing one
+    of `owed`, of the kind `Parked` names: `parked_in` for the revisions a wait over chosen
+    revisions waited for, one of which may have parked while it ran."""
+    if not seqs or pg.unstorable(org) or pg.unstorable(namespace):
+        return False  # Postgres holds no such scope, so nothing of it is parked
+    joins, which = _parked_kind(kind)
+    return bool(
+        await pg.fetchval(
+            f"SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries d{joins} WHERE d.org = $1 "
+            f"AND d.namespace = $2 AND d.seq = ANY($3::bigint[]) AND {_PARKED_DELIVERY} "
+            f"AND d.targets & $4 <> 0{which})",
+            org,
+            namespace,
+            list(seqs),
+            owed,
+        )
+    )
 
 
 async def parked_in(org: str, namespaces: Sequence[str], owed: int, kind: Parked) -> bool:

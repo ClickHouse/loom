@@ -71,7 +71,6 @@ from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.suite_gate import Held
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import apart_turns, key_slices, pg_memory, protection_gate, refusals
-from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -174,25 +173,19 @@ async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
     revisions its label scope admits alone, found as private work
     (`pg_validation.admit_readable`), so neither the 503 nor what the request counts depends
     on a revision it does not read. The call waits once: one deadline,
-    LOOM_PG_PROJECTION_WAIT_MS from before the waits, bounds both, and the read that finds
-    the revisions the caller reads does not count toward it. The pass waits for the others
-    before it reads them (`_wait_apart`). A revision the caller does not read that
-    ClickHouse lacks is not in the plan, but the apply reads each head from the authority:
-    at a key the call writes, that head is not the one the plan read, so the call leaves the
-    key as gone already (`apply_rollback`)."""
+    LOOM_PG_PROJECTION_WAIT_MS from before the waits, bounds both, and the reads that find
+    the revisions the caller reads do not count toward it (`admit`'s `scope`). The pass
+    waits for the others before it reads them (`_wait_apart`). A revision the caller does
+    not read that ClickHouse lacks is not in the plan, but the apply reads each head from
+    the authority: at a key the call writes, that head is not the one the plan read, so the
+    call leaves the key as gone already (`apply_rollback`)."""
     from server.memory.app.search import pg_validation
 
     if not pg.enabled():
         return
     owed = pg_memory.SEARCHED if documents else pg_memory.MEMORY_ROW
     scope = await reads_scope(org, namespace)
-    apart = [name for name in names(namespace) if scope.leaves_out(name)]
-    whole = [name for name in names(namespace) if name not in apart]
-    deadline = time.monotonic() + settings.pg_projection_wait_ms / 1000
-    if whole:
-        await pg_validation.admit(org, whole, owed=owed, deadline=deadline)
-    with _unseen():
-        await pg_validation.admit_readable(org, apart, owed=owed, scope=scope, deadline=deadline)
+    await pg_validation.admit(org, list(names(namespace)), owed=owed, scope=scope)
 
 
 # not a setting: how long a pass waits for the publication of the names it writes before

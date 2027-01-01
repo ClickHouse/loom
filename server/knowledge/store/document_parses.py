@@ -508,9 +508,10 @@ async def repos_of_namespaces(
     under every name the request's label scope reads (`label_scope.key_sql`) and, for a
     scope that leaves rows out, only those of the documents its condition admits: no
     repository, nor the cut, depends on a document the caller cannot read. That read of
-    the documents is bounded by the addresses of the records scoped to a repository. The
-    read scans the namespaces by their names, so it holds the request's store figures back
-    by its scope (`request_work.decided_scope`)."""
+    the documents is bounded by the addresses of the records scoped to a repository.
+    Both reads take the rows of a hidden document in the granules they read, so the
+    request's store figures are decided by the scope and the org before the statement
+    (`request_work.decided_scope`), whatever it finds."""
     if not namespaces:
         return []
     scope = await request_work.decided_scope(org, namespaces)

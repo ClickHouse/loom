@@ -787,9 +787,10 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     """Version history of one memory_key, newest-first, including
     tombstoned/redacted rows — the audit trail. Read from the append-only mirror
     loom.memory_versions; the RMT rows in loom.memory are not a history — a merge keeps only
-    the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows,
-    a write that answered at its commit among them, reads sequentially when the barrier
-    says so, and leaves out the versions the authority lost (`_lost_versions`).
+    the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows
+    that the caller's label scope admits, a write that answered at its commit among them,
+    reads sequentially when the barrier says so, and leaves out the versions the authority
+    lost (`_lost_versions`).
 
     `since` and `until` keep the revisions recorded in that period, and `cursor`
     continues below the last revision the page before covered. Every page passes the
@@ -875,7 +876,10 @@ async def _memory_history(
         user_id=input.user_id,
         session_id=input.session_id,
     )
-    sequential = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    sequential = await pg_validation.admit(
+        input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, scope=scope
+    )
     reach = input.limit
     lost: list[tuple[str, int]] = []
     while True:

@@ -786,7 +786,7 @@
         "ch_caller_shaped_max_execution_s": {
           "default": 30.0,
           "type": "number",
-          "description": "Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so the loom_reader profile's cap applies."
+          "description": "Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so a read run as the reader user takes the loom_reader profile's cap. It also bounds run.reliance's receipt read, which runs as ch_user under no other ceiling of this group and no profile cap: at 0 that read has only ch_timeout_read_s, and no bound when that is 0 too."
         },
         "ch_caller_shaped_max_memory_bytes": {
           "default": 4000000000,
