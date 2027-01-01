@@ -36516,7 +36516,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_memory_outline_backlinks_op.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1369. **A memory's code links are joined to the row stored under their name with their
+1377. **A memory's code links are joined to the row stored under their name with their
       id** (no migration, no setting, no stored form, no wire field;
       `store.code_links.stored_at`). N matches a link to a memory head by the namespace it
       stores and its memory id wherever links meet heads (the code state of `memory.get`,
