@@ -285,7 +285,7 @@ _RUNTIME_CONDITION = re.compile(
     re.I,
 )
 _EVIDENCE = re.compile(
-    r"\b(?:links?|citations?|cite|call sites?|references?|line numbers?)\b", re.I
+    r"\b(?:links?|citations?|cite|call sites?|references?|lines?|locations?|sources?)\b", re.I
 )
 
 
@@ -386,8 +386,8 @@ def asks_for_behavior_source(query: str) -> bool:
         request = part[len(prefix) :].lstrip(", ")
         text = _runtime_request(prefix, request)
         expanded |= text != request
-        if _source_lookup(text) or (
-            prefix.lower().startswith("including ") and _source_lookup(prefix)
+        if _source_lookup(text) or re.match(
+            r"including\s+(?:[\w-]+\s+){0,3}call sites?\b", prefix, re.I
         ):
             return False
         if ask and " " in text and (text.endswith("?") or ask.start() == 0):
