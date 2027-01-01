@@ -1700,6 +1700,38 @@ first rows can add a row, and its bytes, to what the scan reads. In an org that 
 row it keeps its figures, unless its request is narrowed to a user or a session ([the request
 ledger](#the-request-ledger-of-labelled-rows)).
 
+The reads that list a namespace's documents by its names decide the same way, each before its
+statement, whatever it finds (`request_work.decided_scope`): a page of `knowledge.list` by time
+(`documents.list_with_chunk_counts`, whose `stale`, `rests_on`, draft, protection and hidden-text
+filters are terms of the same statement), a folder's entries (`documents.directory_entries`), a
+stale list's `stale_since` page (`document_marks.stale_page`), and the repositories a stale list,
+`knowledge.inspect` and the document checks read as a namespace's scope
+(`document_parses.repos_of_namespaces`). Each reads the rows of its names in the granules it takes
+and applies the condition after the merge, so a namespace whose only document is hidden from the
+caller reads more rows and bytes than one that holds no document, though both answer the same
+page, folder counts and cursor. A later read of the page's addresses (`documents.list_rows_at`,
+the chunk counts, parse records and marks) reads under the same targets, so the list's decision
+covers it. A `mine` list decides before it reads the stewardship items (`stewardship.attention`),
+so it answers with the figures of a namespace that holds no document. A list of deleted documents
+holds its figures back on every page, since it reads on past the documents removed for privacy.
+
+A `repo` list, and the repository totals of `knowledge.inspect`, find their namespaces in the
+org's open marks of every namespace, with no label condition and whatever namespace the caller
+reads (`marks_read.repo_namespaces`, `document_marks.repo_namespaces_page`, and the mark events
+`event_namespaces` reads), so each holds the request's figures back on every call, before its
+first page. A `repo` list counts a candidate the caller reads toward the cap of 200 only when it
+holds a mark in the repository that its label scope serves, under its name or a shadow of it the
+scope reads, as the stale page keeps one (`document_marks.served_mark_namespaces`): a namespace
+whose marks there are all on documents hidden from the caller is not listed, cuts no other and is
+not noted as `repo_namespaces_capped`. A candidate is a namespace's own name, so only one whose
+own rows the scope leaves out (`LabelScope.leaves_out`) is judged, at most 201 candidates a
+statement; a scope that leaves out no candidate's rows sends no judgement statement for it. Each
+slice's scope is built apart from the request (`namespace_labels.judged_apart`), in memos of its
+own: its label-state reads (the namespaces' incarnations, by key) are sent for each slice, twice
+for a slice judged only in part, and the candidates' scopes note nothing on the request or on the
+run's record. Inspect's repository totals take every candidate the caller reads, with no such
+judgement.
+
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by
 type, digests and profile, and the rule scans of `namespace.audit` and `namespace.validate`
@@ -6013,10 +6045,19 @@ no row holds now and a per-item decision's key whose live row is in the mirror. 
 `namespaces` and `keys` near 5,000 items or keys, such a caller can roughly count a run's
 keys of those two kinds, and a run past a bound answers its memory items unread. That
 residual is accepted, as `run.list`'s is. A caller whose scope may hide a row is handed no
-memory item there, and the bound gives it no such note. The receipt read stays under the
-caller-shaped ceilings, which count every receipt of the run, those of hidden keys included,
-so whether it is refused with 422 follows the run's receipts as a whole. With
-`include_content` each listed revision's text is read through its history's own label check.
+memory item there, and the bound gives it no such note. The receipt read is not
+caller-shaped: it runs as the server's ClickHouse user under none of the caller-shaped row
+and memory ceilings, which count the rows and memory of the whole statement, the receipts of
+the keys left out included, so no 422 follows those receipts. Its time is bounded by the
+caller-shaped time ceiling, or by the read deadline where that is shorter, and by nothing
+when both are 0; a read stopped at that bound answers 504, as one past the read deadline
+does. Its memory grows up to 256 MiB, where its grouping spills to disk, and past it for one
+item's recorded pairs, which do not split. The receipts of hidden keys still add to the
+read's time, so to whether it ends inside the bound and to the call's latency, to whether
+the spill runs out of temporary disk, and, through one item's pairs, to its memory: no 422
+follows them, but a failure past the bound can. With `include_content` the read of the
+listed documents' passages, which takes their receipts alone, stays under the caller-shaped
+ceilings, and each listed revision's text is read through its history's own label check.
 
 `run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
 under a narrowed request too, as it names no key. A client's close counts before it writes
@@ -7432,10 +7473,14 @@ judged by the latest row of its key and turn, the one a merge keeps, or by its t
 where a live row and a tombstone share the whole second of `created_at`: a turn two
 memories of one key link counts for the memory of that row alone, and a link written again
 in a later second than its tombstone counts, merged or not. It reads no turn, so where a
-capture stored a link's turn changes no count. Neither this count nor `memory.backlinks`'s
-`evidence_count` (`evidence_support.key_support_count`) reads the links with sequential
-consistency or the decision settings: each serves no turn, and on a replica that trails a
-retirement it can count a retired link. The rows and bytes all three read grow with
+capture stored a link's turn changes no count. This count and `memory.backlinks`'s
+`evidence_count` (`evidence_support.key_support_count`) read the links with sequential
+consistency and the decision settings too, whatever `LOOM_CH_READ_YOUR_WRITES` says, when
+they read links under a derived shadow's name: on a replica that trails a retirement,
+either would count a retired link beside a version that admits more readers. A retirement
+tombstones links under a shadow's name alone, so a count that reads targets alone, such as
+one of a caller that reads no set of the shadow, reads plainly and costs no sync
+(`evidence_support._counted_reads`). The rows and bytes all three read grow with
 those other rows and their links, so each holds the request's store figures back by the
 scope it reads under ([reading labelled rows](#reading-labelled-rows)); hits that name no
 memory send no statement. Every other read that serves a session's

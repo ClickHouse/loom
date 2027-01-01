@@ -1351,9 +1351,9 @@ class ClickHouseSettings(BaseModel):
     # reconnect can land on the replica that just failed, so a single retry is not enough.
     ch_replica_bound_retries: int = Field(default=2, ge=1, le=5)
     # Ceilings for the reads a caller shapes (code.grep, code.search with a
-    # pattern or globs, memory.aggregate, memory.record.query, run.reliance,
-    # run.revision_runs, run.compare_revisions). A ceiling only lowers the statement's
-    # own value, so no request can widen it; 0 = none.
+    # pattern or globs, memory.aggregate, memory.record.query, run.reliance's read of
+    # document passages, run.revision_runs, run.compare_revisions). A ceiling only lowers
+    # the statement's own value, so no request can widen it; 0 = none.
     # The shipped loom_reader profile (nlp_user_settings.xml) caps these three at
     # their defaults, with a floor no statement can go under (time: 0.05 s,
     # code.grep's statement floor), so none can be set to 0 even in the SQL.
@@ -1362,7 +1362,10 @@ class ClickHouseSettings(BaseModel):
     # clamped to ch_timeout_read_s, which the profile's cap matches).
     # --- caller-shaped read ceilings ---
     # Seconds one caller-shaped read may run (the read class default); 0 = no
-    # ceiling, so the loom_reader profile's cap applies.
+    # ceiling, so a read run as the reader user takes the loom_reader profile's cap. It
+    # also bounds run.reliance's receipt read, which runs as ch_user under no other
+    # ceiling of this group and no profile cap: at 0 that read has only
+    # ch_timeout_read_s, and no bound when that is 0 too.
     ch_caller_shaped_max_execution_s: float = 30.0
     # Bytes of memory one caller-shaped read may use; 0 = no ceiling, so the
     # loom_reader profile's cap applies.
