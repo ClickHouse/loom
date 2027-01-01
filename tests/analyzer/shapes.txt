@@ -2416,6 +2416,7 @@
 3df4469af607	SELECT pr_number, title, author, labels, merged_at, files, assignees, body_excerpt, additions, deletions, merge_commit_sha, (match(title, ?) OR positionCaseInsensitive(body_excerpt, ?) > ? ) AS is_rev
 3df877cedbed	SELECT count() AS metric, groupUniqArray(source_class) AS source_classes FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND agent = {agent:String} AND user_id = {uid:
 3e00482285b2	SELECT count() AS n FROM loom.entity_vectors WHERE org = {org:String} AND namespace = {ns:String}
+3e063209570e	INSERT INTO loom.memory_change_requests SELECT * REPLACE ({to:String} AS namespace, {to_key:String} AS memory_key) FROM (SELECT * FROM loom.memory_change_requests FINAL WHERE org = {org:String} AND na
 3e0920ca0616	SELECT count() AS n FROM loom.code_summaries FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND tombstoned_at IS NULL AND scope_type IN (?) AND summary
 3e0a26c93714	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 3e0e23348848	SELECT DISTINCT from_key, to_key, relation FROM loom.operator_edges FINAL WHERE org = {org:String} AND namespace = {ns:String} AND from_key IN {froms:Array(String)} AND to_key IN {tos:Array(String)} A
@@ -7178,6 +7179,7 @@ b954ca0e2dc9	SELECT count() AS n FROM loom.dataset_rows WHERE (org = {org:String
 b9623cd8a061	SELECT countIf(status = ?) AS undecided, countIf(status = ? AND served) AS pending, countIf(status = ? AND everyone) AS shared, arraySlice(groupArrayIf(toString(memory_id), status = ? AND everyone), ?
 b964d2bd9520	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, content_excerpt, toString(created_at) AS created_at, toString(valid_at) AS valid_at, version, source_class, verified, label_set_i
 b96934aebec6	SELECT memory_type, toString(status) AS status, source_class, count() AS rows, min(updated_at) AS first_at, max(updated_at) AS last_at FROM loom.memory FINAL WHERE org = {org:String} AND (((namespace
+b9699b25d448	SELECT count() AS n FROM loom.memory_change_requests FINAL WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)} AND version > {since:UInt64} AND state != ?
 b96b0a06584e	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
 b96c10d58a07	SELECT org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, tags, label_set_id, input_namespaces, reach_removed FROM loom.memory FINAL PREWHERE (org, namespace, agent, user_
 b9727c212a1b	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
