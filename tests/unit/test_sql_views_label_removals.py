@@ -51,7 +51,7 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clic
 
 MEMORIES, HISTORY = "sql_v1_memories", "sql_v1_memory_history"
 CONVERSATIONS = "sql_v1_conversations"
-NOW = "561_sql_views_leave_out_label_removals.sql"
+NOW = "562_sql_views_leave_out_label_removals.sql"
 # The migration that last stated each view.
 BEFORE = {
     MEMORIES: "549_sql_views_high_row_tags.sql",
