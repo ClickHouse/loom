@@ -1247,8 +1247,8 @@ async def test_a_daily_step_that_fails_fails_the_shard_once_the_rest_of_its_run_
     bounds do not wait on posting deletes, or leaves the shard out of the failed ones, so
     no look runs the step again and its runs wait a whole interval more for the next
     pass, by when the TTL can have taken their keys; when the shard's failure does not name
-    the step, or is logged twice; or when a look while the step keeps failing rewrites the
-    shard the pass rewrote."""
+    the step, or the step's cause goes unlogged once a later step fails too; or when a look
+    while the step keeps failing rewrites the shard the pass rewrote."""
     started = NOW - timedelta(minutes=30)
     last_step = started - timedelta(hours=24)
     _shard_marks(shard, rewrite=_DUE, space=NOW - timedelta(days=30), postings=last_step)
@@ -1282,11 +1282,28 @@ async def test_a_daily_step_that_fails_fails_the_shard_once_the_rest_of_its_run_
         assert step in names, step
     assert names[-1] == "forced_merge" and _rewrite_marked(compaction)
     assert (result.daily_runs, result.shards, result.failed) == (0, 0, [5])
-    assert notes == [("content shard 5", "daily step: RuntimeError: memory limit exceeded")]
+    assert notes == [("content shard 5", "daily step failed")]
     assert [r.getMessage() for r in caplog.records] == [
-        "content compaction: shard 5 left for the next look: "
-        "daily step: RuntimeError: memory limit exceeded"
+        "content compaction: shard 5's daily step failed: memory limit exceeded",
+        "content compaction: shard 5 left for the next look: daily step failed",
     ]
+
+    async def forget_done_waits(_c: Any, _before: datetime) -> int:
+        raise ConnectionError("shard went away")
+
+    # A later step that fails leaves the run first: the step's cause is still logged.
+    kept = content_holds.forget_done_waits
+    monkeypatch.setattr(content_holds, "forget_done_waits", forget_done_waits)
+    notes.clear()
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=cc.log.name):
+        result = await cc.retry(result.failed, result.deferred, started)
+    assert result.failed == [5] and notes == [("content shard 5", "shard went away")]
+    assert [r.getMessage() for r in caplog.records] == [
+        "content compaction: shard 5's daily step failed: memory limit exceeded",
+        "content compaction: shard 5 left for the next look: shard went away",
+    ]
+    monkeypatch.setattr(content_holds, "forget_done_waits", kept)
     # The pass rewrote the shard: each look runs the step again, and no rewrite.
     _shard_marks(shard, rewrite=NOW)
     for _ in range(2):

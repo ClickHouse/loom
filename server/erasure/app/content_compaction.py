@@ -193,11 +193,11 @@ async def compact_shard(
     shard_id: int, result: Result, bound_hours: int, *, since: datetime | None = None
 ) -> None:
     """One run of shard `shard_id` (the daily step, then steps 1 to 8), whose compaction
-    bound is `bound_hours`; with `since`, the daily step and step 6 only if their last one
+    bound is `bound_hours`; with `since`, the daily step and step 6 only if the last of each
     went through before then."""
     ch.set_query_tag("content_compaction")
     c = await content_directory.writer_client(shard_id)
-    daily_error = await _daily_step(c, result, since)
+    daily_error = await _daily_step(c, shard_id, result, since)
     # Read after the daily step, whose deletes can run long: the bound is judged by it.
     now = await store.now(c)
     found = await placements(c, shard_id)
@@ -233,24 +233,24 @@ async def compact_shard(
     result.merged += await vector_codes_merge.forced_merge(shard_id, found.active)
     if daily_error is not None:
         # The next look runs a failed shard again, so the step gets another try within
-        # minutes rather than at the next pass. The message names the step for the log line
-        # and the worker's status row.
-        name = type(daily_error).__name__
-        raise RuntimeError(f"daily step: {name}: {daily_error}") from daily_error
+        # minutes rather than at the next pass.
+        raise RuntimeError("daily step failed") from daily_error
 
 
 async def _daily_step(
-    c: ch.ContentShardClient, result: Result, since: datetime | None
+    c: ch.ContentShardClient, shard_id: int, result: Result, since: datetime | None
 ) -> Exception | None:
-    """The masking pass's daily step on the shard behind `c`, with `since` only if its last
-    one went through before then. Returns what a step that failed raised, which the run
-    raises after its other steps, none of which waits on it, and `_guarded` logs."""
+    """The masking pass's daily step on shard `shard_id`, with `since` only if its last one
+    went through before then. Returns the exception a failed step raised; `compact_shard`
+    fails the shard with it after its other steps, none of which waits on the step."""
     try:
         # The pass's start is the worker's clock and the mark the shard's: a shard clock
         # behind it can run the step twice in a pass, the second with little to delete.
         if since is None or await last_daily_step(c) < since:
             result.daily_runs += await mask_postings(c, await store.now(c))
     except Exception as e:  # noqa: BLE001 — every other step must still meet its bound
+        # Logged here: a later step that fails leaves the run before it raises this one.
+        log.warning("content compaction: shard %d's daily step failed: %s", shard_id, e)
         return e
     return None
 
