@@ -2728,11 +2728,11 @@ async def test_a_capture_whose_recheck_fails_records_its_links_for_repair(
     retires its own links of each row, then records them for the repair, which links only
     while a row stands for the version stored and reads it again, as for a failed link. A
     retirement that fails too stops there and leaves every row to that repair. A key
-    written twice is recorded once, with its newer version and that version's label
-    columns. Fails when the links stay live until the repair runs, a failed retirement
-    keeps the failure unrecorded, or the rows after it are still tried; or when the
-    retirement and the record, which a recheck that failed over heads the capture may not
-    be served leads to, run on its counted work."""
+    written twice is recorded once, with its newer version, that version's label columns
+    and the turns the capture links it to. Fails when the links stay live until the repair
+    runs, a failed retirement keeps the failure unrecorded, or the rows after it are still
+    tried; or when the retirement and the record, which a recheck that failed over heads
+    the capture may not be served leads to, run on its counted work."""
     done: list[Any] = []
     private: list[bool] = []
 
@@ -2765,6 +2765,8 @@ async def test_a_capture_whose_recheck_fails_records_its_links_for_repair(
         tried.append(("retire", SHADOW, "note", SOURCE, [TURN_LATE]))
     assert [d for d in done if isinstance(d, tuple)] == tried
     failures = done[len(tried) :]
+    # A capture with no scoped refs links each row to every turn, with no span.
+    every_turn = {"support_type": "extracted_from", "refs": [[TURN_LATE, 0, 0]]}
     assert [(f["projection"], f["namespace"], f["payload"]) for f in failures] == [
         (
             pf.BELIEF_SOURCES_APART,
@@ -2773,6 +2775,7 @@ async def test_a_capture_whose_recheck_fails_records_its_links_for_repair(
                 "evidence_ids": [TURN_LATE],
                 "memory_ids": [FACT, SOURCE],
                 "versions": {FACT: _at(1), SOURCE: _at(3)},
+                "links": {FACT: every_turn, SOURCE: every_turn},
             },
         )
     ]

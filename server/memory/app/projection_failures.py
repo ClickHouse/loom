@@ -1288,17 +1288,26 @@ async def _retry_apart_links(
             )
     if not at:
         return "version_changed"
-    waiting = await behind_clickhouse(
-        {
-            mid: (
-                (failure.org, failure.namespace, h.agent, h.user_id, h.session_id, h.memory_key),
-                int(h.version),
-            )
-            for mid, h in heads.items()
-            if mid in at
-        },
-        ch=ch,
-    )
+    waiting: set[str] = set()
+    if pg.enabled():  # under the ClickHouse authority the heads are ClickHouse's own
+        waiting = await behind_clickhouse(
+            {
+                mid: (
+                    (
+                        failure.org,
+                        failure.namespace,
+                        h.agent,
+                        h.user_id,
+                        h.session_id,
+                        h.memory_key,
+                    ),
+                    int(h.version),
+                )
+                for mid, h in heads.items()
+                if mid in at
+            },
+            ch=ch,
+        )
     ready = {mid: row for mid, row in at.items() if mid not in waiting}
     if ready:
         await _link_stored(failure, ready, evidence_ids, ch=ch)
