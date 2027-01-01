@@ -100,7 +100,8 @@ def _not_held(
     warehouse: Warehouse | None,
 ) -> str:
     """Why C2 does not hold `shard`, and the command that registers it there: with the
-    services C1 holds for its `warehouse` when C2 has not registered that yet."""
+    services C1 holds for its `warehouse` when C2 has not registered that yet, and the one
+    that records its writer replicas when C1 records more than one."""
     on = f"content shard {shard.shard} of {org!r}"
     if namespaces:
         on += f" (namespaces {', '.join(namespaces)})"
@@ -108,16 +109,21 @@ def _not_held(
         return f"{on} is replaced here by a restore"
     if theirs is not None:
         return f"{on} is another shard here"
-    services = ""
+    services = replicas = ""
     if warehouse is not None:
         services = f" --writer {warehouse.writer} --search {warehouse.search}"
         if warehouse.cloud_service:
             services += f" --cloud-service {warehouse.cloud_service}"
+        if warehouse.writer_replicas > 1:
+            replicas = (
+                f", then `loom content warehouse set --warehouse {shard.warehouse} "
+                f"--writer-replicas {warehouse.writer_replicas} --apply`"
+            )
     dedicated = f" --dedicated --org {org}" if shard.kind == "dedicated" else ""
     add = (
         f"`loom content shard add --warehouse {shard.warehouse} --database {shard.database}"
         f"{services}{dedicated} --target-bytes {shard.target_bytes} --shard {shard.shard} "
-        "--apply`"
+        f"--apply`{replicas}"
     )
     if dedicated:
         return f"{on} is not registered here: register it with {add}"

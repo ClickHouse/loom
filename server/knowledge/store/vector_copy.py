@@ -34,7 +34,7 @@ import numpy as np
 from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import ch_params, ch_stream, label_scope
+from server.core import ch_params, ch_stream, label_scope, request_work
 from server.core.background import bounded_gather
 from server.core.ch import (
     CHClient,
@@ -1112,7 +1112,9 @@ async def candidates(
     the reader may not see out of the shortlist; the keyed read of the hits is the
     authority. It names no shadow: the search reads a shadow's rows by its own method,
     beside (`search._shadow_scan`). Each row holds the namespace, key and distance.
-    The read has `seconds`, in ClickHouse and in this process."""
+    The read has `seconds`, in ClickHouse and in this process. It scans the namespaces by
+    their names, so it holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {
         "org": org,
         "model": model,
@@ -1121,6 +1123,7 @@ async def candidates(
         "c": count,
     }
     scope = label_scope.without_shadows(await label_scope.scope(org, namespaces))
+    await request_work.withhold_store_parts_under(org, scope)
     if cids is not None:
         params["cids"] = [int(c) for c in cids]
     settings = vector_search_settings(

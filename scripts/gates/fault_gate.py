@@ -2,7 +2,7 @@
 (schedule.py), judged by the oracle (oracle.py) on zero violations.
 
     python -m scripts.gates.fault_gate --profile postgres|clickhouse|lite|content
-        --out <dir> [--seed N] [--self-check]
+        --out <dir> [--seed N] [--self-check] [--faults-section <file>]
     python -m scripts.gates.fault_gate --target hosted --rung <name> --out <dir> [--seed N]
 
 The profile picks the deployment (deployment.py) and the faults its mode has: the Postgres
@@ -17,7 +17,10 @@ on the others: each phase has its budget (schedule.py), and their sum is within 
 timeout (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the ledger, the timeline,
 the phase times, the logs and the report (report.json); the exit code is 0 on a pass, 1 on a
 violation, an overrun or an `unproven` entry (a fault that tested nothing or not all it
-should, or no read of a key judged), 2 when setup or the harness failed.
+should, or no read of a key judged), 2 when setup or the harness failed. With
+`--faults-section` a content run also writes its cases as the content scale ladder's faults
+section (cases.py `faults_section`), whatever its outcome: a case it did not judge is not
+held.
 
 `--target hosted` runs the fault timeline against a Postgres-authority cell on hosted
 services at a rung of the validation ladder, at the load of its row in rungs.py, from a Job
@@ -48,6 +51,7 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "sdk" / "python"))
 
 from scripts.gates.testsupport.fault_gate import (
+    cases,
     census,
     hosted,
     oracle,
@@ -300,6 +304,13 @@ def _timeline(
     (out / "timeline.json").write_text(json.dumps(record, indent=2, default=str))
 
 
+def write_faults_section(path: Path, runner: Runner | None) -> None:
+    """The content run's cases as the content scale ladder's faults section; with no runner,
+    since setup failed, none of them held."""
+    section = cases.faults_section(runner.report if runner is not None else {})
+    path.write_text(json.dumps(section, indent=2) + "\n")
+
+
 async def _main(
     args: argparse.Namespace, out: Path, run_id: str, seed: int, phases: tuple[schedule.Phase, ...]
 ) -> int:
@@ -353,6 +364,8 @@ async def _main(
         if runner is not None and wl is not None:
             runner.report["peak_gb"] = round(d.peak_gb, 1)
             write_artifact(out / "report.json", runner)
+        if args.faults_section:
+            write_faults_section(Path(args.faults_section), runner)
     print(json.dumps({"exit": code, "report": str(out / "report.json")}))
     return code
 
@@ -372,7 +385,19 @@ def main() -> int:
         action="store_true",
         help="Plant a violation of each check, expect each named",
     )
+    p.add_argument(
+        "--faults-section",
+        metavar="FILE",
+        help="With --profile content, write its cases as the content scale ladder's faults section",
+    )
     args = p.parse_args()
+    if args.faults_section and (
+        args.target != "local" or args.profile != "content" or args.self_check
+    ):
+        p.error(
+            "--faults-section writes the content profile's cases: it takes --profile content, "
+            "without --self-check"
+        )
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     run_id = args.run_id or secrets.token_hex(4)
