@@ -205,12 +205,13 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   document, which takes a pinned copy too. A purge under an `erasure` cause on an
   earlier build deleted the decision's lineage outright, so the cascade finds the copies
   such a purge left there by the erasure's records: a completed person erasure that
-  listed the decision for its purge, whose copy goes whole, a pinned one too, unless it
-  was written after the erasure began on decisions, and the cascade's own audit of the
-  purge. A person erasure's records last about 90 days after
-  its request, and an audit row can be missing (its write does not fail the purge, and
-  audit retention removes rows), so a copy left by an older purge with neither record
-  stays
+  listed the decision for its purge, whose copy goes whole, a pinned one too, unless the
+  copy was written after the erasure started purging decisions and listed this one; the
+  record of a held document's release that purged it; and the cascade's own audit of the
+  purge. A person erasure's records last about 90 days after its request, a release's 90
+  days after the release, and an audit row can be missing (its write does not fail the
+  purge, and audit retention removes rows), so a copy left by an older purge with no
+  record stays
   ([residue in the derived shadow](../../architecture/decision-lineage.md#residue-in-the-derived-shadow)).
 - When a provider's terms end a source's text, the rows of any writer at a key declared
   `derived_from` such a decision, written since it was mined, are first taken out of

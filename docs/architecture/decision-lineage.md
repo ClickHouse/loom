@@ -1686,51 +1686,70 @@ pass's `deleted`; the subject names no document, since a `deleted` edge keeps no
 A head the purge left is neither audited nor counted, and a key whose history alone is
 left takes no subject: its head was audited when it went.
 
-A purge under an erasure cause, the speaker saga's or the cascade's after an erasure
-removed a document, that takes both names deletes every edge of its keys rather than
-writing them `deleted`, and leaves nothing under either name. One that keeps the row in
-the shadow a person or a process stands behind writes them `deleted`, with the label and
-the restore a purge under any other cause writes, so the pass judges that row. One that
-took the namespace's name alone, on an earlier build or a build N-1 replica
-([rolling upgrades](rolling-upgrades.md), rule 1442), deleted every edge too and left a
-key with no edge at all in the shadow, which its edges cannot tell from a decision whose
-edges the cascade dropped when its documents left with no privacy cause, which stays
-served. Of a page's keys with no edge whose newest version there is over an hour old, the
-worker reads two records of such a purge (`decision_residue.erased`), each counting only
-while that version is at or before it:
+A purge under an erasure cause, the speaker saga's, a speaker erasure's release or mining
+of a held document, or the cascade's after an erasure removed a document, that takes both
+names deletes every edge of its keys rather than writing them `deleted`, and leaves
+nothing under either name. One that keeps the row in the shadow a person or a process
+stands behind writes them `deleted`, with the label and the restore a purge under any
+other cause writes, so the pass judges that row. One that took the namespace's name alone,
+on an earlier build or a build N-1 replica ([rolling upgrades](rolling-upgrades.md), rule
+1442), deleted every edge too and left a key with no edge at all in the shadow, which its
+edges cannot tell from a decision whose edges the cascade dropped when its documents left
+with no privacy cause, which stays served. Of a page's keys with no edge whose newest
+version there is over an hour old, the worker reads three records of such a purge
+(`decision_residue.erased`), each counting only while that version is at or before the
+time it gives:
 
 - A completed speaker erasure's `decision` item (`ledger_reads.decisions_erased`): the key
   in the saga's list of the decisions it purges (`loom.speaker_erasure_items`), under an
   erasure that ClickHouse's ledger (`loom.erasure_requests`, within its live 89 days)
-  holds as a completed speaker erasure, at the start of its decisions step, which its
-  row's `detail` records (`decisions_started_at`, `ledger.decisions_started`, read for the
-  erasures that recorded a key of the page; the request's time on a build before the step
-  recorded it). Under the Postgres authority Postgres's ledger (`loom.erasure_ledger`),
-  which keeps no speaker run's `detail`, and its copy of the items are read too: an
-  erasure either ledger holds unfinished counts for none, and one only Postgres's ledger
-  holds counts from its request. Of several erasures that recorded the key, the latest
-  start counts. The key is taken whole, a frozen row too, as the saga's purge takes every
-  version and copy (`speaker_decisions.purge`).
+  holds as a completed speaker erasure. Its time is the later of the start of the
+  erasure's decisions step, which its row's `detail` records (`decisions_started_at`,
+  `ledger.decisions_started`, read for the erasures that recorded a key of the page; the
+  request's time on a build before the step recorded it), and the item's record in
+  ClickHouse (`speaker_items.recorded_decisions`): the saga purges a key after it records
+  it, a late extraction it finds after the step started too
+  (`speaker_decisions.late_edges`), and a run that records it again purges it again. Under
+  the Postgres authority a read of the items writes back to ClickHouse those it lacks
+  (`speaker_items.page`), which a build before this one stamped at that read, and this one
+  at the request, so there the step's start alone bounds the key. Under that authority
+  Postgres's ledger (`loom.erasure_ledger`), which keeps no speaker run's `detail`, and
+  its copy of the items are read too: an erasure either ledger holds unfinished counts for
+  none, and one only Postgres's ledger holds counts from its request. Of several erasures
+  that recorded the key, the latest time counts. The key is taken whole, a frozen row too,
+  as the saga's purge takes every version and copy (`speaker_decisions.purge`). The ids
+  and keys are bound a form field's worth a statement.
+- A speaker erasure's wait row for a held document that names the key among its
+  `decision_keys` (`ledger_reads.decisions_released`, `hold_waits.speaker_decision_keys`):
+  a decision the release of the document, or a mining of it while it was held
+  (`speaker_saga.after_mined`), purged for the erasure. Its time is the row's newest
+  write. Each write that adds a key is followed by a purge of every key the row names, but
+  a write that adds none (a hold's change, the release's end) is not, so the time may
+  follow the last purge: the key is judged as a residue key of a privacy cause, and a
+  served row with a version there that neither the extractor nor a worker wrote
+  (`decision_sources.written_by_people`) reads as restored and stays, its history
+  redacted.
 - The cascade's audit of its purge: a `decision.cascade` row under the namespace, action
   `deleted`, cause `erasure`, naming the memory id of the key's newest version in the
   shadow (`decision_sources.erasure_purges_audited`, which binds the audit's sort key from
-  the oldest such version on). A process keeps, with its turns in the namespace, when its
-  last whole walk through the shadow's pages started and the memory ids the audit named
-  (`decision_residue.AuditMark`): an id named is not read again, and a later walk's read
-  of a key starts a day before the last whole walk did, or at the key's version, the
-  later. An audit row readable more than a day after its time is found only by a process
-  that had not walked the shadow. The key is judged as a residue key of a privacy cause.
-  The record of a restore went with the edges, so a served row with a version there that
-  neither the extractor nor a worker wrote (`decision_sources.written_by_people`) reads as
-  restored and stays, its history redacted.
+  the oldest such version on). Its time is the audit row's. A process keeps, with its
+  turns in the namespace, when its last whole walk through the shadow's pages started and
+  the memory ids the audit named (`decision_residue.AuditMark`): an id named is not read
+  again, and a later walk's read of a key starts a day before the last whole walk did, or
+  at the key's version, the later. An audit row readable more than a day after its time is
+  found only by a process that had not walked the shadow. The key is judged as a residue
+  key of a privacy cause; the record of a restore went with the edges, so a served row
+  with a version there a person or a process wrote reads as restored and stays, its
+  history redacted.
 
 A key written since its record, one with no record, and one whose head in the shadow is a
 move's tombstone (its line lives under the namespace's name) are left. The records have
 limits. A saga's lives as long as the erasure's ledger row, about 90 days after the
-request, and an audit write fails open and the audit's retention drops rows, so the pass
-finds no record of a purge past those. Each key taken is audited as any residue key,
-`reason: source_removed:erasure`. A speaker erasure of this build counts the rows of the
-keys it purged under both names in its census, and its purge takes both.
+request, a wait row 90 days after its release, and an audit write fails open and the
+audit's retention drops rows, so the pass finds no record of a purge past those. Each key
+taken is audited as any residue key, `reason: source_removed:erasure`. A speaker erasure
+of this build counts the rows of the keys it purged under both names in its census, and
+its purge takes both.
 
 ### Restore
 

@@ -2859,11 +2859,13 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_sources.shadow_edges("acme", "team", ["k1"], ch=c)
     # The records of a purge under the erasure cause of a page's keys with no edge: the
     # cascade's audit of it, and the versions there a person wrote, and a completed speaker
-    # erasure's ledger row, decision items and decisions step's start.
+    # erasure's ledger row, decision items and decisions step's start, and its wait rows'
+    # decision keys.
     await decision_sources.erasure_purges_audited("acme", "team", ["m1"], 0, ch=c)
     await decision_sources.written_by_people("acme", "team", ["k1"], ch=c)
     await ledger.speaker_erasures("acme", ch=c)
     await ledger.decisions_started("acme", ["00000000-0000-0000-0000-0000000000e1"], ch=c)
+    await hold_waits.speaker_decision_keys("acme", ["[]"], ch=c)
     await speaker_items.recorded_decisions(
         "acme", ["00000000-0000-0000-0000-0000000000e1"], "team", ["[]"], ch=c
     )
