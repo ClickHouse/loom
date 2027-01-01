@@ -36847,14 +36847,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `value`. N asks the stored JSON whether the record holds a value; N-1 asks the field
       row alone. They differ for a record whose stored JSON holds members and no value of
       a required field (an empty text, null or no key) beside a `value` row: a rewrite
-      whose record row is written and whose field rows are not leaves one, and a record
-      write that sends a required field as a value with an empty text stores one. N writes
-      such a record again: the field's row `absent` with no evidence id, the JSON as the
-      change holds it, every other field as the rewrite writes it. N-1 answers the 400 for
-      every rewrite of that record that is no erasure, whatever it changes, and writes
-      nothing of the call: the settle of the key's versions
-      (`decision_current.retire_versions`), `unmark_source_gone`, `stamp_said`, the
-      `source_gone` mark of the cascade's restamp, the close of the version before a
+      that empties the field leaves one when its record row is written and its field rows
+      are not, and a record write that sends a required field as a value with an empty
+      text stores one. N writes such a record again: the field's row `absent` with no
+      evidence id, the JSON as the change holds it, every other field as the rewrite
+      writes it. N-1 answers the 400 for every rewrite of that record that is no erasure,
+      whatever it changes, and writes nothing of the call: the settle of the key's
+      versions (`decision_current.retire_versions`), `unmark_source_gone`, `stamp_said`,
+      the `source_gone` mark of the cascade's restamp, the close of the version before a
       history version, the handoff of a governing item, the decision maker backfill, which
       logs it and leaves the key, the write of a version stated again that leaves a
       required text empty, which fails its try, and a person's `confirm` in

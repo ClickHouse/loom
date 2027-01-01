@@ -1726,8 +1726,8 @@ async def restamp_records(
     emptied required field is written `absent`; without it, the write is checked as
     `write_record`'s, and a change that empties a required field beside a stored `value`
     row of the field is refused, with nothing of the call written, while the stored
-    record's JSON holds a value of it, and while that JSON reads as no object with a
-    member; beside a JSON with members that holds no value of it, the field is written
+    record's JSON holds a value of the field, or reads as no object with a member;
+    beside a JSON with members that holds no value of the field, the field is written
     `absent`. In either form a value a change brings is judged as a write's, and one the
     stored record already holds that its field refuses is carried, not refused: a field
     row that holds it is written again as stored, and with no field row the value is

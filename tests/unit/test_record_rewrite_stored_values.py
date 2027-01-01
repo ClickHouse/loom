@@ -19,9 +19,10 @@ keeps a `value` row's evidence id over a ref it writes in another text.
 Beside a field row that holds a value, a rewrite that is no erasure judges a required
 field it leaves empty by the record's stored text: it is refused while that text holds a
 value of the field, and writes the field `absent` while the text holds none, the pair a
-rewrite whose field rows are not written, or a record write sent an empty text, leaves.
-It is refused too while the text reads as no object with a member (cut short, empty, or a
-value that is no object): the field rows are then the only copy of the record's values.
+rewrite that empties the field leaves when its field rows are not written, and a record
+write sent an empty text stores. It is refused too while the text reads as no object with
+a member (cut short, empty, or a value that is no object): the field rows are then the
+only copy of the record's values.
 
 A defect these fail on: a rewrite refused for a required field its record's text already
 holds empty, one that empties a required field whose value the text holds, and one that
@@ -55,6 +56,8 @@ DECISION = (NS, "planner", "-", "-", KEY)
 GOOD = "00000000-0000-0000-0000-0000000000a1"
 OTHER = "00000000-0000-0000-0000-0000000000a2"
 EVIDENCE = "00000000-0000-0000-0000-0000000000e1"
+# The schema's id in every record row here, which a record write stores in its own.
+_SCHEMA_ID = "00000000-0000-0000-0000-000000000007"
 PKEYS = ["pk-ana"]
 # Another person's key, which no erasure here removes.
 BO = "pk-bo"
@@ -148,7 +151,7 @@ def _row(rid: str, text: str, status: str, namespace: str = NS) -> dict[str, Any
         "record_id": rid,
         "org": ORG,
         "namespace": namespace,
-        "schema_id": "00000000-0000-0000-0000-000000000007",
+        "schema_id": _SCHEMA_ID,
         "schema_name": "decision",
         "memory_key": KEY,
         "memory_id": None,
@@ -974,8 +977,6 @@ _TABLES = (
     "memory_record_fields",
     "memory_record_conflicts",
 )
-# The schema's id, which a record write stores in its record row.
-_SCHEMA_ID = "00000000-0000-0000-0000-000000000007"
 # A field stored in each state a rewrite keeps, with the value the record's text holds.
 _IN_STATE = {
     "run_id": ("unknown", "r-7"),
