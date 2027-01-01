@@ -213,7 +213,7 @@ async def _focus_window(
             )
         ):
             ranked = await place_python_behavior(repo, org, ns, st, ranked, query, duplicates)
-        ranked = place_forwarded(st, ranked, query)
+        ranked = place_forwarded(st, ranked, query, duplicates)
         if refillable:
             # On a wider retry the same prefix can acquire a tail of repeated
             # symbols. Only reorder that prefix, without adding or reading hits.
