@@ -35574,7 +35574,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1343. **`memory.backlinks` counts a turn linked under the namespace and its derived shadow
+1346. **`memory.backlinks` counts a turn linked under the namespace and its derived shadow
       once** (no migration, no setting, no wire field; no stored row changes shape;
       `evidence_support._key_support_sql`). N's `evidence_count` counts the distinct turns
       named by the live links of the live memories at the key the request is served, read
