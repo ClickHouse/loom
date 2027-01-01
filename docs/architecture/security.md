@@ -5672,7 +5672,15 @@ and phone-shaped rows) are cleared by the operator's `loom sensitivity-sweep --a
 which pages through its whole scope until `--limit` candidates are found, in pages of at
 least `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS` keys. The sweep reads unlabelled rows
 only: a row already labelled `medium` that also holds a `high` shape stays `medium` until
-it is set again with `sensitivity: "high"`.
+it is set again with `sensitivity: "high"`. For a live `high` memory whose key still has a
+live embedding row, which `loom.integrity.high_with_embedding` counts, the command with
+`--apply` also retires each live chunk, entity vector and embedding row the key has, in
+that order, and then writes the fence row a `high` write leaves in
+`loom.memory_embeddings`. A key whose retire fails before its embedding rows stays
+counted, and the next run takes it again. A fence row that fails is recorded in
+`loom.memory_drops` (stage `sensitivity_sweep`, reason `fence_failed`), as a write's is,
+so `loom drops` shows it, and the run reports the key as an error. A worker pass does the
+same where the integrity census gives a reading of that count above 0.
 
 A worker pass is bounded:
 
@@ -5720,6 +5728,23 @@ A worker pass is bounded:
   and `PIN` or `PIN code` takes a 3-5 digit value. So epoch timestamps, 19-digit ids,
   prose that names a credential word (`I forgot my password`) and postal codes
   (`PIN: 560001`) are not selected.
+- Once its cursor is stored, it retires what live `high` memories with a live embedding
+  row still have, only where the integrity census gives a reading of
+  `loom.integrity.high_with_embedding` above 0: the list of their keys reads both tables
+  whole, and the census has counted them in slices. Where the census gives no reading (no
+  walk is stored, its first walk has counted none yet, or it has stopped), the pass looks
+  under no `high` row and its outcome says so (`under_high_census` false). It tries up to
+  `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS` keys of the orgs this process takes work for,
+  in the table's sort key order from the first and whatever the window, within half the
+  time the pass has left; a pass that either cap ended before the list did reports
+  `under_high_truncated`. A key whose head was deleted, relabelled or written again since
+  the pass listed it is counted as left and its vectors are not retired. The pass keeps no
+  cursor for these keys, so keys behind that many that fail or are left every time wait
+  for `loom sensitivity-sweep --apply`, which reads every such key in its scope. The
+  command is also the repair where the census gives no reading and, with `--org` (and
+  `--namespace`) to list one scope's keys, where the list of every org's keys does not
+  finish within the read deadline (`LOOM_CH_TIMEOUT_READ_S`): the pass then reports the
+  read as failed and keeps the counts of the keys it had retired.
 
 A redaction (`memory.redact`) scrubs the version it names, that key's derived rows, and
 every version of the user's profiles whose trace names the memory: the structured profile

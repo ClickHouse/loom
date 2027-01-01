@@ -384,7 +384,7 @@ async def test_under_postgres_the_usage_rows_take_the_same_bounds(
 
     monkeypatch.setattr(pg_memory, "usage_rows", usage_rows)
     await _usage(monkeypatch, _Statements(), **_SCOPED)
-    assert asked == [{"user_id": "u1", "session_id": "s1", "session_ids": ["s1", "s2"]}]
+    assert asked == [{"agent": "a", **_SCOPED, "run_id": None}]
 
 
 async def test_the_postgres_usage_statement_binds_the_session_set(
@@ -399,12 +399,18 @@ async def test_the_postgres_usage_statement_binds_the_session_set(
         return []
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    await pg_memory.usage_rows("o", ["n"], ["k"], **_SCOPED)
+    await pg_memory.usage_rows("o", ["n"], ["k"], agent=None, run_id=None, **_SCOPED)
     ((sql, args),) = calls
     for column, value in (("user_id", "u1"), ("session_id", "s1")):
         assert f"AND c.{column} = ${args.index(value) + 1}" in sql
     assert f"AND c.session_id = ANY(${args.index(['s1', 's2']) + 1}::text[])" in sql
-    everyone: dict[str, Any] = {"user_id": None, "session_id": None, "session_ids": []}
+    everyone: dict[str, Any] = {
+        "agent": None,
+        "user_id": None,
+        "session_id": None,
+        "session_ids": [],
+        "run_id": None,
+    }
     await pg_memory.usage_rows("o", ["n"], ["k"], **everyone)
     plain, plain_args = calls[1]
     # each head read names its user (`copies`), which bounds nothing
@@ -427,7 +433,7 @@ async def test_the_aggregate_and_the_digest_leg_refuse_a_call_with_no_session_bo
     neither fails instead of reading every session."""
     ch = _Statements()
     with pytest.raises(TypeError, match="session_id"):
-        await retrieval.fetch_derived_aggregate(ch, org="o", namespace="n", user_id="u1")
+        await retrieval.fetch_derived_aggregate(ch, org="o", namespace="n", user_id="u1", agent="*")
     with pytest.raises(TypeError, match="session_id"):
         await retrieval.fetch_session_summaries(
             ch,

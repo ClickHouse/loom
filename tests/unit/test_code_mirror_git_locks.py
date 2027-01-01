@@ -3,7 +3,7 @@ fetches or gcs for good: with both of the mirror's host locks held, its fetch re
 git lock older than the fetch timeout, and each fetch or gc job inherits the lock its
 caller holds. A younger lock, one a live fetch or gc may hold, and anything outside the
 mirror stay. The `.keep` a stopped fetch left beside its pack goes the same way, and the
-next gc merges the pack."""
+next gc merges the pack. A round cancelled once it holds a host lock leaves it free."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -343,6 +344,47 @@ async def test_a_cancelled_fetch_leaves_the_gc_lock_free(
     with pytest.raises(asyncio.CancelledError):
         await task
     fd = take(gc_lock_path(world.git_dir))
+    assert fd is not None
+    os.close(fd)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lock", [".fetch-lock", ".gc-lock", ".sweep-lock"])
+async def test_a_cancelled_host_round_leaves_its_host_lock_free(
+    world: _World, monkeypatch: pytest.MonkeyPatch, lock: str
+) -> None:
+    """A shutdown can cancel the host loop right after it takes a host lock: the descriptor
+    is closed, so the other processes of the host and this one's own fetches still take the
+    lock."""
+    task: asyncio.Task[Any] | None = None
+    taken: list[str] = []
+    take = mirror_locks.try_lock
+
+    def cancelled_once_taken(path: str) -> int | None:
+        fd = take(path)
+        if path.endswith(lock):
+            taken.append(path)
+            assert task is not None
+            task.get_loop().call_soon_threadsafe(task.cancel)
+        return fd
+
+    async def unknown() -> None:
+        await asyncio.sleep(0)  # where the cancel lands
+
+    if lock == ".sweep-lock":
+        monkeypatch.setattr(settings, "code_self_service_enabled", True)
+        monkeypatch.setattr(settings, "code_repos_root", str(world.root))
+        monkeypatch.setattr(mirrors, "_named_paths", unknown)
+        round_: Callable[[], Coroutine[Any, Any, object]] = mirrors.sweep
+    else:
+        _host(monkeypatch, world)
+        round_ = mirrors.host_round
+    monkeypatch.setattr(mirrors, "try_lock", cancelled_once_taken)
+    task = asyncio.create_task(round_())
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    (path,) = taken
+    fd = mirror_locks.try_lock(path)
     assert fd is not None
     os.close(fd)
 

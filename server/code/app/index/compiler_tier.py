@@ -332,7 +332,9 @@ async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     """`gc_if_due` of the `producer` tier's checkout of `cfg`, when it is a standalone
     repository (`_checkout_metadata_error`), then of each of its submodule stores; a
     failure is logged, never raised. In a pass that holds the checkout's lock the stale
-    git locks there go first and each gc holds the lock too (`git_locks.before_git`)."""
+    git locks there go first and each gc holds the lock too (`git_locks.before_git`). A
+    checkout another process holds is a skip: the entry's run took no lock there (it was
+    current), and a later pass that finds the checkout free runs the gc."""
     import asyncio
 
     from server.code.app.index.mirrors import gc_if_due
@@ -345,6 +347,10 @@ async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
             await gc_if_due(str(git_dir), hold=hold)
             for store in await asyncio.to_thread(submodule_stores, git_dir):
                 await gc_if_due(str(store), hold=hold)
+    except git_locks.CheckoutHeld:
+        logger.debug(
+            "%s: checkout gc of %s skipped: another process holds the checkout", producer, git_dir
+        )
     except Exception as e:  # noqa: BLE001 — housekeeping never fails the tier: a pass not due records nothing to clear it
         logger.warning(
             "%s: checkout gc of %s failed: %s: %s", producer, git_dir, type(e).__name__, e

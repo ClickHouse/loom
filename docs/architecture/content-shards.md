@@ -415,6 +415,12 @@ open. The head stores the document key wrapped by AES key wrap under its source 
 subkey, 40 bytes, with the source key's `key_no`; the source keys are in Postgres ([storage
 authority](storage-authority.md#content-shard-keys)).
 
+A per-document row a write or a carry brings (`content_batch.PER_DOCUMENT`) names each
+sealed column plain, under its `_enc` name, and its writer seals it under the version's
+document key at the row's place (`content_batch.seal_carried`), so the batch log holds it
+sealed too. A column keyed by an HMAC, a turn's `speaker_keys` or a text facet's value,
+comes from the caller as it is stored.
+
 A reader reads the source keys its heads name by number in one Postgres statement, a deleted
 key an active legal hold keeps included, unwraps each document key it needs and opens the
 rows, holding the keys for that request alone. A version whose source key the statement does
@@ -2223,10 +2229,34 @@ the table's 30-day TTL, and the runs handed just after a step wait for the next,
 worker's next look, or the masking pass's next run with reclaim off, until one goes through,
 but a failed shard the worker's cursor has no room to name waits for the next pass. So the
 setting takes at most 336 hours: two intervals and two days fit in the TTL, and a shard
-whose step one pass missed loses no key. On a shard whose step goes through at no look and
-no pass for 30 days, the TTL takes the keys of the runs handed just after its last step, and
-the postings and pairs of their versions stay, refused by the head check, until their
-namespace is dropped.
+whose step one pass missed loses no key.
+
+A shard's keys have waited for a step since its `postings` mark, or, before its first step,
+since its oldest handed run. Once they have waited a day past the interval the [compaction
+bound](#the-compaction-bound) no longer holds for them: the `content_daily_step` line of
+`loom doctor`, which reads each serving shard, fails the shard, and a compaction or masking
+pass whose step fails on it names it in the `late` shards of its worker status; its status
+row names the step's error. No key leaves before the TTL, 30 days after its run was handed
+over. Once the keys have waited the TTL less the interval and two days, and at least a day
+past the interval, 27 days at the default interval and 15 at 336 hours, and as long since
+the shard's last restage, the step first stages every ended version of each `active` or
+`draining` namespace on the shard again from its heads, whenever they were written, one
+namespace at a time in one run it hands over to itself, and writes the shard's `restaged`
+mark; then it deletes as it always does. A step that comes an interval after the last does
+not restage. A version whose handed run the TTL took is so found again by its newest head. A
+shard whose step is tried only once an interval still restages two days before the TTL can
+take a key, and a step restages again each time as long passes with no step gone through, so
+the TTL never takes a restage's run before a later restage stages its versions again. A
+restage that fails drops its run, and the next step restages again. The step stages them
+itself rather than setting the namespaces' masking watermarks back, which an hourly run in
+flight would write over. An erased version keeps its erased head until a step has deleted
+its postings and pairs: the compaction pass deletes an erased head only in a run whose daily
+step went through, and below the masking watermark its namespace had as that step began
+(step 2 of [the compaction pass](#the-compaction-pass)). A version with no head row left is
+not found again: a batch that never reached its head insert, whose segments its run deleted,
+and an `imported` version [the retired-version purge](#the-retired-version-purge) took. Once
+the TTL takes the run that handed such a version over, its postings and pairs stay, refused
+by the head check, until its namespace is dropped.
 
 The compaction pass runs the step first on each shard, so the same run's rewrite takes what
 it deleted once the shard's bound is due ([the compaction pass](#the-compaction-pass)). It
@@ -2281,7 +2311,11 @@ step](#the-daily-step), then works on the namespaces the masking pass does:
    earlier head rows, read under the decision settings, loses those and keeps its erased
    head for the next run, so an erased head never leaves while a row that holds the
    version's key could become its head again. The watermark then advances to the window's
-   end, or to just below the earliest erased head left.
+   end, or to just below the earliest erased head left. Step 2 runs only in a run whose daily
+   step went through, and up to the namespace's masking watermark as that step began: every
+   masking run that staged a head below it handed its keys over before writing it, so the
+   step has deleted those versions' postings and pairs, and until a step has, a late step
+   stages an erased version again by its erased head ([the daily step](#the-daily-step)).
 3. The access groups that no head row referenced at this run and at the namespace's newest
    record at least a day old ([access groups](#access-groups)) are deleted with their
    members under the writer leases of the namespace's buckets on the shard, each handed over
@@ -2345,7 +2379,9 @@ answer. The bound never delays an erasure's effect: the head check refuses an er
 version's rows from the erasure's acknowledgement, the masking pass deletes its postings and
 pairs within a compaction interval ([the daily step](#the-daily-step)) and its other rows
 within the hour, and the rewrite takes every plaintext row of it out of storage within the
-bound.
+bound. A daily step that keeps failing leaves the postings and pairs of the versions it has
+not deleted past the bound, and `loom doctor` fails the shard from a day past the interval
+([the daily step](#the-daily-step)).
 
 ### With a writer replica down
 
@@ -2877,11 +2913,14 @@ A content namespace's writer checks its org's quotas in each batch, before any i
 documents limit of [org quotas](org-quotas.md) (the org's own, else
 `org_default_max_documents`), `content_org_max_bytes` stored and
 `content_org_max_written_bytes_per_hour` written in a UTC hour. An entry that would take the
-org past one of them is refused `QUOTA_EXCEEDED` with the unit it passes (`documents`,
-`stored_bytes` or `written_bytes_per_hour`) and nothing of it is written; one that adds no
-document and no bytes (a deletion, a metadata change, a new version past the documents limit
-alone) is admitted whatever the org holds. An erasure step (an erasure or a scrub) is never
-refused and makes no room for the entries after it in its batch.
+org past one of them is refused and nothing of it is written: 409 `QUOTA_EXCEEDED` with the
+unit it passes (`documents` or `stored_bytes`), or, as the hourly bytes free themselves when
+the hour turns, 429 `RATE_LIMITED` with `reason` `written_bytes_per_hour` and a wait until
+then. Either names the org's usage only where the answering process has read it, since the
+refusing writer may be another process's. One that adds no document and no bytes (a
+deletion, a metadata change, a new version past the documents limit alone) is admitted
+whatever the org holds. An erasure step (an erasure or a scrub) is never refused and makes
+no room for the entries after it in its batch.
 
 The check reads the org's usage as this process last read it, plus what its batches
 committed since: its live documents, the running count of its content namespaces plus the
