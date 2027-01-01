@@ -14,6 +14,7 @@ from server.code.app.search.java_members import select_java_members
 from server.code.app.search.priors import query_names_file
 from server.code.app.search.receiver_methods import select_receiver
 from server.code.app.search.script_evidence import select_script
+from server.code.app.search.script_factories import select_factory
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
@@ -168,6 +169,8 @@ async def place_related(
         )
         return _place(st, ranked, query, duplicates, failure.helpers, entry=failure.entry)
     selected = _select(ranked, query, duplicates)
+    if not selected and allow_callback and ranked[0].path.endswith(_SCRIPT):
+        selected = await select_factory(st, ranked, query, duplicates)
     if not selected and "@" in query and ranked[0].path.endswith(".py"):
         selected = await select_decorator(ranked, query, duplicates, verify_factory)
         # Split helpers or pinned results can leave room for only the decorator.
