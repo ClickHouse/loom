@@ -431,10 +431,69 @@ def _example_start(body: str) -> int | None:
     return block.start()
 
 
+def _only_varargs(pool: list[CodeUnit], method: str, kind: str) -> bool:
+    # A fixed-arity overload can win even when a varargs call would be legal.
+    root = pool[0]
+    declaration = (
+        rf"\bpublic\s+(?:(?:static|final)\s+)*[\w.]+\s+{method}\s*\(\s*"
+        rf"(?:final\s+)?(?:java\.lang\.)?{kind}\s*\.\.\.\s+\w+\s*\)\s*"
+    )
+    opening = re.compile(rf"\b{method}\s*\(")
+    for u in pool:
+        if u.path != root.path:
+            continue
+        symbol = unnumbered(u.symbol)
+        if u.kind == "function" and symbol == f"{root.symbol}.{method}":
+            if not (m := _method(-1, u)) or not re.fullmatch(declaration, m.declaration):
+                return False
+        elif u.kind == "class_skeleton" and symbol == root.symbol:
+            if u.elided or len(u.body) > MAX_BODY_CHARS or r"\u" in u.body or '"""' in u.body:
+                return False
+            outline = _INERT.sub(" ", u.body)
+            if len(opening.findall(outline)) != int(u is root):
+                return False
+            if u is root and not re.search(declaration + r"\{", outline):
+                return False
+    return True
+
+
+def _same_action(
+    pool: list[CodeUnit], method: str, text: str, receiver: str, example: str, name: str
+) -> bool:
+    """Only matching literal types can identify the same overload in an example."""
+    signatures: set[tuple[str, ...]] = set()
+    for source, obj in ((text, receiver), (example, name)):
+        calls = list(re.finditer(rf"(?<![\w$.]){obj}\.{method}\s*\(", source))
+        if not 1 <= len(calls) <= _MAX_NAMES:
+            return False
+        for call in calls:
+            args, close, _ = source[call.end() :].partition(")")
+            if not close:
+                return False
+            kinds = []
+            for argument in args.split(",") if args.strip() else []:
+                value = argument.strip()
+                if value == '""':
+                    kinds.append("String")
+                elif value in {"true", "false"}:
+                    kinds.append("boolean")
+                elif re.fullmatch(r"[+-]?\d+", value):
+                    kinds.append("int")
+                else:
+                    return False
+            signatures.add(tuple(kinds))
+    if len(signatures) == 1:
+        return True
+    # A single varargs declaration can explain different argument counts.
+    types = {kind for signature in signatures for kind in signature}
+    return len(types) == 1 and _only_varargs(pool, method, types.pop())
+
+
 def _configured_example(
-    page: list[CodeUnit], head: CodeUnit, text: str, request: str
+    pool: list[CodeUnit], head: CodeUnit, text: str, request: str
 ) -> tuple[int, ...]:
     """Match a fluent setup and operation in the example and a setting in its continuation."""
+    page = pool[:_FIRST_PAGE]
     root = page[0]
     owner = root.symbol.rpartition("::")[2]
     if _example_start(head.body) is None or any(
@@ -455,7 +514,7 @@ def _configured_example(
     names = re.findall(rf"\b{owner}\s+([a-z]\w*)\s*=\s*new\s+{owner}\s*\(", code)
     if (
         len(names) != 1
-        or not re.search(rf"(?<![\w$.]){names[0]}\.{actions[0]}\s*\(", code)
+        or not _same_action(pool, actions[0], text, receiver, code, names[0])
         or not any(
             obj == names[0] and call.replace(" ", "") == setup.replace(" ", "")
             for obj, call in _CHAIN.findall(code)
@@ -538,7 +597,7 @@ def _group(
         if not (doc := _class_doc(u, ranked)):
             continue
         if u.path == root.path:
-            if pair := _configured_example(page, u, text, request):
+            if pair := _configured_example(pool, u, text, request):
                 return (*pair, i)
             if peer := _linked_peer(pool, owners, text, request, calls, doc):
                 return (*peer, i)

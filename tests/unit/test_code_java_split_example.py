@@ -5,10 +5,13 @@ from __future__ import annotations
 import pytest
 
 from server.code.app.search.related_methods import place_java_context
-from server.code.domain.extract.chunker import continuation_prefix
+from server.code.app.search.serve import _serve_page
+from server.code.domain.extract.chunker import _ELIDE_DEFAULT, continuation_prefix
 from server.code.domain.units import CodeUnit, budget_units
+from server.settings import settings
+from tests.unit.test_code_java_context import _function
 from tests.unit.test_code_java_documentation import _doc, _serve
-from tests.unit.test_code_java_members import _state, _unit
+from tests.unit.test_code_java_members import _REPO, _state, _unit
 from tests.unit.test_code_related_methods import _order
 
 _QUERY = (
@@ -26,22 +29,26 @@ _EXAMPLE = (
 )
 
 
-def _rows() -> list[CodeUnit]:
-    outline = _unit(1, "FrameWriter")
+def _rows(owner: str = "FrameWriter") -> list[CodeUnit]:
+    outline = _unit(1, owner)
     tail = (
         " * <p>Strict mode rejects empty keys.</p>\n"
         " * See {@link #strict(boolean)}.\n"
         " */\n"
-        "class FrameWriter {\n"
+        f"class {owner} {{\n"
     )
     start = outline.start_line - tail.count("\n") + 1
-    continuation = _doc(3, "FrameWriter", tail, start)
+    continuation = _doc(3, owner, tail, start)
     continuation.body = continuation_prefix("//") + "/**\n" + tail
-    head = "/**\n" + " * Other fields preserve whitespace.\n" * 80 + _EXAMPLE
-    example = _doc(4, "FrameWriter", head, start - head.count("\n"))
+    head = (
+        "/**\n"
+        + " * Other fields preserve whitespace.\n" * 80
+        + _EXAMPLE.replace("FrameWriter", owner)
+    )
+    example = _doc(4, owner, head, start - head.count("\n"))
     return [
         outline,
-        _unit(2, "FrameWriter", "FrameWriter"),
+        _unit(2, owner, owner),
         continuation,
         example,
         _unit(5, "Frame"),
@@ -161,3 +168,94 @@ async def test_both_passages_must_fit_beside_every_card() -> None:
     assert st.result.units == budget_units(rows, cost)[0]
     await _serve(st, ordered, _QUERY, 900, bodies="none")
     assert st.result.units == cards
+
+
+@pytest.mark.parametrize("argument", ["", "true", "1", '"a", "b"', "value()", '"text"'])
+async def test_only_the_matching_overload_gets_the_example(argument: str) -> None:
+    rows = _rows()
+    rows[0].body = rows[0].body.replace(
+        "    int field0;\n",
+        "    /** Returns the cached frame without encoding it again. */\n"
+        "    public String encode() {\n"
+        + _ELIDE_DEFAULT
+        + "    public String encode(String text) {\n",
+    )
+    query = _QUERY.replace('"  a  "', argument)
+    st = _state(1, 2)
+    ordered = await _order(st, rows, query)
+    await _serve(st, ordered, query, 850)
+    if argument == '"text"':
+        assert st.result.units[3].body == _EXAMPLE
+    else:
+        assert not st.body_group
+        assert "Returns the cached frame" in st.result.units[0].body
+        assert st.result.units == budget_units(ordered, 850)[0]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "matches"),
+    [
+        ("public String encode(String... text) {", True),
+        ("public String encode(int... numbers) {", False),
+        ("public String encode(String text) {", False),
+        ("/** encode(String... text) */", False),
+        ("public String encode(String... text) {\npublic String encode(String text) {", False),
+    ],
+)
+def test_only_a_unique_varargs_declaration_allows_different_counts(
+    declaration: str, matches: bool
+) -> None:
+    rows = _rows()
+    rows[0].body = rows[0].body.replace("int field0;", declaration)
+    st = _state(1, 2)
+    place_java_context(st, rows, _QUERY.replace('"  a  "', '"key", "value"'), [])
+    assert bool(st.body_group) is matches
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+@pytest.mark.parametrize("varargs", [False, True])
+def test_an_overload_outside_the_page_can_rule_out_the_example(hidden: bool, varargs: bool) -> None:
+    rows = _rows()
+    rows[0].body = rows[0].body.replace("int field0;", "public String encode(String... text) {")
+    param = "String... text" if varargs else "String text"
+    method = _function(
+        6, "encode", f"public String encode({param}) {{ return render(text); }}", "FrameWriter"
+    )
+    if not hidden:
+        rows.append(method)
+    query = _QUERY.replace('"  a  "', '"key", "value"')
+    st = _state(1, 2)
+    place_java_context(st, rows, query, [method] if hidden else [])
+    assert bool(st.body_group) is varargs
+
+
+@pytest.mark.parametrize("top_k", [3, 5])
+async def test_a_split_comment_keeps_file_decay_on_short_and_full_pages(
+    monkeypatch: pytest.MonkeyPatch, top_k: int
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    rows = _rows("Writer")
+    query = _QUERY.replace("FrameWriter", "Writer")
+    ordinary = await _order(_state(1, 2), rows, query, k=top_k, plain=False)
+    st = _state(1, 2)
+    ordered = await _order(st, rows, query, k=top_k)
+    assert [u.unit_id for u in ordinary] == list("12534")
+    assert ordered == st.result.pool == ordinary
+    await _serve_page(
+        _REPO,
+        "o",
+        "ns",
+        st,
+        ordered,
+        top_k=top_k,
+        token_budget=850,
+        bodies="auto",
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    if top_k == 3:
+        assert st.result.units == budget_units(ordinary[:top_k], 850)[0]
+    else:
+        assert st.result.units[3].body == rows[2].body
+        assert st.result.units[4].body == _EXAMPLE.replace("FrameWriter", "Writer")
