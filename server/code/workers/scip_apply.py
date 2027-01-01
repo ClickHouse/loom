@@ -221,8 +221,9 @@ async def _read_batch(
 ) -> tuple[PendingScipBatch, ScipDelta, str] | None:
     """The batch as its record stands after its parts were read (`_as_recorded`), their
     delta and their digest. None, the batch left pending, where an upload sent the parts
-    again after the poll or sends them now, or the store did not answer for the parts or
-    the record: a later poll reads the two together."""
+    again after the poll or sends them now, one of them is no longer stored, which the
+    others can join without (`_decode`), or the store did not answer for the parts or the
+    record: a later poll reads the two together."""
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
     try:
         with own_write_reads():  # the parts of an upload the poll saw the record of
@@ -230,6 +231,11 @@ async def _read_batch(
     except BackendUnavailableError as e:  # not a timeout: parts too large to read fail
         logger.warning(
             "code_scip_apply: batch %s waits: its parts were not read: %s", batch_id, caller_text(e)
+        )
+        return None
+    if gone := set(range(int(batch["total_parts"]))) - {int(p["seq"]) for p in parts}:
+        logger.warning(
+            "code_scip_apply: batch %s waits: part %d is no longer stored", batch_id, min(gone)
         )
         return None
     digest = parts_digest(sha_text(p["payload_hash"]) for p in parts)
@@ -445,22 +451,25 @@ async def _apply_job(
     (an erasure fenced it, its renewals failed), or that a store did not answer before its
     last allowed run, leaves it to its lease, as does one that failed while its tier's
     `applying_key` still names the batch (`_named`), and one whose batch waits for its
-    tier's rows or its fence (`_apply_held`) keeps it running, its namespace's later
-    batches behind it, until a lease passes (`pg_scip_jobs.hold`)."""
+    tier's rows or its fence (`_apply_held`), or had a part replaced since the run read it,
+    keeps it running, its namespace's later batches behind it, until a lease passes
+    (`pg_scip_jobs.hold`)."""
     from server.code.store.index import pg_scip_jobs
 
     batch_id = str(job.payload["batch_id"])
     try:
         if _runs(job) > _ATTEMPTS:
             stopped = ValidationError(_STOPPED)
-            await jobs.fail(job, caller_text(stopped))
+            if not await pg_scip_jobs.fail(job, caller_text(stopped), None):
+                return await _hold(job, result)
             result.batches_failed += 1
             result.errors.append(f"{batch_id}: {_STOPPED}")
             pass_context.note_failure(stopped, job.namespace)
             return True
         async with jobs.renewed(job, _LEASE_S) as held:
+            read: dict[int, str] = {}
             try:
-                applied = await _apply_claimed(repo, held, pass_ends)
+                stats = await _apply_claimed(repo, held, pass_ends, read)
             except _PassEnds:
                 held.stop()
                 # The pass's first claim had the whole pass: its run is counted.
@@ -482,16 +491,14 @@ async def _apply_job(
                     logger.warning("code_scip_apply: batch %s runs again later: %s", batch_id, text)
                     await _back_off(held.job)
                     return True
+                if not await pg_scip_jobs.fail(held.job, text[:500], read or None):
+                    return await _hold(held.job, result)
                 logger.exception("code_scip_apply: batch %s failed", batch_id)
                 result.batches_failed += 1
-                await jobs.fail(held.job, text[:500])
                 return True
             held.stop()
-            if applied is None or not await pg_scip_jobs.complete(held.job, applied[1]):
-                await pg_scip_jobs.hold(held.job, _HELD, _LEASE_S)
-                result.batches_held += 1
-                return True
-            stats = applied[0]
+            if stats is None or not await pg_scip_jobs.complete(held.job, read):
+                return await _hold(held.job, result)
     except jobs.JobLost:
         logger.info("code_scip_apply: batch %s lost its claim (fenced, or not renewed)", batch_id)
         return True
@@ -502,9 +509,20 @@ async def _apply_job(
     return True
 
 
+async def _hold(job: jobs.Job, result: CodeScipApplyResult) -> bool:
+    """Keep the job running until a lease passes (`pg_scip_jobs.hold`), its run over: True,
+    as `_apply_job` answers."""
+    from server.code.store.index import pg_scip_jobs
+
+    await pg_scip_jobs.hold(job, _HELD, _LEASE_S)
+    result.batches_held += 1
+    return True
+
+
 def _runs(job: jobs.Job) -> int:
     """The job's runs the cap counts: its claims less those handed back mid-pass or held
-    for their tier's rows or fence (`pg_scip_jobs.hold`)."""
+    for their tier's rows or fence (`pg_scip_jobs.hold`), and those before an upload last
+    replaced a part (`pg_scip_jobs.record_part`)."""
     return job.attempts - int(job.payload.get("handed_back") or 0)
 
 
@@ -516,19 +534,20 @@ async def _back_off(job: jobs.Job) -> None:
 
 
 async def _apply_claimed(
-    repo: CodeRepo, held: jobs.Held, pass_ends: float
-) -> tuple[ScipApplyStats, dict[int, str]] | None:
+    repo: CodeRepo, held: jobs.Held, pass_ends: float, read: dict[int, str]
+) -> ScipApplyStats | None:
     """Read the parts the job recorded, decode them off the event loop, and apply the
     delta and move its watermark as a ClickHouse pick's batch does (`_apply_held`), each
-    write phase under a renewed lease (`leased`): what it applied, and the hash of each
-    part it read, by seq. None when the batch waits for its tier's rows or its fence, or an
-    upload replaced a part while it applied."""
+    write phase under a renewed lease (`leased`): what it applied. `read` takes the hash of
+    each part, by seq, before one is read. None when the batch waits for its tier's rows or
+    its fence, or an upload replaced a part while it applied."""
     from server.code.store.index import pg_scip_jobs
 
     job = held.job
     batch = job.payload
     producer = str(batch.get("producer") or "")
     recorded = await pg_scip_jobs.recorded_parts(job)
+    read.update({seq: part.payload_hash for seq, part in sorted(recorded.items())})
     await _require_under_cap(repo, job, recorded)
     named = await _stored_parts(repo, job, recorded)
     parts = []
@@ -540,7 +559,6 @@ async def _apply_claimed(
             )
         parts.append(named[seq])
     delta = await asyncio.to_thread(_decode, parts, producer, sha_text(batch.get("commit_sha")))
-    digests = {seq: part.payload_hash for seq, part in sorted(recorded.items())}
     del parts, named
 
     async def stored() -> str:
@@ -559,17 +577,16 @@ async def _apply_claimed(
 
     at = watermark_time(delta.indexed_at)
     tier = tier_for(producer)
-    stats = await _apply_held(
+    return await _apply_held(
         repo,
         _batch_of(job),
         delta,
         tier=tier,
         at=at,
         leased=leased,
-        digest=parts_digest(digests.values()),
+        digest=parts_digest(read.values()),
         stored=stored,
     )
-    return None if stats is None else (stats, digests)
 
 
 def _listed_base(delta: ScipDelta, tier: str) -> str:
@@ -1001,7 +1018,7 @@ async def _mark_unlisted(
     again since is marked too, as is each file the batch does not list of a module whose
     `go.mod` or `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that
     did or below it, or of any `go.work` where any `go.mod` or `go.sum` changed, whose
-    newest build read another one of those files than its commit holds
+    last build read another one of those files than its commit holds
     (`_mark_unbuilt_modules`). A file
     whose module the branch removed while its bytes stayed is not in the read: the producer
     deletes each Go file no module holds in a batch of its own, before its modules'
@@ -1091,7 +1108,7 @@ async def _mark_unbuilt_modules(
     `go.mod` above it (`_reaching`): a nested module whose own `go.mod` stayed is not
     marked, nor is a file below a changed `go.work` of a module above it, but where the
     read of the module layout stopped at its cap (`go_named_dirs`), nor is a file whose
-    newest build read each changed manifest that reaches it as the batch's commit holds it,
+    last build read each changed manifest that reaches it as the batch's commit holds it,
     as another module's batch of that commit does (`_built_at`), a link read through to the
     file it leads to. Where that read stopped at its cap, a changed `go.mod` or `go.sum` in a
     directory between a file and the nearest module the read holds marks the file too, as
@@ -1275,7 +1292,7 @@ async def _built_at(
     written: list[str],
 ) -> set[str]:
     """Of the files a manifest change reaches, each with the manifests that reach it
-    (`reach`, `_reaching`), those whose newest build read each of those as `commit` holds
+    (`reach`, `_reaching`), those whose last build read each of those as `commit` holds
     it, by the entry's mirror (`built_against`): another module's batch of `commit`
     applied the file, or a batch or pass of an earlier commit with the same bytes of those
     manifests did, as when the fast tier wrote again past the stamp a `go.mod` that the
@@ -1299,8 +1316,9 @@ async def _built_at(
     if not (asked := {p: hits for p, hits in reach.items() if not any(map(reaches_ahead, hits))}):
         return set()
     with own_write_reads():
-        rows = await repo.scip_row_commits(org, ns, sorted(asked))
-    return await built_against(org, ns, commit, rows, asked)
+        last = await repo.scip_last_rows(org, ns, sorted(asked))
+    builds = {p: row.commit for p, row in last.items()}
+    return await built_against(org, ns, commit, builds, asked)
 
 
 async def _stored_parts(

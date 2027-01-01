@@ -1737,7 +1737,7 @@ async def window_files_named(
 
 
 # The `<revision>:<path>` names `built_against` reads for one batch at most: a namespace's
-# files can each have a newest build of their own, and a dependency bump can change every
+# files can each have a last build of their own, and a dependency bump can change every
 # module's `go.mod` below one workspace.
 _BUILT_NAMES = 100_000
 
@@ -1746,56 +1746,53 @@ async def built_against(
     org: str,
     ns: str,
     commit: str,
-    rows: dict[str, set[str]],
+    builds: Mapping[str, str],
     reach: Mapping[str, Sequence[frozenset[str]]],
 ) -> set[str]:
     """Of the files `reach` names, each with the files beside it that its build reads (a Go
-    module's `go.mod`), in sets, those whose newest build read each of them as `commit`
-    holds it, by the entry's mirror: the commit among those of the file's compiler rows (`rows`,
-    `scip_row_commits`) that contains every other one holds the same blob of each, read
-    through a link to the file it leads to, or the same absence, as `commit`; a link that
-    leads out of the tree or to nothing at `commit` tells no bytes, and agrees with none. A
-    build that applies a file writes one of its rows at its commit, unchanged or not
-    (`_apply_file`), so the file's rows are that build's. No file is among them where no
-    mirror here holds `commit` or a read of it fails (logged), nor one whose rows hold a
-    commit the mirror lacks, or none that contains the others, nor one with no such file
-    beside it or one whose name a batch read cannot carry. Files that share a set of files
-    beside them (`scip_apply._reaching` gives the modules below a workspace one) read and
-    compare it once per newest commit. Each newest commit is read for the files beside its
-    own files alone, and `commit` for those of them all. The newest commits are taken
-    `commit` first, each charged the names it adds to both reads, its sets' names counted
-    before they are joined: past `_BUILT_NAMES` names, the newest commits left are not
-    read, and no file of theirs is among them, one built at `commit` too, nor is one whose
-    newest commit is past the ancestry read's bound (`_newest_builds`)."""
+    module's `go.mod`), in sets, those whose last build read each of them as `commit`
+    holds it, by the entry's mirror: the commit `builds` gives the file, that of its newest
+    compiler row (`scip_last_rows`), holds the same blob of each, read through a link to
+    the file it leads to, or the same absence, as `commit`; a link that leads out of the
+    tree or to nothing at `commit` tells no bytes, and agrees with none. A build that
+    applies a file writes its newest row at its commit, unchanged or not (`_apply_file`),
+    so the file's rows are that build's, one that still names an earlier build, whose
+    commit can follow it, included. No file is among them where no mirror here holds
+    `commit` or a read of it fails (logged), nor one whose last build's commit the mirror
+    lacks, nor one with no such file beside it or one whose name a batch read cannot carry.
+    Files that share a set of files beside them (`scip_apply._reaching` gives the modules
+    below a workspace one) read and compare it once per build. Each build's commit is read
+    for the files beside its own files alone, and `commit` for those of them all. The
+    builds are taken `commit`'s first, each charged the names it adds to both reads, its
+    sets' names counted before they are joined: past `_BUILT_NAMES` names, the builds left
+    are not read, and no file of theirs is among them, one built at `commit` too."""
     from server.code.app.index import gitrepo
 
     if not reach or not (git_dir := await _mirror_for(org, ns, commit)):
         return set()
     at = commit.strip().lower()
-    built = {p: frozenset(c.strip().lower() for c in rows.get(p, ())) for p in reach}
+    built = {p: builds.get(p, "").strip().lower() for p in reach}
     beside = {p: tuple(parts) for p, parts in reach.items()}  # each set is kept as is
     try:
-        shas = {c for commits in built.values() for c in commits if _FULL_SHA.fullmatch(c)}
+        shas = {c for c in built.values() if _FULL_SHA.fullmatch(c)}
         held = shas - set(await gitrepo.missing_commits(git_dir, sorted(shas)))
-        sets = {commits for commits in built.values() if commits and commits <= held}
-        newest = await _newest_builds(git_dir, sets)
-        # by newest commit, the sets of files its builds read, each as `reach` shares it
+        # by commit, the sets of files its builds read, each as `reach` shares it
         reads: dict[str, set[frozenset[str]]] = {}
-        for p, commits in built.items():
-            if commits in newest:
-                reads.setdefault(newest[commits], set()).update(beside[p])
+        for p, last in built.items():
+            if last in held:
+                reads.setdefault(last, set()).update(beside[p])
         asked: dict[str, set[str]] = {}
         target: set[str] = set()
         left = _BUILT_NAMES
-        for top in sorted(reads, key=lambda c: (c != at, c)):
-            if sum(map(len, reads[top])) > left:
+        for last in sorted(reads, key=lambda c: (c != at, c)):
+            if sum(map(len, reads[last])) > left:
                 break
-            names = set().union(*reads[top])
-            if (left := left - len(names - target) - len(names) * (top != at)) < 0:
+            names = set().union(*reads[last])
+            if (left := left - len(names - target) - len(names) * (last != at)) < 0:
                 break
             target |= names
-            if top != at:
-                asked[top] = names
+            if last != at:
+                asked[last] = names
         if target:
             asked[at] = target
         blobs = await gitrepo.blob_ids_of(git_dir, asked, follow=True) if asked else {}
@@ -1821,52 +1818,8 @@ async def built_against(
     return {
         p
         for p, parts in beside.items()
-        if any(parts) and (last := newest.get(built[p])) and all(agrees(last, f) for f in parts)
+        if any(parts) and built[p] in held and all(agrees(built[p], f) for f in parts)
     }
-
-
-# The commit pairs `_newest_builds` asks the mirror's ancestry about for one batch at most:
-# each file's rows can hold a base its builds share beside a build of its own. Finding the
-# pairs a set adds reads each commit of it against the others, at most ten times as many.
-_ANCESTRY_PAIRS = 100_000
-_ANCESTRY_READ = 10 * _ANCESTRY_PAIRS
-
-
-async def _newest_builds(
-    git_dir: str, sets: Collection[frozenset[str]]
-) -> dict[frozenset[str], str]:
-    """Each of `sets`, the commits of a file's compiler rows, with the one of them that
-    contains every other one, by the mirror at `git_dir`: a set of one commit is its own,
-    and one where none contains the others has none. A commit is asked only about the
-    commits it shares a set with, one ancestry read per commit (`not_contained`): files of
-    4,000 builds over one shared base ask 8,000 pairs, not each commit about every other
-    one (16,004,000). The sets are taken smallest first, each charged the pairs it adds
-    to those of the sets before it; one that does not fit in `_ANCESTRY_PAIRS` is passed
-    over, and once a set's own pairs exceed that bound, as each later one's do, or the
-    pairs read to find what the sets add pass `_ANCESTRY_READ`, so are the rest. A set
-    passed over has none, and its files read as unbuilt."""
-    from server.code.app.index import gitrepo
-
-    newest = {commits: next(iter(commits)) for commits in sets if len(commits) == 1}
-    peers: dict[str, set[str]] = {}
-    asked: list[frozenset[str]] = []
-    left, read = _ANCESTRY_PAIRS, _ANCESTRY_READ
-    for commits in sorted((s for s in sets if len(s) > 1), key=lambda s: (len(s), sorted(s))):
-        own = len(commits) * (len(commits) - 1)
-        if own > _ANCESTRY_PAIRS or (read := read - own) < 0:
-            break
-        added = {c: commits - {c} - peers.get(c, set()) for c in commits}
-        if (cost := sum(map(len, added.values()))) > left:
-            continue
-        left -= cost
-        asked.append(commits)
-        for c, more in added.items():
-            peers.setdefault(c, set()).update(more)
-    outside = {c: await gitrepo.not_contained(git_dir, peers[c], c) for c in sorted(peers)}
-    for commits in asked:
-        if top := next((c for c in sorted(commits) if not commits & outside[c]), ""):
-            newest[commits] = top
-    return newest
 
 
 async def end_window_marks(repo: CodeRepo, org: str, ns: str, tier: str, delta: _Delta) -> None:

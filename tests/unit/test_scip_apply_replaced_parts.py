@@ -6,6 +6,7 @@ since stays the newest, and a batch whose parts no apply takes fails even when i
 
 from __future__ import annotations
 
+import hashlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -131,6 +132,44 @@ async def test_a_batch_whose_parts_the_store_does_not_answer_for_waits(
     result = await _pass(monkeypatch, repo, apply)
     assert (result.batches_held, result.batches_failed, repo.past) == (1, 0, [])
     assert (await _pass(monkeypatch, repo, apply)).batches_applied == 1
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_lost_a_part_since_the_poll_waits_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The poll saw three parts, and both reads after it find the first and the last, which
+    join into a delta of no file: the batch is not applied as one and not recorded failed.
+    Once its second part is stored again, a pass applies the file it holds."""
+    file = sd.ScipFile(
+        path="a.ts", symbols=[sd.ScipSymbol(qualified_name="a.ts::f", line_start=1, line_end=2)]
+    )
+    whole = sd.ScipDelta(commit="c" * 40, files=[file]).model_dump_json()
+    held = file.model_dump_json()
+    start, _, end = whole.partition(held)
+    assert sd.ScipDelta.model_validate_json(start + end).files == []
+    stored = {0: start, 2: end}
+    repo = _VersionedRepo([{**pending_batch("code-x", "b1"), "total_parts": 3}])
+    applied: list[list[str]] = []
+
+    async def parts(*_args: Any) -> list[dict[str, Any]]:
+        return [
+            {"seq": seq, "payload": text, "payload_hash": hashlib.sha256(text.encode()).hexdigest()}
+            for seq, text in sorted(stored.items())
+        ]
+
+    async def apply(_repo: Any, _org: str, _ns: str, delta: Any, **_kw: Any) -> Any:
+        applied.append([f.path for f in delta.files])
+        return SimpleNamespace(files=1, symbols_new=0, edges_new=0)
+
+    monkeypatch.setattr(repo, "scip_parts", parts)
+    monkeypatch.setattr(repo, "scip_part_hashes", parts)
+    result = await _pass(monkeypatch, repo, apply)
+    assert (result.batches_held, result.batches_applied, result.batches_failed) == (1, 0, 0)
+    assert (applied, repo.states, repo.past) == ([], [], [])
+    stored[1] = held
+    assert (await _pass(monkeypatch, repo, apply)).batches_applied == 1
+    assert applied == [["a.ts"]]
 
 
 @pytest.mark.asyncio

@@ -942,6 +942,73 @@ async def test_a_part_replaced_while_its_batch_applies_is_applied_by_the_next_ru
     assert (await _status(batch)).status == "applied"
 
 
+@pytest.mark.parametrize("when", ["read", "failing"])
+async def test_a_part_replaced_while_the_old_one_fails_its_batch_is_applied_by_the_next_run(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """The batch's part is a delta of a version no apply takes, which fails the batch for
+    good. An upload replaces it with a valid one once the run has read the old bytes, or
+    as the run ends the job: the job does not fail for the part the upload replaced, and
+    its next run applies the new one. Sent once more, the part changes nothing."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA[:-1] + ', "delta_version": 999}')
+    stored_parts, fail = scip_apply._stored_parts, pg_scip_jobs.fail
+
+    async def reads(*args: Any) -> Any:
+        found = await stored_parts(*args)
+        await _upload(batch, 0, total=1, payload=DELTA)
+        return found
+
+    async def fails(*args: Any) -> bool:
+        await _upload(batch, 0, total=1, payload=DELTA)
+        return await fail(*args)
+
+    with monkeypatch.context() as patch:
+        if when == "read":
+            patch.setattr(scip_apply, "_stored_parts", reads)
+        else:
+            patch.setattr(pg_scip_jobs, "fail", fails)
+        result = await _apply_pass()
+    assert (result.batches_held, result.batches_applied, result.batches_failed) == (1, 0, 0)
+    assert (await _status(batch)).status == "pending"
+    await _upload(batch, 0, total=1, payload=DELTA)
+    await _lease_passed(batch)
+    assert (await _apply_pass()).batches_applied == 1
+    assert (await _status(batch)).status == "applied"
+
+
+@pytest.mark.parametrize("when", ["running", "failing"])
+async def test_a_part_replaced_in_the_last_run_starts_the_batch_s_runs_again(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """Every run the cap allows stopped before it ended, and an upload replaced the batch's
+    part during the last one, or as the next claim fails the job for them: no run has read
+    the new part, so the job is not failed for the runs of the old one."""
+    batch, sent = _batch(), DELTA[:-1] + " }"
+    await _upload(batch, 0, total=1, payload=DELTA)
+    fail = pg_scip_jobs.fail
+
+    async def fails(*args: Any) -> bool:
+        await _upload(batch, 0, total=1, payload=sent)
+        return await fail(*args)
+
+    for run in range(1, scip_apply._ATTEMPTS + 1):
+        assert len(await _claim()) == 1
+        if when == "running" and run == scip_apply._ATTEMPTS:
+            await _upload(batch, 0, total=1, payload=sent)
+        await _lease_passed(batch)
+    if when == "failing":
+        with monkeypatch.context() as patch:
+            patch.setattr(pg_scip_jobs, "fail", fails)
+            result = await _apply_pass()
+        assert (result.batches_held, result.batches_failed) == (1, 0)
+        await _lease_passed(batch)
+    (run_again,) = await _claim()
+    assert scip_apply._runs(run_again) == 1
+    await _lease_passed(batch)
+    assert (await _apply_pass()).batches_applied == 1
+
+
 async def test_a_batch_whose_job_names_no_commit_fails_applying_nothing(ch: _ClickHouse) -> None:
     """An upload may name no commit (`code.scip_ingest` takes an empty `commit_sha`), and
     the batch's move would then clear its tier's watermark: it fails, naming that."""

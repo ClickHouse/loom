@@ -3703,7 +3703,8 @@ again under a pending batch's ID make another batch to the apply: before it appl
 it marks stale the files an earlier attempt of the batch wrote. The batch stays pending,
 and no watermark moves, where the record, read again after its parts, names another
 commit, part count or a producer of another tier, or where an upload replaced a part the
-apply read, until the watermark moves. Parts that are no delta of the commit the record
+apply read, until the watermark moves. So does one that lost a part since the poll, until
+its uploader sends that part again. Parts that are no delta of the commit the record
 names apply nothing: the rest of an upload may follow them, so the batch fails only two
 minutes after its newest part. A batch whose record names no commit fails at once. Once a
 batch is applied or failed, a part that replaces one stored, or one of another commit or
@@ -3711,7 +3712,9 @@ part count, makes it pending again, and the next pass applies what is stored the
 that repeats the one stored, or that finds none stored, leaves it as it is. A part
 replaces one stored while any copy of it kept (7 days) holds other bytes, so one whose
 insert got no answer, sent again, makes the batch pending too. Under the Postgres
-authority `code.scip_ingest` answers 503 to a part of another commit or part count than
+authority a run does not fail the batch for parts an upload has replaced since it read
+them: the batch stays pending, and the three runs it may take count from the replacement.
+There `code.scip_ingest` answers 503 to a part of another commit or part count than
 the batch a run is applying: send it again once that run has ended. Under either authority
 it refuses a part whose producer names another tier than the batch's: its parts name no
 producer. A batch's first part writes its record, naming its producer, before the part
@@ -3901,16 +3904,16 @@ ignore file and `.gitattributes` can each leave a `go.mod` or `go.work` out), an
 file below the root counts as below a `go.work`; for a namespace only uploads feed, the
 layout is the fast tier's live files. A nested module whose own `go.mod`
 stayed is not marked, and a `revision:` mark such a file holds gives way to the batch's
-mark. Nor is a file whose newest build read each changed manifest that reaches it as the
-batch's commit holds it: of the commits of the file's compiler rows, the one that
-contains the others holds the same bytes of each manifest as the batch's commit, by the
+mark. Nor is a file whose last build read each changed manifest that reaches it as the
+batch's commit holds it: the commit of the file's newest compiler row holds the same bytes
+of each manifest as the batch's commit, by the
 entry's mirror, as when another module's batch of that commit applied the file, or an
-earlier commit's batch did and the fast tier wrote the `go.mod` again after it. The batch
+earlier commit's batch did and the fast tier wrote the `go.mod` again after it. An older
+row of the file can name a later commit, as when a batch of an older commit applied the
+file last and left a symbol as it found it; that row does not count. The batch
 reads each such commit for the manifests of its own files alone, and stops past 100,000
-names, counted before it joins any build's manifests: a file whose newest build it did
-not read is marked. To find the newest commit, it asks the mirror's ancestry about each
-commit beside those it shares a file's rows with, at most 100,000 pairs, and a file
-whose commits are past that bound is marked too. A manifest that is a link is
+names, counted before it joins any build's manifests: a file whose last build it did
+not read is marked. A manifest that is a link is
 compared by the file it leads to. A
 manifest row whose bytes the batch's commit lacks, as one a fast tier ahead of the batch
 wrote, read as the batch reads the rows of the files it lists, still marks the file, as

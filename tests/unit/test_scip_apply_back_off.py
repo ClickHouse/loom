@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.domain.index.scip_jobs import KIND
+from server.code.store.index import pg_scip_jobs
 from server.code.workers import scip_apply as w
 from server.core import jobs, pg
 from server.core.errors import BackendUnavailableError
@@ -39,12 +40,13 @@ def ended(monkeypatch: pytest.MonkeyPatch) -> _Ended:
         seen.leases.append(lease_s)
         return job
 
-    async def fail(job: jobs.Job, error: str, **_: Any) -> None:
+    async def fail(job: jobs.Job, error: str, _digests: Any) -> bool:
         seen.failed.append(error)
+        return True
 
     monkeypatch.setattr(jobs, "renewed", renewed)
     monkeypatch.setattr(jobs, "renew", renew)
-    monkeypatch.setattr(jobs, "fail", fail)
+    monkeypatch.setattr(pg_scip_jobs, "fail", fail)
     return seen
 
 

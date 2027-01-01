@@ -36985,7 +36985,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       layout takes, every file below the `go.work`, and each file below a changed `go.mod`
       or `go.sum` with no module the read holds between them, as a module the read left
       out can hold it),
-      but one whose newest build, by the
+      but one whose last build, by the
       entry's mirror, read each such manifest as the batch's commit holds it, a link read
       through to the file it leads to, unless the manifest's row holds bytes that commit
       lacks or the batch's read of the builds' manifests passed 100,000 names before that

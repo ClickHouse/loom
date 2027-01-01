@@ -1621,7 +1621,7 @@ async def test_a_go_batch_whose_mirror_lacks_its_commit_marks_every_file_it_does
     `a/sub/z.go`, and moves. Once the mirror holds `2`, `a`'s batch of `2` applies
     `a/x.go` and ends its mark; the nested module, which no batch of `2` builds, keeps its
     own. The fast tier then writes `a/go.mod` again, and `b`'s batch of `3` leaves
-    `a/x.go`, whose newest build read the `go.mod` as `3` holds it, unmarked."""
+    `a/x.go`, whose last build read the `go.mod` as `3` holds it, unmarked."""
     nested = "a/sub/z.go"
     root = tmp_path / "mirror"
     go_mod = "module example.com/a\n\ngo 1.22\n"
@@ -1679,12 +1679,12 @@ def _two_symbols(path: str, end: int) -> ScipFile:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("indexed", ["before-b", "after-b", "past-it"])
-async def test_a_go_mod_change_leaves_a_file_whose_newest_build_read_the_batch_s_go_mod(
+async def test_a_go_mod_change_leaves_a_file_whose_last_build_read_the_batch_s_go_mod(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, indexed: str
 ) -> None:
     """Both modules built at `1`; `2` changes only `a/go.mod`, `3` only `b/y.go`. `a`'s
     batch of `2` applies `a/x.go`, one of whose symbols moves while the other stays, so its
-    rows hold `1` and `2`, and `2`, which contains `1`, is its newest build. The fast tier
+    rows hold `1` and `2`, and the newest, `2`'s, names its last build. The fast tier
     indexes `a/go.mod` at `2` before `b`'s batch of `2` applies, or after it, and then
     `b`'s batch of `3` applies: that build read the `go.mod` that `2` and `3` hold, so no
     batch marks `a/x.go`, and it reads current. Where the fast tier indexed `a/go.mod` at
@@ -1738,6 +1738,45 @@ async def test_a_go_mod_change_leaves_a_file_whose_newest_build_read_the_batch_s
     assert await repo.get_state(org, ns, "scip_commit_go") == c["3"]
     assert await repo.scip_stale_marks(org, ns, "go") == set()
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
+
+
+@pytest.mark.asyncio
+async def test_a_symbol_a_later_build_left_does_not_date_a_file_an_older_one_wrote_last(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`2` changes `a/go.mod` and `3` puts it back, and `s` leaves the branch at `1`. `a`'s
+    batch of `3` applies, `b`'s of `s` takes the watermark off the branch, and `a`'s of `2`
+    then writes `a/x.go` over `3`'s build: one symbol moves, and the one it finds as it is
+    keeps `3`'s commit. The rows' newest is `2`'s, which read the `go.mod` `3` does not
+    hold, so `b`'s batch of `3` marks `a/x.go`, though a row of it names `3`."""
+    root = tmp_path / "mirror"
+    go_mod = "module example.com/a\n\ngo 1.22\n"
+    seed = {"a/go.mod": go_mod, GO_A: "package a\n"}
+    seed |= {"b/go.mod": "module example.com/b\n", GO_B: "package b\n"}
+    bump = go_mod + "\nrequire example.com/dep v1.2.0\n"
+    c = _commits(root, [("1", seed), ("2", {"a/go.mod": bump}), ("3", {"a/go.mod": go_mod})])
+    _git(root, "checkout", "-q", "-b", "side", c["1"])
+    _git(root, "commit", "-q", "--allow-empty", "-m", "s")
+    c["s"] = _git(root, "rev-parse", "HEAD")
+    org, ns = unique_org("scip-go-mod-older"), "code-go-mod-older"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = ["a/go.mod", GO_A, "b/go.mod", GO_B]
+    blobs = {p: _git(root, "rev-parse", f"{c['1']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(200), c["1"], blobs)
+    for commit, paths_of, files, ago in (
+        ("3", (), [_two_symbols(GO_A, 5)], 180),
+        ("s", (GO_B,), [], 150),
+        ("2", (), [_two_symbols(GO_A, 4)], 120),
+    ):
+        await _upload(repo, org, ns, c[commit], *paths_of, files=files)
+        await _apply_uploads(org, monkeypatch, _ago(ago))
+        assert await repo.get_state(org, ns, "scip_commit_go") == c[commit]
+    assert await repo.scip_row_commits(org, ns, [GO_A]) == {GO_A: {c["2"], c["3"]}}
+    await _upload(repo, org, ns, c["3"], GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(90))
+    assert await repo.get_state(org, ns, "scip_commit_go") == c["3"]
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
 
 
 @pytest.mark.asyncio

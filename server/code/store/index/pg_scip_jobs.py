@@ -45,7 +45,7 @@ WHERE j.kind = $3 AND j.namespace = $4 AND j.state <> 'cancelled'
 RETURNING j.state, j.payload
 """
 _LOCK = (
-    "SELECT state, payload FROM loom.jobs WHERE org = $1 AND id = $2 AND kind = $3 "
+    "SELECT state, attempts, payload FROM loom.jobs WHERE org = $1 AND id = $2 AND kind = $3 "
     "AND namespace = $4 FOR UPDATE"
 )
 _RECORDED = (
@@ -108,7 +108,7 @@ _HAND_BACK = """
 UPDATE loom.jobs j SET state = 'ready', last_error = $4, lease_until = '-infinity',
     fenced_until = GREATEST(j.fenced_until, LEAST(j.lease_until, clock_timestamp())),
     payload = jsonb_set(j.payload, '{handed_back}',
-        to_jsonb(coalesce((j.payload->>'handed_back')::int, 0) + $5::int)),
+        to_jsonb(LEAST(j.attempts, coalesce((j.payload->>'handed_back')::int, 0) + $5::int))),
     updated_at = clock_timestamp()
 WHERE j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'
 RETURNING 1
@@ -122,7 +122,7 @@ _HOLD = """
 UPDATE loom.jobs j SET last_error = $4,
     lease_until = clock_timestamp() + make_interval(secs => $5),
     payload = jsonb_set(j.payload, '{handed_back}',
-        to_jsonb(coalesce((j.payload->>'handed_back')::int, 0) + 1)),
+        to_jsonb(LEAST(j.attempts, coalesce((j.payload->>'handed_back')::int, 0) + 1))),
     updated_at = clock_timestamp()
 WHERE j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'
 RETURNING 1
@@ -270,11 +270,12 @@ async def record_part(
     While the job is ready its batch fields follow the upload, as a pending batch's do
     under the ClickHouse authority, and it falls due once complete. An ended job is ready
     again for a part that replaces the one recorded, or is one of another commit or part
-    count: its run applied, or failed on, another upload than the part's. One that repeats the part
-    recorded leaves it ended. Returns the parts received and the batch's part count; None
-    when the job is gone or cancelled. BatchRuns while a run applies the job as another
-    commit or part count, and OverCap when the part would take the batch past `cap`
-    bytes."""
+    count: its run applied, or failed on, another upload than the part's. Such a part of a
+    job no run has ended starts its runs again: those the apply's cap counts read another
+    upload. One that repeats the part recorded does neither. Returns the parts received and
+    the batch's part count; None when the job is gone or cancelled. BatchRuns while a run
+    applies the job as another commit or part count, and OverCap when the part would take
+    the batch past `cap` bytes."""
     job = _id(batch.batch_id, namespace)
     async with pg.transaction() as conn:
         found = await conn.fetchrow(_LOCK, org, job, KIND, namespace)
@@ -290,9 +291,12 @@ async def record_part(
             raise BatchRuns
         recorded = await conn.fetchrow(_RECORDED, org, job, seq)
         replaces = recorded is not None and str(recorded["payload_hash"]) != payload_hash
-        if state in ("done", "failed") and (replaces or other):
-            await conn.execute(_RETRY, org, job, KIND, namespace)
-            state, payload["handed_back"] = "ready", 0
+        if replaces or other:
+            if state in ("done", "failed"):
+                await conn.execute(_RETRY, org, job, KIND, namespace)
+                state, payload["handed_back"] = "ready", 0
+            else:
+                payload["handed_back"] = int(found["attempts"])
         if state == "ready":
             if batch.total_parts < int(payload["total_parts"]):
                 gone = await conn.fetchrow(_DROP_FROM, org, job, batch.total_parts)
@@ -345,11 +349,36 @@ async def complete(job: jobs.Job, digests: dict[int, str]) -> bool:
     the run no longer holds the job."""
     async with pg.transaction() as conn:
         await conn.fetchrow(_LOCK, job.org, job.id, KIND, job.namespace)
-        rows = await conn.fetch(_PARTS, job.org, job.id, int(job.payload["total_parts"]))
-        if {int(r["seq"]): str(r["payload_hash"]) for r in rows} != digests:
+        if await _hashes(conn, job) != digests:
             return False
         await jobs.complete(job, conn=conn)
     return True
+
+
+async def fail(job: jobs.Job, error: str, digests: dict[int, str] | None) -> bool:
+    """End the job failed with `error` where its batch still holds the parts its run read,
+    whose hashes `digests` gives by seq, None for a run that read none; False, the job left
+    running, where an upload has replaced one since, or for None since the run's claim, as
+    the runs it started again tell (`record_part`). Read under the row lock, as `complete`
+    reads them. JobLost when the run no longer holds the job."""
+    async with pg.transaction() as conn:
+        found = await conn.fetchrow(_LOCK, job.org, job.id, KIND, job.namespace)
+        if digests is not None:
+            replaced = await _hashes(conn, job) != digests
+        else:
+            replaced = found is not None and (
+                found["payload"].get("handed_back") != job.payload.get("handed_back")
+            )
+        if replaced:
+            return False
+        await jobs.fail(job, error, conn=conn)
+    return True
+
+
+async def _hashes(conn: Any, job: jobs.Job) -> dict[int, str]:
+    """The hash of each part the job's batch has recorded, by seq."""
+    rows = await conn.fetch(_PARTS, job.org, job.id, int(job.payload["total_parts"]))
+    return {int(r["seq"]): str(r["payload_hash"]) for r in rows}
 
 
 async def parts_kept(org: str, namespace: str, batch_id: str, payload: dict[str, Any]) -> int:

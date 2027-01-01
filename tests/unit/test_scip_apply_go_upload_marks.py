@@ -28,6 +28,7 @@ from server.code.domain.index.compiler_tiers import (
     watermark_key_for,
 )
 from server.code.store.index import base as store_base
+from server.code.store.index.symbols import LastRow
 from server.code.workers import scip_apply
 from server.core.ch import LateSendError, sequential_reads_active
 from server.core.errors import BackendTimeoutError, BackendUnavailableError
@@ -91,8 +92,7 @@ class _Uploads:
         self.uploaded: dict[str, datetime] = {}  # a batch's `created_at`, where a test sets one
         self.marks_at: dict[str, int] = {}  # the version of a path's newest mark row
         self.rows_at: dict[str, int] = {}  # the version of a file's newest compiler row
-        # the commits of the newest version of each compiler row of a file, by its path
-        self.row_commits: dict[str, set[str]] = {}
+        self.last_builds: dict[str, str] = {}  # the commit of a file's newest compiler row
         self.gone: set[str] = set()  # the batches whose record expired
 
     @asynccontextmanager
@@ -245,8 +245,8 @@ class _Uploads:
             if k.startswith(prefix) and v.startswith("revision:")
         }
 
-    async def scip_row_commits(self, org: str, ns: str, paths: list[str]) -> dict[str, set[str]]:
-        return {p: self.row_commits[p] for p in paths if p in self.row_commits}
+    async def scip_last_rows(self, org: str, ns: str, paths: list[str]) -> dict[str, LastRow]:
+        return {p: LastRow(c, 1, False) for p, c in self.last_builds.items() if p in paths}
 
     async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         self.rowed_reads.append((list(paths), self.fenced))
@@ -376,8 +376,7 @@ async def test_a_go_batch_marks_the_unlisted_files_of_a_module_whose_go_mod_chan
 
 
 # A mirror's history: `E`, then `CHANGED`, which changes the manifests, `C` and a later
-# commit; `FORK` is on a branch of its own off `E` with `CHANGED`'s manifests, so neither
-# it nor `CHANGED` contains the other.
+# commit; `FORK` is on a branch of its own off `E` with `CHANGED`'s manifests.
 E, CHANGED, FORK = "e" * 40, "1" * 40, "f" * 40
 _PARENTS = {CHANGED: E, C: CHANGED, "d" * 40: C, FORK: E}
 
@@ -396,11 +395,9 @@ def _mirror(
     *,
     held: bool = True,
     fails: bool = False,
-    probes: list[str] | None = None,
 ) -> None:
     """A mirror of the entry here that holds that history (none when not `held`), whose
-    ancestry read raises when it `fails` and appends its tip to `probes`; the fast tier's
-    rows tie as `_ties` reads them."""
+    blob read raises when it `fails`; the fast tier's rows tie as `_ties` reads them."""
     from server.code.app.index import gitrepo
 
     _ties(monkeypatch)
@@ -411,23 +408,17 @@ def _mirror(
     async def missing(git_dir: str, shas: list[str], **kw: object) -> list[str]:
         return []
 
-    async def not_contained(git_dir: str, shas: Any, tip: str) -> set[str]:
-        if fails:
-            raise gitrepo.GitError("git rev-list exit 128")
-        if probes is not None:
-            probes.append(tip)
-        return {s for s in shas if s not in _contained(tip)}
-
     async def blobs(
         git_dir: str, wanted: dict[str, set[str]], *, follow: bool = False
     ) -> dict[str, dict[str, str]]:
         assert follow  # a link reads as the file it leads to
+        if fails:
+            raise gitrepo.GitError("git cat-file exit 128")
         new = {s for s in wanted if s == FORK or CHANGED in _contained(s)}
         return {s: {p: "new" if s in new else "old" for p in ps} for s, ps in wanted.items()}
 
     monkeypatch.setattr(scip_delta, "_mirror_for", mirror)
     monkeypatch.setattr(gitrepo, "missing_commits", missing)
-    monkeypatch.setattr(gitrepo, "not_contained", not_contained)
     monkeypatch.setattr(gitrepo, "blob_ids_of", blobs)
 
 
@@ -442,40 +433,38 @@ def _mirror(
     [
         pytest.param(case, built, kept, id=case)
         for case, built, kept in [
-            ("at-its-commit", {E, C}, True),
-            ("earlier-same-bytes", {E, CHANGED}, True),
-            ("earlier-old-bytes", {E}, False),
-            ("no-newest", {CHANGED, FORK}, False),
-            ("past-it", {E, C}, False),
-            ("no-mirror", {E, C}, False),
-            ("unread", {E, C}, False),
+            ("at-its-commit", C, True),
+            ("earlier-same-bytes", CHANGED, True),
+            ("another-branch-same-bytes", FORK, True),
+            ("earlier-old-bytes", E, False),
+            ("past-it", C, False),
+            ("no-mirror", C, False),
+            ("unread", C, False),
         ]
     ],
 )
-async def test_a_go_batch_leaves_a_file_whose_newest_build_read_the_manifest_as_its_commit(
+async def test_a_go_batch_leaves_a_file_whose_last_build_read_the_manifest_as_its_commit(
     monkeypatch: pytest.MonkeyPatch,
     manifest: str,
     marked: set[str],
     case: str,
-    built: set[str],
+    built: str,
     kept: bool,
 ) -> None:
     """The fast tier wrote `a/go.mod`, or the workspace's `go.work`, again, and `b`'s batch
-    of `C` reads it. `a/x.go` holds compiler rows of the commits `built` names
-    (`scip_row_commits`). The one of them that contains the others is the newest build
-    of the file, which wrote one of its rows: where that build is `C`'s, as another
-    module's batch of `C` is, or one of a commit that holds the manifest's bytes `C` holds,
-    by the entry's mirror, it read the manifest as `C` holds it, and the batch leaves the
-    file. It marks the file where that build read older bytes, where none of the commits
-    contains the others, where the fast tier's row of the manifest holds bytes `C` lacks
+    of `C` reads it. The build of `built` wrote the newest compiler row of `a/x.go`
+    (`scip_last_rows`): where it is `C`'s, as another module's batch of `C` is, or one of
+    a commit that holds the manifest's bytes `C` holds, by the entry's mirror, it read the
+    manifest as `C` holds it, and the batch leaves the file. It marks the file where that
+    build read older bytes, where the fast tier's row of the manifest holds bytes `C` lacks
     (`uncovered_of`, a later commit's), where no mirror here holds `C`, and where a read
-    of the mirror fails. `a/sub/z.go`, whose rows hold only the old bytes' build, is marked
-    for the workspace."""
+    of the mirror fails. `a/sub/z.go`, whose last build read the old bytes, is marked for
+    the workspace."""
     _mirror(monkeypatch, held=case != "no-mirror", fails=case == "unread")
     repo = _Uploads([_module_b()], rows={"a/x.go", "a/sub/z.go", "b/y.go"}, written=["b/y.go"])
     repo.manifests = [manifest]
     repo.modules = ["a/go.mod", "a/sub/go.mod", "b/go.mod"]
-    repo.row_commits = {"a/x.go": built, "a/sub/z.go": {E}, "b/y.go": {E}}
+    repo.last_builds = {"a/x.go": built, "a/sub/z.go": E, "b/y.go": E}
     repo.revisions = {manifest: (LATER if case == "past-it" else C, "blob")}
     assert not (await _run(monkeypatch, repo)).errors
     marked = marked if kept else marked | {"a/x.go"}
@@ -483,38 +472,9 @@ async def test_a_go_batch_leaves_a_file_whose_newest_build_read_the_manifest_as_
     assert repo.writes == [*written, ("scip_commit_go", C)]
 
 
-@pytest.mark.asyncio
-async def test_a_go_batch_reads_the_newest_build_of_each_file_once_per_commit_of_their_rows(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The files of `a` hold rows of four sets of commits that share three: the mirror is
-    asked which of them contains the others once per commit, whatever the sets, and each
-    file takes the newest commit of its own set. `CHANGED` holds `C`'s `go.mod`, so the
-    files whose newest build is `CHANGED` or `C` are left, and the one whose rows hold
-    `CHANGED` and `FORK`, neither of which contains the other, is marked."""
-    probes: list[str] = []
-    _mirror(monkeypatch, probes=probes)
-    sets = {
-        "a/one.go": {E, CHANGED},
-        "a/two.go": {E, C},
-        "a/three.go": {CHANGED, C},
-        "a/four.go": {E, CHANGED, C},
-        "a/five.go": {CHANGED, FORK},
-        "a/six.go": {C},
-    }
-    repo = _Uploads([_module_b()], rows={*sets, "b/y.go"}, written=["b/y.go"])
-    repo.manifests = ["a/go.mod"]
-    repo.modules = ["a/go.mod", "b/go.mod"]
-    repo.row_commits = {**sets, "b/y.go": {E}}
-    repo.revisions = {"a/go.mod": (C, "blob")}
-    assert not (await _run(monkeypatch, repo)).errors
-    assert sorted(probes) == sorted({E, CHANGED, C, FORK})
-    assert repo.writes == [("marks", {"scip_stale:go:a/five.go": C}), ("scip_commit_go", C)]
-
-
 def _manifest_reads(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, set[str]]]:
-    """A mirror that holds every commit, none of which contains another, and whose blob of
-    each path is the same at every commit; the revisions and paths each blob read asks for."""
+    """A mirror that holds every commit, and whose blob of each path is the same at every
+    commit; the revisions and paths each blob read asks for."""
     from server.code.app.index import gitrepo
 
     reads: list[dict[str, set[str]]] = []
@@ -525,9 +485,6 @@ def _manifest_reads(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, set[str]]
     async def missing(git_dir: str, shas: list[str], **kw: object) -> list[str]:
         return []
 
-    async def not_contained(git_dir: str, shas: Any, tip: str) -> set[str]:
-        return set(shas) - {tip}
-
     async def blobs(
         git_dir: str, wanted: dict[str, set[str]], *, follow: bool = False
     ) -> dict[str, dict[str, str]]:
@@ -537,23 +494,22 @@ def _manifest_reads(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, set[str]]
 
     monkeypatch.setattr(scip_delta, "_mirror_for", mirror)
     monkeypatch.setattr(gitrepo, "missing_commits", missing)
-    monkeypatch.setattr(gitrepo, "not_contained", not_contained)
     monkeypatch.setattr(gitrepo, "blob_ids_of", blobs)
     return reads
 
 
 @pytest.mark.asyncio
-async def test_a_manifest_check_reads_each_newest_build_for_the_files_beside_its_own_alone(
+async def test_a_manifest_check_reads_each_last_build_for_the_files_beside_its_own_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """4,000 modules each hold one file, whose newest build is a commit of its own, and the
+    """4,000 modules each hold one file, whose last build is a commit of its own, and the
     window changed every `go.mod`: the check reads each module's `go.mod` at its build and
     every one at the batch's commit, 8,000 names, not every build times every `go.mod`
     (16,004,000)."""
     reads = _manifest_reads(monkeypatch)
     builds = [f"{i + 1:040x}" for i in range(4000)]
     reach = {f"m{i}/f.go": (frozenset({f"m{i}/go.mod"}),) for i in range(4000)}
-    rows = {f"m{i}/f.go": {builds[i]} for i in range(4000)}
+    rows = {f"m{i}/f.go": builds[i] for i in range(4000)}
     built = await scip_delta.built_against("o", "n", C, rows, reach)
     assert built == set(reach)
     (read,) = reads
@@ -567,7 +523,7 @@ async def test_a_manifest_check_past_its_bound_leaves_the_files_of_the_builds_it
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Below one workspace each of 10 modules' files is reached by the 10 `go.mod` files
-    the window changed, and each file's newest build is a commit of its own. With room for
+    the window changed, and each file's last build is a commit of its own. With room for
     25 names, the check reads the 10 at the batch's commit and those of the first build,
     and not the rest: only that build's file is one it can show read them as the batch's
     commit holds them, and every other file is marked."""
@@ -576,7 +532,7 @@ async def test_a_manifest_check_past_its_bound_leaves_the_files_of_the_builds_it
     manifests = frozenset(f"m{i}/go.mod" for i in range(10))
     builds = [f"{i + 1:040x}" for i in range(10)]
     reach = {f"m{i}/f.go": (manifests,) for i in range(10)}
-    rows = {f"m{i}/f.go": {builds[i]} for i in range(10)}
+    rows = {f"m{i}/f.go": builds[i] for i in range(10)}
     assert await scip_delta.built_against("o", "n", C, rows, reach) == {"m0/f.go"}
     assert reads == [{C: set(manifests), builds[0]: set(manifests)}]
 
@@ -587,13 +543,13 @@ async def test_a_manifest_check_counts_the_batch_s_commit_against_its_bound_befo
     monkeypatch: pytest.MonkeyPatch, newest: str
 ) -> None:
     """`m0/x.go` lies below a root workspace whose 11 modules' `go.mod` files the window
-    changed, with room for 10 names. Whether the file's newest build is the batch's commit
+    changed, with room for 10 names. Whether the file's last build is the batch's commit
     or one of its own, the 11 names the check would read at the batch's commit do not fit:
     it sends no read, and the file is not among those it shows built."""
     reads = _manifest_reads(monkeypatch)
     monkeypatch.setattr(scip_delta, "_BUILT_NAMES", 10)
     reach = {"m0/x.go": (frozenset(f"m{i}/go.mod" for i in range(11)),)}
-    rows = {"m0/x.go": {C if newest == "batch" else "d" * 40}}
+    rows = {"m0/x.go": C if newest == "batch" else "d" * 40}
     assert await scip_delta.built_against("o", "n", C, rows, reach) == set()
     assert reads == []
 
@@ -603,7 +559,7 @@ async def test_a_manifest_check_below_a_workspace_counts_each_build_s_names_befo
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A dependency bump changes the `go.mod` of 2,048 modules below a root `go.work`, and
-    each module's file has a newest build of its own: every file shares one set of the
+    each module's file has a last build of its own: every file shares one set of the
     2,048 manifests (`_reaching`), and the check counts each build's names against
     `_BUILT_NAMES` before it joins them, so it reads the batch's commit and 47 builds,
     98,304 names, its peak memory a small part of what a copy of the set per module
@@ -615,7 +571,7 @@ async def test_a_manifest_check_below_a_workspace_counts_each_build_s_names_befo
     files = sorted(f"{m}/f.go" for m in modules)
     reach = scip_apply._reaching(files, [f"{m}/go.mod" for m in modules], modules, workspaces={""})
     assert len({id(hits) for hits in reach.values()}) == 1
-    rows = {f: {f"{i + 1:040x}"} for i, f in enumerate(files)}
+    rows = {f: f"{i + 1:040x}" for i, f in enumerate(files)}
     tracemalloc.start()
     try:
         built = await scip_delta.built_against("o", "n", C, rows, reach)
@@ -644,7 +600,7 @@ async def test_a_manifest_check_keeps_a_workspace_s_shared_modules_apart_from_ea
     modules = {f"m{i:04}" for i in range(2048)}
     files = sorted(f"{m}/f.go" for m in modules)
     manifests = [f"{m}/{name}" for m in modules for name in ("go.mod", "go.work")]
-    rows = {f: {f"{i + 1:040x}"} for i, f in enumerate(files)}
+    rows = {f: f"{i + 1:040x}" for i, f in enumerate(files)}
     tracemalloc.start()
     try:
         reach = scip_apply._reaching(files, manifests, modules, workspaces={""})
@@ -707,70 +663,8 @@ async def test_a_manifest_check_compares_a_shared_set_with_the_manifests_ahead_o
     monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=Ahead(manifests)))
     repo = AsyncMock()
     assert await scip_apply._built_at(repo, "o", "n", C, reach, manifests) == set()
-    repo.scip_row_commits.assert_not_awaited()
+    repo.scip_last_rows.assert_not_awaited()
     assert taken == ["isdisjoint"]
-
-
-@pytest.mark.asyncio
-async def test_a_manifest_check_asks_each_build_about_the_commits_beside_it_alone(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Each of 4,000 modules holds one file whose rows hold a base the builds share and a
-    build of its own, which contains the base: each build is asked about the base alone
-    and the base about every build, 8,000 pairs in 4,001 reads, not each commit about
-    every other one (16,004,000). Past `_ANCESTRY_PAIRS` pairs the sets left have no
-    newest build, and their files are not among those the check shows built."""
-    from server.code.app.index import gitrepo
-
-    _manifest_reads(monkeypatch)
-    base = "b" * 40
-    pairs: list[int] = []
-
-    async def not_contained(git_dir: str, shas: Any, tip: str) -> set[str]:
-        pairs.append(len(shas))
-        return {s for s in shas if s != tip and (tip == base or s != base)}
-
-    monkeypatch.setattr(gitrepo, "not_contained", not_contained)
-    reach = {f"m{i}/f.go": (frozenset({f"m{i}/go.mod"}),) for i in range(4000)}
-    rows = {f"m{i}/f.go": {base, f"{i + 1:040x}"} for i in range(4000)}
-    assert await scip_delta.built_against("o", "n", C, rows, reach) == set(reach)
-    assert (len(pairs), sum(pairs)) == (4001, 8000)
-    pairs.clear()
-    monkeypatch.setattr(scip_delta, "_ANCESTRY_PAIRS", 10)
-    built = await scip_delta.built_against("o", "n", C, rows, reach)
-    assert built == {f"m{i}/f.go" for i in range(5)}
-    assert sum(pairs) == 10
-
-
-@pytest.mark.asyncio
-async def test_a_manifest_check_charges_each_set_the_pairs_it_adds_and_passes_over_a_large_one(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """One file's rows hold 320 commits, its own 102,080 pairs past `_ANCESTRY_PAIRS`, and
-    899 files each hold a base the builds share and a build of their own: the sets are
-    taken smallest first, so each of the 899 has its newest build, and the large one, which
-    cannot fit, is passed over. A set whose pairs the sets before it asked costs only the
-    pairs it adds: with room for 12, `{a, b, c}` takes 6, and `{a, b, c, d}` the 6 of `d`
-    and fits."""
-    from server.code.app.index import gitrepo
-
-    _manifest_reads(monkeypatch)
-    order = [f"{i + 1:040x}" for i in range(2000)]  # each commit contains the ones before
-
-    async def not_contained(git_dir: str, shas: Any, tip: str) -> set[str]:
-        return {s for s in shas if order.index(s) > order.index(tip)}
-
-    monkeypatch.setattr(gitrepo, "not_contained", not_contained)
-    files = [f"m{i}/f.go" for i in range(900)]
-    reach = {f: (frozenset({f.replace("f.go", "go.mod")}),) for f in files}
-    rows = {f: {order[-1], order[320 + i]} for i, f in enumerate(files[1:])}
-    rows[files[0]] = set(order[:320])  # first by its commits, last by its size
-    assert await scip_delta.built_against("o", "n", C, rows, reach) == set(files[1:])
-    monkeypatch.setattr(scip_delta, "_ANCESTRY_PAIRS", 12)
-    a, b, c, d = order[:4]
-    rows = {"m0/f.go": {a, b, c}, "m1/f.go": {a, b, c, d}}
-    reach = {f: (frozenset({f"{f[:2]}/go.mod"}),) for f in rows}
-    assert await scip_delta.built_against("o", "n", C, rows, reach) == set(rows)
 
 
 def test_a_workspace_file_reaches_the_files_of_the_modules_in_its_directory_or_below() -> None:
