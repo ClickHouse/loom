@@ -59,6 +59,22 @@ def _rows() -> list[CodeUnit]:
     return units
 
 
+async def test_a_local_call_in_a_lambda_can_use_the_same_overload() -> None:
+    rows, st = _rows(), _state(2)
+    rows[1].body = rows[1].body.replace("compact(out);", "labels().forEach(x -> compact(out));")
+    order = await _order(st, rows, _QUERY)
+    assert [u.unit_id for u in order[:5]] == list("12687")
+
+
+async def test_format_and_text_in_literal_input_are_not_receiver_names() -> None:
+    rows, st = _rows(), _state(2)
+    query = _QUERY.replace(
+        "a parcel with two labels", "XML `<label>Red  Label</label>` with two spaces after Red"
+    )
+    order = await _order(st, rows, query)
+    assert [u.unit_id for u in order[:5]] == list("12687")
+
+
 @pytest.mark.parametrize("decay", [0.0, 0.5])
 async def test_both_calls_keep_their_private_implementations_across_page_sizes(
     decay: float, monkeypatch: pytest.MonkeyPatch
@@ -137,6 +153,10 @@ async def test_unabridged_outlines_and_cursor_pages_keep_their_bodies() -> None:
         "What does compact() on parcel return? What does expanded() on letter return?",
         "For Parcel, what does compact() return? For Letter, what does expanded() return?",
         "The receiver is Letter. What does compact() return? What does expanded() return?",
+        "The receiver is pkg.Letter. What does compact() return? What does expanded() return?",
+        "Receiver: Letter. What does compact() return? What does expanded() return?",
+        "I use `pkg.Letter`. What does compact() return? What does expanded() return?",
+        "I use `pkg.Letter<Item>`. What does compact() return? What does expanded() return?",
         "I use a Letter. What does compact() return? What does expanded() return?",
         "Envelope holds labels. What does compact() return? What does expanded() return?",
         _QUERY.replace("expanded()", "compact()"),

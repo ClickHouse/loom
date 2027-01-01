@@ -27,10 +27,12 @@ def _companion(pool: list[CodeUnit], public: _Method) -> _Method | None:
     calls = [m for m in _LOCAL.finditer(public.body) if m[1] == public.name]
     if calls:
         name, argument = public.name, calls[0][2].strip()
+        before = public.body[: calls[0].start()].rstrip()
         # A receiver can be separated from the call by explicit type arguments.
         if (
             len(calls) != 1
-            or public.body[: calls[0].start()].rstrip().endswith((".", ">"))
+            or before.endswith(".")
+            or (before.endswith(">") and not before.endswith("->"))
             or not re.fullmatch(r"[a-z]\w*", argument)
         ):
             return None
@@ -127,22 +129,23 @@ def _same_outline(pool: list[CodeUnit], methods: list[_Method]) -> bool:
 def _one_owner(text: str, request: str, pool: list[CodeUnit]) -> bool:
     root = pool[0]
     owner = bare_name(unnumbered(root.symbol))
-    if _unresolved_type(request, {owner: root}):
-        return False
-    # The setup may name the receiver without repeating it at either call.
-    # Check types beyond the first page as well as explicit unindexed types.
-    names = set(re.findall(r"\b[A-Z]\w*\b", text))
-    possible = {
-        u.path.rsplit("/", 1)[-1].removesuffix(".java") for u in pool if u.path.endswith(".java")
-    }
-    if (names & possible) - {owner}:
-        return False
-    declared = re.findall(
-        r"\b(?i:is|as|using|use|of|on|for|from|with|an?|the|type|class|receiver|extends)"
-        r"(?: +(?:an?|the))? +`?([A-Z]\w*)\b",
-        text,
-    )
-    return all(name == owner for name in declared) and all(
+    # Check the entire setup, even when a class is absent from the index.
+    # A marked-up input can include a format label and capitalized data.
+    # Only ignore a repeated word when locating it within that input.
+    data: set[str] = set()
+
+    def literal(match: re.Match[str]) -> str:
+        data.update(re.findall(r"\b[A-Z]\w*\b", match[1]))
+        return "input"
+
+    prose = re.sub(r"(?:\b[A-Z]{2,} +)?`( *[<\[{][^\n`]*[>\]}] *)`", literal, text)
+    if data:
+        prose = re.sub(
+            r"\b(before|after) ([A-Z]\w*)\b",
+            lambda m: m[1] + " it" if m[2] in data else m[0],
+            prose,
+        )
+    return not _unresolved_type(prose, {owner: root}) and all(
         name == owner for name in re.findall(r"\) +(?:on|of|from|for) +(\w+)", request)
     )
 
