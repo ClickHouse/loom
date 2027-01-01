@@ -36980,6 +36980,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_queued_write_label_scope.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1391. **A delete, a write and `knowledge.inspect` read a moved document's tombstone as no
+      document for a caller who does not read the moved row** (no migration, no setting,
+      no wire field; no stored row changes shape; `documents.moved_away`,
+      `documents.moved_and`, `documents.judges_deleted_heads`). On N, where the caller is
+      served no live document at an address, `knowledge.delete`, `knowledge.bulk_delete`,
+      `knowledge.add`, `knowledge.upsert` and `knowledge.bulk_add` judge the namespace's
+      tombstone by the row a labelled write moved into the derived shadow, and
+      `knowledge.inspect` leaves that tombstone out of its one-document read and its
+      counts, the chunks left live below it out of its chunk totals, and reads its
+      source's jobs as those of a source with no document, as `namespace.tune` reads the
+      sources whose format no extractor takes. N-1 takes the tombstone for a deleted
+      document the caller is served: its delete deletes it again, retiring the chunks left
+      below it, forgetting its dataset snapshots, filing a governance removal and
+      answering their count, and refuses 423 on a legal hold over a source the tombstone
+      carries; its write carries the tombstone's original and links, and a write that
+      drops a held source tag of the tombstone is refused 423 as over a served document;
+      its `knowledge.inspect` answers the tombstone, counts it among deleted documents,
+      earlier revisions and retired versions, counts the chunks below it live and takes it
+      for a write that replaced its source's jobs, and so does its `namespace.tune`. N
+      answers those as at an address that holds nothing, but for the rules of any hidden
+      document: a write's revision is numbered past the tombstone, a write that drops a
+      held source tag of it is refused 422 `row_key_held`, and a single write is refused
+      422 `row_key_held` where a hold covers the moved document it would remove. In an org
+      that may hold a labelled row, N sends the keyed label read under both names at the
+      addresses where the caller is served no live document: a delete under its claim, a
+      write before its claim and again under it for an address whose head changed since.
+      A delete's legal hold check sends it for every address the delete names whenever
+      the target's holds name a source, before the claim, and again under it only for an
+      address whose served document is stored in the shadow. There `knowledge.bulk_add`
+      reads the target's holds before its claims and again under them, and
+      `knowledge.inspect` and `namespace.tune` hold their request's store figures back. A
+      caller who reads the set, and every address no labelled write moved, are answered
+      the same on both builds. Rows N-1 wrote stay as written, so a rollback needs no
+      step. `tests/unit/test_moved_address_writes.py`,
+      `tests/unit/test_knowledge_inspect_sql.py` and
+      `tests/unit/test_inspect_moved_address.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1391. **Under the Postgres authority a read made for a caller waits only for the revisions
       its label scope admits** (no migration, no setting, no wire field; no stored row
       changes shape). On N a read of ClickHouse that waits for publication for a caller

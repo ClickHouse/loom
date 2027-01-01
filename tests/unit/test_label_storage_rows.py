@@ -614,7 +614,7 @@ async def test_an_upsert_over_a_document_it_is_not_served_counts_none_of_its_chu
     body = KnowledgeUpsertInput(org="acme", namespace="c~derived", source_uri="a.md", content="t")
 
     async def superseded(label: LabelSet) -> int:
-        p = SimpleNamespace(text=object(), prior=_head(label))
+        p = SimpleNamespace(text=object(), prior=_head(label), moved_away=False)
         _, n = await knowledge_writes._prior_counts(body, p, False, SCOPE)  # type: ignore[arg-type]
         return n
 
