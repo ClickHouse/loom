@@ -853,5 +853,6 @@ async def test_an_observed_note_beside_a_pinned_row_some_reader_is_not_served_is
     held = await _noted_beside(monkeypatch, _HELD, LAPSED)
     other = await _noted_beside(monkeypatch, _OTHER, LAPSED)
     assert held == other
-    assert held[0] == "refused" and _HOLDER_ID not in held[2]
+    assert held[0] == "refused" and "PINNED_CONFLICT" in held[2]
+    assert _HOLDER_ID not in held[2]
     assert (await _noted_beside(monkeypatch, _HELD, STANDING))[0] == "written"

@@ -1,7 +1,9 @@
 """A content shard's restore (server/knowledge/app/content_restore.py,
 server/knowledge/store/content_restores.py) without stores: the replay's pages and its order
 across writer buckets, the flip it reads from once a move was set back after the backup, the
-erasures a batch of unknown outcome is read against, the queue rows the drain has nothing to
+erasures a batch of unknown outcome is read against, failed ones among them, the ledger read
+on clickhouse-local, the waits a held document of such a batch gets in place of its heads,
+the run's failure where its holds cannot be read, the queue rows the drain has nothing to
 send for, deleted a page at a time, the leases of buckets a change of count added, the name
 a refusal gives a namespace a move or a drop runs on, the target a whole shard's run
 restores into and what it drops there, the moves onto the lost shard whose drop was claimed
@@ -34,21 +36,24 @@ from server.core import ch, content_backups, content_directory, content_placemen
 from server.core.cell import ORG_MAX_BYTES
 from server.core.content_backups import Backup
 from server.core.content_directory import Entry, Shard, ShardRange, ShardRefused, Warehouse
-from server.core.errors import BackendTimeoutError, BackendUnavailableError
+from server.core.errors import BackendTimeoutError, BackendUnavailableError, HoldsUnreadableError
 from server.erasure.app import content_masking, saga_steps
+from server.knowledge.app import content_holds, content_writer, org_lists
 from server.knowledge.app import content_restore as restore
-from server.knowledge.app import content_writer, org_lists
 from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain.content_holds import NO_HOLDS, ShardHolds
 from server.knowledge.domain.content_replay import Batch
-from server.knowledge.store import batch_logs, content_moves, shard_writes
+from server.knowledge.store import batch_logs, content_moves, shard_holds, shard_writes
 from server.knowledge.store import content_backups as backup_store
 from server.knowledge.store import content_restores as store
 from server.knowledge.store.batch_logs import Log
 from server.settings import settings
+from tests.unit import clickhouse_local
 
 AT = datetime(2026, 6, 1, 12, tzinfo=UTC)
 SECOND = timedelta(seconds=1)
 SOURCE = uuid.UUID(int=7)
+BOBS_ERASURE = uuid.UUID(int=8)
 
 
 def _entry(buckets: int = 2, state: str = "restoring") -> Entry:
@@ -136,6 +141,8 @@ class _Replay:
         self.pages: list[tuple[int, int, int, int]] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
         self.erasures_since: list[datetime] = []
+        # The namespace's active holds, as a read of them answers.
+        self.holds = NO_HOLDS
 
 
 @pytest.fixture
@@ -193,9 +200,23 @@ def replayed(monkeypatch: pytest.MonkeyPatch) -> _Replay:
     async def head_rows_of(*_a: Any) -> list[Any]:
         return []
 
-    async def erasures_since(_cell: Any, _org: str, since: datetime) -> list[str]:
+    async def erasures_since(_cell: Any, _org: str, since: datetime) -> list[tuple[uuid.UUID, str]]:
         seen.erasures_since.append(since)
-        return ["bob"]
+        return [(BOBS_ERASURE, "bob")]
+
+    async def read_holds(entry: Entry) -> content_holds.Holds:
+        return content_holds.Holds(entry.namespace, shard=seen.holds)
+
+    async def named(
+        _c: Any, _org_id: int, _ns_id: int, holds: ShardHolds, doc_keys: Iterable[bytes]
+    ) -> dict[bytes, tuple[int, ...]]:
+        # From the holds it is given, as the statement binds them.
+        wanted = set(doc_keys)
+        found: dict[bytes, tuple[int, ...]] = {}
+        for doc, hold in holds.docs:
+            if doc in wanted:
+                found[doc] = (*found.get(doc, ()), hold)
+        return found
 
     async def folded_spellings(_org: str, _user: str) -> list[str]:
         return []
@@ -204,6 +225,8 @@ def replayed(monkeypatch: pytest.MonkeyPatch) -> _Replay:
     monkeypatch.setattr(batch_logs, "page", page)
     monkeypatch.setattr(store, "present", present)
     monkeypatch.setattr(store, "erasures_since", erasures_since)
+    monkeypatch.setattr(content_holds, "read", read_holds)
+    monkeypatch.setattr(shard_holds, "named", named)
     monkeypatch.setattr(shard_writes, "insert", insert)
     monkeypatch.setattr(shard_writes, "epochs", epochs)
     monkeypatch.setattr(shard_writes, "head_rows_of", head_rows_of)
@@ -335,6 +358,77 @@ async def test_a_batch_of_unknown_outcome_is_read_against_erasures_from_a_margin
     assert (ended["state"], ended["head_version"]) == ("erased", cb.head_version(3, 0))
     # The erased head counts as a row, not as a batch.
     assert out.rows == 5 and out.batches == 4
+
+
+async def test_a_held_document_of_an_unknown_batch_waits_for_its_holds(
+    replayed: _Replay,
+) -> None:
+    """Bob's erasure ran before his batch landed, on a document two active holds name: as
+    its step would have, the run leaves his version and writes a wait per hold, which the
+    release leg runs once no hold names the document. Fails when the run ends a held
+    version, or leaves no wait for the release leg."""
+    doc = b"d" * 16
+    replayed.holds = ShardHolds(docs=((doc, 3), (doc, 4)))
+    out = await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
+    table, waits = replayed.inserted[-1]
+    assert table == "hold_waits"
+    assert [(w["hold"], w["erasure"], w["doc_key"], w["user_id"], w["done"]) for w in waits] == [
+        (3, BOBS_ERASURE, doc, "bob", 0),
+        (4, BOBS_ERASURE, doc, "bob", 0),
+    ]
+    heads = [r for t, rows in replayed.inserted if t == "heads" for r in rows]
+    assert [r["state"] for r in heads] == ["live"]
+    assert out.rows == 6
+
+
+async def test_a_run_whose_holds_cannot_be_read_fails_before_it_ends_an_unknown_batch(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holds of bob's namespace cannot be read: the run fails before it ends his version
+    or writes a wait, and runs again. Fails when the run erases a version a hold it could
+    not read may name."""
+
+    async def unreadable(_entry: Entry) -> content_holds.Holds:
+        raise content_holds.unreadable("docs")
+
+    monkeypatch.setattr(content_holds, "read", unreadable)
+    with pytest.raises(HoldsUnreadableError):
+        await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
+    assert not [t for t, _ in replayed.inserted if t == "hold_waits"]
+    heads = [r for t, rows in replayed.inserted if t == "heads" for r in rows]
+    assert [r["state"] for r in heads] == ["live"]
+
+
+# The ledger read itself, kept before the `replayed` fixture replaces it.
+_ERASURES_SINCE = store.erasures_since
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_batch_of_unknown_outcome_ends_under_a_failed_erasure_that_ran_its_content_step(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bob's erasure ran its content step before his batch landed and then failed: resumed,
+    it skips that step, so only the restore ends his version. An erasure that failed or
+    completed more than the margin before the batch was logged is not read. Fails when the
+    read leaves out failed erasures."""
+    ledger = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("erasure_requests"),
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, status, "
+        "steps_completed, completed_at, version) VALUES "
+        f"('{BOBS_ERASURE}', 'acme', 'user_id', 'bob', 'failed', "
+        "['content_shards.erase_by_user'], '2026-06-01 12:00:10', 1), "
+        "(generateUUIDv4(), 'acme', 'user_id', 'cy', 'failed', [], '2026-06-01 10:00:00', 1), "
+        "(generateUUIDv4(), 'acme', 'user_id', 'dee', 'completed', "
+        "['content_shards.erase_by_user'], '2026-06-01 10:00:00', 1)",
+    )
+    monkeypatch.setattr(store, "erasures_since", _ERASURES_SINCE)
+    monkeypatch.setattr(ch, "get_client", lambda: ledger)
+    await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
+    ended = replayed.inserted[-1][1][0]
+    assert (ended["state"], ended["head_version"]) == ("erased", cb.head_version(3, 0))
+    since = AT + 5 * SECOND - restore.LOG_MARGIN
+    found = await store.erasures_since(ledger, "acme", since)  # type: ignore[arg-type]
+    assert found == [(BOBS_ERASURE, "bob")]
 
 
 async def test_a_replay_reads_from_the_flip_of_a_move_set_back_after_the_backup(

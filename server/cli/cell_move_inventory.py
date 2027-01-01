@@ -302,7 +302,6 @@ _CH_FENCED = (
     "document_parses",
     "document_removals",
     "document_rules",
-    "documents",
     "entities_hnsw",
     "entities_vector_state",
     "entity_canonical_map",
@@ -485,8 +484,8 @@ CLICKHOUSE: Mapping[str, Table] = {
         f"loom.{n}": Table("fenced", rule="staged")
         for n in (
             "address_aliases chunks code_chunks code_symbols conversations document_facets "
-            "document_links memory_evidence item_links memory memory_records session_briefs "
-            "shared"
+            "document_links documents memory_evidence item_links memory memory_records "
+            "session_briefs shared"
         ).split()
     },
     **{
@@ -498,7 +497,8 @@ CLICKHOUSE: Mapping[str, Table] = {
         for n in (
             "address_alias_owners chunk_term_freq chunk_terms code_doc_stats code_symbol_ids "
             "code_symbol_names code_term_freq session_term_freq document_facet_items "
-            "document_link_targets entity_degree item_link_ends memory_code_link_queue "
+            "document_label_heads document_link_targets entity_degree item_link_ends "
+            "memory_code_link_queue "
             "memory_record_versions memory_usage_totals memory_versions "
             "session_brief_revisions shared_versions"
         ).split()

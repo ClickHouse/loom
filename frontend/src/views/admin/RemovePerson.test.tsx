@@ -149,8 +149,67 @@ describe("RemovePersonAction", () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Remove person" }));
       const alert = await within(dialog).findByRole("alert");
       expect(alert.textContent).toBe(`${said}.`);
+      expect(within(dialog).queryByText(/Before it stopped/)).toBeNull();
     },
   );
+
+  it.each([
+    {
+      failure: "a removal's own 503",
+      error: {
+        status: 503,
+        code: "BACKEND_UNAVAILABLE",
+        message:
+          "the second read of their namespaces did not finish: send the removal again for each of 'kim', 'kim@acme.example'",
+        detail: {
+          category: "dependency",
+          retryable: false,
+          reason: "removal_unfinished",
+          erasure_ids: ["e-own", "e-rows"],
+          released: ["personal-kim", "kim"],
+        },
+      },
+      finished: "Before it stopped, the removal completed erasures e-own, e-rows and released personal-kim, kim.",
+    },
+    {
+      failure: "a 403 of a namespace the second read found",
+      error: {
+        status: 403,
+        code: "AUTH_INSUFFICIENT",
+        message: "the person's own namespace 'personal-kim-2' is restricted",
+        detail: { erasure_ids: ["e-own"], released: [] },
+      },
+      finished: "Before it stopped, the removal completed erasure e-own.",
+    },
+  ])("names what the removal finished before $failure, under the server's words", async ({ error, finished }) => {
+    api.previewRemoval.mockResolvedValue(plan());
+    api.removePerson.mockRejectedValue(new ApiError(error));
+    render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
+    const dialog = await ask();
+    await confirm(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove person" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(error.message);
+    expect(alert).toHaveTextContent(finished);
+  });
+
+  // Pins the contract with the server's dry-run body (no reason, retryable, the cause's
+  // wait): the preview reads its error as any read's, which this case keeps.
+  it("words a dry run's unread check as a read's, with the server's wait and no removal to send", async () => {
+    api.previewRemoval.mockRejectedValue(
+      new ApiError({
+        status: 503,
+        code: "BACKEND_UNAVAILABLE",
+        message: "whether this caller reads 'personal-kim' could not be read",
+        detail: { category: "dependency", retryable: true, retry_after_s: 5 },
+      }),
+    );
+    render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
+    const dialog = await ask();
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("could not be read. Try again in 5 s.");
+    expect(alert).not.toHaveTextContent(/send the removal|may have been saved/);
+  });
 
   it.each([
     {
