@@ -91,7 +91,8 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
     # A count asked right after a decision (`fresh`) reads sequentially, so whichever
     # replica answers holds the decision.
     with sequential_reads() if input.fresh else nullcontext():
-        async with pg_validation.published_reads(input.org, [input.namespace]):
+        scope = await pg_validation.caller_scope(input.org, [input.namespace])
+        async with pg_validation.published_reads(input.org, [input.namespace], scope=scope):
             computed_at = naive_utc_now_seconds()
             found = await worklist.waiting(
                 input.org,

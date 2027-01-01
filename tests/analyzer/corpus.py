@@ -908,7 +908,8 @@ def pending_migrations(client: Any) -> tuple[str, ...]:
     return ledger_report(applied_migrations(client), files).pending
 
 
-def _ch_client() -> Any:
+def ch_client() -> Any:
+    """A client of the ClickHouse the LOOM_CH_* environment names."""
     import clickhouse_connect
 
     port = int(os.environ.get("LOOM_CH_PORT", "8123"))
@@ -953,7 +954,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"imported {p}: {n} new shapes")
     verdicts = None
     if args.check:
-        client = _ch_client()
+        client = ch_client()
         pending = pending_migrations(client)
         if pending:
             print(

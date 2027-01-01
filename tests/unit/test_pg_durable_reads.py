@@ -171,8 +171,6 @@ _CALLERS = {
     "server/memory/app/projection_failures.py": "a live head keeps a belief-source failure, "
     "and a vector a delivery still owes a search mirror's repair, open for a later pass; "
     "sends nothing",
-    "server/memory/app/dedup.py": "the barrier only withholds a duplicate group's bulk "
-    "review while ClickHouse trails the heads; a preview to the caller, sends nothing",
     "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
     "ClickHouse deletes their links",
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",
@@ -181,6 +179,10 @@ _CALLERS = {
     "server/memory/app/graph_relink.py": "the oldest owed row's commit only moves a sweep's "
     "start earlier; sends nothing",
     "server/memory/app/high_fence.py": "the outcome of the caller's own commit",
+    "server/memory/app/key_holders.py": "only leaves out more of a search trace's hits "
+    "or a run's stored keys that name no row, while the shadow owes ClickHouse a row of "
+    "another set or holds an unconfirmed direct write to a table they are judged by; "
+    "sends nothing",
     "server/memory/app/key_supersession.py": "decides a write, which commits",
     "server/memory/app/namespace_rollback.py": "plans a rollback, which commits",
     "server/memory/app/period_digest.py": "decides a write, which commits",
@@ -207,7 +209,8 @@ _CALLERS = {
     "stores nothing",
     "server/memory/app/search/pg_validation.py": "filters what a search serves; "
     "`admit_review_rows` only holds a read until ClickHouse has the namespaces' memory rows, "
-    "and refuses it while a delivery is parked; sends nothing",
+    "and refuses it while a delivery is parked; `unsettled` only withholds a duplicate "
+    "group's bulk review while ClickHouse trails the heads; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",

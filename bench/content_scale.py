@@ -74,7 +74,12 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   a file that is missing or holds no JSON, or two files
                                   that hold one section with different values, a list's
                                   rows aside; rung L's answers section is
-                                  `content_scale_answers`'s results
+                                  `content_scale_answers`'s results, and its leakage,
+                                  faults, clickhouse_only and embedder sections, each read
+                                  whole, come from the leakage suite
+                                  (`tests/_leakage_section.py`), the fault gate's content
+                                  profile, `content_scale_clickhouse_only` and
+                                  `embedder_cost`'s CPU run
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
 and what its spend and its services' drop need, and creates nothing; rung H1 also refuses
