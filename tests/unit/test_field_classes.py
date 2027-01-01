@@ -1159,9 +1159,9 @@ _WRITTEN_WORDS = [
     ("ACME Corp", "ME Corp\u0301x renewal", False, Cut.START, "masked renewal"),
     ("ACME Corp", "ME Corpx\u0301y renewal", True, Cut.START, "masked renewal"),
     # A character drawn as nothing that is written between the letters of a word: a soft
-    # hyphen on each side in each read, at the end of a word and after a sign, on each
-    # cut side in each read; a joiner, a non-joiner, a grapheme joiner, a Mongolian
-    # selector and the vowel separator.
+    # hyphen on each side in each read, at the end of a word and after a sign, on each cut
+    # side in each read; a joiner, a non-joiner, a grapheme joiner, a Mongolian selector
+    # and the vowel separator.
     (
         "ACME Corp",
         "Renewal of ACME Corp\u00adoration now",
@@ -1186,8 +1186,8 @@ _WRITTEN_WORDS = [
     (_M1, f"{_M1}\u180b{_M2} now", False, Cut.NONE, "masked now"),
     (_M2, f"Plans > {_M1}\u180e{_M2}", True, Cut.NONE, "Plans > masked"),
     # Neither a mark nor such a character: a variation selector, a keycap, a zero width
-    # space, a word joiner, a directional mark, a mark of a script written without
-    # spaces, a tone mark written on an ideograph, an ideograph.
+    # space, a word joiner, a directional mark, a mark of a script written without spaces,
+    # a tone mark written on an ideograph, an ideograph.
     ("ACME-7", "\u26a0\ufe0fACME-7 down", False, Cut.NONE, "\u26a0\ufe0fmasked down"),
     ("ACME-7", "\u26a0\ufe0fACME-7 down", True, Cut.NONE, "\u26a0\ufe0fmasked down"),
     ("ACME-7", "1\ufe0f\u20e3ACME-7 down", True, Cut.NONE, "1\ufe0f\u20e3masked down"),

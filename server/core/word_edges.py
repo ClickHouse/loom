@@ -47,8 +47,8 @@ UNSPACED: Final = re.compile(f"[{_RANGES}]")
 # One mark written on a Han ideograph, the four tone marks (U+302A to U+302D) and the
 # two reading marks (U+16FF0, U+16FF1): marks of such a script outside its ranges.
 _IDEOGRAPH_MARKS: Final = re.compile("[\u302a-\u302d\U00016ff0\U00016ff1]")
-# The characters drawn as nothing that are written between the letters of a word, as code
-# point ranges: the soft hyphen, the combining grapheme joiner, the Mongolian free
+# The characters drawn as nothing that are written between the letters of a word, as
+# code point ranges: the soft hyphen, the combining grapheme joiner, the Mongolian free
 # variation selectors with the vowel separator between them, the zero width non-joiner
 # and joiner. Each is a character of `invisible_chars.INVISIBLE`.
 _WRITTEN_IN_A_WORD: Final = r"\U000000ad\U0000034f\U0000180b-\U0000180f\U0000200c\U0000200d"
