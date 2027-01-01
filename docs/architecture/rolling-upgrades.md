@@ -38037,7 +38037,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_granule_scans.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1421. **`knowledge.bulk_delete` removes at each address what `knowledge.delete` removes
+1424. **`knowledge.bulk_delete` removes at each address what `knowledge.delete` removes
       there** (no migration, no setting, no wire field; no stored row changes shape;
       `writes._bulk_delete_served`, `writes._rest_of`, `writes._remove_rests`,
       `writes._remove_rest`).
