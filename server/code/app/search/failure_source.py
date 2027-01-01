@@ -1,0 +1,411 @@
+"""Find a validation failure and the code supplying its rejected input."""
+
+from __future__ import annotations
+
+import ast
+import re
+
+from server.code.app.search.definitions import _MAX_NAMES
+from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+from server.code.app.search.priors import _source_mention, is_generated_file
+from server.code.app.search.python_bindings import binding_counts
+from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
+from server.code.domain.anchor import bare_name
+from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.extract.py_layouts import is_vendored
+from server.code.domain.extract.py_member_reads import _binding_nodes
+from server.code.domain.extract.tokenize import code_tokens
+from server.code.domain.idents import spelled_names
+from server.code.domain.index.question_kind import QUESTION_STOPWORDS
+from server.code.domain.symbol_body import python_function, retained_source_lines
+from server.code.domain.units import CodeUnit
+
+_MAX_CANDIDATES = 6
+_MAX_PIECES = 4
+_FAILURE = re.compile(r"\b(?:exceptions?|errors?|raises?|raised)\b", re.I)
+
+
+def _production(unit: CodeUnit) -> bool:
+    return (
+        unit.path.endswith(".py")
+        and unit.symbol.partition("::")[0] == module_scope(unit.path)
+        and unit.symbol.partition("::")[2].isidentifier()
+        and _source_mention(unit.path)
+        and not is_vendored(unit.path)
+    )
+
+
+def _ranked(u: CodeUnit) -> bool:
+    return 0 < u.vector_rank <= _POOL_KEEP or 0 < u.lexical_rank <= _POOL_KEEP
+
+
+def _lines(u: CodeUnit) -> list[str]:
+    if (
+        u.elided
+        or u.namespace
+        or u.granularity != "unit"
+        or u.start_line < 1
+        or len(u.body) > MAX_BODY_CHARS
+    ):
+        return []
+    row = dict(content=u.body, start_line=u.start_line, end_line=u.end_line, kind=u.kind)
+    return retained_source_lines(row) or []
+
+
+def _function(unit: CodeUnit, duplicates: list[CodeUnit]) -> ast.FunctionDef | None:
+    parts = [u for u in duplicates if u.symbol == unit.symbol and u.path == unit.path]
+    if len(parts) >= _MAX_PIECES:
+        return None
+    name = bare_name(unit.symbol)
+    lines: list[str] = []
+    end = 0
+    for piece in sorted([unit, *parts], key=lambda u: u.start_line):
+        if piece.kind != "function" or not (source := _lines(piece)):
+            return None
+        if lines:
+            marker, _, body = piece.body.partition("\n")
+            headers = (prefix + lines[0].strip()[:160] for prefix in continuation_prefixes())
+            if (
+                piece.start_line != end + 1
+                or not lines[-1].endswith("\n")
+                or marker not in headers
+                or body != "".join(source)
+            ):
+                return None
+        elif piece.body.startswith(continuation_prefixes()):
+            return None
+        lines.extend(source)
+        end = piece.end_line
+    fn = python_function("".join(lines))
+    if not isinstance(fn, ast.FunctionDef) or fn.name != name:
+        return None
+    return None if fn.decorator_list or fn.col_offset else fn
+
+
+def _subject(query: str) -> tuple[str, str] | None:
+    if "?" not in query or not _FAILURE.search(query) or "```" in query or "~~~" in query:
+        return None
+    # The answer helpers import search.
+    from server.code.app.answer_excerpts import asks_for_named_callers, called_names
+    from server.code.app.search import function_question as question
+
+    names, _ = spelled_names(query, _MAX_NAMES + 1)
+    targets = [name for name in names if len(name) > 1]
+    if len(names) > _MAX_NAMES or len(targets) != 1 or len(targets[0]) != 2:
+        return None
+    owner, api = targets[0]
+    rest = query.replace(f"{owner}.{api}", "it")
+    if (
+        not any(_FAILURE.search(part) for part in re.split(r"(?<=[.?!])\s+", rest) if "?" in part)
+        or f"{owner}.{api}" not in query
+        or called_names(query) - {api}
+        or not question._implementation_request(query)
+        or question._LOOKUP.search(rest)
+        or question._LOCATION.search(rest)
+        or question._OTHER_SUBJECT.search(rest)
+        or re.search(r"\b(?:helpers?|wraps?|forwards?)\b", rest, re.I)
+        or question._asks_for_its_callers(rest)
+        or asks_for_named_callers(query, api)
+    ):
+        return None
+    return owner, api
+
+
+def _raises(stmt: ast.AST, name: str) -> bool:
+    if not isinstance(stmt, ast.Raise):
+        return False
+    exc = stmt.exc.func if isinstance(stmt.exc, ast.Call) else stmt.exc
+    return isinstance(exc, ast.Name) and exc.id == name
+
+
+def _reads(expr: ast.AST, terms: set[str]) -> set[tuple[str, str]]:
+    return {
+        (n.value.id, n.attr)
+        for n in ast.walk(expr)
+        if isinstance(n, ast.Attribute)
+        and isinstance(n.value, ast.Name)
+        and n.attr.casefold() in terms
+    }
+
+
+def _site(
+    fn: ast.FunctionDef, error: str, terms: set[str], visible: int
+) -> tuple[ast.stmt | None, str, str] | None:
+    """A checked attribute occurs in the raise itself or in the preceding default."""
+    nodes = _binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
+    matches = []
+    for body in [fn.body, *(b.body for b in nodes if isinstance(b, ast.For | ast.If))]:
+        for i, check in enumerate(body):
+            if not isinstance(check, ast.If) or not _raises(raised := check.body[-1], error):
+                continue
+            fields = _reads(check.test, terms)
+            if not raised.end_lineno or raised.end_lineno > visible or len(fields) != 1:
+                continue
+            obj, field = fields.pop()
+            previous = body[i - 1] if i else None
+            default = None
+            match previous:
+                case ast.If(
+                    test=ast.Compare(
+                        left=ast.Attribute(value=ast.Name(id=receiver), attr=key),
+                        ops=[ast.Is()],
+                        comparators=[ast.Constant(value=None)],
+                    ),
+                    body=[stmt],
+                    orelse=[],
+                ) if receiver == obj and key == field:
+                    default = stmt
+            if default or (obj, field) in _reads(raised, terms):
+                matches.append((default, obj, field))
+    return matches[0] if len(matches) == 1 else None
+
+
+def _binding(ranked: list[CodeUnit], path: str, name: str, module: str = "") -> bool:
+    """Check a direct import or an alias of the built-in instance setter."""
+    chunks = [
+        u
+        for u in ranked
+        if u.path == path and u.kind in {"file_header", "other"} and name in u.body
+    ]
+    if len(chunks) != 1 or not (lines := _lines(chunks[0])):
+        return False
+    # A chunk can start in the preceding import list.
+    if module and lines[0][:1].isspace():
+        for i, line in enumerate(lines):
+            if line.rstrip() == ")":
+                lines = lines[i + 1 :]
+                break
+            if not line.strip().removesuffix(",").isidentifier():
+                return False
+    try:
+        tree = ast.parse("".join(lines))
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    counts = binding_counts(ast.walk(tree))
+    if counts[name] != 1:
+        return False
+    for stmt in tree.body:
+        match stmt:
+            case ast.ImportFrom(level=1, module=source, names=imports) if (
+                module and source == module
+            ):
+                return any(a.name == name and not a.asname for a in imports)
+            case ast.Assign(
+                targets=[ast.Name(id=local)],
+                value=ast.Attribute(value=ast.Name(id="object"), attr="__setattr__"),
+            ) if not module and local == name:
+                return not counts["object"]
+    return False
+
+
+def _value(
+    fn: ast.FunctionDef, obj: str, field: str, ranked: list[CodeUnit], path: str
+) -> ast.expr | None:
+    bound = set()
+    bindings = binding_counts(ast.walk(fn))
+    values = []
+    if len(fn.body) > _MAX_CANDIDATES:
+        return None
+    for stmt in fn.body:
+        if not isinstance(stmt, ast.Assign | ast.Expr):
+            return None
+        match stmt:
+            case ast.Assign(
+                targets=[ast.Name(id=local)],
+                value=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id=setter), attr="__get__"),
+                    args=[ast.Name(id=receiver)],
+                    keywords=[],
+                ),
+            ) if receiver == obj and bindings[local] == 1 and not bindings[setter]:
+                if _binding(ranked, path, setter):
+                    bound.add(local)
+            case ast.Expr(
+                value=ast.Call(
+                    func=ast.Name(id=call), args=[ast.Constant(value=key), value], keywords=[]
+                )
+            ) if call in bound and key == field:
+                values.append(value)
+            case ast.Expr(
+                value=ast.Call(
+                    func=ast.Name(id="setattr"),
+                    args=[ast.Name(id=receiver), ast.Constant(value=key), value],
+                    keywords=[],
+                )
+            ) if receiver == obj and key == field and not bindings["setattr"]:
+                values.append(value)
+            case ast.Assign(
+                targets=[ast.Attribute(value=ast.Name(id=receiver), attr=key)], value=value
+            ) if receiver == obj and key == field:
+                values.append(value)
+    return values[0] if len(values) == 1 else None
+
+
+def _one(ranked: list[CodeUnit], path: str, symbol: str) -> tuple[int, CodeUnit] | None:
+    matches = [(i, u) for i, u in enumerate(ranked) if u.path == path and u.symbol == symbol]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _helper(
+    ranked: list[CodeUnit], duplicates: list[CodeUnit], path: str, fn: ast.FunctionDef, name: str
+) -> tuple[int, ast.FunctionDef, str] | None:
+    if binding_counts(ast.walk(fn))[name]:
+        return None
+    symbol = f"{module_scope(path)}::{name}"
+    if not (match := _one(ranked, path, symbol)):
+        return None
+    index, unit = match
+    if (
+        not _ranked(unit)
+        or unit.body.startswith(continuation_prefixes())
+        or not (helper := _function(unit, duplicates))
+        or (helper.end_lineno or 0) > unit.end_line - unit.start_line + 1
+    ):
+        return None
+    match helper.args:
+        case ast.arguments(posonlyargs=[], args=[arg], kwonlyargs=[], vararg=None, kwarg=None):
+            if binding_counts(ast.walk(helper))[arg.arg] == 1:
+                return index, helper, arg.arg
+    return None
+
+
+def _inputs(
+    ranked: list[CodeUnit],
+    duplicates: list[CodeUnit],
+    path: str,
+    fn: ast.FunctionDef,
+    default: tuple[ast.stmt | None, str, str],
+) -> tuple[int, ...]:
+    stmt, obj, field = default
+    selected: tuple[int, ...] = ()
+    root = fn.name
+    match stmt:
+        case ast.Expr(
+            value=ast.Call(func=ast.Name(id=name), args=[ast.Name(id=receiver)], keywords=[])
+        ) if receiver == obj:
+            if not (writer := _helper(ranked, duplicates, path, fn, name)):
+                return ()
+            i, fn, obj = writer
+            value = _value(fn, obj, field, ranked, path)
+            if value is None:
+                return ()
+            selected = (i,)
+        case ast.Assign(
+            targets=[ast.Attribute(value=ast.Name(id=receiver), attr=key)], value=value
+        ) if receiver == obj and key == field:
+            pass
+        case _:
+            return ()
+    match value:
+        case ast.Call(
+            func=ast.Name(id=name), args=[ast.Attribute(value=ast.Name(id=receiver))], keywords=[]
+        ) if receiver == obj and name != root:
+            if conversion := _helper(ranked, duplicates, path, fn, name):
+                index, convert, arg = conversion
+                last = convert.body[-1]
+                if isinstance(last, ast.Return) and any(
+                    isinstance(n, ast.Name) and n.id == arg for n in ast.walk(last)
+                ):
+                    return *selected, index
+    return selected
+
+
+def select_failure(
+    ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> tuple[int, ...]:
+    """Choose an explicit raise and up to two helpers already present in the ranking."""
+    query = " ".join(query.split())
+    if not ranked or not ranked[0].path.endswith(".py") or not (target := _subject(query)):
+        return ()
+    owner, api = target
+    words = (
+        set(code_tokens(query))
+        - QUESTION_STOPWORDS
+        - set(code_tokens(f"{owner}.{api} error exception"))
+    )
+    public = []
+    classes = []
+    for i, unit in enumerate(ranked):
+        if unit.kind not in {"class_skeleton", "function"}:
+            continue
+        name = bare_name(unit.symbol)
+        if unit.kind == "function" and name == api and _production(unit):
+            public.append((i, unit))
+        if (
+            unit.kind == "class_skeleton"
+            and name.endswith(("Error", "Exception"))
+            and len(words.intersection(code_tokens(name))) >= 2
+            and _production(unit)
+        ):
+            classes.append((i, unit))
+    if len(public) != 1 or len(classes) != 1:
+        return ()
+    api_index, entry = public[0]
+    error_index, cls = classes[0]
+    package = entry.path.rpartition("/")[0]
+    error = bare_name(cls.symbol)
+    if (
+        api_index >= _FIRST_PAGE
+        or error_index >= _FIRST_PAGE * 2
+        or entry.via != "both"
+        or cls.via != "both"
+        or cls.path.rpartition("/")[0] != package
+        or is_generated_file(cls.path)
+        or cls.namespace
+        or cls.elided
+        or cls.granularity != "unit"
+        or len(cls.body) > MAX_BODY_CHARS
+        or not re.search(rf"^class {re.escape(error)}\(\w*(?:Error|Exception)\):", cls.body, re.M)
+        or any(u.symbol == cls.symbol for u in duplicates)
+        or not _function(entry, duplicates)
+    ):
+        return ()
+    spelling = re.compile(rf"\b{re.escape(owner)}\.{re.escape(api)}\b")
+    if owner not in module_scope(entry.path).split(".") and not any(
+        u.path == entry.path and spelling.search("".join(_lines(u))) for u in ranked[:_FIRST_PAGE]
+    ):
+        return ()
+    # A competing raise can be in a continuation omitted from the page.
+    candidates = {
+        (u.path, u.symbol)
+        for u in [*ranked, *duplicates]
+        if u.kind == "function"
+        and u.path.rpartition("/")[0] == package
+        and error in u.body
+        and "raise" in u.body
+        and _production(u)
+    }
+    if not candidates or len(candidates) > _MAX_CANDIDATES:
+        return ()
+    found = []
+    for path, symbol in candidates:
+        if not (row := _one(ranked, path, symbol)):
+            return ()
+        i, unit = row
+        fn = _function(unit, duplicates)
+        if not fn:
+            return ()
+        if any(_raises(node, error) for node in ast.walk(fn)):
+            found.append((i, unit, fn))
+    if len(found) != 1:
+        return ()
+    i, unit, fn = found[0]
+    if (
+        is_generated_file(unit.path)
+        or unit.via != "both"
+        or not _ranked(unit)
+        or (
+            unit.path != cls.path
+            and not _binding(ranked, unit.path, error, bare_name(module_scope(cls.path)))
+        )
+        or unit.body.startswith(continuation_prefixes())
+        or binding_counts(ast.walk(fn))[error]
+    ):
+        return ()
+    # The attribute must add evidence beyond the words in the type name.
+    terms = words.intersection(code_tokens(cls.body)).difference(code_tokens(error))
+    match = _site(fn, error, terms, unit.end_line - unit.start_line + 1)
+    if not match:
+        return ()
+    return i, *_inputs(ranked, duplicates, unit.path, fn, match)
