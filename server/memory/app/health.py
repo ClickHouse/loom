@@ -33,7 +33,7 @@ from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 from typing import Any, Final
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import get_client, statement_timeout
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
@@ -313,6 +313,11 @@ async def _identity(org: str, namespace: str) -> MemoryHealthIdentity | None:
 
 
 async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
+    # Decide the hold once, before any part reads: several parts read by namespace name and a
+    # cached count sends nothing; a scope that cannot be loaded refuses before any statement.
+    await request_work.withhold_store_parts_under(
+        input.org, await label_scope.scope(input.org, [input.namespace])
+    )
     # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
     # too, whatever the ClickHouse server's own zone.
     since = naive_utc_now().date() - timedelta(days=input.silent_after_days)

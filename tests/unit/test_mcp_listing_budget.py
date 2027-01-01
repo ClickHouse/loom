@@ -1730,6 +1730,22 @@ def test_memory_set_explains_repository_tags_without_tagging_unrelated_facts(too
     assert "omit that tag for unrelated facts" in description
 
 
+def test_behavior_help_and_plugin_listings_show_how_to_request_source() -> None:
+    matches = {row["op"]: row for row in mcp_op.catalog("behavior")["ops"]}
+    search = matches["code.search"]
+    assert "query" in search["required"]
+    assert {"bodies", "token_budget"} <= set(search["optional"])
+    purpose = search["purpose"]
+    assert "full behavior question" in purpose and "source" in purpose
+    assert mcp_op.catalog("behavior source")["ops"][0]["op"] == "code.search"
+    assert "`bodies: 'auto'`" in purpose and "`token_budget: 2400`" in purpose
+    for profile in ("plugin", "plugin-code", "compact", "standard"):
+        tool = listed_tools("coding", profile)["loom_code_search"]
+        assert purpose in tool["description"]
+        assert "Omit `bodies` for matching lines" in tool["description"]
+        assert {"query", "bodies", "token_budget"} <= tool["inputSchema"]["properties"].keys()
+
+
 def test_bound_graph_profile_reuses_the_operation_router() -> None:
     from server.code.api.models_search import CodeSearchInput
     from server.transport.mcp_op import DESCRIPTOR

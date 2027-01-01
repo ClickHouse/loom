@@ -287,17 +287,23 @@ next round; the old org's namespaces stay, so run `--remove` before the change t
 them. The canary needs sign-in on and a `public_base_url` the server itself can reach. On
 a cell deployment, the cell that takes `security_canary_org`'s work runs the rounds and
 reads them for Health; another cell answers the `/v1/admin/security_canary.*` routes with
-409 `PRECONDITION_FAILED`, reason `canary_org_elsewhere`.
+409 `PRECONDITION_FAILED`, reason `canary_org_elsewhere`. With no router under the
+ClickHouse authority, no round starts while an absorb begun here brings
+`security_canary_org`: the worker skips it (`absorb_unlanded` on Health → Workers),
+`/v1/admin/security_canary.run` and `loom doctor --security` answer 409
+`PRECONDITION_FAILED`, reason `canary_org_absorbing`, and a round already running is not
+stopped ([security](../architecture/security.md#security-canary)).
 
 A round shows on Health as `security_canary_failed` (an error, naming each check) and
 fires [`LoomSecurityCanaryFailed`](alerts.md#loomsecuritycanaryfailed);
-`security_canary_stale` warns when no round finished in two intervals, when the newest could
-not be read, or when no server takes `security_canary_org`'s work (the org is suspended,
-deleted or on no cell, which the warning names), and `security_canary_org_unset` when the
-canary is on without an org. Only a platform admin's `/v1/health` (and Health page) lists
-these three: `/v1/health` answers anonymous callers. The webhook probes of metadata,
-private and unlisted addresses are refused as anyone's but leave no host on the
-`egress_refused` problem; never add those hosts to `outbound_hosts_allowlist`.
+`security_canary_stale` warns when no round finished in two intervals (an absorb that
+brings the org keeps them from starting), when the newest could not be read, or when no
+server takes `security_canary_org`'s work (the org is suspended, deleted or on no cell,
+which the warning names), and `security_canary_org_unset` when the canary is on without an
+org. Only a platform admin's `/v1/health` (and Health page) lists these three:
+`/v1/health` answers anonymous callers. The webhook probes of metadata, private and
+unlisted addresses are refused as anyone's but leave no host on the `egress_refused`
+problem; never add those hosts to `outbound_hosts_allowlist`.
 
 `loom doctor --security` runs a round now, `--last` prints the newest finished one, and
 `--remove` disables the principal and erases the two namespaces, then deletes them once
@@ -487,7 +493,7 @@ Every answer says in `requests` whether the org's call counts were read, since `
 covers the org's calls only when they were: `read`; `not_permitted` when the call names
 no single org or the caller does not read the org whole, a repository hidden from an org
 admin included; `unread` when the counts, the restricted set, a restricted namespace's
-grant or the repository registry could not be read, or a platform admin's tenancy check
+grant or the repository registry could not be read, or an org admin's tenancy check
 refused.
 
 `sources` lists the org's own
@@ -1099,9 +1105,10 @@ they have not by `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit started; a `me
 answers at its commit instead, unless a reader with no barrier needs its row in ClickHouse
 first, as that section lists. A search scores writes not yet there from Postgres. A read at
 the barrier, a revision's conflict check, a `memory.set` or `memory.bulk_set` to a namespace
-that owes more than `LOOM_PG_ADMISSION_GAP_ROWS` of them, or a search of a namespace with
-more of them than `LOOM_PG_SEARCH_OVERLAY_ROWS`, waits for the publication of those not
-parked. On
+that owes more than `LOOM_PG_ADMISSION_GAP_ROWS` of them, or a search of a namespace its
+caller's label scope reads whole with more of them than `LOOM_PG_SEARCH_OVERLAY_ROWS`,
+waits for the publication of those not parked; a search of a namespace that scope narrows
+waits for those the caller reads. On
 self-managed replicas a search scores a sent write that no confirm has yet seen on every
 replica from Postgres too, and waits for its confirm only past that cap or when it cannot
 score it
@@ -1152,7 +1159,7 @@ Alerts:
 | `loom.pg.backlog{state="parked"}`                           | above 0 for 5 minutes ([`LoomDeliveryParked`](alerts.md#loomdeliveryparked))                                                                                              | a delivery or task event ClickHouse kept refusing, a knowledge delivery a restore reconcile holds or a publication withheld at an address with a purged privacy removal, or a delivery with nothing to send (its `last_error` says which) | the delivery's `last_error` ([storage authority](../architecture/storage-authority.md#delivery)), a task event's in `loom.task_outbox` |
 | `loom.pg.isolated_deliveries`                               | above 100 for 5 minutes ([`LoomDeliveriesIsolated`](alerts.md#loomdeliveriesisolated))                                                                                    | owed deliveries are sent alone: ClickHouse fails some rows while others land                                                                                                                                                              | the oldest isolated deliveries' `last_error`                                                                                           |
 | `loom.pg.publish_lane_unheld_s`                             | above 20 s, twice the slot TTL ([`LoomPublishLaneUnheld`](alerts.md#loompublishlaneunheld))                                                                               | a publication lane slot has no holder: fewer lanes than `LOOM_PG_PUBLISH_LANES` publish                                                                                                                                                   | the `slots not checked` warning in the logs, then the presence and slot rows in `loom.leases`                                          |
-| `loom.pg.unconfirmed_oldest_age_s`                          | above 60 s ([`LoomUnconfirmedMarkersOld`](alerts.md#loomunconfirmedmarkersold))                                                                                           | a replica has not shown a published row for a minute: searches in its namespace wait once its marked writes pass the overlay's cap, then answer 503                                                                                       | the oldest markers in `loom.memory_unconfirmed`, then the replicas' replication queues                                                 |
+| `loom.pg.unconfirmed_oldest_age_s`                          | above 60 s ([`LoomUnconfirmedMarkersOld`](alerts.md#loomunconfirmedmarkersold))                                                                                           | a replica has not shown a published row for a minute: searches in its namespace wait once its marked writes pass the overlay's cap, or at once where the caller's label scope narrows it, then answer 503                                 | the oldest markers in `loom.memory_unconfirmed`, then the replicas' replication queues                                                 |
 | `loom.pg.mirror_oldest_owed_age_s`, `loom.pg.mirror_parked` | above 30 s, or any parked ([`LoomMirrorBehind`](alerts.md#loommirrorbehind))                                                                                              | a security mirror in ClickHouse is behind its Postgres head: reads of the org answer 503 `MIRROR_BEHIND`                                                                                                                                  | the parked rows' `last_error` in `loom.mirror_deliveries`, then the sender's logs                                                      |
 | no `loom.pg.backlog` point from any process                 | for 3 export periods ([`LoomBacklogNotRead`](alerts.md#loombacklognotread))                                                                                               | the reading stopped: the backlog read fails, no delivery pass starts, or the time between two passes' starts (a pass and the interval after it) passes two export periods                                                                 | the `backlog not read` warning in the `pg_delivery`, `knowledge_pg_delivery` and `task_event_send` workers' logs                       |
 
