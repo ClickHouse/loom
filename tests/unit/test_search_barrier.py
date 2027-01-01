@@ -438,8 +438,8 @@ async def test_search_trace_reads_sequentially_on_a_marker(
     async def _embed(*_: Any) -> Any:
         return [1.0], {}
 
-    async def _served(_inp: Any, hits: list[Any]) -> list[Any]:
-        return hits
+    async def _served(_inp: Any, hits: list[Any]) -> tuple[list[Any], int]:
+        return hits, 0
 
     monkeypatch.setattr(trace, "get_embedder", lambda: SimpleNamespace(model_name="m"))
     monkeypatch.setattr(trace, "embed_query", _embed)

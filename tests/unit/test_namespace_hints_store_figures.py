@@ -5,8 +5,9 @@ the key's rows in each holder it reaches, under that holder's label scope. What 
 reads follows active records at the key in namespaces the caller cannot reach, so it runs
 apart from the request: none of its statements counts in `Server-Timing` or the request's
 ledger row, it reads and fills copies of the request's memos and collection limits, and
-its scopes note nothing on the run's record or in the per-item entry. What its checks note
-for the caller stays the request's. Once it ends, the run's record takes what each
+its scopes note nothing on the run's record or in the per-item entry. What the checks and
+reads of a namespace the hint names note for the caller stays the request's, and nothing
+those of a holder it does not name note. Once it ends, the run's record takes what each
 namespace a hint names rests on: each live row in the caller's read scope that named it,
 with its label columns, and no removal of the records the lookup found it by.
 
@@ -14,21 +15,28 @@ A defect these fail on: a hint pass whose lookup, reach checks or reads count in
 request, so that its figures grow with active records at the key in a namespace the caller
 cannot reach, under either memory authority; one that fills the request's memos (a gate
 check, an item's collection) or its collection limits, so a later read of the request runs
-fewer statements, or fails on a limits read that failed in the pass; one that notes a
-shadow its scopes let in on the run's record; one that leaves off the run's record the
-label set or a removal of a row that named a hint, or that notes the removals of the
-records at the key, or a namespace it checked and did not name; one whose reached holder's
-check could not be verified and leaves the request unmarked, or whose unreachable holder's
-unread grant marks it; and one whose failed lookup answers anything but the error.
+fewer statements, or fails on a limits read that failed in the pass; one that notes a shadow
+its scopes let in on the run's record; one that leaves off the run's record the label set or
+a removal of a row that named a hint, or that notes the removals of the records at the key,
+or a namespace it checked and did not name; one whose named holder's check could not be
+verified and leaves the request unmarked, or whose unreachable holder's unread grant marks
+it; one that leaves on the request what the check, the label scope or the read of a holder
+it does not name noted (a check a repeat must pass, a platform grant, a degraded read, a
+check that could not be verified); one whose failed lookup answers anything but the error;
+one that fails the pass, or drops a namespace it names, for a failed read of a holder it
+does not name; and one that logs such failures in more than one line a pass, with the
+request's id, or where diagnostics are not public, or keeps as logged a holder its line does
+not name.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import logging
 import re
 import tempfile
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -38,7 +46,9 @@ import pytest
 from server.auth import authz, context, fail_closed, namespace_labels
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope, per_item_scope, pg, request_work
+from server.core.diagnostics import private_work, public_log
 from server.core.label_scope import ItemRef
+from server.core.logging_config import request_id_var
 from server.core.naming import shadow_of
 from server.core.ttl_cache import clear_all
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -46,14 +56,17 @@ from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.app import decision_mark_reads, item_check, source_access
 from server.knowledge.store import mirrors as mirrors_repo
 from server.memory.app import decision_targets
+from server.memory.app.log_once import LogOnce
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_identity import KEY_HEX
 from server.memory.store import pg_records, records
 from server.memory.store.records import ScopedRow
+from server.observability import degradations
 from server.observability.event_args import request_work_columns
 from server.operations.base import Role
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run, summarized
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, unfiltered_lines
 
 # The caller reads NS, where the document is, and PEER; it cannot reach APART, whose name
 # sorts first, so its check runs before PEER's.
@@ -292,11 +305,11 @@ async def test_the_pass_fills_no_memo_of_the_request(held: Holders) -> None:
 async def test_a_check_a_reached_holders_read_could_not_verify_marks_the_request(
     held: Holders, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The read of PEER's rows, a holder the caller reaches, takes PEER's label scope, whose
-    build could not verify a check. Inside the pass that marks nothing, as private work
-    hides the request's bag, so the request is marked answered unverified once the pass
-    ends, as the read would mark it outside the pass. The hint stands on what the read
-    answered."""
+    """The read of PEER's rows, a holder the caller reaches and the hint names, takes PEER's
+    label scope, whose build could not verify a check. Inside the pass that marks nothing,
+    as private work hides the request's bag, so the request is marked answered unverified
+    once the pass ends, as the read would mark it outside the pass. The hint stands on what
+    the read answered."""
     held([APART, PEER, NS])
 
     async def rows(org: str, namespace: str, keys: list[str], **_: Any) -> Any:
@@ -398,12 +411,18 @@ class _Plan:
 class _Labelled:
     """The reads of the labelled world, each a statement of one row, kept as (what, of
     what, whether it counted in the request); `fails` makes the limits read made inside
-    private work fail, and `row` is the one row the read of the key's rows answers."""
+    private work fail, `limits` are the limits each collection stores, `platform` makes a
+    platform grant admit the caller's check of GATE, `holders` are the namespaces the
+    lookup answers, and `row` is the one row the read of the key's rows answers, None for
+    none in the caller's read scope."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any, bool]] = []
         self.fails = False
-        self.row: dict[str, Any] = {
+        self.limits: dict[str, dict[str, str]] = {}
+        self.platform = False
+        self.holders: tuple[str, ...] = (APART, PEER, NS)
+        self.row: dict[str, Any] | None = {
             "memory_key": KEY,
             "user_id": "-",
             "session_id": "-",
@@ -432,9 +451,9 @@ class _LabelledCH:
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         if "FROM loom.memory_records" in sql:
             self.world.read("holders", KEY)
-            return [{"namespace": ns} for ns in (APART, PEER, NS)]
+            return [{"namespace": ns} for ns in self.world.holders]
         self.world.read("rows", KEY)
-        return [dict(self.world.row)]
+        return [] if self.world.row is None else [dict(self.world.row)]
 
 
 @pytest.fixture
@@ -474,6 +493,8 @@ def labelled(monkeypatch: pytest.MonkeyPatch) -> _Labelled:
 
     async def reach(org: str, namespace: str, *_: Any, **__: Any) -> bool:
         world.read("reach", namespace)
+        if namespace == GATE and world.platform:
+            request_work.note_platform_access(org, namespace)
         return namespace in (NS, PEER, GATE)
 
     async def reach_among(org: str, namespaces: Any, *_: Any) -> set[str]:
@@ -490,7 +511,7 @@ def labelled(monkeypatch: pytest.MonkeyPatch) -> _Labelled:
     async def limits(org: str, collections: Any, **_: Any) -> dict[str, dict[str, str]]:
         if not world.read("limits", tuple(collections)) and world.fails:
             raise ConnectionError("per-item limits unreachable")
-        return {}
+        return world.limits
 
     async def no_removals(org: str) -> Any:
         return namespace_labels._Removals(())
@@ -572,6 +593,7 @@ async def test_a_hint_a_shadow_row_named_notes_its_set_on_the_runs_record(
     run's record takes PEER and that set, as a read of the row notes it, so a write of the
     run that follows carries the label the answer rests on; what the pass's scopes let in
     adds nothing more."""
+    assert labelled.row is not None
     labelled.row |= {"namespace": shadow_of(PEER), "label_set_id": _SETS[shadow_of(PEER)][0]}
     alone = await _read_after(labelled, hinted=False)
     beside = await _read_after(labelled, hinted=True)
@@ -619,3 +641,245 @@ async def test_a_namespace_checked_and_not_named_notes_nothing(
     assert bag.served == request_work.Served(
         aside={PEER}, label_sets={(shadow_of(PEER), 11)}, removals={"hr#2"}
     )
+
+
+async def _noted(world: _Labelled, *, holders: tuple[str, ...], takes_peer: bool) -> Any:
+    """In a clamped request on cold caches whose answer counts what it leaves out, the
+    hints of KEY for a document in NS when the lookup answers `holders`, and with
+    `takes_peer` a read of PEER's label scope by the request itself after them: the hints,
+    the answer's `include_per_item` entry, what the run's record took and the platform
+    grants the call noted."""
+    grant_cache.clear()
+    clear_all()
+    world.calls.clear()
+    world.holders = holders
+    per_item_scope.bind(_CLAMPED)
+    with _request(LABELLED_AUTH) as bag:
+        per_item_scope.note_left_out()
+        got = await decision_targets.namespace_hints(
+            ORG,
+            [KEY],
+            home_ns=NS,
+            may_read_ns=decision_mark_reads.reads_namespace(ORG),
+            scope=WHOLE_NAMESPACE,
+        )
+        if takes_peer:
+            await label_scope.scope(ORG, [PEER])
+        entry = per_item_scope.applied_entry()
+    return got, entry, bag.served, set(bag.platform_access)
+
+
+async def test_a_holder_whose_row_the_caller_cannot_read_notes_nothing_its_scope_noted(
+    labelled: _Labelled,
+) -> None:
+    """PEER, which the caller reaches, holds an active record at the key, and its one row
+    there lies outside the caller's read scope, so the hint names nothing. The pass takes
+    PEER's label scope: the recall limit leaves PEER's document out of it, and a platform
+    grant admitted its check of GATE. The answer's `include_per_item` entry, the run's
+    record and the call's platform grants are the same as with no record at PEER, while a
+    read of PEER's scope by the request itself notes the document, the limit and the
+    grant."""
+    labelled.limits = {COLLECTION: {per_item_scope.RECALL_LIMIT: "off"}}
+    labelled.platform, labelled.row = True, None
+    beside = await _noted(labelled, holders=(APART, PEER, NS), takes_peer=False)
+    assert ("limits", (COLLECTION,)) in [(w, of) for w, of, counted in labelled.calls]
+    alone = await _noted(labelled, holders=(APART, NS), takes_peer=False)
+    taken = await _noted(labelled, holders=(APART, NS), takes_peer=True)
+    assert beside == alone
+    assert alone[0] == {KEY: ()}
+    assert (taken[1].left_out, taken[1].setting) == (1, per_item_scope.RECALL_LIMIT)
+    assert (taken[1] != alone[1], taken[3] - alone[3]) == (True, {(ORG, GATE)})
+
+
+async def test_a_holder_the_hint_does_not_name_leaves_no_note_on_the_request(
+    held: Holders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each check the caller passes notes a handler check and a platform grant, and each
+    read of a holder's rows notes a degradation and a platform grant of its own. OTHER,
+    which the caller reaches, holds an active record at the key and no row in the
+    caller's read scope, and its read could not verify a check. The request keeps the
+    notes of PEER, which the hint names, and none of OTHER's: the same as with no record
+    at OTHER. It is not marked answered unverified."""
+
+    async def reaches(namespace: str) -> bool:
+        if namespace == APART:
+            return False
+        request_work.note_handler_check(ORG, namespace, "viewer", 1)
+        request_work.note_platform_access(ORG, namespace)
+        return True
+
+    async def rows(org: str, namespace: str, keys: list[str], **_: Any) -> Any:
+        request_work.note_platform_access(ORG, f"gate-of-{namespace}")
+        degradations.partial("labels", f"read_{namespace}")
+        if namespace == OTHER:
+            fail_closed.note_answered_unverified()
+            return {}
+        return {k: [ScopedRow("-", "-", "human:ann", 1, True)] for k in keys}
+
+    got = {}
+    for case, holders in {"alone": [APART, PEER, NS], "beside": [APART, OTHER, PEER, NS]}.items():
+        held(holders)
+        monkeypatch.setattr(records, "decision_rows_in_scope", rows)
+        degradations.begin()
+        with _request() as bag, request_work.handler_checks_noted():
+            hints = await decision_targets.namespace_hints(
+                ORG, [KEY], home_ns=NS, may_read_ns=reaches, scope=WHOLE_NAMESPACE
+            )
+            got[case] = (
+                hints,
+                request_work.handler_checks(),
+                set(bag.platform_access),
+                degradations.current(),
+                bag.answered_unverified,
+            )
+    assert got["beside"] == got["alone"]
+    hints, checks, platform, degraded, unverified = got["alone"]
+    assert (hints, checks, unverified) == ({KEY: (PEER,)}, {(ORG, PEER): ("viewer", 1)}, False)
+    assert platform == {(ORG, PEER), (ORG, f"gate-of-{PEER}")}
+    assert degraded and all(f"read_{PEER}" in note for note in degraded)
+
+
+class _Logged(logging.Handler):
+    """The message of each record of `decision_targets` a handler of the root logger takes,
+    with the request id bound when it was written; it filters records as the server's
+    handlers do (`public_log`)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.addFilter(public_log)
+        self.seen: list[tuple[str, str | None]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.name == decision_targets.log.name:
+            self.seen.append((record.getMessage(), request_id_var.get()))
+
+
+@contextmanager
+def _root_logged() -> Iterator[_Logged]:
+    logged = _Logged()
+    logging.getLogger().addHandler(logged)
+    try:
+        yield logged
+    finally:
+        logging.getLogger().removeHandler(logged)
+
+
+@dataclasses.dataclass
+class _Failing:
+    """The holders whose rows read fails, and whether PEER's fails past its first read
+    since `peer_reads` was last zero."""
+
+    holders: set[str] = dataclasses.field(default_factory=set)
+    peer_again: bool = False
+    peer_reads: int = 0
+
+
+@pytest.fixture
+def failing(monkeypatch: pytest.MonkeyPatch) -> _Failing:
+    """Rows reads that fail as `_Failing` says; each other holder the caller reaches holds a
+    live row at the key. The walk's failures are logged as if no line had been before."""
+    fails = _Failing()
+
+    async def rows(org: str, namespace: str, keys: list[str], **_: Any) -> Any:
+        if namespace == PEER:
+            fails.peer_reads += 1
+        if namespace in fails.holders or (
+            namespace == PEER and fails.peer_again and fails.peer_reads > 1
+        ):
+            raise ConnectionError("rows unreachable")
+        return {k: [ScopedRow("-", "-", "human:ann", 1, True)] for k in keys}
+
+    monkeypatch.setattr(records, "decision_rows_in_scope", rows)
+    monkeypatch.setattr(decision_targets, "_UNREAD_LOGGED", LogOnce())
+    return fails
+
+
+async def _failing_hints(not_public: NotPublic | None = None) -> Hints:
+    """The hints of KEY for a document in NS, in a request whose id is bound, under private
+    work or in a request a mirror marked when `not_public` says so."""
+    token = request_id_var.set("req-1")
+    try:
+        with _request():
+            if not_public == "mirror_marked_owner":
+                assert request_work.mark_mirrored()
+            with private_work() if not_public == "private_work" else nullcontext():
+                return await decision_targets.namespace_hints(
+                    ORG, [KEY], home_ns=NS, may_read_ns=_not_apart, scope=WHOLE_NAMESPACE
+                )
+    finally:
+        request_id_var.reset(token)
+
+
+async def _not_apart(namespace: str) -> bool:
+    return namespace != APART
+
+
+async def test_a_holder_whose_read_fails_in_the_walk_is_left_out(
+    held: Holders, failing: _Failing
+) -> None:
+    """OTHER, which the caller reaches, holds an active record at the key, and the walk's
+    read of its rows fails. The hint names PEER, as with no record at OTHER. When the read
+    of PEER, which the walk named, fails as the pass reads it again, the pass fails."""
+    failing.holders.add(OTHER)
+    got = {}
+    for case, holders in {"alone": [APART, PEER, NS], "beside": [APART, OTHER, PEER, NS]}.items():
+        held(holders)
+        got[case] = await _failing_hints()
+    assert got["beside"] == got["alone"] == {KEY: (PEER,)}
+    failing.peer_again, failing.peer_reads = True, 0
+    with pytest.raises(ConnectionError, match="rows unreachable"):
+        await _failing_hints()
+
+
+async def test_the_walks_failed_reads_are_logged_in_one_line_with_no_request_id(
+    held: Holders, failing: _Failing
+) -> None:
+    """The walk's reads of OTHER and OTHER_B fail. Once it ends, one line names both, with
+    no request id although the request's is bound; the same failures in a later pass log
+    no line."""
+    other_b = f"{OTHER}-b"
+    failing.holders.update({OTHER, other_b})
+    held([APART, OTHER, other_b, PEER, NS])
+    with _root_logged() as logged:
+        first = await _failing_hints()
+        seen = list(logged.seen)
+        again = await _failing_hints()
+    assert first == again == {KEY: (PEER,)}
+    assert [(OTHER in m and other_b in m and "(2)" in m, rid) for m, rid in seen] == [(True, None)]
+    assert logged.seen == seen
+
+
+async def test_a_line_names_five_failed_holders_and_a_later_pass_the_next(
+    held: Holders, failing: _Failing
+) -> None:
+    """The walk's reads of seven holders fail in each of three passes. Each line counts the
+    seven; the first names five of them, the second the other two, and the third logs
+    none: a holder is kept as logged only once a line names it."""
+    many = [f"{OTHER}-{i}" for i in range(7)]
+    failing.holders.update(many)
+    held([APART, *many, PEER, NS])
+    with _root_logged() as logged:
+        for _ in range(3):
+            assert await _failing_hints() == {KEY: (PEER,)}
+    named = [[ns for ns in many if f"{ns} (" in m] for m, _ in logged.seen]
+    assert named == [many[:5], many[5:]]
+    assert all("(7)" in m and rid is None for m, rid in logged.seen)
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+async def test_a_walks_failed_read_is_not_logged_where_diagnostics_are_not_public(
+    held: Holders, failing: _Failing, kind: NotPublic, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under private work, or in a request a mirror marked, where `public_log` drops every
+    other line of the request, the walk's failed read of OTHER writes no line, and keeps
+    no key: a later request whose diagnostics are public logs it."""
+    failing.holders.add(OTHER)
+    held([APART, OTHER, PEER, NS])
+    lines = unfiltered_lines(monkeypatch, decision_targets.log)
+    with _root_logged() as logged:
+        hidden = await _failing_hints(kind)
+        seen, written = list(logged.seen), list(lines)
+        await _failing_hints()
+    assert hidden == {KEY: (PEER,)}
+    assert (seen, written) == ([], [])
+    assert [OTHER in m for m, _ in logged.seen] == [True]

@@ -763,7 +763,7 @@ async def live_heads(
     takes every namespace's heads of the ids, a shadow's and those of a namespace the
     caller cannot reach too, and builds the label scope of each namespace found holding
     one, so its caller runs it apart from the request and passes the request's org-wide
-    scope, built before, as `label` (`id_namespace._apart_read`). A read of `namespaces`
+    scope, built before, as `label` (`id_namespace.apart_read`). A read of `namespaces`
     holds the request's store figures back by its scope
     (`request_work.withhold_store_parts_under`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
@@ -2047,6 +2047,14 @@ async def key_heads_across_sessions(
     )
 
 
+# A live, accepted fact at a key, whoever holds it: the rows a proposal's fact guard refuses
+# beside (`key_holds_established_fact`), as `fact_ids_by_keys` and the reflection pass's pick
+# read them too.
+ESTABLISHED_FACT_SQL: Final = (
+    "tombstoned_at IS NULL AND status IN ('active', 'conflicted', 'duplicate')"
+)
+
+
 async def key_holds_established_fact(
     org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
 ) -> bool:
@@ -2069,7 +2077,7 @@ async def key_holds_established_fact(
         f"""
         SELECT 1 FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names} AND memory_key = {{key:String}}
-          AND tombstoned_at IS NULL AND status IN ('active', 'conflicted', 'duplicate')
+          AND {ESTABLISHED_FACT_SQL}
         LIMIT 1
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
@@ -2134,7 +2142,7 @@ async def fact_ids_by_keys(
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND (memory_key IN {{keys:Array(String)}}{_SIBLING_LEG if families else ""})
-          AND tombstoned_at IS NULL AND status IN ('active', 'conflicted', 'duplicate')
+          AND {ESTABLISHED_FACT_SQL}
         GROUP BY memory_key
         LIMIT {{n:UInt32}}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
@@ -2357,8 +2365,10 @@ async def rows_at_keys(
     out, and a read that serves a key passes the request's. A write that decides on every
     row and answers its caller passes the caller's scope as `served` too: each row then
     says in `served` whether that scope admits it, beside the name it is stored under and
-    its label columns, for the audit row of a call that a row it was not served decided.
-    The read holds the request's store figures back by `label`
+    its label columns, for the audit row of a call that a row it was not served decided,
+    and of the live rows of other identities one that scope admits comes first, so a
+    caller that judges the key less the rows it is not served still finds a live one it
+    reads. The read holds the request's store figures back by `label`
     (`request_work.withhold_store_parts_under`): a plain one where the org may hold a
     labelled row. No key, no statement and no hold."""
     keys = sorted({k for k in memory_keys if k})
@@ -2369,10 +2379,11 @@ async def rows_at_keys(
     params: dict[str, Any] = {"org": org, "keys": keys}
     label = label_scope.without_requested(label)
     per_key = len(label_scope.read_names(label, table="loom.memory")) + 1
-    admitted = ""
+    admitted = served_first = ""
     if served is not None:
         term = label_scope.namespaces_sql(served, params, prefix="sv", table="loom.memory")
         admitted = f", namespace, label_set_id, input_namespaces, reach_removed, {term} AS served"
+        served_first = ", served DESC"
     sql = f"""
         SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
                tombstoned_at, content_sha256, cross_promoted_from_memory_id,
@@ -2381,7 +2392,7 @@ async def rows_at_keys(
         WHERE org = {{org:String}} AND /*label*/
           AND memory_key IN {{keys:Array(String)}}
         ORDER BY memory_key, (agent, user_id, session_id) = ('-', '-', '-') DESC,
-                 tombstoned_at IS NULL DESC
+                 tombstoned_at IS NULL DESC{served_first}
         LIMIT {per_key} BY memory_key
         {_SEQUENTIAL if sequential else ""}
         """

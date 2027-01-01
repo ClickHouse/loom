@@ -1163,6 +1163,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_knowledge:KnowledgeUpdateMetadataOutput.protected_by": "id",
     "server.knowledge.api.models_knowledge:SynthesizeCalculation.citation": "address",
     "server.knowledge.api.models_knowledge:Unfurled.skipped": "count",
+    "server.knowledge.api.models_knowledge:_KnowledgeBulkEntryOutcome.note": "server_text",
     "server.knowledge.api.models_knowledge:_KnowledgeEntryRefusal.code": "enum",
     "server.knowledge.api.models_knowledge:_KnowledgeEntryRefusal.declared": "address",
     "server.knowledge.api.models_knowledge:_KnowledgeEntryRefusal.message": "error",

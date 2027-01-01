@@ -11,7 +11,7 @@ import logging
 import math
 import re
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from functools import lru_cache
 from typing import Any
 
@@ -400,15 +400,17 @@ def _asks_for_lockfile(query: str, intent: frozenset[str]) -> bool:
     return phrases > 0 and bool(_intent_lexemes(joined, code_tokens(joined)) & _LOCK_INTENT)
 
 
+def _asks_for_auxiliary(query: str, intent: frozenset[str]) -> bool:
+    if intent & (_TEST_INTENT_TOKENS | _DOC_INTENT_TOKENS | _BENCH_INTENT):
+        return True
+    return _asks_for_lockfile(query, intent)
+
+
 def asks_for_implementation(query: str, intent: frozenset[str] | None = None) -> bool:
     """Explicit requests for a file or auxiliary code keep their order."""
     if intent is None:
         intent = _intent_lexemes(query, code_tokens(query))
-    return not (
-        intent & (_TEST_INTENT_TOKENS | _DOC_INTENT_TOKENS | _BENCH_INTENT)
-        or _asks_for_lockfile(query, intent)
-        or query_names_file(query)
-    )
+    return not _asks_for_auxiliary(query, intent) and not query_names_file(query)
 
 
 def package_lookup_allowed(query: str) -> bool:
@@ -463,7 +465,11 @@ def _apply_fusion_signals(
         prose_penalty = 1.0
     keywords = frozenset(t for t in q_tokens if len(t) > 2 and t not in _QUERY_STOPWORDS)
     embedded = embedded_idents(query)
-    implementation = prose and asks_for_implementation(query, intent)
+    eligible = prose and not _asks_for_auxiliary(query, intent)
+    mentions = tuple(_file_mentions(query)) if eligible else ()
+    implementation = eligible and not mentions
+    # A traceback can name both the source and the test that called it.
+    penalize_test_files = implementation or any(_source_mention(name) for name in mentions)
     orient = implementation and _project_question(query)
     # A preview chooses files before declarations. A common word matching one
     # symbol can otherwise displace a better match for the whole question.
@@ -477,7 +483,7 @@ def _apply_fusion_signals(
     scored: list[tuple[CodeUnit, float]] = []
     for u in ranked:
         s = u.score
-        noisy = _noise_path(u.path, prose=implementation, preview_match=u.path in supported)
+        noisy = _noise_path(u.path, prose=penalize_test_files, preview_match=u.path in supported)
         if not test_intent and noisy and not (prose and intent & _BENCH_INTENT):
             s *= _ORIENT_AUX if orient else _NOISE_PENALTY
         if implementation and not noisy:
@@ -621,16 +627,28 @@ def _kind_prior_table(requested: str | None) -> dict[str, float] | None:
     return _KIND_PRIOR_TABLES[name]
 
 
+def _file_mentions(query: str) -> Iterator[str]:
+    """Qualified paths with any extension and bare names with a known extension."""
+    for match in _FILE_MENTION_RE.finditer(query):
+        name = match[1]
+        if (
+            "/" in name
+            or lang_for_path(name)
+            or detect_by_extension(name)
+            or name.lower().endswith((".lock", ".lockb", ".sum"))
+            or _LOCKFILE_RE.search(name)
+        ):
+            yield name
+
+
 def query_names_file(query: str) -> bool:
-    """A qualified path with any extension, or a file name with a known extension
-    ("WriteBufferFromS3.cpp", "src/IO/ReadBufferFromS3.h:40")."""
-    return any(
-        "/" in name
-        or lang_for_path(name)
-        or detect_by_extension(name)
-        or name.lower().endswith((".lock", ".lockb", ".sum"))
-        or _LOCKFILE_RE.search(name)
-        for name in _FILE_MENTION_RE.findall(query)
+    return any(_file_mentions(query))
+
+
+def _source_mention(path: str) -> bool:
+    lang = lang_for_path(path) or detect_by_extension(path)
+    return lang not in {"", "config", "doc"} and not (
+        _noise_path(path, prose=True) or is_test_unit_path(path) or is_ci_or_docs_path(path)
     )
 
 

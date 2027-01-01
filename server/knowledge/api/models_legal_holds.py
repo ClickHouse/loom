@@ -80,7 +80,8 @@ class HoldTargetOut(BaseModel):
     source_state: Literal["live", "retired"] | None = None
     # The document's title for a `document` target ('' when untitled, null when no row has
     # the address, `masked` for a titled one where a field class of the hold's namespace
-    # is hidden from the request); '' for a `source` or `repository` target.
+    # is hidden from the request); '' for a `source` or `repository` target. With
+    # `hold_titles_unread` in `degraded`, null also stands for a title that was not read.
     title: str | None = None
 
 

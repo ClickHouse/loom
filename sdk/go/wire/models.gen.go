@@ -10094,6 +10094,7 @@ type ErasureListRow struct {
 	HeldSkipped            Optional[int64]                  `json:"held_skipped,omitempty"`
 	WaitingOnHolds         Optional[[]WaitingOnHold]        `json:"waiting_on_holds,omitempty"`
 	HoldsPartial           Optional[bool]                   `json:"holds_partial,omitempty"`
+	HoldCountsWithheld     Optional[bool]                   `json:"hold_counts_withheld,omitempty"`
 	Reference              *string                          `json:"reference,omitempty"`
 	DocumentsRewritten     Optional[int64]                  `json:"documents_rewritten,omitempty"`
 	TurnsRemoved           Optional[int64]                  `json:"turns_removed,omitempty"`
@@ -10138,6 +10139,7 @@ type ErasureRequestOutput struct {
 	HeldSkipped                  Optional[int64]                 `json:"held_skipped,omitempty"`
 	WaitingOnHolds               Optional[[]WaitingOnHold]       `json:"waiting_on_holds,omitempty"`
 	HoldsPartial                 Optional[bool]                  `json:"holds_partial,omitempty"`
+	HoldCountsWithheld           Optional[bool]                  `json:"hold_counts_withheld,omitempty"`
 	Purge                        *bool                           `json:"purge,omitempty"`
 	FailureReason                *string                         `json:"failure_reason,omitempty"`
 	StepsCompleted               *[]string                       `json:"steps_completed,omitempty"`
@@ -10237,6 +10239,7 @@ type ErasureStatusOutput struct {
 	HeldSkipped                   Optional[int64]                  `json:"held_skipped,omitempty"`
 	WaitingOnHolds                Optional[[]WaitingOnHold]        `json:"waiting_on_holds,omitempty"`
 	HoldsPartial                  Optional[bool]                   `json:"holds_partial,omitempty"`
+	HoldCountsWithheld            Optional[bool]                   `json:"hold_counts_withheld,omitempty"`
 	Reference                     *string                          `json:"reference,omitempty"`
 	DocumentsRewritten            Optional[int64]                  `json:"documents_rewritten,omitempty"`
 	TurnsRemoved                  Optional[int64]                  `json:"turns_removed,omitempty"`
@@ -12912,6 +12915,7 @@ type KnowledgeBulkEntryOutcome struct {
 	Written             bool                            `json:"written"`
 	Conflict            *bool                           `json:"conflict,omitempty"`
 	Current             Optional[DocumentCurrent]       `json:"current,omitempty"`
+	Note                *string                         `json:"note,omitempty"`
 	Refused             Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
 	DraftID             *string                         `json:"draft_id,omitempty"`
 	ContentSHA256       *string                         `json:"content_sha256,omitempty"`

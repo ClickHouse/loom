@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections import defaultdict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -89,6 +88,7 @@ from server.memory.domain.provenance import fenced_class, names_copied
 from server.memory.domain.request_repo import current_request_client
 from server.memory.domain.trust import row_verification
 from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.store import code_links
 from server.memory.store import reads as memory_reads
 from server.memory.store.sql import FILE_LISTING_VISIBLE, INDEX_SET_CAP
 from server.observability import degradations
@@ -96,7 +96,7 @@ from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from server.memory.store.code_links import LinkRow
+    from server.memory.store.code_links import LinkRow, StoredAt
 
 log = logging.getLogger(__name__)
 
@@ -195,8 +195,10 @@ ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updat
 """
 _ORDER = f"{_ORDER_BY}LIMIT {{lim:UInt32}}\n"
 # The tail of a read's statement: which of its namespaces' rows it keeps, their order and
-# their limit. `_naming_file` keeps those naming the file; this, those its code links name.
-_LINKED = f"  AND memory_id IN {{linked:Array(UUID)}}{_ORDER}"
+# their limit. `_naming_file` keeps those naming the file; this, those its code links name,
+# each by the name it is stored under and its id (`code_links.stored_at`): a person's kept
+# version in the derived shadow holds the id of the row beside it, and links of its own.
+_LINKED = f"  AND (namespace, memory_id) IN {{linked:Array(Tuple(String, UUID))}}{_ORDER}"
 # Rows that name no repository, or one the request's `repo:` tags name.
 _IN_REPO = (
     "(NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
@@ -1263,7 +1265,7 @@ async def _rows_for(
     namespace: str,
     path: str,
     tags: list[str],
-    linked: asyncio.Task[dict[str, list[LinkRow]] | None],
+    linked: asyncio.Task[dict[StoredAt, list[LinkRow]] | None],
     *,
     line: ServeLine,
     whole_only: bool = False,
@@ -1273,7 +1275,7 @@ async def _rows_for(
     requested: bool = True,
 ) -> list[dict[str, Any]]:
     """One namespace's rows on `line` naming the file or linked to code still in it
-    (`linked`: memory_id -> its links here, read alongside the files match; None when that
+    (`linked`: name and id -> its links here, read alongside the files match; None when that
     read failed), each with the namespace it is stored under (`_select`), those links
     (`links`), their worst state and the commit that put it there.
     `whole_only` keeps decisions and constraints only (the rows printed whole);
@@ -1301,19 +1303,12 @@ async def _rows_for(
         ch.query_all(_namespace_sql(names, _naming_file(keys)), params), linked
     )
     links_of = read or {}
-    if include_source_links:
-        # A restored copy can retain an ID without owning the original link.
-        links_of = {
-            mid: owned
-            for mid, links in links_of.items()
-            if (owned := [link for link in links if link["namespace"] == namespace])
-        }
-    ids = sorted(m for m, links in links_of.items() if {a["state"] for a in links} != {"missing"})
+    shown = _shown_at(links_of)
     # a hot file's links are bound a slice at a time; the best of the files match and
     # of each slice's own top `lim` are the namespace's
-    if ids:
+    if shown:
         found = found + await query_all_sliced(
-            ch, _namespace_sql(names, _LINKED), params | {"linked": ids}, "linked"
+            ch, _namespace_sql(names, _LINKED), params | {"linked": shown}, "linked"
         )
     unique = {
         (
@@ -1329,7 +1324,7 @@ async def _rows_for(
     }
     out = []
     for r in sorted(unique.values(), key=_order_key):
-        links = links_of.get(str(r.get("memory_id")), [])
+        links = links_of.get(code_links.stored_at(r), [])
         source_links = []
         if include_source_links:
             links = [
@@ -1341,7 +1336,7 @@ async def _rows_for(
                 and link["session_id"] == r["source_session_id"]
             ]
             if links:
-                source_links = _links_for_served_row(input.org, namespace, r, links)
+                source_links = _links_for_served_row(input.org, r, links)
             if not (source_links or r["matched_files"]):
                 continue
         out.append(
@@ -1359,16 +1354,15 @@ async def _rows_for(
     return out
 
 
-def _links_for_served_row(
-    org: str, namespace: str, row: dict[str, Any], links: list[LinkRow]
-) -> list[LinkRow]:
-    """Recheck the owned links against the memory snapshot selected by the listing."""
+def _links_for_served_row(org: str, row: dict[str, Any], links: list[LinkRow]) -> list[LinkRow]:
+    """Recheck the owned links against the memory snapshot selected by the listing, made
+    from the row under the name it is stored under, as the linking pass makes them."""
     from server.memory.app.code_link_reads import inputs_now
 
     stamp = inputs_now(
         org,
         {
-            "namespace": namespace,
+            "namespace": str(row["namespace"]),
             "tags": row["tags"],
             "sha": row["source_sha"],
             "files": row["source_files"],
@@ -1429,31 +1423,36 @@ async def _documents(input: MemoryForFileInput, path: str) -> covering.HookDocum
 
 async def _linked(
     input: MemoryForFileInput, path: str, nss: list[str]
-) -> dict[str, list[LinkRow]] | None:
-    """memory_id -> the links of the `nss` memories to code in `path`, read from the
-    trunk links of the repository the call is about (`_request_trunks`). None named: no
-    links. None when the read failed. The link table carries no label column and sorts by
-    code path, then by symbol, before memory namespace, so `code_links.for_paths` reads the
-    links of every memory namespace linked to the file, a shadow's and those of namespaces
-    the caller cannot read among them: `nss` prunes nothing inside the path's granules. So
-    the read counts in none of the request's figures (`ch.uncounted_in_request`), in any
-    org. The heads of the links found (`current_links`) are read under the scope of `nss`,
-    and whether that read runs follows the links too, so the request holds its store
-    figures back by that scope and the org before the links are read
-    (`request_work.withhold_store_parts_under`), as the reads of their rows beside this one
-    do (`_held_terms`)."""
+) -> dict[StoredAt, list[LinkRow]] | None:
+    """(namespace, memory id) (`code_links.stored_at`) -> the links to code in `path` of
+    the memories stored under the names a read of `nss` reads rows of, read from the trunk
+    links of the repository the call is about (`_request_trunks`). None named: no links.
+    None when the read failed, the request's scope unloaded among the causes, before any
+    link is read. The names are those a symbol's lessons read links under
+    (`code_plane_reads.lesson_names`): `nss` and each derived shadow of them the request
+    reads a row of on loom.memory, with no version an open publication request lets in. A
+    shadow row's links carry the shadow's name, and a caller who reads no set of a shadow
+    reads none of its links. The heads of the links found (`current_links`) are read under
+    the same scope, which drops a version the caller is not served. The link table carries
+    no label column and sorts by code path, then by symbol, before memory namespace, so
+    `code_links.for_paths` reads the links of every memory namespace linked to the file,
+    those of the namespaces and sets the caller cannot read among them: the names prune
+    nothing inside the path's granules. So the read counts in none of the request's
+    figures (`ch.uncounted_in_request`), in any org. Whether the heads read runs follows
+    the links too, so `lesson_names` holds the request's store figures back by the scope
+    and the org before the links are read (`request_work.withhold_store_parts_under`), as
+    the reads of their rows beside this one do (`_held_terms`)."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
-    from server.memory.store import code_links
+    from server.memory.app.code_plane_reads import lesson_names
 
     try:
         trunks = _request_trunks(input)
         if not trunks:
             return {}
-        label = label_scope.without_requested(await label_scope.scope(input.org, nss))
-        await request_work.withhold_store_parts_under(input.org, label)
+        names = await lesson_names(input.org, nss)
         with uncounted_in_request():
             links = await code_links.for_paths(
-                input.org, trunks, [path], namespaces=nss, states=list(code_change.STATE_RANK)
+                input.org, trunks, [path], namespaces=names, states=list(code_change.STATE_RANK)
             )
         links = await current_links(input.org, links)
         seen = await readable_namespaces(input.org, {a["code_namespace"] for a in links})
@@ -1461,11 +1460,15 @@ async def _linked(
         degradations.partial("memory.for_file", "code_links_dropped", e)
         log.debug("memory.for_file: code links skipped: %s", e)
         return None
-    out: dict[str, list[LinkRow]] = defaultdict(list)
-    for a in links:
-        if a["code_namespace"] in seen:
-            out[a["memory_id"]].append(a)
-    return out
+    return code_links.by_stored(a for a in links if a["code_namespace"] in seen)
+
+
+def _shown_at(links_of: dict[StoredAt, list[LinkRow]]) -> list[StoredAt]:
+    """The (namespace, memory id) of each row its links bring into the read: all but those
+    whose every link is `missing`."""
+    return sorted(
+        at for at, links in links_of.items() if {a["state"] for a in links} != {"missing"}
+    )
 
 
 async def _readable_extras(input: MemoryForFileInput) -> list[str]:
@@ -1657,21 +1660,19 @@ async def _read_own(
             ch.query_all(_own_sql(names, _naming_file(keys)), params), _linked(input, path, mine)
         )
         links_of = links or {}
-        ids = sorted(m for m, held in links_of.items() if {a["state"] for a in held} != {"missing"})
         # a hot file's links are bound a slice at a time
         found = found + await query_all_sliced(
-            ch, _own_sql(names, _LINKED), params | {"linked": ids}, "linked"
+            ch, _own_sql(names, _LINKED), params | {"linked": _shown_at(links_of)}, "linked"
         )
     rows = []
     # One row a key in a namespace (`_namespace_of`), the best first, as the request's own
     # rows are told apart; a copy restored into another namespace keeps its id, and a
-    # row's links are those of the namespace it is stored under.
+    # row's links are those stored at its name and id.
     best: dict[tuple[str, str], dict[str, Any]] = {}
     for r in sorted(found, key=_order_key):
         best.setdefault((_namespace_of(r), str(r["memory_key"])), r)
     for r in best.values():
-        ns = str(r["namespace"])
-        held = [a for a in links_of.get(str(r["memory_id"]), []) if a.get("namespace", ns) == ns]
+        held = links_of.get(code_links.stored_at(r), [])
         rows.append(
             r
             | {

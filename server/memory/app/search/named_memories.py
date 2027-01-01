@@ -2,8 +2,8 @@
 links of those memories alone, and the latest row of each link (`latest_links_sql`), which
 such a read judges a link by. A key repeats across users, agents and sessions, and
 `loom.memory_belief_sources` has no identity or label columns, so a read by key alone answers
-for other rows too: the deep pass of memory.ask, `bodies="source"` and the evidence support
-count read links through the terms, and they, memory.evidence and the evidence count of
+for other rows too: the deep pass of memory.ask, `bodies="source"`, memory.evidence and the
+evidence support count read links through the terms, and they and the evidence count of
 memory.backlinks read each link's latest row."""
 
 from __future__ import annotations
@@ -36,6 +36,11 @@ class MemoryTerm(NamedTuple):
 # one's links stay closed. A cited memory is the one whose id its record names.
 _BY_IDENTITY = "namespace, agent, user_id, session_id, memory_key"
 _BY_ID = "namespace, memory_id, memory_key"
+# The rows named by their identity and key, bound as `{rows:...}`.
+_NAMED_ROWS = (
+    "(agent, user_id, session_id, memory_key)"
+    " IN {rows:Array(Tuple(String, String, String, String))}"
+)
 
 
 def names_memory(hit: Any) -> bool:
@@ -81,12 +86,7 @@ def memory_terms(
     by_key: list[MemoryTerm] = []
     by_id: list[MemoryTerm] = []
     if rows:
-        params["rows"] = sorted(rows)
-        named = (
-            "(agent, user_id, session_id, memory_key)"
-            " IN {rows:Array(Tuple(String, String, String, String))}"
-        )
-        by_key.append(MemoryTerm(named, _BY_IDENTITY, f"[{_BY_IDENTITY}]"))
+        by_key.append(rows_term(sorted(rows), params))
     if cited:
         params["cited"] = sorted(cited)
         of_id = " AND ".join(["memory_id IN {cited:Array(UUID)}", *asked])
@@ -156,6 +156,13 @@ def copy_source_term(
                     )"""
     where = " AND ".join([source, *asked_filters(search_input, params)])
     return MemoryTerm(where, _BY_IDENTITY, "[namespace]")
+
+
+def rows_term(rows: Sequence[tuple[str, ...]], params: dict[str, Any]) -> MemoryTerm:
+    """The term of the memories of `rows`, each an `(agent, user_id, session_id, key)`, as
+    a hit names its row: the memory of the newest version of each identity's key."""
+    params["rows"] = list(rows)
+    return MemoryTerm(_NAMED_ROWS, _BY_IDENTITY, f"[{_BY_IDENTITY}]")
 
 
 def memories_sql(

@@ -621,6 +621,14 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   text of a `high` memory (422, `reason: "high_sensitivity"`). A namespace holds 200 open
   changes, past which a new one answers 429 `CHANGE_REQUEST_LIMIT`; requests sent at the
   same moment can pass the limit together.
+- **What the agent read.** A request records the
+  [label](../../architecture/labels.md#revisions) the agent's own `memory.update_by_id` of
+  the memory would take from what its run read, and is refused as that write is: 422
+  `label_too_wide`, `per_item_label_over_limit`, `renamed_readers` or `person_entry_user`,
+  and for a decision or another record whose label only a row stored apart could carry,
+  422 `label_too_wide`, cause `record`; 503 `derivation_pending`. A label that names a
+  namespace, a removal or an item waits for every replica to read it (503 `OVERLOADED`,
+  `reason: "rollout_incomplete"`).
 - **Asks are counted.** Requests for the same text on one memory, whatever their spacing,
   are one change with `asked` (sessions) and `agents`. A session that asks twice counts
   once.
@@ -632,7 +640,9 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
 `memory.change_requests` lists the memories with open requests, the one asked about last
 first: the text now, each change asked for with its reason, and who changed the memory
 since the agent read it (`changed_by`, `changed_at`). A memory the caller may not read is
-neither listed nor counted. The text of a memory whose sensitivity is `high` is withheld
+neither listed nor counted, and neither is a change an agent asked after reading what the
+caller may not read: a change is shown only to a reader every ask's label admits. The text
+of a memory whose sensitivity is `high` is withheld
 (`current.withheld`), with the text and the reason of each request on it; read the memory
 with `memory.get_by_id`. The worklist counts the same memories as `change_request`. The
 dashboard lists them on the Review queue's **Suggestions** tab, under **Changes agents ask
@@ -648,7 +658,10 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
   protection. It takes `text` alone, and not one that is withheld: any other change is
   made on the memory, which settles the request. The text is labelled as that person's
   `memory.update_by_id` of it would be, and stored or refused as that revision is: what
-  their run read is joined with the memory's label. A shared memory whose new label not
+  their run read and what the agent that asked last read are joined with the memory's
+  label. A change whose last ask was stored by a build that records no label is refused
+  (422, `reason: "label_not_recorded"`): reject it, and the agent asks again. A shared
+  memory whose new label not
   every reader of the namespace reads is written as `memory.set` writes the same text,
   stored apart under the memory's id, while the memory is still the version they read: 409
   `MEMORY_MOVED`, with the request still open, for one changed since, and not found for
@@ -676,7 +689,8 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
 
 Each decision leaves an audit row `memory.change_request` that names the asking agent and
 holds no text. [Erasure](./retention-and-erasure.md) deletes a request with the memory's
-user, the asker, either session or the namespace, and `memory.redact` deletes every
+user, the asker, either session, the namespace, a person its ask's label names or a
+namespace its label holds, and `memory.redact` deletes every
 request on the memory's key.
 
 ### A replaced value's restatements

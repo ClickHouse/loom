@@ -10943,12 +10943,8 @@ sources held --namespace <ns> --name <source>`. Over HTTP only; MCP does not ser
   such values change neither the items nor the cursor. Under the Postgres memory
   authority a document is judged by its row in ClickHouse until its newer head is
   published: one the newer head hides still fills the list's pages, though none of its
-  values is listed, and one the newer head makes readable lists none of its values. Where
-  labels hide documents of the namespace from the admin, each page's read also reads the
-  labels of the documents at the held addresses, at most
-  `knowledge_source_held_max_rows_to_read` rows (5,000,000 by default); past it the list
-  answers 422 `SCOPE_TOO_LARGE` with `reason` `held_list_too_large` and lists nothing. On
-  a mirrored source the list holds what the admin may read when it is sent, and a list
+  values is listed, and one the newer head makes readable lists none of its values. On a
+  mirrored source the list holds what the admin may read when it is sent, and a list
   that held a document's values, sent again with the same idempotency key, reads again.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
   head with the value where each placeholder stood. The new revision is cut and embedded
@@ -11055,7 +11051,7 @@ namespace admin, who alone may list the values, in a request no audience narrows
 other caller gets null with no note in `degraded`, and its list sends no count and
 loads no label scope for it. `held_now` is null for a mirrored source, and on a namespace
 source it counts no value of a document the admin's labels hide, judged as the list's
-pages are, under the same rows budget: past it `held_now` is null and `degraded` names
+pages are; a count that could not be read leaves it null, and `degraded` names
 `held_counts_unread`. Where labels can hide a document of the namespace, the call's
 `Server-Timing` carries no `ch` or `pg` part, and neither does that of an admin's
 `knowledge.source.list`. A value that cannot be opened, because the secret it was sealed
@@ -12509,7 +12505,9 @@ default 20) bounds the listed documents and every finding's samples.
   write no job row, so that job no longer says what search serves. A metadata edit,
   with or without `reindex`, and a write of the text the document holds with no new
   original keep the row's `ingested_at` and replace nothing. A draft's publish stores
-  the time of the publish, whatever its text, and counts as a text write.
+  the time of the publish, whatever its text, and counts as a text write. The document
+  row is the one the caller is served at the address, so a source counts once in these
+  figures where the caller reads a person's kept version beside the shared document.
 - **`ingest_findings`**: one per check, in the same shape, each sample a `source_uri`
   with its job's id in `ingestion_ids`, and `without_document` counting the sources with
   no live document. A source is judged by its current job, and a `replaced` one by none
@@ -12552,7 +12550,12 @@ default 20) bounds the listed documents and every finding's samples.
   `section: reason`; an unread section's fields are null or empty, not zero. Under the
   Postgres authority it also says what a section that was read may miss (storage authority:
   [documents](../architecture/storage-authority.md#knowledge-documents),
-  [jobs](../architecture/storage-authority.md#ingestion-jobs)).
+  [jobs](../architecture/storage-authority.md#ingestion-jobs)). There, in an org that may
+  hold labelled rows, a section that judges a moved document's tombstone (`documents`,
+  `documents.retired_versions`, `chunks`, the ingestion sections, the listed jobs and
+  longer addresses, and the one document's report) gives the reason `ShadowOwedTooMany`
+  when more than 1,000 heads of the namespace's derived shadow wait on their publication
+  to ClickHouse, and the Postgres error's class when Postgres did not answer.
 
 Documents and their jobs are the namespace's under any read scope, as every `knowledge.*`
 read serves them (`knowledge.ingest_status` answers any job of the namespace by id).
@@ -12798,10 +12801,13 @@ written.
 Under the Postgres authority, after a ClickHouse restore, a newer version that no read
 serves can sit above the revision a read answers until an operator's reconcile publishes
 it. A guarded `knowledge.add` or `knowledge.upsert` that names the revision a read serves,
-and a guarded `knowledge.delete` that names it or, below a newer version the caller would
-be served, finds no document served, then answer `conflict` naming the revision a read
-serves (0 for none), with a `note` saying that reading again and sending the call again
-change nothing until then
+a guarded `knowledge.update_metadata` that names it and would store a new row, a
+`knowledge.bulk_add` entry that names it, and a guarded `knowledge.delete` that names it
+or, below a newer version the caller would be served, finds no document served, then
+answer `conflict` naming the revision a read serves (0 for none), with a `note` saying
+that reading again and sending the call again change nothing until then. A guarded
+`knowledge.update_metadata` that asks `reindex` alone is refused 409 with
+`detail.reason: "head_unpublished"`, as the same call without `expected_revision` is
 ([storage authority](../architecture/storage-authority.md#knowledge-documents)).
 
 A guarded write whose title, text, description, tags, metadata and original equal the live
@@ -13907,7 +13913,10 @@ the `type` its values are held as, what the extractor `inferred`, and `stored`),
 of them and why, `complete` (false unless the extraction kept every value of the table:
 [datasets](../architecture/document-extraction.md#datasets)), the `snapshot_id` serving it
 and, with `sample_rows` (up to 50), its first rows: those of the first 20 datasets of the
-source, so a workbook of more sheets reads the others by `dataset_id`.
+source, so a workbook of more sheets reads the others by `dataset_id`. Over MCP a dataset
+that holds no sample row, in this answer or in `knowledge.dataset_approve`'s, keeps its
+empty `rows` and has each column's `name` fenced as a query result's is
+([copied text](provenance.md#copied-text-reaching-a-model)).
 
 | `schema_state`        | Means                                                               |
 | --------------------- | ------------------------------------------------------------------- |
@@ -13969,6 +13978,16 @@ false, with `incomplete` saying why, when a dataset left rows out. A dataset tha
 clarification answers `422` until it is approved, and one replaced (by an ingest or a
 retyping approval) while the query ran answers `409 PRECONDITION_FAILED`: run it again
 ([queries](../architecture/document-extraction.md#queries)).
+
+Over MCP, in the text block and in the `structuredContent` sent to a client whose model
+reads it, and in the tool results the assistant reads, each column's name and every
+non-blank string of `rows` are fenced as data, whatever the column: the rows are stored
+text of every class, and the result names no class of them
+([copied text](provenance.md#copied-text-reaching-a-model)). A name is fenced exactly as
+written but for text shaped like a fence marker, since a caller names the column by it in
+its next plan. A column's other fields, numbers, booleans and nulls are served as written,
+and an HTTP reply holds no fence. A date, a time and a number the answer writes as text (an
+integer past 2^53, a fraction a double cannot hold) are string cells, fenced as any other.
 
 ## Where originals are stored
 

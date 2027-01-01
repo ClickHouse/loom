@@ -4853,7 +4853,9 @@ address, the replaces edges and their declaring namespaces read inside a request
 reads below that take in other principals' rows, and the lookup of the namespaces that hold
 an id an op is addressed by, with each holder's reach check:
 `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
-`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`, and
+`past_time.namespaces_of_id` for a read at a past time, and the reads of the content
+refusals a write checks or a read of the past, a restore mark or a change request
+mirrors (`refusals`, `past_time.ledger_and_sizes`); `ch.uncounted_in_request`, and
 for a document write's effects on other documents, and its wave that holds a derived
 shadow's document, `context.uncounted_apart` in `document_effects`; for a
 links read's pages and the reads that find its starting items, `knowledge.links.read`,
@@ -4909,9 +4911,7 @@ request's or a source removal's search for the admins to mail (`invites.tell_adm
 `admin_mail.tell_source_admins`), under ClickHouse-only every read of a bot's row or a
 subject's revocations by key (`revocation.stored`, `revocation._next_version`,
 `revocation.revoked_outright`, `revocation._read_revocations`, `machines._stored`,
-`machines._save`) and the read of the bots that name a namespace (`machines.naming`), the
-router index's reads of who still holds an address once an account or grant write took it
-off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
+`machines._save`), the read of the bots that name a namespace (`machines.naming`) and the
 read of the namespaces a caller's grants name ([sharing](sharing.md#read-cost)).
 
 An org's extractor serving index is read in no request at all: whichever caller misses it
@@ -5157,8 +5157,10 @@ adds `select_sequential_consistency = 1` where it matters:
   (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
   `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under the
   Postgres authority the search's gap read decides instead: the search scores the revisions
-  still owed from Postgres, and reads sequentially when an unconfirmed marker of a namespace
-  it reads stands or it waited for a namespace past the gap's cap ([storage
+  still owed from Postgres, and reads sequentially when an unconfirmed marker stands, of a
+  namespace it reads whole or of a revision the caller reads in one its label scope
+  narrows, or when it waited for a write it did not overlay: one of a namespace past the
+  gap's cap, or one the caller reads of a namespace its label scope narrows ([storage
   authority](storage-authority.md#search)); only an empty pool re-runs it that way.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.
@@ -5191,7 +5193,13 @@ requests](memory-architecture.md#change-requests)), the document bucket's walk a
 erasure, a skill save's compare-and-set and per-namespace bounds ([skill
 packages](skills.md#a-save)), the archive gate of a skill fetch (an archive or a newer
 publish another replica acknowledged decides what `skill.get` serves; [skill
-packages](skills.md#reading-team-skills)), the order of a namespace's vector index resets
+packages](skills.md#reading-team-skills)), the retirement of a memory's links to the turns
+a capture stored beside it in a derived shadow and the reads of those links by
+`memory.evidence`, `memory.ask`'s deep pass, search's source passages, search's evidence
+support count and `memory.backlinks`' `evidence_count`, which judge a link in the same
+statement by the memory's newest version in `loom.memory` and serve or count it only when
+they see that version and every retirement acknowledged before it, under either authority
+([labels](labels.md#outcomes)), the order of a namespace's vector index resets
 and the state read of a write an erasure overtook ([the state
 table](#the-index-row-is-written-first); under the Postgres authority that state is
 Postgres's, and the boot's copy is the one sequential read of the ClickHouse table left),
@@ -5214,15 +5222,17 @@ read-your-writes window
 ([conversation state](storage-layout.md#conversation-state)). They hold exactly on
 Cloud and a single server. A self-hosted replicated cluster must send every Loom
 process to one replica, which covers each of them, the facet read included;
-`loom doctor`'s `replica_consistency` line warns while `loom.tasks`, `loom.task_events`,
+`loom doctor`'s `replica_consistency` line warns while `loom.task_events`,
 `loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills`,
-`loom.memory_change_requests` or `loom.audit_log`, under the ClickHouse authority
-`loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
-Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
-check does not rest on this: on such a cluster it asks every replica and refuses the save
-when one does not answer. Nor does a text write's settle: on such a cluster it asks every
-replica `LOOM_CH_CLUSTER` lists, finds the row absent only when none holds it, and keeps
-the write's chunks when one does not answer.
+`loom.skill_reviews`, `loom.memory_change_requests`, `loom.memory`,
+`loom.memory_belief_sources` or `loom.audit_log`, under the ClickHouse authority
+`loom.auth_attempts`, `loom.signing_keys`, `loom.tasks` or `loom.chunk_vector_state`, and
+under the Postgres authority `loom.memory_code_link_queue`, `loom.code_index_state` or
+`loom.conversation_states`, has more than one. A save's tombstone check does not rest on
+this: on such a cluster it asks every replica and refuses the save when one does not
+answer. Nor does a text write's settle: on such a cluster it asks every replica
+`LOOM_CH_CLUSTER` lists, finds the row absent only when none holds it, and keeps the
+write's chunks when one does not answer.
 
 **A delete that empties the last quorum part.** On ReplicatedMergeTree, Keeper names the
 last part an insert with `insert_quorum_parallel = 0` wrote to each partition, and a
@@ -5500,8 +5510,21 @@ dependents), the pages that copy an erasure's refusals into a restored Postgres
 (`copy_twin`), the blacklist's reads (the watermark and the patterns a replica's
 refusal cache loads, the pattern a remove or a sweep finds by id and the regexes of the
 scope an add is capped by, `server/memory/store/blacklist.py`), the keyed revision lookup
-of a memory update resend, the read of the instance transfers' org index a
-reconcile after a Postgres restore ends a transfer by, the byte step of a user's erasure
+of a memory update resend, the reads that decide which of a memory's links to the turns a
+capture stored beside it in a derived shadow are retired (the links
+`apart_turns.retire_links` reads, and the heads that `evidence.unlink_moved`,
+`projection_failures._retry_apart_links`, a restore's `snapshot_rows.ShadowHeads.read`, a
+rollback's `namespace_rollback._reinstated` and a copy rule's `copy_ops.copy_heads` read,
+Postgres statements under the Postgres authority, where a capture and the repair also read
+ClickHouse's head versions of those rows before they link them) and the reads of those
+links that decide which turns `memory.evidence`, `memory.ask`'s deep pass and search's
+source passages serve and which links search's evidence support count and
+`memory.backlinks`' `evidence_count` count under a shadow's name
+(`evidence_reads._belief_links`, `deep_evidence._joined_under`,
+`payload._source_passages`, `evidence_support._counted_reads`), each ClickHouse statement
+at sequential consistency
+([labels](labels.md#outcomes)), the read of the instance transfers' org index a reconcile
+after a Postgres restore ends a transfer by, the byte step of a user's erasure
 (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the user's
 own originals and whose counts decide which originals and rows are deleted, and the reads
 of the keys by which four steps of a user's erasure delete the cached answers and

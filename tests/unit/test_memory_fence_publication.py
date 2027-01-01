@@ -816,8 +816,10 @@ async def test_an_insert_that_fails_inside_the_publication_leaves_its_fences_to_
         async with refusals.publication(object(), rows):
             raise error
     assert sorted(expired) == sorted(memory_insert_keeper.keys)
-    assert [len(set(expired) & set(g.slots)) for g in refusals.fence_slots(rows)] == [1, 1, 1]
-    assert len(expired) == 3
+    # One stripe each of the organization, the namespace under both names its keys are
+    # held under, and the user.
+    assert [len(set(expired) & set(g.slots)) for g in refusals.fence_slots(rows)] == [1] * 4
+    assert len(expired) == 4
 
 
 @pytest.mark.asyncio

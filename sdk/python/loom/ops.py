@@ -11414,6 +11414,7 @@ class Gap(TypedDict, total=False):
             "date_not_stated",
             "below_precision",
             "todays",
+            "access_unchecked",
         ]
     ]
     count: NotRequired[Optional[int]]
@@ -21905,6 +21906,7 @@ class ErasureListRow(TypedDict, total=False):
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
+    hold_counts_withheld: NotRequired[Optional[bool]]
     reference: NotRequired[str]
     documents_rewritten: NotRequired[Optional[int]]
     turns_removed: NotRequired[Optional[int]]
@@ -21976,6 +21978,7 @@ class ErasureRequestOutput(TypedDict, total=False):
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
+    hold_counts_withheld: NotRequired[Optional[bool]]
     purge: NotRequired[bool]
     failure_reason: NotRequired[str]
     steps_completed: NotRequired[list[str]]
@@ -22344,6 +22347,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
+    hold_counts_withheld: NotRequired[Optional[bool]]
     reference: NotRequired[str]
     documents_rewritten: NotRequired[Optional[int]]
     turns_removed: NotRequired[Optional[int]]
@@ -24730,6 +24734,7 @@ class KnowledgeBulkEntryOutcome(TypedDict, total=False):
     written: Required[bool]
     conflict: NotRequired[bool]
     current: NotRequired[Optional["DocumentCurrent"]]
+    note: NotRequired[str]
     refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
     draft_id: NotRequired[str]
     content_sha256: NotRequired[str]

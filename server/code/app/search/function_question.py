@@ -5,24 +5,49 @@ from __future__ import annotations
 import re
 
 from server.code.app.answer_excerpts import asks_for_named_callers, called_names, named_targets
-from server.code.app.search.priors import asks_for_implementation, query_names_file
-from server.code.domain.anchor import bare_name
+from server.code.app.answers_entry import _MAX_CONTEXT_UNITS
+from server.code.app.search.priors import _noise_path, asks_for_implementation, query_names_file
+from server.code.domain.anchor import bare_name, pathless, unnumbered
+from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.extract.lang_python import def_paths_of_scope
+from server.code.domain.extract.tokenize import _MAX_TOKENS, code_tokens
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
+from server.code.domain.index.test_conventions import is_test_unit_path
+from server.code.domain.python_names import import_forms
+from server.code.domain.units import CodeUnit
 from server.settings import settings
 
 _RESULT_QUESTION = re.compile(r"(?:^|[.?!]\s+)(?:what|which|does|do|will|would|can)\b", re.I)
+_OTHER_SUBJECT = re.compile(
+    r"\b(?:which|what|list|identify|name|show)\s+(?:(?:other|class|public|private|the)\s+){0,2}"
+    r"(?:functions?|methods?|components?|routines?|handlers?|wrappers?)\s+\w+",
+    re.I,
+)
+_WRAPPED = re.compile(
+    r"\b(?:wrap(?:s|ping)?|returns?(?:\s+the\s+result\s+of)?|"
+    r"depend(?:s|ing)?\s+on|delegat(?:e[sd]?|ing)\s+to|"
+    r"(?:forwards?|pass(?:es)?|routes?|sends?|dispatch(?:es)?)\s+(?:[\w-]+\s+){0,6}to)\s+"
+    r"['`\"]?(?:\w+(?:\.|::|->))*(\w+)\b",
+    re.I,
+)
+_INPUT_SUBJECT = re.compile(
+    r"\b(?:i|we|you|it)\s+(?:(?:\w+ly|can|could|should|would|may|must|will|just|then)\s+){0,3}$",
+    re.I,
+)
 _LOOKUP = re.compile(
     r"\b(?:where|files?|paths?|locate|find|(?:define|declare|export)[ds]?|"
     r"callers?|references?|signatures?)\b",
     re.I,
 )
 _QUALIFIED_CALL = re.compile(r"(?<![\w.:])(?:\w+(?:\.|::))+(\w+)\s*\(")
+_LEAF = re.compile(r"\b\w+\b(?!\s*(?:\.|::|->)\w)")
 _PATH_ARGUMENT = re.compile(r"""\s*(['"])([\w./-]+\.\w+)\1\s*\)""")
 _LOCATION = re.compile(
     r"\b(?:director(?:y|ies)|locations?|folders?|(?:file|path)names?|modules?)\b", re.I
 )
 _TEST_CONTEXT = re.compile(r"\b(?:test|testing)\b", re.I)
+_ASSERTION = re.compile(r"\b(?:assert(?:s|ed|ing)?|assertions?)\b", re.I)
 _TEST_REQUEST = re.compile(
     r"\b(?:write|writing|list|show|find|locate|add|create|update|provide|generate)\s+"
     r"(?:\w+\s+){0,3}tests?\b",
@@ -65,10 +90,32 @@ def excerpt_question(query: str) -> str | None:
     return question
 
 
-def _asks_for_its_callers(text: str) -> bool:
+def _pronouns(text: str) -> str:
     # The setup can name the method while a later request uses a pronoun.
-    intent = re.sub(r"\b(?:this|that|the)\s+(?:method|function|call)\b", "it", text, flags=re.I)
-    return asks_for_named_callers(intent, "it")
+    return re.sub(r"\b(?:this|that|the)\s+(?:method|function|call)\b", "it", text, flags=re.I)
+
+
+def asks_for_wrapper(text: str, name: str) -> bool:
+    # Match the object of a verb in the request, regardless of how the
+    # caller is described. An earlier setup can itself describe a call.
+    parts = re.split(r"(?<=[.?!])\s+", _pronouns(text))
+    requests = [part for part in parts if part.endswith("?")]
+    for part in requests or parts:
+        for match in _WRAPPED.finditer(part):
+            # "What happens if I pass None to f?" describes the input.
+            # In "Does it wrap it?" the first pronoun names the subject.
+            if _INPUT_SUBJECT.search(part, 0, match.start()):
+                continue
+            if match[1].casefold() == name.casefold():
+                return True
+            # In "Does f(x) wrap it?" the pronoun can name the input.
+            if match[1].lower() == "it" and not re.search(rf"\b{re.escape(name)}\b", part):
+                return True
+    return False
+
+
+def _asks_for_its_callers(text: str) -> bool:
+    return asks_for_named_callers(_pronouns(text), "it")
 
 
 def method_state_target(query: str, symbols: list[str], fields: set[str]) -> int | None:
@@ -180,7 +227,7 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
         or not _TEST_CONTEXT.search(setup)
         or _TEST_REQUEST.search(setup)
         or query_names_file(setup)
-        or re.search(r"\b(?:assert(?:s|ed|ing)?|assertions?)\b", request, re.I)
+        or _ASSERTION.search(request)
         or not asks_for_implementation(rest)
         or _LOOKUP.search(re.sub(r"\b\w+\s*=(?!=)", "", rest))
         or not asks_for_implementation(request)
@@ -190,6 +237,233 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
     if _asks_for_its_callers(f"{rest} {request}"):
         return None
     return request, call[1]
+
+
+def _implementation_request(text: str) -> bool:
+    # A long setup can leave an explicit request for tests or documentation
+    # outside the prefix used for general ranking.
+    tokens = code_tokens(text)
+    return len(tokens) < _MAX_TOKENS and asks_for_implementation(text, intent=frozenset(tokens))
+
+
+def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool:
+    # Runner.compile() names the subject. Only the surrounding words
+    # can turn that question into a request for tests or documentation.
+    if qualified:
+        query = _QUALIFIED_CALL.sub("(", query, 1)
+    if _LOCATION.search(query) or re.search(
+        r"\b(?:tested|specs?|specifications?|packages?|namespaces?|class(?:es)?)\b", query, re.I
+    ):
+        return False
+    # Do not trade a test body or a leading test outline for implementation code.
+    extra = [u for u in units if _noise_path(u.path, prose=True) or is_test_unit_path(u.path)]
+    if any(u is units[0] or u.kind != "class_skeleton" for u in extra):
+        return False
+    if _implementation_request(query):
+        return True
+    # A pipeline can be the program under discussion.
+    if not extra and _implementation_request(re.sub(r"\bpipeline\b", "", query, flags=re.I)):
+        return True
+    # "In my test" can supply inputs. It does not ask to write a test.
+    questions = [s for s in re.split(r"(?<=[.?!])\s+", query) if "?" in s]
+    if not questions or any(_TEST_CONTEXT.search(s) for s in questions):
+        return False
+    setup = re.sub(r"\b(?:in|during) (?:my|our|a|one|another|the) test\b", "", query, flags=re.I)
+    return (
+        qualified
+        and setup != query
+        and bool(re.search(r"\b(?:my|our|I|we)\b", query, re.I))
+        and _implementation_request(setup)
+    )
+
+
+def _owns_call(
+    query: str,
+    unit: CodeUnit,
+    parts: list[tuple[str, ...]],
+    symbols: list[str],
+    units: list[CodeUnit],
+    *,
+    verified: bool,
+) -> bool:
+    """A shared suffix does not make two modules or receivers interchangeable."""
+    symbol = unnumbered(unit.symbol)
+    name = bare_name(symbol)
+    method = symbol.count("::") > 1 or (pathless(unit.path) and "::" in symbol)
+    if not re.search(rf"(?:\.|::|->)\s*{re.escape(name)}\s*\(", query):
+        return not method and not verified
+    call = _QUALIFIED_CALL.search(query)
+    if not call or call[1] != name or query[: call.start()].rstrip().endswith((".", "::", "->")):
+        return False
+    written = call[0].removesuffix("(").rstrip()
+    path = tuple(re.split(r"::|\.", written))
+    if path not in parts:
+        return False
+    if verified:
+        return len(path) == 2
+    # A package initializer or a module at the source root can have the
+    # same import spelling as a longer raw symbol in another directory.
+    suffix = "." + ".".join(path)
+    if any(
+        ("." + form).endswith(suffix)
+        for other, candidate in zip(units, symbols, strict=True)
+        if other is not unit and bare_name(candidate) == name
+        for form in import_forms(other.path, candidate.split("::"))
+    ):
+        return False
+    if tuple(re.split(r"::|\.", symbol))[-len(path) :] == path:
+        return True
+    # A Python package can expose a private implementation or add a
+    # package prefix to a module at the source root.
+    module = symbol.partition("::")[0].removeprefix("src.")
+    package, _, leaf = module.rpartition(".")
+    requested = ".".join(path[:-1])
+    # A file header may have no symbol and a package can define its
+    # exports directly in the initializer.
+    sources = tuple("/" + p for p in def_paths_of_scope(requested))
+    return (
+        not method
+        and unit.path.endswith(".py")
+        and "::" not in written
+        and len(path) >= 3
+        and all(p.islower() for p in path[:-1])
+        and (
+            (len(path) == 3 and module == path[-2])
+            or (leaf.startswith("_") and package == ".".join(path[:-2]))
+        )
+        and path[-2] not in {bare_name(s).casefold() for s in symbols}
+        and not any(("." + s.partition("::")[0]).endswith("." + requested) for s in symbols)
+        and not any(("/" + u.path).endswith(sources) for u in units)
+    )
+
+
+def _group_lookup(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> bool:
+    # A method named Find or a string argument such as ["file"] can look
+    # like a lookup. Keep any request outside those tokens intact.
+    if not _LOOKUP.search(query):
+        return False
+    for unit in page:
+        if unit.unit_id in ids and unit.kind == "function":
+            name = bare_name(unnumbered(unit.symbol))
+            if _LOOKUP.fullmatch(name):
+                query = re.sub(rf"\b\w+\.{re.escape(name)}\b", "it", query)
+    prose = re.sub(r'(?<=[(,\[]) *"(?:\\.|[^"\\])*" *(?=[,\])])', " ", query)
+    # A question about emitted output can ask for its destination too.
+    prose = re.sub(
+        r"\b(?:messages?|warnings?|errors?|output|text)\s+(?:\w+ ){0,3}"
+        r"(?:appear|printed|displayed|shown|logged|emitted|sent),? and where(?=\s*\?)",
+        "output",
+        prose,
+        flags=re.I,
+    )
+    return bool(_LOOKUP.search(prose))
+
+
+def group_subject(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> bool:
+    """A caller question needs the wrapper even when its callees form a complete chain."""
+    query = " ".join(query.split())
+    if (
+        _OTHER_SUBJECT.search(query)
+        or _asks_for_its_callers(query)
+        or _TEST_REQUEST.search(query)
+        or _ASSERTION.search(query)
+        or _group_lookup(query, page, ids)
+    ):
+        return False
+    # A setup statement may identify the user's inputs. Keep other functions
+    # named in the actual request ahead of the group.
+    requests = [s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?")]
+    mentioned = set(_LEAF.findall(" ".join(requests) if requests else query))
+    for unit in page:
+        if unit.kind != "function":
+            continue
+        name = bare_name(unnumbered(unit.symbol))
+        if unit.unit_id in ids:
+            if name and (asks_for_named_callers(query, name) or asks_for_wrapper(query, name)):
+                return False
+        elif name in mentioned:
+            return False
+    return True
+
+
+def called_body(
+    query: str,
+    units: list[CodeUnit],
+    *,
+    page_size: int | None = None,
+    verified_export: str = "",
+) -> int | None:
+    """Keep the one called function on a tight page, with its actual owner visible."""
+    if "```" in query or "~~~" in query:
+        return None
+    # The search memo treats whitespace variants of the same prose as one request.
+    query = " ".join(query.split())
+    page = units[:page_size]
+    if (
+        len(page) < 2
+        or "(" not in query
+        or not (asks_about_behavior(query) or _RESULT_QUESTION.search(query.rpartition("?")[0]))
+        or _LOOKUP.search(query)
+        or _OTHER_SUBJECT.search(query)
+        or _TEST_REQUEST.search(query)
+        or _ASSERTION.search(query)
+        or re.search(r"\bconstructor\b", query, re.I)
+        or query_names_file(query)
+        or any(u.namespace for u in page)
+    ):
+        return None
+    parts, _ = spelled_names(query, _MAX_CONTEXT_UNITS + 1)
+    if len(parts) > _MAX_CONTEXT_UNITS:
+        return None
+    # A stronger owner later in the ranking can rule out a re-export on this page.
+    symbols = [unnumbered(u.symbol) for u in units]
+    if verified_export:
+        # The package binding settles ownership, not the subject of the question.
+        matches = [i for i, u in enumerate(page) if u.unit_id == verified_export]
+        if len(matches) != 1:
+            return None
+        index, qualified = matches[0], True
+    else:
+        targets = named_targets(query, symbols)
+        matches = [
+            i
+            for i, symbol in enumerate(symbols)
+            if (owners := targets.get(bare_name(symbol))) is not None
+            and (not owners or symbol in owners)
+        ]
+        if len(matches) != 1:
+            return None
+        index = matches[0]
+        qualified = bool(targets[bare_name(symbols[index])])
+    if not 0 < index < len(page):
+        return None
+    unit = units[index]
+    name = bare_name(symbols[index])
+    if any(len(p) > 1 and p[-1] != name for p in parts):
+        return None
+    # Even a plain word can identify a competing result, as in
+    # "What does the build function do before calling parse(x)?"
+    leaves = set(_LEAF.findall(query)) - {name}
+    if not leaves.isdisjoint(map(bare_name, symbols[: len(page)])):
+        return None
+    if (
+        unit.kind != "function"
+        or not unit.body
+        or called_names(query) != {name}
+        or not _owns_call(query, unit, parts, symbols, units, verified=bool(verified_export))
+        # A name can occur in its own qualifier, as in parse.parse().
+        or len(re.findall(rf"\b{re.escape(name)}\b(?!\s*(?:\.|::|->)\s*\w)", query)) != 1
+        or unit.body.startswith(continuation_prefixes())
+        or unit.elided
+        or unit.granularity != "unit"
+        or _noise_path(unit.path, prose=True)
+        or is_test_unit_path(unit.path)
+        or _asks_for_its_callers(query)
+        or asks_for_named_callers(query, name)
+        or asks_for_wrapper(query, name)
+    ):
+        return None
+    return index if _call_context(query, page, qualified=qualified) else None
 
 
 def named_function(symbols: list[str], query: str) -> int | None:

@@ -1755,6 +1755,42 @@ async def test_a_read_of_heads_by_id_judges_each_by_its_writers_row(
     assert [test in sql for sql, _ in statements] == ([False] if read == "heads_by_ids" else [])
 
 
+async def test_the_holders_of_a_decision_key_are_the_heads_the_org_wide_scope_admits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org-wide lookup of the namespaces holding a decision key's head leaves out a
+    mirror's, a code store's and a derived shadow's heads, as the ClickHouse lookup's label
+    condition does, and judges each head by its writer's memory head at the key under the
+    request's org-wide label scope, as every other read of the heads does. With a scope
+    that leaves out no row, it applies no writer test."""
+    statements: list[tuple[str, tuple[Any, ...]]] = []
+    asked: list[tuple[str, ...] | None] = []
+    reader = [LabelScope(targets=None, unheld={"team": (_REMOVAL,)})]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked.append(targets)
+        return replace(reader[0], targets=targets)
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        statements.append((sql, args))
+        return [{"namespace": "peer"}]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    key = "decision:" + "0" * 16
+    assert await pg_records.namespaces_holding("acme", "decision", key, limit=11) == ["peer"]
+    ((sql, args),) = statements
+    test = pg_records._WRITER_HIDDEN.split("{admits}")[0]
+    assert asked == [None]
+    assert "r.namespace !~ " in sql and "AND NOT " + test in sql
+    assert args[:4] == ("acme", "decision", key, 11) and _REMOVAL in str(args[4:])
+    statements.clear()
+    reader[0] = LabelScope(targets=None)
+    await pg_records.namespaces_holding("acme", "decision", key, limit=11)
+    ((sql, args),) = statements
+    assert "r.namespace !~ " in sql and test not in sql
+
+
 # ---------------------------------------------------------------- memory.record.write
 
 

@@ -1623,6 +1623,14 @@ async def test_a_reissue_names_the_claim_version_it_is_not(first_cell: Any) -> N
     }
     with pytest.raises(PreconditionFailedError, match="claim version 1, so a reissue is claim"):
         await org_claims.ask_directory("acme", "org update", "POST", "/update", json=body)
+    # The ask above passes on tenancy's `version` default alone, so the refusal itself must
+    # carry the reason.
+    credential = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await orgs.update(
+            FIRST, credential, name="acme", version=1, actor="admin", claim=(bytes(32), 3, 3600)
+        )
+    assert refused.value.extra == {"reason": "version"}
 
 
 async def test_a_carry_from_a_cell_before_owner_claims_keeps_the_spend(first_cell: Any) -> None:
@@ -1645,6 +1653,11 @@ async def test_a_carry_from_a_cell_before_owner_claims_keeps_the_spend(first_cel
     held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
     assert held["claimed_at"] is not None and held["owner_claim_version"] == 1
     assert held["owner_claim_sha256"] is None and held["owner_claim_expires_at"] is None
+    # A copy at a version the directory holds is refused for its version, and writes nothing.
+    with pytest.raises(orgs.OrgRefused, match="nothing to carry") as refused:
+        await orgs.carry(FIRST, credential, "acme", {**row, "version": 6})
+    assert refused.value.extra == {"reason": "version"}
+    assert dict(await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")) == dict(held)
 
 
 async def test_a_carry_with_the_claim_columns_writes_them_and_keeps_a_recorded_redeem(
@@ -2113,6 +2126,27 @@ async def test_a_start_naming_a_version_the_org_left_changes_no_row(first_cell: 
         "immediate": True,
         "reason": "legal request",
     }
+
+
+async def test_the_close_of_an_org_not_deleting_is_refused_for_its_state(first_cell: Any) -> None:
+    """The cell's close of an org the router does not hold as deleting reaches the cell
+    with reason `state`, which no resend at another version changes, and writes nothing."""
+    from server.auth import tenancy
+
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    rows = "SELECT * FROM loom_router.org_directory WHERE org = 'acme'"
+    before = await first_cell.fetchrow(rows)
+    with pytest.raises(PreconditionFailedError, match="is active, not deleting") as refused:
+        await tenancy.ask_router(
+            "acme",
+            "org deleted",
+            "POST",
+            f"/cells/v1/cells/{FIRST}/orgs/deleted",
+            json={"org": "acme"},
+        )
+    assert refused.value.extra["reason"] == "state"
+    assert dict(await first_cell.fetchrow(rows)) == dict(before)
 
 
 async def test_a_restore_that_rewound_a_deletion_carries_it_back(first_cell: Any) -> None:

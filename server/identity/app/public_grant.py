@@ -234,8 +234,11 @@ class _Published(NamedTuple):
 async def _published_counts(org: str, namespace: str) -> _Published:
     """The collection's own readable documents, those of them that carry no removal entry,
     its own readable rows and its shadow rows withheld from the public: ClickHouse counts,
-    taken once it holds every revision committed in the collection and its shadow."""
-    async with pg_validation.published_reads(org, [namespace, naming.shadow_of(namespace)]):
+    taken once it holds every revision committed in the collection and its shadow that the
+    caller's label scope admits, the rows the counts read."""
+    scope = await pg_validation.caller_scope(org, [namespace])
+    names = [namespace, naming.shadow_of(namespace)]
+    async with pg_validation.published_reads(org, names, scope=scope):
         # The label scope the counts share, built before they are gathered: their tasks
         # share the request's memo once it holds one.
         await label_scope.scope(org, [namespace])

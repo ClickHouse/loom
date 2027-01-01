@@ -1099,7 +1099,7 @@ async def test_a_read_by_id_resolves_its_key_behind_the_delivery_barrier(
     delivered: list[tuple[str, list[str], int]] = []
     heads: list[Any] = []
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, **_kw: object) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -2440,7 +2440,7 @@ async def test_a_page_names_its_keys_behind_the_delivery_barrier(
     version = INSTANTS.record_ns - 1
     delivered: list[tuple[str, list[str], int]] = []
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, **_kw: object) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -2908,9 +2908,7 @@ def test_the_reduction_under_a_people_tag_filter_keeps_no_key_that_is_ever_high(
         assert _WRITTEN_BY_THE_BOUND in same_form and "ever_high" not in same_form
         assert named == same_form.replace(
             "AS counted_rows", "AS counted_rows, max(sensitivity = 'high') AS ever_high"
-        ).replace(_WRITTEN_BY_THE_BOUND, "").replace(
-            "HAVING counted_rows > 0 AND (", "HAVING counted_rows > 0 AND NOT ever_high AND ("
-        )
+        ).replace(_WRITTEN_BY_THE_BOUND, "").replace(" ) GROUP BY", " AND NOT ever_high ) GROUP BY")
         assert named.count("ever_high") == 2
     assert "ever_high" not in plain
 
@@ -3554,7 +3552,7 @@ async def test_coverage_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -
     delivered: list[tuple[str, list[str], int]] = []
     sent: list[bool] = []
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, **_kw: object) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -3568,7 +3566,7 @@ async def test_coverage_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -
     assert read.at.kinds[0].retained_from == bound_time(INSTANTS.record_ns - 5)
     assert delivered == [("o", ["ns"], pg_memory.MEMORY_ROW)] and sent == [True]
 
-    async def _behind(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _behind(org: str, namespaces: list[str], *, owed: int, **_kw: object) -> bool:
         raise ProjectionBehindError("the history is behind")
 
     monkeypatch.setattr(pg_validation, "admit", _behind)

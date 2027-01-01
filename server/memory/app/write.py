@@ -7,7 +7,7 @@ import dataclasses
 import json
 import logging
 import time
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
@@ -987,13 +987,24 @@ def _revision_context(org: str, row: Any) -> labels.WriteContext:
     )
 
 
-async def revision_label(org: str, row: Any) -> LabelSet:
+async def revision_label(
+    org: str, row: Any, *, drawn_from: Mapping[str, Any] | None = None
+) -> LabelSet:
     """The label the writer's reads give what a revision of `row` in place sends
     (memory.update, memory.update_by_id, memory.amend), computed once, before any lock, as
     memory.set computes a write's (`_rewriter_label`): refused as memory.set refuses it,
     503 `derivation_pending` when a run record or the label state cannot be read, 422
-    `label_too_wide` or `per_item_label_over_limit`, 503 `rollout_incomplete`."""
-    return await _rewriter_label(_revision_context(org, row))
+    `label_too_wide` or `per_item_label_over_limit`, 503 `rollout_incomplete`.
+    `drawn_from`: the stored label the sent text came from (an accepted change request's
+    ask, as the label entry of a row that carries it; None for none), joined to the
+    writer's and settled again over its items, as a revision joins the label of the row it
+    revises (`labels.with_revised_items`), so the text reaches no reader it did not."""
+    ctx = _revision_context(org, row)
+    label = await _rewriter_label(ctx)
+    if drawn_from is None:
+        return label
+    joined = label_rules.union(label_rules.row_label(drawn_from), label)
+    return await labels.with_revised_items(org, joined, drawn_from, ctx=ctx)
 
 
 class StoredApart(Exception):

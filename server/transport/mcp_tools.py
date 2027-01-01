@@ -1243,7 +1243,8 @@ def graph_listing(toolset: str | None, schema_profile: str | None) -> bool:
     )
 
 
-_GRAPH_DESCRIPTION = """Inspect the bound repository. Put operation inputs in arguments.
+_GRAPH_DESCRIPTION = (
+    """Inspect the bound repository. Put operation inputs in arguments.
 
 For architecture, onboarding or a runtime tour, make one call.
 {"op":"code.context_pack","arguments":{}}
@@ -1251,13 +1252,18 @@ Read all of result.structuredContent on the first call. Its context covers sourc
 call paths, nearby code and tests. Follow next. When next.action is "answer",
 answer from this result without rechecking it. Look up only missing details.
 
-Use code.search with query for locations. Keep names and inputs.
-For behavior that depends on branches or return values, request source.
-{"op":"code.search","arguments":{"query":"retry after a timeout","bodies":"auto"}}
-Use code.read (ranges of file:start-end) for missing lines at known locations.
+Use code.search for locations. For behavior, pass the user's full
+question verbatim as query and request source.
+"""
+    '{"op":"code.search","arguments":{"query":"What does read(0) return?",'
+    '"bodies":"auto","token_budget":2400}}'
+    """
+If a branch or return value is unclear, use code.read for just the
+missing lines (ranges of file:start-end).
 Use code.grep (pattern), code.symbol (name), code.callers, code.callees,
 code.impact or code.edit_context. Discover operations and fields with
 {"op":"help","query":"code"}"""
+)
 
 
 async def _tools_descriptor(

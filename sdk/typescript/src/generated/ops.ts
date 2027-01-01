@@ -336,7 +336,7 @@ export interface SourceCoverage {
 
 export interface Gap {
   kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
-  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
+  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays" | "access_unchecked";
   count?: number | null;
 }
 
@@ -8060,6 +8060,7 @@ export interface ErasureListRow {
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
+  hold_counts_withheld?: boolean | null;
   reference?: string;
   documents_rewritten?: number | null;
   turns_removed?: number | null;
@@ -8144,6 +8145,7 @@ export interface ErasureRequestOutput {
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
+  hold_counts_withheld?: boolean | null;
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];
@@ -8482,6 +8484,7 @@ export interface ErasureStatusOutput {
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
+  hold_counts_withheld?: boolean | null;
   reference?: string;
   documents_rewritten?: number | null;
   turns_removed?: number | null;
@@ -10237,6 +10240,7 @@ export interface KnowledgeBulkEntryOutcome {
   written: boolean;
   conflict?: boolean;
   current?: DocumentCurrent | null;
+  note?: string;
   refused?: KnowledgeEntryRefusal | null;
   draft_id?: string;
   content_sha256?: string;

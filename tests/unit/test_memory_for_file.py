@@ -237,6 +237,29 @@ def test_the_file_read_reads_a_fraction_of_a_namespace_where_few_rows_name_the_f
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_linked_read_keeps_the_rows_stored_at_each_linked_name_and_id() -> None:
+    """The linked read binds each (namespace, memory id) its links are stored at: a person's
+    kept version in the derived shadow holds the shared row's id, and each of the two is
+    read only where links stored at its own name name it."""
+    mid = "00000000-0000-0000-0000-000000000001"
+    params = _file_params("src/a.py") | {"nss": ["n", "n~derived"]}
+    scope = "namespace IN {nss:Array(String)}"
+    setup = [
+        ddl("memory"),
+        _stored("shared", 1, [], memory_id=mid),
+        _stored("kept", 1, [], namespace="n~derived", memory_id=mid),
+    ]
+
+    def read(*linked: tuple[str, str]) -> set[tuple[str, str]]:
+        sql = mff._namespace_sql(scope, mff._LINKED)
+        rows = run(setup, sql, params | {"linked": list(linked)})
+        return {(r["namespace"], r["memory_key"]) for r in rows}
+
+    assert read(("n", mid)) == {("n", "shared")}
+    assert read(("n~derived", mid)) == {("n~derived", "kept")}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_file_read_judges_the_label_scope_on_each_keys_newest_version() -> None:
     """The keys are read by the namespace names alone, so a removal the request does not
     hold is judged on each key's newest version: a key whose newer version carries it is not
@@ -514,8 +537,8 @@ async def test_a_hot_files_links_are_bound_in_slices_and_the_best_of_all_are_kep
 ) -> None:
     import uuid
 
-    linked = {str(uuid.UUID(int=i)): [{"state": "fresh"}] for i in range(5000)}
-    bound: list[list[str]] = []
+    linked = {("ns", str(uuid.UUID(int=i))): [{"state": "fresh"}] for i in range(5000)}
+    bound: list[list[tuple[str, str]]] = []
     file_scans = 0
 
     class _Sliced:
@@ -524,16 +547,24 @@ async def test_a_hot_files_links_are_bound_in_slices_and_the_best_of_all_are_kep
             if "arrayExists(f ->" in sql:
                 file_scans += 1
                 assert "linked" not in (params or {})
-                return [_row("named", "v", confidence=0.99)]
+                return [_row("named", "v", namespace="ns", confidence=0.99)]
             part = (params or {})["linked"]
             bound.append(part)
             # each slice's own best, one stronger the later the slice
-            return [_row(f"k{len(bound)}", "v", memory_id=part[0], confidence=len(bound) / 10)]
+            return [
+                _row(
+                    f"k{len(bound)}",
+                    "v",
+                    namespace=part[0][0],
+                    memory_id=part[0][1],
+                    confidence=len(bound) / 10,
+                )
+            ]
 
     monkeypatch.setattr(mff, "get_client", lambda: _Sliced())
     request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp", top_k=3)
 
-    async def links() -> dict[str, list[str]]:
+    async def links() -> dict[tuple[str, str], list[dict[str, str]]]:
         return linked
 
     task = asyncio.ensure_future(links())
@@ -551,7 +582,7 @@ async def test_a_link_read_that_fails_leaves_the_file_match_standing(
     from server.memory.store import code_links as store_links
 
     async def one_link(*a: Any, **k: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": "m", "code_namespace": "code-a", "state": "fresh"}]
+        return [{"namespace": "ns", "memory_id": "m", "code_namespace": "code-a", "state": "fresh"}]
 
     async def down(*a: Any, **k: Any) -> Any:
         raise ConnectionError("clickhouse")
@@ -693,7 +724,9 @@ async def test_a_branch_namespace_shows_no_link_of_a_trunk_the_caller_may_not_re
     from server.memory.store import code_links as store_links
 
     async def trunk_link(*a: Any, **k: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": "m", "code_namespace": "code-app", "state": "fresh"}]
+        return [
+            {"namespace": "ns", "memory_id": "m", "code_namespace": "code-app", "state": "fresh"}
+        ]
 
     async def current(org: str, links: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return links
@@ -716,12 +749,25 @@ async def test_listing_rows_says_when_the_links_read_failed_and_keeps_the_file_m
     from server.memory.store import code_links as store_links
     from tests.unit.ch_fake import RecordingCH
 
-    row = _row("design/spill", '"Decided X."', memory_type="decision", tags=["decision"])
+    row = _row(
+        "design/spill",
+        '"Decided X."',
+        memory_type="decision",
+        tags=["decision"],
+        namespace="code-a",
+    )
     ch = RecordingCH().on("FROM loom.memory FINAL", [row])
     ch.install(monkeypatch, "server.memory.app.for_file")
 
     async def one_link(*a: Any, **k: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": "id-design/spill", "code_namespace": "code-a", "state": "fresh"}]
+        return [
+            {
+                "namespace": "code-a",
+                "memory_id": "id-design/spill",
+                "code_namespace": "code-a",
+                "state": "fresh",
+            }
+        ]
 
     async def current(org: str, links: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if links_fail:
