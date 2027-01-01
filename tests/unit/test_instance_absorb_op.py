@@ -2273,8 +2273,8 @@ def test_a_pass_deletes_a_starts_rows_of_its_new_orgs_under_clickhouse_alone(
     assert records.orgs == {own: ["acme", "globex"]}
     assert records.dropped == ([] if postgres else [["acme", "globex"]])
     said = (
-        "  deleted the directory row a start gave acme here: org.update and org.admin.add "
-        "refuse them until the absorb lands them or lets them go"
+        "  deleted the directory row a start gave org 'acme' here: org.update and "
+        "org.admin.add refuse them until the absorb lands them or lets them go"
     )
     assert lines == ([] if postgres else [said])
     assert runner.steps == (
@@ -2331,7 +2331,7 @@ def test_a_row_written_between_the_check_and_the_orgs_lease_refuses_the_pass(
     else:
         table = next(iter(_WRITTEN_MEANWHILE[meanwhile]))
         assert str(refused.value).startswith(
-            f"this deployment's ClickHouse holds rows of sandbox ({table} 1), though no "
+            f"this deployment's ClickHouse holds rows of org 'sandbox' ({table} 1), though no "
             "account, namespace or memory"
         )
         leased = new.split(", ")
@@ -2535,6 +2535,111 @@ def test_a_resumed_pass_checks_this_postgres_for_the_orgs_new_to_the_absorb(
     )
     ia._preflight(request, _checked(Side()), ["acme"], {}, False, lambda line: None, own="")
     assert checks == [(["acme", "sandbox"], ["sandbox"]), (["acme"], ["acme"])]
+
+
+class _GoesOn(Exception):
+    """The pass got past its refusals to its checks of the orgs."""
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+def test_every_pass_refuses_the_org_calls_without_a_token_write_in_while_auth_is_off(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when a pass takes `self_signup_org` while auth is off here: every call without
+    a token writes in that org, and each pass deletes its orgs' rows here as its own copies.
+    A first pass, its dry run and a resumed pass refuse it under either authority, before
+    they wait for the source's erasures or check the orgs; the resumed one names its
+    absorb's abandon, since another under a new name would be refused beside it. The check
+    is on the orgs that land here: a pass that lands the org under another name goes on,
+    and one that lands another org under its name refuses. With auth on, or for another
+    org, the pass goes on."""
+
+    class Side:
+        def copied(self, absorb_id: str) -> bool:
+            return False
+
+        def copied_orgs(self, absorb_id: str) -> None:
+            return None
+
+    def checks(*args: Any, **kwargs: Any) -> Any:
+        raise _GoesOn
+
+    auth = {"on": False}
+    begun: dict[str, list[str]] = {}
+    records: dict[str, dict[str, Any]] = {}
+    monkeypatch.setattr(settings, "self_signup_org", "acme")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: auth["on"])
+    checked = _checked(Side() if postgres else None, held=("acme", "sandbox"))
+    monkeypatch.setattr(ia, "_checked", lambda request, say: checked)
+    monkeypatch.setattr(ia, "_absorb_key", lambda checked, orgs: "absorb:d:" + ",".join(orgs))
+    monkeypatch.setattr(cc, "recorded", lambda client, db, key: records.get(key, {}))
+    monkeypatch.setattr(cc, "begun_absorbs", lambda client, db, prefix: begun)
+    monkeypatch.setattr(ia, "_move_row", lambda client, db, key, role: None)
+    monkeypatch.setattr(ia, "_refuse_beside_whole", lambda checked: None)
+    monkeypatch.setattr(ia, "_refuse_beside_named", lambda checked, orgs, **kw: None)
+    monkeypatch.setattr(ia, "_wait_for_erasures", checks)
+    monkeypatch.setattr(ia, "_preflight", checks)
+
+    def absorb(*orgs: str, as_org: str | None = None, dry_run: bool = False) -> None:
+        request = ia.Request(
+            clickhouse="http://source:8123", orgs=orgs, as_org=as_org, dry_run=dry_run
+        )
+        ia.absorb(request, say=lambda line: None)
+
+    refusal = (
+        "with auth off here, every call without a token writes in org 'acme' "
+        "(self_signup_org), and an absorb lands orgs that are new here: turn auth on here "
+        "and keep it on until the absorb lands"
+    )
+    first = refusal + ", or on ClickHouse alone land the org under another name with --as-org"
+    for dry_run in (True, False):
+        with pytest.raises(ia.AbsorbRefused) as refused:
+            absorb("acme", "sandbox", dry_run=dry_run)
+        assert str(refused.value) == first
+    key = "absorb:d:acme,sandbox"
+    records[key] = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme", "sandbox"]), 1, 0)}
+    begun[key] = ["acme", "sandbox"]
+    with pytest.raises(ia.AbsorbRefused) as refused:
+        absorb("acme", "sandbox")
+    assert str(refused.value) == refusal + ia._abandon_line(key)
+    with pytest.raises(_GoesOn):
+        absorb("sandbox")
+    if not postgres:  # --as-org is ClickHouse's alone
+        with pytest.raises(_GoesOn):
+            absorb("acme", as_org="globex")
+        with pytest.raises(ia.AbsorbRefused) as refused:
+            absorb("sandbox", as_org="acme")
+        assert str(refused.value) == first
+    auth["on"] = True
+    with pytest.raises(_GoesOn):
+        absorb("acme", "sandbox")
+
+
+def test_a_pass_of_a_landed_absorb_is_not_refused_while_auth_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass of an absorb that landed `self_signup_org` is refused while auth is
+    off here: it only finishes its fence and deletes nothing here."""
+    key = "absorb:d:acme"
+    monkeypatch.setattr(settings, "self_signup_org", "acme")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: False)
+    monkeypatch.setattr(ia, "_checked", lambda request, say: _checked())
+    monkeypatch.setattr(
+        cc,
+        "recorded",
+        lambda client, db, k: (
+            {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)} if k == key else {}
+        ),
+    )
+    monkeypatch.setattr(
+        ia, "_move_row", lambda client, db, k, role: {"state": "moved"} if k == key else None
+    )
+    # A refusal reads the begun absorbs for its abandon hint.
+    monkeypatch.setattr(cc, "begun_absorbs", lambda client, db, prefix: {})
+    lines: list[str] = []
+    request = ia.Request(clickhouse="http://source:8123", orgs=["acme"], dry_run=True)
+    assert ia.absorb(request, say=lines.append).orgs == ["acme"]
+    assert lines[-1] == "✓ acme were absorbed here already"
 
 
 def test_a_pass_refuses_while_a_process_of_the_source_beats_in_its_postgres(

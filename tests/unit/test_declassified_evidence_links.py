@@ -39,7 +39,7 @@ them on clickhouse-local."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -59,6 +59,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import (
+    blacklist_guard,
     declassify_places,
     disclose_row,
     evidence,
@@ -129,11 +130,19 @@ def _memory(namespace: str, version: int, label: int = 0, *, tombstoned: bool = 
     )
 
 
-def _link(evidence_id: str, at: str, support: str = "extracted_from") -> str:
+def _link(
+    evidence_id: str,
+    at: str,
+    support: str = "extracted_from",
+    *,
+    key: str = "fact",
+    memory_id: str = FACT,
+) -> str:
     return (
         "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id,"
         " evidence_id, support_type, char_start, char_end, created_at) VALUES"
-        f" ('o', '{SHADOW}', 'fact', '{FACT}', '{evidence_id}', '{support}', 3, 10, '{at}')"
+        f" ('o', '{SHADOW}', '{key}', '{memory_id}', '{evidence_id}', '{support}', 3, 10,"
+        f" '{at}')"
     )
 
 
@@ -280,16 +289,17 @@ async def _linked(ch: KeptCH) -> list[str]:
     return sorted(str(link["eid"]) for link in links)
 
 
-async def _live_links(ch: KeptCH) -> list[str]:
-    """The evidence ids of the fact's links the retirements left live under the shadow and
-    its target, as the readers find them before they judge them by the fact's newest
-    version: the latest row of each name and turn (`named_memories.latest_links_sql`) that
-    names the fact and is no tombstone."""
+async def _live_links(ch: KeptCH, key: str = "fact", memory_id: str = FACT) -> list[str]:
+    """The evidence ids of the links of the fact, or of the memory `memory_id` under `key`,
+    that the retirements left live under the shadow and its target, as the readers find
+    them before they judge them by the memory's newest version: the latest row of each name
+    and turn (`named_memories.latest_links_sql`) that names the memory and is no
+    tombstone."""
     columns = "evidence_id, memory_id, tombstoned_at IS NOT NULL AS tombstoned"
-    where = f"org = 'o' AND namespace IN ('{NS}', '{SHADOW}') AND memory_key = 'fact'"
+    where = f"org = 'o' AND namespace IN ('{NS}', '{SHADOW}') AND memory_key = '{key}'"
     rows = await ch.query_all(
         f"SELECT DISTINCT toString(evidence_id) AS eid FROM ({latest_links_sql(columns, where)})"
-        f" WHERE memory_id = '{FACT}' AND NOT tombstoned"
+        f" WHERE memory_id = '{memory_id}' AND NOT tombstoned"
     )
     return sorted(str(r["eid"]) for r in rows)
 
@@ -912,19 +922,22 @@ def _rollback(
     *,
     lost: bool = False,
     head: Any = _CAPTURED_HEAD,
+    others: Sequence[tuple[Any, Any]] = (),
 ) -> None:
     """A rollback of the shadow that puts `put_back` back over the fact's `head` (by
-    default `_CAPTURED_HEAD`), through its own batch write (`namespace_rollback._write`): the
+    default `_CAPTURED_HEAD`), and each version of `others`, (version, head) pairs of other
+    keys, over its head, through its own batch write (`namespace_rollback._write`): the
     insert funnel reports the send, stores the fact's version 2 in `ch` under `put_back`'s
     label set, reports it in and is recorded in `done`; `meanwhile`, a statement that
     lands right after the send: a capture's link stored then. `lost`: the insert's answer
     is lost once the row is stored, so it is not reported in."""
+    by_key = {"fact": head, **{version.memory_key: over for version, over in others}}
 
     async def versions(*a: Any, **kw: Any) -> list[Any]:
-        return [put_back]
+        return [put_back, *(version for version, _ in others)]
 
     async def heads(keys: Any, **kw: Any) -> dict[Any, Any]:
-        return {k: head for k in keys}
+        return {k: by_key[k[-1]] for k in keys}
 
     async def marks(*a: Any, **kw: Any) -> dict[Any, Any]:
         return {}
@@ -948,26 +961,36 @@ def _rollback(
     monkeypatch.setattr(rb.graph_write_marks, "note_rows", lambda rows: None)
 
 
-async def _roll_back(ch: Any) -> None:
-    """A rollback of the shadow to the fact's version 0, over `ch`."""
-    action = RollbackAction(
-        agent="a",
-        user_id="alice",
-        session_id="-",
-        memory_key="fact",
-        action="reinstate",
-        version_from=1,
-        version_to=0,
-    )
+async def _roll_back(
+    ch: Any, keys: Sequence[str] = ("fact",), *, apart: bool = False
+) -> rb.Applied:
+    """A rollback of the shadow to version 0 of the fact, or of each of `keys`, over `ch`
+    and over the heads at version 1 its plan read; `apart`: as the pass that writes the
+    keys the caller is not told of (`roll_back_apart`) applies it. What it counted."""
+    actions = [
+        RollbackAction(
+            agent="a",
+            user_id="alice",
+            session_id="-",
+            memory_key=key,
+            action="reinstate",
+            version_from=1,
+            version_to=0,
+        )
+        for key in keys
+    ]
+    applied = rb.Applied()
     await rb.apply_rollback(
         "o",
         SHADOW,
-        RollbackPlan(reinstate=[action]),
+        RollbackPlan(reinstate=actions),
         applied_at=NOW,
         ch=ch,
-        applied=rb.Applied(),
+        applied=applied,
         checked=rb.Checked({}, 0),
+        apart=apart,
     )
+    return applied
 
 
 @needs_ch
@@ -1074,6 +1097,65 @@ async def test_a_rollbacks_judgement_counts_the_same_work_whatever_label_set_it_
         counted.append(bag.ch_statements)
     assert asked == [[(SHADOW, CAPTURED), (SHADOW, CAPTURED + 1)]]
     assert counted[0] == counted[1]
+
+
+# Another key of Alice's in the shadow, whose head a blacklist sweep deleted: its id and
+# the turn its capture stored beside it.
+SWEPT_ID = "00000000-0000-0000-0000-0000000000a3"
+TURN_SWEPT = "00000000-0000-0000-0000-0000000000e5"
+_SWEPT = {"memory_key": "swept", "memory_id": SWEPT_ID}
+
+
+@needs_ch
+async def test_a_rollback_pass_judges_and_retires_links_only_of_the_keys_it_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass that writes the keys the caller is not told of (`apart`) puts the fact's
+    version 0 under `hr` back over its head under `hr` and `legal`, and the version 0 of
+    the swept key, which a pattern matches, over its deleted head, whose id is linked to a
+    turn stored beside it. The pass leaves the swept key as it is, and a deleted head keeps
+    no link, so a judgement of that key would read it wider. Fails when the pass judges
+    the swept key or retires its links before it leaves the key out, deleting the links of
+    a key it does not write; when it writes that key or does not count it as left; or when
+    it keeps the fact's links."""
+    ch = _world(tmp_path, monkeypatch)
+    await ch.execute(_turn(SHADOW, TURN_SWEPT, "the swept turn"))
+    await ch.execute(_link(TURN_SWEPT, "2024-10-01 08:00:00", key="swept", memory_id=SWEPT_ID))
+    swept_head = _stored(
+        1,
+        CAPTURED_ENTRIES,
+        CAPTURED,
+        tombstoned_at=datetime(2024, 10, 3),
+        expire_reason="blacklist.sweep:p-1",
+        **_SWEPT,
+    )
+    swept_then = _stored(0, CAPTURED_ENTRIES, CAPTURED, value="refused text", **_SWEPT)
+    done: list[str] = []
+    put_back = _stored(0, ("hr#0",), HR_ONLY)
+    _rollback(monkeypatch, ch, put_back, done, others=[(swept_then, swept_head)])
+    pattern = blacklist_guard.BlacklistPattern("p-1", "o", NS, "refused", "substring", "org", "")
+    matched = AsyncMock(side_effect=lambda **kw: pattern if "refused" in kw["value"] else None)
+    monkeypatch.setattr(blacklist_guard, "find_match", matched)
+    judged: list[list[str]] = []
+    written: list[list[str]] = []
+    landings_wider = app_labels.landings_wider
+    insert = rb.store.insert_versions_over_heads
+
+    async def judging(pairs: Any, **kw: Any) -> list[bool]:
+        judged.append([str(row["memory_key"]) for _, row in pairs])
+        return await landings_wider(pairs, **kw)
+
+    async def writing(rows: list[Any], read: list[Any], **kw: Any) -> int:
+        written.append([str(r["memory_key"]) for r in rows])
+        return await insert(rows, read, **kw)
+
+    monkeypatch.setattr(app_labels, "landings_wider", judging)
+    monkeypatch.setattr("server.memory.store.insert_versions_over_heads", writing)
+    applied = await _roll_back(ch, ("fact", "swept"), apart=True)
+    assert await _live_links(ch, "swept", SWEPT_ID) == [TURN_SWEPT]
+    assert await _live_links(ch) == sorted([TURN_HOME, SOURCE])
+    assert judged == [["fact"]] and written == [["fact"]]
+    assert applied.left == 1
 
 
 def _restore_heads(monkeypatch: pytest.MonkeyPatch, by_id: Any) -> list[Any]:

@@ -267,10 +267,10 @@ async def _content_keys(work: _Pass) -> int:
     A namespace's move abort or drop is bounded by the pass's time left, not the org's
     share: a share can be shorter than the abort's lease wait at every pass. The first
     namespace the step reaches in the pass, whichever org it belongs to, leads the step: its
-    abort or drop has no bound, since a later pass would reach it no earlier. So an abort
-    whose wait is longer than a whole pass starts there instead of waiting at every pass.
-    The orgs go oldest deletion first (`stop_from`), so an org deleted later never takes the
-    lead from one deleted earlier. Returns the number of orgs left for the next pass."""
+    abort or drop is cut at that time rather than refused for its wait, and a cut counts a
+    round (`org_delete_content._stop_move`). The orgs go oldest deletion first
+    (`stop_from`), so an org deleted later never takes the lead from one deleted earlier.
+    Returns the number of orgs left for the next pass."""
     from server.erasure.app import org_delete_content
 
     due = sorted(work.due(CONTENT_KEYS), key=lambda r: r.stop_from)

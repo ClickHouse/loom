@@ -495,6 +495,36 @@ async def test_governance_lists_sources_live_sources_trackers_then_holds(monkeyp
     assert world.calls == []
 
 
+async def test_governance_keeps_whether_a_sources_counts_were_withheld(monkeypatch) -> None:
+    """Fails when a source whose counts the listing withheld from the exporting admin
+    reaches the file with its 0 and {} counts and no `counts_withheld`, which would read
+    as real zeros, or when a hold row carries its own flag over no count."""
+    world = World().install(monkeypatch)
+    world.namespaces["acme"] = ["team"]
+    _team_world(world)
+    withheld = {
+        "name": "calls",
+        "kind": "recording",
+        "retention_pending": 0,
+        "excluded_items": {},
+        "pending_changes": [{"id": "pc_1", "cause": "retention", "documents": None}],
+        "counts_withheld": True,
+    }
+    world.serve("knowledge.source.list", "acme", "team", {"sources": [withheld]})
+    world.serve(
+        "knowledge.legal_hold.list",
+        "acme",
+        "team",
+        {"holds": [{"hold_id": "h1", "namespace": "team", "counts_withheld": True}]},
+    )
+    [sources, holds] = await section_pages("governance")
+    [row] = [r for r in sources if r.get("name") == "calls"]
+    assert row["counts_withheld"] is True
+    assert (row["retention_pending"], row["excluded_items"]) == (0, {})
+    assert row["pending_changes"][0]["documents"] is None
+    assert holds == [{"hold_id": "h1", "namespace": "team"}]
+
+
 def test_one_live_listing_page_holds_every_live_source_a_namespace_may_hold() -> None:
     """`live.source.list` has no cursor, so governance reads one page of it a namespace:
     the setting that bounds a namespace's live sources cannot pass that page."""

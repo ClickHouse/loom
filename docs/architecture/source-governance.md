@@ -65,6 +65,15 @@ keeps its row under `knowledge_source_store_check:<source name>`
 ([follow-the-store](#follow-the-store)). Neither prefix is `knowledge_source:`, so no
 sync state read finds them.
 
+`knowledge.source.list` and `knowledge.source.inspect` answer those counts, each pending
+change's count and types, each rule's tallies, what the rules kept out
+(`excluded_items`), the store check's counts and times, and inspect's
+`time_precision_counts` only to a caller whose labels hide no row of the namespace or of
+its derived shadow: they count every document, or move with how many there are. Any other
+caller, a namespace admin included, and one whose label scope cannot be read, reads them
+as 0, `{}`, `''` or null, with `counts_withheld: true`, decided once per request before
+any is read ([labels](labels.md#counts-over-every-document)).
+
 ## Retention and its scope
 
 A source's retention reaches its items by scope. On `recording` every item is a meeting
@@ -641,7 +650,8 @@ answers `returns_now`, the items it excluded that the store still lists inside r
 Adding a rule that deletes needs the name in `confirm` and the hash, as a retention change
 does; removing a rule needs the name. The confirm writes the rule under the sources lease,
 from a fresh read of the rules and changes, and opens one pending change per matching
-rule (cause `rule:<rule id>`), which waits the hour; `cancel_pending` with its id removes
+rule (cause `rule:<rule id>`), or in an org that may hold a labelled row per added rule
+but a `document` rule, which waits the hour; `cancel_pending` with its id removes
 that rule and deletes nothing. A rule's pending change is written before the rule's row,
 and a removed rule's row before its change is cancelled; the governance pass reads rules
 before changes, and reads both again with sequential consistency before it sweeps. A
@@ -795,6 +805,16 @@ check without their counts, and a rule removal's preview with `returns_now` null
 confirm whose plan passes 200,000 rows still answers `SCOPE_TOO_LARGE`, the one refusal
 that depends on documents such a caller is not served. The rule is in
 [labels](labels.md#counts-over-every-document).
+
+Every reader of the namespace lists a pending change, so in an org that may hold a
+labelled row, or whose label state cannot be read, whether a change waits its hour is
+decided by its values for every caller, one who reads every document included
+(`served_counts.plan_decides`). A retention change that may delete (`may_delete`),
+turning follow-the-store on, and every added rule but a `document` rule open a pending
+change whatever they find; a change that finds nothing then waits its hour with no
+candidate, and records none. Such a caller who reads every document is still previewed
+the counts, and is asked for the confirm only when the preview counts something. Only in
+an org with no labelled row is a change that deletes nothing in force at once.
 
 While a retention change is pending, another change of that source answers
 `PRECONDITION_FAILED` (`change_pending`, with the change). A cancel of a change that
@@ -1684,7 +1704,9 @@ sweeps. A row of another source id reads as `none`; a row that does not decode r
 `failed` ("Loom couldn't read this check; check again."), never `done`. Every write is a
 read, merge and write under the sources lease, so a start and a worker slice never write
 over each other. The answer's `stale` is computed at read: a `done` check whose
-`usable_until` (7 days after it finished) has passed.
+`usable_until` (7 days after it finished) has passed. To a caller whose labels may hide a
+document of the namespace, an answer gives the check's state and id alone: its counts,
+`started_at`, `finished_at` and `usable_until` are null and its `error` `''`.
 
 ### Turning it on
 
@@ -1693,10 +1715,11 @@ field) and needs a done check: otherwise a dry run answers `store_check` with no
 `would_delete`, and a confirm answers 409 `PRECONDITION_FAILED` (`store_check_required`).
 From a done check, the plan is the check's candidates whose documents are still live
 copies of the source, the same at every `as_of`, so the preview hash and its buckets work
-as for retention. With no item it is on at once, and when the check found transcripts
-whose copies are gone already, the check id goes into `unsettled` under the lease and
-its candidates are cancelled after it: no change settles them, and their open records
-would hide those addresses from the follow sweeps. Otherwise the confirm opens a pending
+as for retention. With no item, in an org with no labelled row, it is on at once, and
+when the check found transcripts whose copies are gone already, the check id goes into
+`unsettled` under the lease and its candidates are cancelled after it: no change settles
+them, and their open records would hide those addresses from the follow sweeps.
+Otherwise the confirm opens a pending
 change of cause `store_check`, `previous` `{"follow_store": false}` and `next`
 `{"follow_store": true, "check_id": …}`. The confirm also re-reads the check under the
 lease, so a check replaced or gone stale after the preview refuses. The check wrote the
