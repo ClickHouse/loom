@@ -22,9 +22,11 @@ _RESULT_QUESTION = re.compile(r"(?:^|[.?!]\s+)(?:what|which|does|do|will|would|c
 _OTHER_SUBJECT = re.compile(
     r"\b(?:which|what|list|identify|name|show)\s+(?:(?:other|class|public|private|the)\s+){0,2}"
     r"(?:functions?|methods?|components?|routines?|handlers?|wrappers?)\s+\w+"
+    # "What returns f(x)?" asks for a caller. "What returns from f(x)?"
+    # asks about f itself. Require the call as the object of the verb.
     r"|\b(?:what|which)\s+(?:else\s+)?"
-    r"(?:wraps|delegates|forwards|routes|passes|returns|depends|relies|dispatches)\b"
-    r"(?!\s+(?:does|do|will|would|can|is|are)\b)",
+    r"(?:wraps|returns|delegates\s+to|forwards\s+(?:\w+\s+)?to)\s+"
+    r"['\x60\"]?(?:\w+(?:\.|::|->))*\w+\s*\(",
     re.I,
 )
 _LOOKUP = re.compile(
