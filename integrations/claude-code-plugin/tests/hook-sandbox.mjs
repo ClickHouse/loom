@@ -12,9 +12,9 @@ const IN_USE = new Set(["EBUSY", "ENOTEMPTY", "EPERM"]);
 
 /** Remove `dir`, which a detached child of a hook may still use. Windows refuses to
  *  remove its working directory until the child exits, and the child may write a file
- *  while the removal runs, which the retries of `fs.rmSync` never see. So the whole
- *  removal starts again, for 20 s. It does not block the event loop, where a test's
- *  server answers that child. */
+ *  while the removal runs, which the retries of Node 22's `fs.rmSync` never see. So the
+ *  whole removal starts again, for 20 s. It does not block the event loop, where a
+ *  test's server answers that child. */
 export async function removeDir(dir) {
   const deadline = performance.now() + 20_000;
   for (;;) {
