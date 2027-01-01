@@ -35299,6 +35299,120 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_curator_requests.py` and `tests/unit/test_curator_opinions.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1338. **`memory.record.query` judges a record by its writer's memory row before its
+      `LIMIT`** (no migration, setting, stored form or wire field;
+      `record_query._build_record_query`, `_build_record_query_at`,
+      `record_history_start`). Under a label scope that leaves out a removal of the
+      namespace, N leaves out in the query's statement each active record whose writer's
+      memory row at the key carries a removal the request does not hold, at present and at
+      a past time; at a past time, under any scope whose condition reads a label column
+      (`LabelScope.reads_labels`: one that leaves out a removal, or reads label sets of
+      the derived shadow), it also leaves out each record whose current row the scope
+      leaves out; where a past-time read's record history starts, N counts only the
+      versions of those records the request reads now. N-1 drops those records after the
+      statement's `LIMIT`; where the history starts it leaves out, as N does, an active
+      record whose writer's row carries a removal the request does not hold, but counts
+      the versions of a record whose current row the scope leaves out. So, while both
+      serve, a page N-1 serves beside such a record holds fewer records than its `limit`
+      with `truncated` set, or none, where N serves a full page of the records the reader
+      reads; a past-time page N-1 leaves empty that way also asks where the record history
+      starts, and N-1 can answer an earlier `retained_from` and no
+      `before_retained_history` gap where N answers the history of the records the reader
+      reads. N holds the request's store figures back by its scope before the statement
+      (`request_work.withhold_store_parts_under`): always under a scope whose condition
+      reads a label column, and under any other in an org that may hold a labelled row, so
+      its `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*`. N-1 holds
+      them back only when it reads the writers' rows of a record on its page in an org
+      that may hold a labelled row (`request_work.withhold_store_parts_in`). Under the
+      Postgres authority, N waits at the namespace's delivery barrier for memory rows
+      before its first statement for a request whose scope leaves out a removal, at
+      present too, once the query is checked, and answers 503 `PROJECTION_BEHIND` past it;
+      N-1 waits only before a past-time read's history start. A request whose condition
+      reads no label column sends the statements it sends on N-1. Both builds read the
+      same rows and write nothing, so a rollback needs no step, and the upgrade needs no
+      operator step. `tests/unit/test_record_query_page_label_scope.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
+1339. **A source's removal, retention preview and rule preview count its documents only for
+      a caller whose labels hide none of the namespace's** (no migration, no setting, no
+      stored form; wire fields `counts_withheld` on `would_delete` and on a rule preview,
+      every count of both nullable; `documents` and `by_type` of a pending change,
+      `checked`, `total` and `missing_at_store` of a store check, `removed`, `excluded` and
+      `unchecked` of a rule, `returns_now` of `knowledge.source.set_rules`, and
+      `documents_pending` and `documents_on_hold` of `knowledge.source.remove` nullable;
+      `label_scope.keeps_every_row`). For a caller whose label scope may hide a row of the
+      namespace or of its derived shadow, N answers `knowledge.source.remove` with both
+      counts null, `documents_withheld: true`, and a worker source's `copies` as `retiring`;
+      N-1 counts every copy and answers `none` when none is left. For every caller, N
+      answers a mirrored source's removal for good with `documents_pending` and
+      `documents_on_hold` null where N-1 answers 0 and the source's held count. N answers
+      such a caller's `knowledge.source.set_retention` and `knowledge.source.set_rules` dry
+      runs, and their `CONFIRM_REQUIRED` and `preview_stale` refusals, with every count
+      null, `counts_withheld: true`, no rule sample, and a `preview_sha256` over the
+      change's values alone, and reads no document or hold for the dry run; N-1 answers the
+      counts and a hash over the addresses. N decides from the values alone whether such a
+      caller's retention change may delete: one that clears, lengthens or narrows retention
+      gets no preview and is in force at once, and one that may delete, and every rule such
+      a caller adds but a `document` rule, takes the confirm and always opens a pending
+      change; N-1 previews and gates by what the change finds, and applies at once a change
+      that deletes nothing. N's answers to such a caller, and its `change_pending` refusal,
+      carry each pending change with `documents` and `by_type` null, each listed rule's
+      tallies null, the store check's counts null and a rule removal's `returns_now` null
+      with `returns_now_exact` true; N-1 counts them. A dry run on one build and its confirm
+      on the other is therefore 409 `preview_stale` for such a caller, who previews again.
+      In an org that may hold a labelled row, or whose label state cannot be read
+      (`label_scope.may_hold_labelled_rows`), N records these ops' audit counts as null for
+      every caller, holds their store figures back, and emails a removal's admins with no
+      count, even when the removal found no copy; N-1 records, reports and emails the
+      counts, and emails nobody when it found none. In any other org a caller reads the same
+      answer, hash and audit subject on both. N's nulls reach N-1's clients too. N-1's
+      dashboard throws while it renders a withheld retention preview, a running store check
+      with null counts or the toast of a follow-the-store confirm, and while it opens
+      Exclude from its source… on a withheld caller's document; it words a withheld pending
+      change as "null documents", shows a withheld rule preview as matching nothing and
+      still asks for the name, says "null items these rules excluded come back at the next
+      sync." when it removes rules it could not read, leaves out what comes back when it
+      removes one rule, and sends follow-the-store without `confirm`, which N refuses with
+      `CONFIRM_REQUIRED`. An older `loom sources retention` or `loom sources rules add`
+      prints a withheld preview as deleting nothing, a pending change with a count of 0, and
+      its apply command without `--confirm`, which N refuses with `CONFIRM_REQUIRED`. An
+      older `loom sources rules remove` prints a null `returns_now` as 0 coming back at the
+      next sync. A Rust SDK of N-1 refuses a withheld answer, since a count it reads as a
+      number is null; a Go SDK of N-1 reads the counts as 0, and a Python or TypeScript
+      client of N-1 gets null where its types say a number. A rollback needs no step: a
+      pending change N opened applies on N-1 as on N.
+      `tests/unit/test_source_counts_served.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1340. **Same-key supersession in a request judges only the rows its caller's labels let it
+      read** (no migration, setting, stored form or wire field;
+      `key_supersession.same_key_scope`, `key_supersession.live_rows`,
+      `key_supersession.keys_held_elsewhere`). For a write made in a request, N reads the
+      written key's older live rows in the namespace under the request's label scope. A
+      row that carries a label removal the caller does not hold, or any entry it does not
+      hold while the removals could not be read, answers as missing: under `newest_wins` N
+      neither retires it nor flags it beside the new row, and no `memory.auto_supersede`
+      or `memory.auto_supersede_refused` record names it; `decision.record` with
+      `supersedes` leaves it live and answers its key as for the rows the caller reads
+      alone (`unknown` for a key that holds no other, where N-1 answered `not_permitted`
+      or retired the row), and an accepted `supersedes` suggestion retires the chosen rows
+      at a key that also holds it, where N-1 retired none there; and outside `newest_wins`
+      it owes the write no judgement of the conflict resolver. The accept's change shows
+      only for such a row written after the suggestion: on both builds the suggestion pass
+      runs with no caller bound and drops a `supersedes` suggestion at a key that holds
+      another live decision. N-1 reads every row of the key: it retires such a row behind
+      the write, or, where the row stands above the write, flags both `conflicted`,
+      answers the write's row `conflicted`, counts its key among a batch's `conflicted`
+      keys and records the row's id, key and identity. A write that runs with no caller
+      bound, such as the extraction queue's replay of a deferred
+      `memory.set_from_messages` or the observe worker's extraction, judges over every row
+      of the key on both builds, as its conflict check does. While both builds serve, the
+      same write can retire or flag a hidden row on an N-1 replica and leave it live on an
+      N one. A row either build retired or flagged stays so until `memory.restore` or a
+      resolution of the pair settles it, as before, so a rollback needs no step.
+      `tests/unit/test_same_key_label_scope.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 1338. **A batch's audit row names no merge or refusal that turns on a peer some reader of its
       namespace may not read** (no migration, setting, stored form or wire field;
       `ConflictResult.unlabelled` in `conflicts.check_on_commit`, `BulkVerdictPlan.file`,

@@ -1741,9 +1741,10 @@ the destination and each shadow the caller can read. It checks parked and due de
 in one snapshot. After waiting it checks both again through the same generation before
 confirming replica markers. Releasing a delivery makes it due for publication. A
 delivery published during the wait can leave a marker that the queue must confirm. A
-`memory.record.query` at a past time whose label scope leaves out a removal waits at the
-same barrier, and refuses the same way, before it reads where the record history starts,
-since that read judges each record by ClickHouse's copy of its writer's memory row.
+`memory.record.query`, at present and at a past time, and `memory.record.conflicts` whose
+label scope leaves out a removal wait at the same barrier, and refuse the same way, before
+their first statement, since that statement, and where a past-time read's record history
+starts, judge each record by ClickHouse's copy of its writer's memory row.
 The graph's fences project a write's edges and facts only while the row holds its
 value (`graph_holders`):
 
