@@ -1,0 +1,296 @@
+"""Use a factory's returned functions as evidence for behavior questions."""
+
+from __future__ import annotations
+
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.related_methods import place_related
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.app.search.window import _order_window
+from server.code.domain.deadline import Budget
+from server.code.domain.extract import bounded_parse
+from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.units import CodeUnit, budget_units
+
+
+def _unit(name: str, body: str, *, path: str = "src/menu.ts", start: int = 1) -> CodeUnit:
+    return CodeUnit(
+        unit_id=name,
+        symbol=f"src.menu::{name}",
+        path=path,
+        kind="function",
+        start_line=start,
+        end_line=start + len(body.splitlines()) - 1,
+        body=body,
+        via="both",
+    )
+
+
+def _state(*, named: bool = False) -> _SearchState:
+    state = _SearchState(
+        CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
+    )
+    if named:
+        state.work["named_definitions"] = 1
+        state.definition_rows = [
+            dict(chunk_id="createTools", symbol_ids=["factory"], kind="function")
+        ]
+    return state
+
+
+_FACTORY = """export default function createTools(tasks, report) {
+  const tools = {};
+  for (const key in tasks) {
+    if (typeof tasks[key] === 'function') {
+      tools[key] = makeTool(tasks[key], report);
+    }
+  }
+  return tools;
+}"""
+_CALLBACK = """function makeTool(task, report) {
+  return function (event) { return report(task(event)); };
+}"""
+_TOOL_QUERY = "I pass createTools a JavaScript object with a function repaint. What does its repaint() return?"
+
+
+def _tools(
+    source: str = _FACTORY, helper: str = _CALLBACK, path: str = "src/menu.ts"
+) -> list[CodeUnit]:
+    lead = _unit("createTools", source, path=path, start=20)
+    noise = [_unit(f"item{i}", "function item() {}", path="lib/other.ts") for i in range(6)]
+    callback = _unit("makeTool", helper, path=path)
+    rows = [lead, *noise, callback]
+    for i, unit in enumerate(rows):
+        unit.score = 1 / (i + 1)
+        unit.vector_rank = i + 1
+    return rows
+
+
+@pytest.mark.parametrize("path", ["src/menu.ts", "src/menu.js"])
+async def test_an_object_of_callbacks_keeps_the_factory_and_its_closure(path: str) -> None:
+    helper = _CALLBACK
+    if path.endswith(".ts"):
+        helper = "function makeTool<T extends Task>(task: T, report: Report) { return (e: Event) => report(task(e)); }"
+    rows = _tools(helper=helper, path=path)
+    original = [u.model_copy() for u in rows]
+    state = _state(named=True)
+    ranked = await _order_window(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        state,
+        rows,
+        query=_TOOL_QUERY,
+        top_k=2,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    assert state.result.pool == ranked
+    assert [u.unit_id for u in ranked] == [
+        "createTools",
+        "makeTool",
+        *(u.unit_id for u in rows[1:-1]),
+    ]
+    assert state.body_group == ("createTools", "makeTool")
+    assert [u.score for u in ranked] == [u.score for u in original]
+    assert ranked[1].vector_rank == len(rows)
+    assert rows == original
+
+
+async def test_the_slot_of_an_explicit_name_is_pinned() -> None:
+    rows = _tools()
+    namesake = _unit("createTools", "function createTools() {}", path="tests/menu.test.ts")
+    namesake.unit_id = "test"
+    rows.insert(6, namesake)
+    state = _state(named=True)
+    ranked = await place_related(state, rows, "How does createTools(tasks) build its result?", [])
+    assert state.body_group == ("createTools", "makeTool")
+    assert ranked[6] is namesake
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _FACTORY.replace("tasks, report", "tasks, makeTool"),
+        _FACTORY.replace("const tools", "const makeTool = other; const tools"),
+        _FACTORY.replace("makeTool(", "api.makeTool("),
+        _FACTORY.replace("tools[key] =", "other[key] ="),
+        _FACTORY.replace("return tools", "return other"),
+        _FACTORY.replace("tools[key] =", "// tools[key] ="),
+        _FACTORY.replace("tools[key] =", "const unused = () => tools[key] ="),
+        _FACTORY.replace("tools[key] =", "const unused ="),
+    ],
+)
+async def test_the_helper_must_supply_the_returned_property(source: str) -> None:
+    rows = _tools(source)
+    assert await place_related(_state(named=True), rows, _TOOL_QUERY, []) is rows
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where is createTools defined? What does it return?",
+        "Which tests check what createTools returns?",
+        "What does code that calls createTools return?",
+        "What does createTools return compared to fetchItems()?",
+        "How does createTools work? What does Other.repaint() return?",
+        "How does createTools change makeTool?",
+    ],
+)
+async def test_lookups_and_other_explicit_targets_keep_their_order(query: str) -> None:
+    rows = _tools()
+    assert await place_related(_state(named=True), rows, query, []) is rows
+
+
+async def test_a_missing_or_ambiguous_closure_keeps_the_page() -> None:
+    rows = _tools()
+    assert await place_related(_state(named=True), rows, _TOOL_QUERY, [rows[-1]]) is rows
+    assert (
+        await place_related(_state(named=True), rows, _TOOL_QUERY, [], allow_callback=False) is rows
+    )
+    changes: list[dict[str, object]] = [
+        {"body": "function makeTool(task) {\n return task;\n}"},
+        {"path": "other/menu.ts"},
+        {"elided": True},
+        {"start_line": 22, "end_line": 24},
+    ]
+    for change in changes:
+        rows = _tools()
+        rows[-1] = rows[-1].model_copy(update=change)
+        assert await place_related(_state(named=True), rows, _TOOL_QUERY, []) is rows
+
+
+_SETUP = """export function buildCanvas(paint) {
+  const visible = true;
+"""
+_METHOD = """  function refreshView(frame) {
+    if (visible) paint(frame);
+  }
+  const canvas = { refreshView };
+  return canvas;
+}"""
+_VIEW_QUERY = "I call canvas.refreshView(frame). Which callbacks run before refreshView returns?"
+
+
+def _canvas(tail: str = _METHOD) -> tuple[list[CodeUnit], list[CodeUnit]]:
+    interface = _unit(
+        "Canvas",
+        "/** " + "abc " * 160 + "*/\ninterface Canvas { refreshView(frame: Frame): void; }",
+    )
+    interface.kind = "class_skeleton"
+    start = _unit("buildCanvas", _SETUP, start=10)
+    start.unit_id = "start"
+    end = _unit("buildCanvas", tail, start=start.end_line + 1)
+    end.body = continuation_prefix("//") + "export function buildCanvas(\n" + end.body
+    return [interface, end], [start]
+
+
+@pytest.mark.parametrize("typed", [False, True])
+async def test_a_tight_page_prefers_the_implementation_inside_the_factory(typed: bool) -> None:
+    rows, duplicates = _canvas()
+    if typed:
+        rows[1].body = rows[1].body.replace("refreshView };", "refreshView } as unknown as Canvas;")
+    else:
+        rows[0].body = rows[0].body.replace(
+            "interface Canvas { refreshView(frame: Frame): void; }",
+            "class Canvas { refreshView(frame) {} }",
+        )
+        for row in [*rows, *duplicates]:
+            row.path = "src/menu.js"
+    state = _state()
+    ranked = await place_related(state, rows, _VIEW_QUERY, duplicates)
+    assert ranked == rows
+    assert state.body_group == ("buildCanvas",)
+    cap = budget_units(rows, 0)[1] - 1
+    assert budget_units(rows, cap)[0][1].elided
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        state,
+        ranked,
+        top_k=2,
+        token_budget=cap,
+        bodies="auto",
+        track_path="",
+        embedder=None,
+        question=_VIEW_QUERY,
+    )
+    assert state.result.units[0].elided
+    assert state.result.units[1] == rows[1]
+    assert state.result.tokens_returned <= cap
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "gap",
+        "shadow",
+        "key",
+        "comment",
+        "owner",
+        "lookup",
+        "other",
+        "ambiguous",
+        "outline",
+        "hidden",
+    ],
+)
+async def test_a_method_needs_one_complete_factory_returning_that_binding(case: str) -> None:
+    query = _VIEW_QUERY
+    rows, duplicates = _canvas()
+    if case == "missing":
+        duplicates.clear()
+    elif case == "gap":
+        duplicates[0].end_line -= 1
+    elif case == "shadow":
+        rows, duplicates = _canvas(
+            _METHOD.replace("const canvas", "refreshView = other; const canvas")
+        )
+    elif case == "key":
+        rows, duplicates = _canvas(_METHOD.replace("{ refreshView }", "{ refreshView: noop }"))
+    elif case == "comment":
+        rows, duplicates = _canvas(
+            _METHOD.replace("function refreshView", "/* function refreshView").replace(
+                "const canvas", "*/ const canvas"
+            )
+        )
+    elif case == "owner":
+        query = query.replace("canvas.", "other.")
+    elif case == "lookup":
+        query = "Where is canvas.refreshView(frame) defined? What does it return?"
+    elif case == "other":
+        query += " How does it compare to panel.redraw()?"
+    elif case == "outline":
+        rows[0].body = "interface Canvas {\n/* refreshView(frame) */ }"
+    elif case == "hidden":
+        duplicates.append(
+            _unit("createBoard", "function createBoard() { function refreshView() {} }")
+        )
+    else:
+        rows.append(_unit("refreshView", "function refreshView() {}"))
+    state = _state()
+    assert await place_related(state, rows, query, duplicates) is rows
+    assert not state.body_group
+
+
+async def test_the_optional_parse_respects_the_request_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parser = Mock(side_effect=bounded_parse.ParseTimeout("busy"))
+    monkeypatch.setattr(bounded_parse, "parse", parser)
+    rows = _tools()
+    state = _state(named=True)
+    state.result.budget = Budget(0)
+    assert await place_related(state, rows, _TOOL_QUERY, []) is rows
+    assert state.result.partial
+    parser.assert_not_called()
+    assert await place_related(_state(named=True), rows, _TOOL_QUERY, []) is rows
+    parser.assert_called_once()

@@ -1,0 +1,321 @@
+"""Find the functions a JavaScript or TypeScript factory puts on its result."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Any, NamedTuple
+
+from server.code.app.search.priors import _noise_path, is_generated_file
+from server.code.app.search.script_evidence import (
+    _CALL,
+    _LOOKUP,
+    _MAX_BODY,
+    _MAX_UNITS,
+    _code,
+    _production,
+    parse_script,
+)
+from server.code.app.search.state import _FIRST_PAGE, _SearchState
+from server.code.domain.anchor import bare_name
+from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.extract.lang_typescript_nodes import _grammar_for, _unwrap
+from server.code.domain.extract.treesitter import ParsedFile
+from server.code.domain.extract.ts_call_sites import ScriptCalls
+from server.code.domain.idents import spelled_names
+from server.code.domain.index.question_kind import asks_about_behavior
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import CodeUnit
+from server.observability import degradations
+
+# Only shortlist calls that could populate the returned object. The grammar
+# checks the assignment and the binding before search can move a result.
+_ITEM = re.compile(r"\[\s*\w+\s*\]\s*=\s*(\w+)\s*(?:<[^;(){}]{1,128}>)?\s*\(")
+
+
+def _children(node: Any) -> list[Any]:
+    return [c for c in node.named_children if not c.is_extra] if node else []
+
+
+def _only(node: Any) -> Any:
+    items = _children(node)
+    return items[0] if len(items) == 1 else None
+
+
+class _Function(NamedTuple):
+    steps: list[Any]
+    calls: ScriptCalls
+    first: int
+
+    def result(self) -> Any:
+        if self.steps and self.steps[-1].type == "return_statement":
+            return _unwrap(_only(self.steps[-1]))
+        return None
+
+    def returned_object(self, uses: list[Any]) -> Any:
+        result = self.result()
+        if not result or result.type != "identifier":
+            return None
+        # Rebinding or handing the object to other code can replace a property.
+        sites = self.calls._occurrences(result.text)
+        if not sites or sites[1:] != [*uses, result]:
+            return None
+        decl = sites[0].parent
+        if decl.type != "variable_declarator" or decl.child_by_field_name("name") != sites[0]:
+            return None
+        step = decl.parent
+        kind = step.child_by_field_name("kind")
+        if not kind or kind.type != "const" or step not in self.steps:
+            return None
+        value = _unwrap(decl.child_by_field_name("value"))
+        return value if value and value.type == "object" else None
+
+
+def _function(unit: CodeUnit, duplicates: list[CodeUnit]) -> _Function | None:
+    parts = [unit, *(u for u in duplicates if u.path == unit.path and u.symbol == unit.symbol)]
+    if len(parts) > 4 or sum(len(u.body) for u in parts) > 2 * _MAX_BODY:
+        return None
+    parts.sort(key=lambda u: u.start_line)
+    if parts[0].body.startswith(continuation_prefixes()):
+        return None
+    chunks = []
+    for u in parts:
+        if u.namespace or u.elided or u.granularity != "unit" or u.start_line < 1:
+            return None
+        lines = retained_source_lines(
+            dict(content=u.body, start_line=u.start_line, end_line=u.end_line)
+        )
+        if not lines:
+            return None
+        chunks.append("".join(lines).removesuffix("\n"))
+    source = "\n".join(chunks).encode()
+    if b"\\u" in source or re.search(rb"\b(?:eval|with)\s*\(", source):
+        return None
+    tree = parse_script(unit.path, source)
+    if not tree or tree.root_node.has_error or not (node := _only(tree.root_node)):
+        return None
+    if node.type == "export_statement":
+        node = node.child_by_field_name("declaration")
+    if (
+        not node
+        or node.type != "function_declaration"
+        or not (name := node.child_by_field_name("name"))
+        or name.text != bare_name(unit.symbol).encode()
+    ):
+        return None
+    file = ParsedFile(path=unit.path, lang=_grammar_for(unit.path), tree=tree, source=source)
+    return _Function(
+        _children(node.child_by_field_name("body")), ScriptCalls(file), parts[0].start_line
+    )
+
+
+def _populates(factory: _Function, name: str) -> bool:
+    """A same-file helper supplies a value, even inside a loop or conditional."""
+    writes = []
+    for site in factory.calls._occurrences(name.encode()) or []:
+        call = site.parent
+        if call.type != "call_expression" or call.child_by_field_name("function") != site:
+            return False
+        assignment = call.parent
+        if assignment.type == "return_statement":
+            continue
+        if (
+            assignment.type != "assignment_expression"
+            or assignment.child_by_field_name("right") != call
+        ):
+            return False
+        target = assignment.child_by_field_name("left")
+        if target.type != "subscript_expression":
+            return False
+        # A call inside a callback belongs to that callback, even if it
+        # captures this factory's local object.
+        stmt = assignment.parent
+        while stmt and stmt.type in {
+            "expression_statement",
+            "statement_block",
+            "if_statement",
+            "for_in_statement",
+            "for_statement",
+            "else_clause",
+        }:
+            if stmt in factory.steps:
+                break
+            stmt = stmt.parent
+        else:
+            return False
+        writes.append(target.child_by_field_name("object"))
+    obj = factory.returned_object(writes) if len(writes) == 1 else None
+    return bool(obj and not _children(obj))
+
+
+def _method(factory: _Function, unit: CodeUnit, owner: str, method: str) -> bool:
+    """The ranked part must include the whole function used by the shorthand property."""
+    result = factory.result()
+    if not result or result.text != owner.encode():
+        return False
+    obj = factory.returned_object([])
+    sites = factory.calls._occurrences(method.encode())
+    if not obj or not sites or len(sites) != 2:
+        return False
+    name, prop = sites
+    fn = name.parent
+    return bool(
+        fn.type == "function_declaration"
+        and fn in factory.steps
+        and fn.child_by_field_name("name") == name
+        and prop.type == "shorthand_property_identifier"
+        and prop.parent == obj
+        and not any(c.type == "spread_element" for c in _children(obj))
+        and unit.start_line <= factory.first + fn.start_point[0]
+        and factory.first + fn.end_point[0] <= unit.end_line
+    )
+
+
+def _callbacks(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
+    from server.code.app.search.function_question import named_function
+
+    root = ranked[0]
+    if not _production(root) or root.symbol.count("::") != 1 or len(root.body) > _MAX_BODY:
+        return ()
+    names = set(_ITEM.findall(root.body))
+    if len(names) != 1 or named_function([u.symbol for u in ranked[:_FIRST_PAGE]], query) != 0:
+        return ()
+    helper = names.pop()
+    # The caller can supply a function and then ask about its bound form.
+    # Reject an independent call or another symbol on the page.
+    target = bare_name(root.symbol)
+    supplied = set(re.findall(r"\b(?:callback|function|method)\s+(\w+)\b", query))
+    spelled, _ = spelled_names(query, 8)
+    if len(spelled) >= 8:
+        return ()
+    for parts in spelled:
+        if parts == (target,) or parts in (("JavaScript",), ("TypeScript",)):
+            continue
+        if len(parts) != 1 or parts[0] not in supplied:
+            return ()
+        if any(bare_name(u.symbol) == parts[0] for u in ranked):
+            return ()
+    matches = [
+        i for i, u in enumerate(ranked) if u.path == root.path and bare_name(u.symbol) == helper
+    ]
+    if len(matches) != 1 or not matches[0]:
+        return ()
+    unit = ranked[matches[0]]
+    if (
+        not _production(unit)
+        or unit.symbol != root.symbol.rpartition("::")[0] + "::" + helper
+        or not (unit.end_line < root.start_line or unit.start_line > root.end_line)
+    ):
+        return ()
+    return (0, matches[0])
+
+
+def _nested(
+    ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> tuple[str, str] | None:
+    from server.code.app.answer_excerpts import asks_for_named_callers
+    from server.code.app.search.function_question import asks_for_wrapper
+
+    call = _CALL.search(query)
+    if not call or not call[1] or query.count("(") != 1 or query.count(")") != 1:
+        return None
+    owner, name = call[1], call[2]
+    outline, impl = ranked[:2]
+    if (
+        outline.kind != "class_skeleton"
+        or _noise_path(outline.path, prose=True)
+        or bare_name(outline.symbol) != owner[0].upper() + owner[1:]
+        or not re.search(rf"\b{re.escape(name)}\s*\(", _code(outline))
+        or not _production(impl)
+        or is_generated_file(impl.path)
+        or impl.symbol.count("::") != 1
+        or impl.via != "both"
+        or name not in impl.body
+        or len(impl.body) > _MAX_BODY
+        or any(p not in ((owner, name), (name,)) for p in spelled_names(query, 8)[0])
+        or asks_for_named_callers(query, name)
+        or asks_for_wrapper(query, name)
+    ):
+        return None
+    declaration = re.compile(rf"\bfunction\s+{re.escape(name)}\b")
+    for unit in [*ranked, *duplicates]:
+        if unit is impl or unit.kind != "function":
+            continue
+        if bare_name(unit.symbol) == name or (name in unit.body and declaration.search(unit.body)):
+            if _production(unit):
+                return None
+    return owner, name
+
+
+async def select_factory(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> tuple[int, ...]:
+    """Only parse an unambiguous candidate already retrieved for a behavior question."""
+    from server.code.app.search import function_question as question
+
+    if (
+        len(ranked) + len(duplicates) > _MAX_UNITS
+        or len(query) > 2048
+        or not query.endswith("?")
+        or "~~~" in query
+        or "```" in query
+        or _LOOKUP.search(query)
+        or is_generated_file(ranked[0].path)
+        or not (asks_about_behavior(query) or question._RESULT_QUESTION.search(query))
+        or not question._implementation_request(query)
+    ):
+        return ()
+    selected: tuple[int, ...] = ()
+    method = None
+    if st.definition_rows:
+        if str(st.definition_rows[0]["chunk_id"]) != ranked[0].unit_id:
+            return ()
+        selected = _callbacks(ranked, query)
+        # A pair can supply the answer only if both functions are served whole.
+        if any(
+            u.path == ranked[i].path and u.symbol == ranked[i].symbol
+            for i in selected
+            for u in duplicates
+        ):
+            return ()
+    elif method := _nested(ranked, query, duplicates):
+        selected = (1,)
+    if not selected or not question.group_subject(
+        query, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)
+    ):
+        return ()
+    deadline = st.result.budget
+
+    def verify() -> bool:
+        unit = ranked[selected[0]]
+        factory = _function(unit, duplicates)
+        if not factory:
+            return False
+        if method:
+            return _method(factory, unit, *method)
+        helper = ranked[selected[1]]
+        if not _populates(factory, bare_name(helper.symbol)) or deadline and not deadline.left_ms():
+            return False
+        fn = _function(helper, duplicates)
+        return bool(
+            fn
+            and len(fn.steps) == 1
+            and (value := fn.result())
+            and value.type in {"function_expression", "arrow_function", "function"}
+        )
+
+    if deadline and not deadline.left_ms():
+        deadline.drop("script factory")
+        return ()
+    try:
+        async with asyncio.timeout(deadline.left_ms() / 1000 if deadline else None):
+            verified = await asyncio.to_thread(verify)
+    except TimeoutError:
+        if deadline:
+            deadline.drop("script factory")
+        degradations.partial("code_index", "script_factory_unread")
+        return ()
+    if deadline and not deadline.left_ms():
+        deadline.drop("script factory")
+        return ()
+    return selected if verified else ()
