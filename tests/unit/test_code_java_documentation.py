@@ -271,6 +271,53 @@ async def test_incompatible_policy_call_keeps_the_original_outline(call: str) ->
 
 
 @pytest.mark.parametrize(
+    "setup",
+    [
+        "I call walk(false).",
+        "I call walker.walk(false).",
+        "I call walk(true), then walker.walk(false).",
+        "I call walker.walk(false), then walk(true).",
+        "I call walk(true). I also call walk(false).",
+        'I call walk("leaf").',
+        "I call walker.visit().",
+        'I call visit("leaf").',
+        'I call visit(node), then walker.visit("leaf").',
+    ],
+)
+async def test_policy_checks_calls_before_the_question(setup: str) -> None:
+    rows = _mode()
+    rows[3] = _function(
+        4, "emitInner", "void emitInner() { if (mode == Traversal.INNER) emit(); }", "TreeWalker"
+    )
+    query = _MODE.replace("Which nodes", f"{setup} Which nodes")
+    st = _state(1, 2)
+    ordered = await _order(st, rows, query)
+    await _serve(st, ordered, query, 807)
+    assert [u.unit_id for u in ordered[:5]] == list("12345")
+    assert not st.body_group
+    assert st.result.units[3].body == rows[3].body
+    assert st.result.tokens_returned <= 807
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "I call walk(true).",
+        "I call walker.walk(visitLeaves).",
+        "I call walk(true), then walker.walk(true).",
+        "I call walk(true), then visit(node).",
+        'I pass the text "walk(false)" to a logger.',
+    ],
+)
+def test_policy_setup_does_not_change_the_subject(setup: str) -> None:
+    st = _state(1, 2)
+    query = _MODE.replace("Which nodes", f"{setup} Which nodes")
+    place_java_context(st, _mode(), query, [])
+    assert st.body_group == ("6", "7", "5")
+    assert st.group_question == _MODE.split(". ", 1)[1]
+
+
+@pytest.mark.parametrize(
     ("call", "matches"),
     [
         ("walk(false, true)", True),

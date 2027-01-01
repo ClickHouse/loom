@@ -10,6 +10,7 @@ from server.code.app.search.java_context import (
     _CONSTANT,
     _LOCAL,
     _accepts,
+    _compatible,
     _Method,
     _method,
     _production,
@@ -128,10 +129,20 @@ def _forwarded(
     return matches[0] if len(matches) == 1 else ()
 
 
-def _accepts_policy(method: _Method, request: str, flag: str, value: str) -> bool:
+def _accepts_policy(method: _Method, text: str, flag: str = "", value: str = "") -> bool:
+    # A setup sentence can contradict the requested policy. Check every
+    # explicit invocation, including calls with a receiver, before grouping.
+    calls = []
+    for call in re.finditer(rf"\b{method.name} *\(", text):
+        args, close, _ = text[call.end() :].partition(")")
+        if not close or not _compatible(method, args):
+            return False
+        calls.append(args.split(","))
+    if not calls or not flag:
+        return True
     # A matching boolean signature can still select the opposite policy.
     params = re.search(rf"\b{method.name} *\(([^()]*)\)", method.declaration)
-    if not params or not _accepts(method, request, ""):
+    if not params:
         return False
     positions = [
         i
@@ -141,19 +152,11 @@ def _accepts_policy(method: _Method, request: str, flag: str, value: str) -> boo
     if len(positions) != 1:
         return False
     slot = positions[0]
-    calls = [args.split(",") for name, args in _LOCAL.findall(request) if name == method.name]
-    return bool(calls) and all(
-        slot < len(args) and args[slot].strip() in {flag, value} for args in calls
-    )
+    return all(args[slot].strip() in {flag, value} for args in calls)
 
 
 def _policy(
-    ranked: list[CodeUnit],
-    doc: str,
-    text: str,
-    duplicates: list[CodeUnit],
-    request: str,
-    called: str,
+    ranked: list[CodeUnit], doc: str, text: str, duplicates: list[CodeUnit]
 ) -> tuple[int, ...]:
     # A boolean argument can select an enum policy. Require the same constant in
     # a forwarded argument, a link in the class comment and the linked method.
@@ -185,7 +188,7 @@ def _policy(
     source, constant = choices[0]
     if tuple(constant.split(".")) not in links:
         return ()
-    if called == source.name and not _accepts_policy(source, request, flag, value):
+    if not _accepts_policy(source, text, flag, value):
         return ()
     local = set(_METHOD_LINK.findall(doc))
     targets = [
@@ -199,7 +202,7 @@ def _policy(
     if len(targets) != 1:
         return ()
     target = targets[0]
-    if called == target.name and not _accepts(target, request, ""):
+    if not _accepts_policy(target, text):
         return ()
     unit = ranked[target.index]
     if any(u.path == unit.path and u.symbol == unit.symbol for u in duplicates):
@@ -373,7 +376,7 @@ def _group(
             if (
                 len(calls) == 1
                 and not re.search(r"\.\w+ *\(", request)
-                and (pair := _policy(ranked, doc, text, duplicates, request, next(iter(calls))))
+                and (pair := _policy(ranked, doc, text, duplicates))
             ):
                 return (*pair, i)
         elif paths:
