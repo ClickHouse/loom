@@ -10,7 +10,7 @@ from server.code.app.search.priors import _noise_path, asks_for_implementation, 
 from server.code.domain.anchor import bare_name, pathless, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.lang_python import def_paths_of_scope
-from server.code.domain.extract.tokenize import code_tokens
+from server.code.domain.extract.tokenize import _MAX_TOKENS, code_tokens
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.index.test_conventions import is_test_unit_path
@@ -209,7 +209,8 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
 def _implementation_request(text: str) -> bool:
     # A long setup can leave an explicit request for tests or documentation
     # outside the prefix used for general ranking.
-    return asks_for_implementation(text, intent=frozenset(code_tokens(text)))
+    tokens = code_tokens(text)
+    return len(tokens) < _MAX_TOKENS and asks_for_implementation(text, intent=frozenset(tokens))
 
 
 def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool:

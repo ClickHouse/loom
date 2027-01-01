@@ -417,6 +417,13 @@ def test_another_python_import_can_match_the_same_call(path: str, symbol: str) -
     assert called_body("What does alt.ops.compose(clean, save) return?", rows) == 1
 
 
+@pytest.mark.parametrize("request_text", ["Which tests cover", "What documentation covers"])
+def test_a_truncated_setup_cannot_hide_the_actual_request(request_text: str) -> None:
+    setup = " ".join(f"value{i}" for i in range(530))
+    rows = [_body("src.flow::build"), _body("src.ops::compose", path="src/ops.py")]
+    assert called_body(f"{setup}. {request_text} ops.compose(x)?", rows) is None
+
+
 def test_another_result_can_identify_the_written_owner() -> None:
     assert (
         called_body(
