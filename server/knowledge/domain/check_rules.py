@@ -113,6 +113,9 @@ class Place:
     line: int = 0
     group: int = 0  # near_duplicate_sections: places of one group are near-identical
     boilerplate: bool = False  # the group is shared boilerplate: listed, never counted
+    # the name that stores the record `section_key` is named through: the report's
+    # namespace, or its derived shadow for a labelled document's place
+    namespace: str = ""
 
 
 class CursorError(ValueError):

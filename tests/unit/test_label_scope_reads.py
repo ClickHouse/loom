@@ -524,6 +524,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
             "server.memory.app.search.evidence_support:_key_support_sql",
+            "server.memory.app.search.evidence_support:_links_first_sql",
             "server.memory.app.search.evidence_support:_served_sql",
             "server.memory.app.search.evidence_support:_support_sql",
             "server.memory.app.search.named_memories:memories_sql",
@@ -1439,6 +1440,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "the mirror cites, whatever its labels, which tells a mining's review records from a "
         "copy's: it serves no row"
     ),
+    "server.memory.store.decision_purge:versions_stating": (
+        "the decision cascade's read of the memory versions of an extractor's decision key "
+        "under the namespace's derived shadow that state a text a privacy removal takes, "
+        "whatever their labels: a worker's read with no caller, whose versions the cascade "
+        "redacts and whose content hashes it compares with the row there; it returns version "
+        "numbers and hashes, never text, and a version it left out would keep a removed text "
+        "in that history"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.decision_moves:keys_of_ids",
@@ -1659,6 +1668,13 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.records:held_decision_record_history": (
         "the decision extraction reads every record of a key it may write over, so a hidden "
         "record never reopens a decision a person deleted"
+    ),
+    "server.memory.store.records:writer_versions": (
+        "with `every_name` alone: a person erasure judges and scrubs every version of a "
+        "decision it reaches under both names of the namespace, since a labelled write "
+        "stores versions in the derived shadow and one left unread keeps the person's text; "
+        "it returns each version's writer, key, number, content hash and actor, never its "
+        "text, to the erasure alone"
     ),
     "server.memory.domain.search_sql:label_of": (
         "only with no loader installed or bound (unit tests, the CLI), where "

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from annotated_types import Le
 
 from server.core import (
     ch,
@@ -57,6 +58,7 @@ from server.knowledge.domain.org_lists import SummedVersion
 from server.knowledge.store import access_groups, pg_legal_holds, vector_codes
 from server.knowledge.store import org_lists as org_lists_store
 from server.settings import settings
+from server.settings.catalog import KnowledgeSettings
 from server.workers import pass_context
 from server.workers.registry import pass_deadline_seconds, worker_spec
 
@@ -92,16 +94,29 @@ def _schema_columns() -> dict[str, set[str]]:
 def test_every_masked_table_is_a_content_table_keyed_by_version() -> None:
     columns = _schema_columns()
     shard_tables = {s.table for s in census.CONTENT_SHARD_SUBSTRATES}
-    assert set(census.CONTENT_MASKS) <= shard_tables
-    for table in store.MASKED:
+    assert {*census.CONTENT_MASKS, *census.CONTENT_DAILY_MASKS} <= shard_tables
+    for table in {**store.MASKED, **store.DAILY_MASKED}:
         doc = "doc_key8" if table in POSTING_TABLES else "doc_key"
         assert {doc, "content_version"} <= columns[table], table
     # Plaintext derived from a version's text, held keys and the moved per-document tables.
-    derived = {"vector_codes", "chunk_terms", "postings", "pair_postings", "vectors"}
+    derived = {"vector_codes", "chunk_terms", "vectors"}
     assert derived | {"held_keys"} <= set(store.MASKED)
-    # A chunk's pairs go with the versions its postings go with.
-    assert store.MASKED["pair_postings"] == store.MASKED["postings"]
     assert {f"content.{t}" for t in census.CONTENT_MOVED} <= set(census.CONTENT_MASKS)
+    # Postings and pairs go with the daily step alone, every ended version's, and a chunk's
+    # pairs with the versions its postings go with.
+    assert set(store.DAILY_MASKED) == set(POSTING_TABLES)
+    assert not set(store.MASKED) & set(store.DAILY_MASKED)
+    ended = ("superseded", "deleted", "erased", "withdrawn")
+    assert store.DAILY_MASKED == dict.fromkeys(POSTING_TABLES, ended)
+    assert store.DAILY_STATES == set(ended)
+    # The census rows' user step: the daily step for both tables, the hourly run for the
+    # others.
+    rows = {s.table: s for s in census.CONTENT_SHARD_SUBSTRATES}
+    for table, row in rows.items():
+        if row.user_pred is not None and table != "content.hold_waits":
+            daily = table.removeprefix("content.") in POSTING_TABLES
+            assert row.user_step == (census.CONTENT_DAILY_MASK if daily else census.CONTENT_MASK)
+    assert census.CONTENT_DAILY_MASK == "content.daily_mask"
     # A dropped namespace leaves every table but its `placement` row and the pass's own.
     assert set(store.DROPPED) == set(columns) - {"placement", "pass_sets"}
     assert store.PATCHED <= set(store.DROPPED) and store.SEALED <= set(store.DROPPED)
@@ -166,10 +181,71 @@ def test_a_delete_that_takes_deleted_versions_leaves_those_restored_or_being_res
     assert {t for t, s in store.MASKED.items() if store.DELETED in s} == {
         "vector_codes",
         "chunk_terms",
-        "postings",
-        "pair_postings",
         "embed_queue",
     }
+
+
+async def test_the_daily_delete_reads_the_handed_runs_keys_of_every_ended_state() -> None:
+    """Fails when the daily step's delete reads one run alone, leaves out an ended state or
+    the restore check, or reads a posting by its full key."""
+    sent: list[tuple[str, dict[str, Any], Any]] = []
+
+    class _Client:
+        async def execute(self, sql: str, params: dict[str, Any], **kw: Any) -> None:
+            sent.append((sql, params, kw.get("settings")))
+
+    client: Any = _Client()
+    for table in POSTING_TABLES:
+        sent.clear()
+        await store.mask_handed(client, table, [3, 5], cutoff=NOW)
+        [(sql, params, settings_)] = sent
+        assert sql.startswith(f"/* content:postings_mask */ DELETE FROM {table} WHERE ")
+        assert "(org_id, ns_id, doc_key8, content_version) IN (SELECT org_id, ns_id, " in sql
+        # The keys, the restore check's versions and its markers' namespaces: all of the
+        # handed runs'.
+        assert sql.count("run IN {runs:Array(UInt64)}") == 3
+        assert "run = {run:UInt64}" not in sql and "dropping" not in sql
+        assert "HAVING toString(argMax(state, head_version)) = 'live'" in sql
+        assert params == {
+            "runs": [3, 5],
+            "states": ["deleted", "erased", "superseded", "withdrawn"],
+            "marker_cutoff": NOW,
+        }
+        assert settings_ == {"allow_nondeterministic_mutations": 1}
+    # An hourly run's delete reads its own run alone, as before.
+    hourly = store.mask_sql("vector_codes", ("deleted",), dropping=False)
+    assert hourly.count("run = {run:UInt64}") == 3 and "runs" not in hourly
+    params = store.mask_params(("deleted",), NOW, run=7)
+    assert params == {"run": 7, "states": ["deleted"], "marker_cutoff": NOW}
+
+
+async def test_a_handed_row_goes_in_its_runs_partition() -> None:
+    """Fails when a run's `handed` row lands outside the run's partition, which the step's
+    drop then leaves, or when the step reads its runs by another key than org and namespace
+    0."""
+    inserted: list[tuple[str, list[dict[str, Any]]]] = []
+    read: list[str] = []
+
+    class _Client:
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            inserted.append((table, rows))
+
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            read.append(sql)
+            return [{"run": 17}, {"run": 42}]
+
+    client: Any = _Client()
+    await store.hand_over(client, 42)
+    [(table, [handed])] = inserted
+    assert table == "pass_sets"
+    assert (handed["run"], handed["kind"]) == (42, "handed")
+    assert (handed["org_id"], handed["ns_id"], handed["content_version"]) == (0, 0, 0)
+    assert await store.handed_runs(client) == [17, 42]
+    [sql] = read
+    assert sql.endswith(
+        "SELECT DISTINCT run FROM pass_sets "
+        "WHERE org_id = 0 AND ns_id = 0 AND kind = 'handed' ORDER BY run"
+    )
 
 
 async def test_a_run_stages_the_markers_whose_restores_can_no_longer_land() -> None:
@@ -246,6 +322,8 @@ class _Shard:
         self.kind = "pooled"
         # Orgs being deleted, whose `dropping` rows a pooled shard's run drops.
         self.retiring: list[str] = []
+        # The runs that handed their keys to the daily step, with a partition left.
+        self.handed: list[int] = []
 
 
 def mark(entry: Entry, pass_: str, at: datetime, **kw: Any) -> store.Mark:
@@ -337,8 +415,17 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     monkeypatch.setattr(store, "forget_org_lists", forget_org_lists)
     monkeypatch.setattr(store, "summed_versions", summed_versions)
     monkeypatch.setattr(org_lists_store, "holders", holders)
-    for name in ("stage", "mask", "drop_run", "write_marks", "forget_placements"):
+    for name in (
+        "stage",
+        "mask",
+        "drop_run",
+        "write_marks",
+        "forget_placements",
+        "hand_over",
+        "mask_handed",
+    ):
         monkeypatch.setattr(store, name, recorder(name))
+    monkeypatch.setattr(store, "handed_runs", recorder("handed_runs", lambda: list(s.handed)))
     monkeypatch.setattr(store, "forget_restores", recorder("forget_restores"))
     monkeypatch.setattr(store, "staged", recorder("staged", lambda: dict(s.kinds)))
     monkeypatch.setattr(store, "new_run", lambda: 42)
@@ -382,7 +469,7 @@ async def test_the_passes_take_nothing_while_the_cell_gate_is_shut(
     assert await cm.placements("shard-5", 5) == cm.Placements([], [], [])
 
 
-async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advances(
+async def test_a_run_stages_once_deletes_per_table_then_hands_its_keys_over_and_advances(
     shard: _Shard,
 ) -> None:
     shard.marks[(7, 11, store.MASKING)] = mark(TEAM, store.MASKING, NOW - timedelta(hours=1))
@@ -409,8 +496,11 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
     assert masks["heads"] == (["head"], True)
     assert masks["segments"] == (["erased"], True)
     assert masks["term_df"] == ([], True)
+    # The dropped namespace's postings and pairs go in this run; the erased versions' with
+    # the daily step.
+    assert masks["postings"] == masks["pair_postings"] == ([], True)
     # The dropped namespace's restore markers, logs, org lists' records on the shard, leases
-    # and `dropped` row, the run's partition, then the watermarks, last.
+    # and `dropped` row, the run's keys handed to the daily step, then the watermarks, last.
     after = names[names.index("mask") + len(masks) :]
     assert after == [
         "forget_restores",
@@ -419,9 +509,10 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
         "forget_leases",
         "placement",
         "forget_placements",
-        "drop_run",
+        "hand_over",
         "write_marks",
     ]
+    assert _named(shard.calls, "hand_over") == [("hand_over", (42,), {})]
     [forgotten] = _named(shard.calls, "forget_restores")
     assert forgotten[1] == ({(7, 10)},)
     [records] = _named(shard.calls, "forget_org_lists")
@@ -443,6 +534,7 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
         "subtracted": 0,
         "retired": 0,
         "summed": 0,
+        "daily_runs": 0,
     }
 
 
@@ -459,8 +551,8 @@ async def test_deleted_versions_go_in_each_tables_one_delete_and_stop_no_writer(
     masks = {c[1][0]: c[1][2] for c in _named(shard.calls, "mask")}
     taken = {"deleted", "erased"}
     assert list(masks) == [t for t in store.DROPPED if taken & set(store.MASKED.get(t, ()))]
-    assert masks["vector_codes"] == ["deleted", "erased"]
-    assert masks["postings"] == ["deleted", "erased"] and masks["vectors"] == ["erased"]
+    assert masks["vector_codes"] == ["deleted", "erased"] and masks["vectors"] == ["erased"]
+    assert not set(masks) & set(POSTING_TABLES)
     assert result.deletes == len(masks)
     [written] = _named(shard.calls, "write_marks")
     assert [r["ns_id"] for r in written[1][0]] == [11] and result.training == 1
@@ -507,7 +599,7 @@ async def test_an_orgs_lists_lose_erased_members_before_the_deletes_and_gain_rel
     ]
     last_mask = max(i for i, n in enumerate(names) if n == "mask")
     assert last_mask < names.index("retire") < names.index("sum_relisted")
-    assert names.index("sum_relisted") < names.index("drop_run")
+    assert names.index("sum_relisted") < names.index("hand_over")
     states = [s for s in store.MASKED["vector_codes_org"] if s in shard.kinds]
     reads = _named(shard.calls, "summed_versions")
     assert [c[1] for c in reads] == [(42, states, True)] * 2
@@ -533,6 +625,46 @@ async def test_a_failed_delete_drops_nothing_and_advances_no_watermark(shard: _S
     names = [c[0] for c in shard.calls]
     assert "drop_run" not in names and "write_marks" not in names
     assert "placement" not in names and "forget_cell_rows" not in names
+    # Nor does it hand its keys over: the daily step never reads a run still deleting.
+    assert "hand_over" not in names
+
+
+@pytest.mark.parametrize(
+    "kinds",
+    [
+        {"superseded": 2},
+        {"deleted": 1, "head": 1},
+        {"erased": 1, "head": 2},
+        {"withdrawn": 3},
+        {"superseded": 1, "deleted": 1, "erased": 1, "withdrawn": 1, "head": 1},
+    ],
+)
+async def test_a_run_hands_the_postings_of_its_ended_versions_to_the_daily_step(
+    shard: _Shard, kinds: dict[str, int]
+) -> None:
+    """Fails when an hourly run sends a posting table a delete for an ended version, drops
+    the partition the daily step reads its keys from, or hands its keys over before one of
+    its deletes returned."""
+    shard.placed = shard.placed[:2]
+    shard.kinds = kinds
+    await cm.mask_shard(5, cm.Result())
+    names = [c[0] for c in shard.calls]
+    assert not {c[1][0] for c in _named(shard.calls, "mask")} & set(POSTING_TABLES)
+    assert "drop_run" not in names
+    assert _named(shard.calls, "hand_over") == [("hand_over", (42,), {})]
+    last_mask = max(i for i, n in enumerate(names) if n == "mask")
+    assert last_mask < names.index("hand_over") < names.index("write_marks")
+
+
+@pytest.mark.parametrize("kinds", [{"head": 2}, {"dropping": 1}, {"head": 1, "dropping": 1}])
+async def test_a_run_that_staged_no_ended_version_drops_its_partition(
+    shard: _Shard, kinds: dict[str, int]
+) -> None:
+    shard.kinds = kinds
+    await cm.mask_shard(5, cm.Result())
+    names = [c[0] for c in shard.calls]
+    assert "hand_over" not in names
+    assert names.index("drop_run") < names.index("write_marks")
 
 
 async def test_a_run_with_no_ended_version_sends_no_delete(shard: _Shard) -> None:
@@ -638,6 +770,119 @@ def test_the_orphan_lag_covers_a_lease_past_its_renewal_and_the_send_bound() -> 
     assert cm.orphan_lag_s() >= 2 * settings.content_writer_lease_ttl_seconds
 
 
+# -- the daily step ------------------------------------------------------------------------
+
+
+async def test_the_daily_step_deletes_the_handed_runs_keys_then_drops_their_partitions(
+    shard: _Shard,
+) -> None:
+    """Fails when the step sends more than one delete a posting table, counts the restore
+    markers from another cutoff than a run's, or drops a partition or writes its mark before
+    both deletes returned."""
+    shard.handed = [17, 42]
+    assert await cm.mask_postings("shard-5", NOW) == 2
+    names = [c[0] for c in shard.calls]
+    assert names == [
+        "handed_runs",
+        *["mask_handed"] * len(POSTING_TABLES),
+        "drop_run",
+        "drop_run",
+        "write_marks",
+    ]
+    deletes = _named(shard.calls, "mask_handed")
+    assert [c[1] for c in deletes] == [(t, [17, 42]) for t in POSTING_TABLES]
+    upto = NOW - timedelta(seconds=settings.knowledge_content_recount_settle_s)
+    cutoff = upto - timedelta(seconds=cm.orphan_lag_s())
+    assert {c[2]["cutoff"] for c in deletes} == {cutoff}
+    assert [c[1] for c in _named(shard.calls, "drop_run")] == [(17,), (42,)]
+    [written] = _named(shard.calls, "write_marks")
+    assert [(r["org_id"], r["ns_id"], r["pass"], r["watermark"]) for r in written[1][0]] == [
+        (0, 0, store.POSTINGS, NOW)
+    ]
+
+
+async def test_a_failed_daily_delete_drops_nothing_and_the_next_step_names_the_same_runs(
+    shard: _Shard,
+) -> None:
+    shard.handed = [17, 42]
+    shard.fail_on = "mask_handed"
+    with pytest.raises(RuntimeError):
+        await cm.mask_postings("shard-5", NOW)
+    names = [c[0] for c in shard.calls]
+    assert "drop_run" not in names and "write_marks" not in names
+    shard.fail_on = None
+    shard.calls.clear()
+    assert await cm.mask_postings("shard-5", NOW) == 2
+    assert [c[1][1] for c in _named(shard.calls, "mask_handed")] == [[17, 42]] * 2
+
+
+async def test_a_daily_step_with_no_handed_run_sends_no_delete(shard: _Shard) -> None:
+    assert await cm.mask_postings("shard-5", NOW) == 0
+    assert [c[0] for c in shard.calls] == ["handed_runs", "write_marks"]
+
+
+def test_a_missed_daily_step_leaves_the_next_two_days_before_the_keys_ttl() -> None:
+    """Fails when two of the longest `content_compaction_interval_hours` may come within two
+    days of the TTL of `pass_sets`: on a shard whose step one pass missed, such as one the
+    compaction worker's cursor had no room to retry, the runs handed just after its last
+    step would lose their keys before the next pass's step reads them."""
+    text = (ROOT / "schemas" / "content_schema.sql").read_text()
+    table = text[text.index("CREATE TABLE pass_sets") :]
+    ttl = re.search(r"TTL toDateTime\(ins_time\) \+ toIntervalDay\((\d+)\)", table)
+    assert ttl is not None
+    field = KnowledgeSettings.model_fields["content_compaction_interval_hours"]
+    longest = next(m.le for m in field.metadata if isinstance(m, Le))
+    assert 2 * longest + 48 <= int(ttl[1]) * 24
+
+
+@pytest.mark.parametrize("reclaim", [False, True])
+async def test_with_reclaim_off_the_masking_pass_runs_the_daily_step_once_an_interval(
+    shard: _Shard, monkeypatch: pytest.MonkeyPatch, reclaim: bool
+) -> None:
+    """Fails when the masking pass leaves the handed keys for good while no compaction pass
+    runs, runs the step more often than the compaction pass would, or runs it at all beside
+    the compaction pass."""
+    monkeypatch.setattr(settings, "erasure_reclaim_enabled", reclaim)
+    shard.placed = shard.placed[:2]
+    shard.kinds = {"deleted": 1}
+    shard.handed = [42]
+    result = await cm.run([5])
+    daily = _named(shard.calls, "handed_runs")
+    assert (len(daily), result.daily_runs) == ((0, 0) if reclaim else (1, 1))
+    if not reclaim:
+        # After the shard's own run, whose keys it takes.
+        names = [c[0] for c in shard.calls]
+        assert names.index("hand_over") < names.index("handed_runs")
+    interval = settings.content_compaction_interval_hours
+    for since, due in ((timedelta(hours=1), False), (timedelta(hours=interval), True)):
+        _shard_marks(shard, postings=NOW - since)
+        shard.calls.clear()
+        result = await cm.run([5])
+        ran = bool(_named(shard.calls, "handed_runs"))
+        assert ran == (due and not reclaim) and result.daily_runs == int(ran)
+
+
+async def test_a_shard_run_and_its_daily_step_fail_apart(
+    shard: _Shard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a shard's failed run skips its daily step, or a failed daily step fails
+    the shard's run."""
+    monkeypatch.setattr(settings, "erasure_reclaim_enabled", False)
+    shard.placed = shard.placed[:2]
+    shard.kinds = {"deleted": 1}
+    shard.handed = [17]
+    shard.fail_on = "mask"
+    result = await cm.run([5])
+    assert result.shards == 0 and result.daily_runs == 1
+    shard.fail_on = "mask_handed"
+    shard.calls.clear()
+    result = await cm.run([5])
+    assert result.shards == 1 and result.daily_runs == 0
+    # Its runs wait for the next step: no partition dropped, no `postings` mark.
+    written = [r["pass"] for c in _named(shard.calls, "write_marks") for r in c[1][0]]
+    assert "drop_run" not in [c[0] for c in shard.calls] and store.POSTINGS not in written
+
+
 # -- the compaction pass -------------------------------------------------------------------
 
 
@@ -667,6 +912,8 @@ class _Compaction:
         self.writer_replicas = 1
         self.answering: list[int | Exception] = []
         self.replicas = 2
+        # The daily steps the runs sent, which a case that reads their statements sends.
+        self.daily = 0
 
 
 @pytest.fixture
@@ -747,6 +994,12 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     monkeypatch.setattr(content_writer, "hand_back", hand_back)
     monkeypatch.setattr(content_holds, "forget_done_waits", forget_done_waits)
     monkeypatch.setattr(settings, "content_compaction_part_batch", 2)
+
+    async def mask_postings(_c: Any, _now: datetime) -> int:
+        k.daily += 1
+        return 0
+
+    monkeypatch.setattr(cc, "mask_postings", mask_postings)
     return k
 
 
@@ -947,6 +1200,171 @@ async def test_patch_parts_are_rewritten_a_batch_at_a_time_and_sealed_masks_left
     assert compaction.calls[-1] == ("forced_merge", 5, [11, 12])
 
 
+async def test_a_run_sends_the_daily_deletes_first_whatever_the_writer_replicas(
+    shard: _Shard, compaction: _Compaction, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the daily step runs after a rewrite statement, so the rewrite leaves its
+    masks for the next bound, when it waits for a writer replica, or when a look that
+    retries a waiting rewrite runs it."""
+    monkeypatch.setattr(cc, "mask_postings", cm.mask_postings)
+    calls = compaction.calls
+
+    async def handed_runs(_c: Any) -> list[int]:
+        return [17]
+
+    async def mask_handed(_c: Any, table: str, runs: Any, **_kw: Any) -> None:
+        calls.append(("mask_handed", (table, runs), {}))
+
+    monkeypatch.setattr(store, "handed_runs", handed_runs)
+    monkeypatch.setattr(store, "mask_handed", mask_handed)
+    _shard_marks(shard, rewrite=_DUE, space=NOW)
+    result = await _compacted(5, 24)
+    names = [c[0] for c in calls]
+    assert names[: len(POSTING_TABLES) + 1] == [*["mask_handed"] * len(POSTING_TABLES), "drop_run"]
+    assert names.index("drop_run") < names.index("rewrite_patched")
+    assert result.daily_runs == 1 and _rewrite_marked(compaction)
+
+    # A writer replica down: the deletes go all the same, and the rewrite waits.
+    compaction.writer_replicas, compaction.replicas = 2, 1
+    calls.clear()
+    result = await _compacted(5, 24)
+    assert [c[0] for c in calls][:2] == ["mask_handed", "mask_handed"]
+    assert result.daily_runs == 1 and result.deferred == {5: _BOUND_ENDED}
+    # The look that retries the rewrite runs no daily step.
+    calls.clear()
+    compaction.replicas = 2
+    await cc.rewrite_shard(5, cc.Result(), datetime.fromtimestamp(_BOUND_ENDED, UTC))
+    assert "mask_handed" not in [c[0] for c in calls] and _rewrite_marked(compaction)
+
+
+async def test_a_daily_step_that_fails_fails_the_shard_once_the_rest_of_its_run_went_on(
+    shard: _Shard,
+    compaction: _Compaction,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when the daily step's failure skips a later step of the shard's run, whose
+    bounds do not wait on posting deletes, or leaves the shard out of the failed ones, so
+    no look runs the step again and its runs wait a whole interval more for the next
+    pass, by when the TTL can have taken their keys; when the shard's failure does not name
+    the step, or the step's cause goes unlogged once a later step fails too; or when a look
+    while the step keeps failing rewrites the shard the pass rewrote."""
+    started = NOW - timedelta(minutes=30)
+    last_step = started - timedelta(hours=24)
+    _shard_marks(shard, rewrite=_DUE, space=NOW - timedelta(days=30), postings=last_step)
+    fails = True
+    notes: list[tuple[str, str]] = []
+
+    async def mask_postings(_c: Any, now: datetime) -> int:
+        compaction.calls.append(("mask_postings",))
+        if fails:
+            raise RuntimeError("memory limit exceeded")
+        _shard_marks(shard, postings=now)
+        return 1
+
+    async def serving_shards() -> list[int]:
+        return [5]
+
+    async def bounds(shards: Any) -> dict[int, int]:
+        return dict.fromkeys(shards, 24)
+
+    def note_failure(e: BaseException, what: str = "") -> None:
+        notes.append((what, str(e)))
+
+    monkeypatch.setattr(cc, "mask_postings", mask_postings)
+    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(cc, "_bounds", bounds)
+    monkeypatch.setattr(pass_context, "note_failure", note_failure)
+    with caplog.at_level("WARNING", logger=cc.log.name):
+        result = await cc.run()
+    names = [c[0] for c in compaction.calls]
+    for step in ("erased_in", "unreferenced_now", "forget_done_waits", "rewrite_patched"):
+        assert step in names, step
+    assert names[-1] == "forced_merge" and _rewrite_marked(compaction)
+    assert (result.daily_runs, result.shards, result.failed) == (0, 0, [5])
+    assert notes == [("content shard 5", "daily step failed")]
+    assert [r.getMessage() for r in caplog.records] == [
+        "content compaction: shard 5's daily step failed: memory limit exceeded",
+        "content compaction: shard 5 left for the next look: daily step failed",
+    ]
+
+    async def forget_done_waits(_c: Any, _before: datetime) -> int:
+        raise ConnectionError("shard went away")
+
+    # A later step that fails leaves the run first: the step's cause is still logged.
+    notes.clear()
+    caplog.clear()
+    with monkeypatch.context() as m, caplog.at_level("WARNING", logger=cc.log.name):
+        m.setattr(content_holds, "forget_done_waits", forget_done_waits)
+        result = await cc.retry(result.failed, result.deferred, started)
+    assert result.failed == [5] and notes == [("content shard 5", "shard went away")]
+    assert [r.getMessage() for r in caplog.records] == [
+        "content compaction: shard 5's daily step failed: memory limit exceeded",
+        "content compaction: shard 5 left for the next look: shard went away",
+    ]
+    # The pass rewrote the shard: each look runs the step again, and no rewrite.
+    _shard_marks(shard, rewrite=NOW)
+    for _ in range(2):
+        compaction.calls.clear()
+        result = await cc.retry(result.failed, result.deferred, started)
+        assert ("mask_postings",) in compaction.calls and not _rewrites(compaction)
+        assert (result.daily_runs, result.shards, result.failed) == (0, 0, [5])
+    # The look whose step goes through leaves what it deleted to the shard's next rewrite.
+    fails = False
+    compaction.calls.clear()
+    result = await cc.retry(result.failed, result.deferred, started)
+    assert ("mask_postings",) in compaction.calls and not _rewrites(compaction)
+    assert (result.daily_runs, result.shards, result.failed) == (1, 1, [])
+
+
+async def test_a_look_runs_the_daily_step_of_a_failed_shard_whose_pass_did_not(
+    shard: _Shard, compaction: _Compaction, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a look at a shard the pass failed before its daily step rewrites the
+    shard without it, leaving the pass's handed runs to the next pass, or when each look at
+    a shard whose step and rewrite went through sends the daily deletes or the rewrite
+    again."""
+    started = NOW - timedelta(minutes=30)
+    _shard_marks(shard, rewrite=_DUE, space=NOW, postings=started - timedelta(hours=24))
+    reachable = content_directory.writer_client
+    calls = 0
+
+    async def writer_client(shard_id: int) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ConnectionError("shard unreachable")
+        return await reachable(shard_id)
+
+    async def mask_postings(c: Any, now: datetime) -> int:
+        compaction.calls.append(("mask_postings",))
+        _shard_marks(shard, postings=now)
+        return 1
+
+    async def serving_shards() -> list[int]:
+        return [5]
+
+    async def bounds(shards: Any) -> dict[int, int]:
+        return dict.fromkeys(shards, 24)
+
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(cc, "mask_postings", mask_postings)
+    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(cc, "_bounds", bounds)
+    assert (await cc.run()).failed == [5] and not compaction.calls
+    result = await cc.retry([5], {}, started)
+    names = [c[0] for c in compaction.calls]
+    assert result.daily_runs == 1 and names.index("mask_postings") < names.index("rewrite_patched")
+    # The step and the rewrite went through since the pass started: a later look runs the
+    # rest alone.
+    _shard_marks(shard, rewrite=NOW)
+    compaction.calls.clear()
+    result = await cc.retry([5], {}, started)
+    names = [c[0] for c in compaction.calls]
+    assert result.daily_runs == 0 and "mask_postings" not in names and "forced_merge" in names
+    assert not _rewrites(compaction)
+
+
 def _shard_marks(shard: _Shard, **at: datetime) -> None:
     for pass_, when in at.items():
         shard.marks[(0, 0, pass_)] = mark(replace(TEAM, org_id=0, ns_id=0), pass_, when)
@@ -1065,13 +1483,13 @@ async def test_a_look_that_retries_a_waiting_rewrite_runs_the_rewrite_alone(
     monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
     waiting = {5: _BOUND_ENDED}
     for _ in range(3):
-        result = await cc.retry([], waiting)
+        result = await cc.retry([], waiting, NOW)
         assert result.deferred == waiting and result.shards == 1
     assert {c[0] for c in compaction.calls} == {"masked_tables", "patched_parts", "replicas"}
     assert _rewrites(compaction) == ["replicas"] * 3
     # Both answer: the rewrite runs, and the look runs nothing else.
     compaction.replicas = 2
-    result = await cc.retry([], waiting)
+    result = await cc.retry([], waiting, NOW)
     assert result.deferred == {} and result.statements == 4 and _rewrite_marked(compaction)
     assert {c[0] for c in compaction.calls} == {
         "replicas",
@@ -1089,8 +1507,8 @@ async def test_a_look_runs_a_failed_shard_whole_and_a_waiting_one_rewrite_alone(
     ran: list[Any] = []
     rewrote: list[tuple[int, datetime]] = []
 
-    async def run(only: Any = None) -> cc.Result:
-        ran.append(only)
+    async def run(only: Any = None, *, since: datetime | None = None) -> cc.Result:
+        ran.append((only, since))
         return cc.Result(shards=len(only))
 
     async def rewrite_shard(shard_id: int, result: cc.Result, ends: datetime) -> None:
@@ -1102,9 +1520,11 @@ async def test_a_look_runs_a_failed_shard_whole_and_a_waiting_one_rewrite_alone(
     monkeypatch.setattr(cc, "run", run)
     monkeypatch.setattr(cc, "rewrite_shard", rewrite_shard)
     monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
-    # 6 failed after its rewrite waited: its whole run again covers it. 9 is no longer served.
-    result = await cc.retry([6], {6: _BOUND_ENDED, 8: _BOUND_ENDED, 9: _BOUND_ENDED})
-    assert ran == [[6]] and rewrote == [(8, datetime.fromtimestamp(_BOUND_ENDED, UTC))]
+    # 6 failed after its rewrite waited: its run again covers it, its daily step only if
+    # none went through since the pass started. 9 is no longer served.
+    started = NOW - timedelta(hours=1)
+    result = await cc.retry([6], {6: _BOUND_ENDED, 8: _BOUND_ENDED, 9: _BOUND_ENDED}, started)
+    assert ran == [([6], started)] and rewrote == [(8, datetime.fromtimestamp(_BOUND_ENDED, UTC))]
     assert result.shards == 2
 
 
@@ -1316,7 +1736,7 @@ async def test_a_shard_whose_run_fails_is_named_and_the_others_compacted(
     async def serving_shards() -> list[int]:
         return [5, 6, 8]
 
-    async def compact_shard(shard_id: int, result: cc.Result, bound_hours: int) -> None:
+    async def compact_shard(shard_id: int, result: cc.Result, bound_hours: int, **_kw: Any) -> None:
         seen.append(shard_id)
         if shard_id == 6:
             raise RuntimeError("unreachable")
@@ -1339,10 +1759,12 @@ async def test_the_compaction_worker_runs_once_an_interval_and_a_failed_shard_at
 ) -> None:
     cursor = {"value": ""}
     ran: list[Any] = []
+    since: list[datetime | None] = []
     failing = [6]
 
-    async def run(only: Any = None) -> cc.Result:
+    async def run(only: Any = None, **kw: Any) -> cc.Result:
         ran.append(only)
+        since.append(kw.get("since"))
         return cc.Result(failed=[s for s in failing if only is None or s in only])
 
     monkeypatch.setattr(cc, "run", run)
@@ -1350,9 +1772,12 @@ async def test_the_compaction_worker_runs_once_an_interval_and_a_failed_shard_at
     monkeypatch.setattr(pass_context, "set_cursor", lambda v: cursor.update(value=v))
     await compaction_worker.run_pass()
     assert ran == [None]
-    # The next look runs the shard that failed, and only it, until its run goes through.
+    # The next look runs the shard that failed, and only it, until its run goes through; its
+    # daily step only if none went through since the pass started.
     await compaction_worker.run_pass()
     assert ran == [None, [6]]
+    started = json.loads(cursor["value"])["started"]
+    assert since == [None, datetime.fromtimestamp(started, UTC)]
     failing.clear()
     await compaction_worker.run_pass()
     await compaction_worker.run_pass()
@@ -1375,7 +1800,7 @@ async def test_a_shard_whose_rewrite_waits_for_a_writer_replica_is_tried_at_each
     rewrote: list[int] = []
     failing, waiting = [6], {8: 1_780_000_000}
 
-    async def run(only: Any = None) -> cc.Result:
+    async def run(only: Any = None, **_kw: Any) -> cc.Result:
         ran.append(only)
         return cc.Result(
             failed=[s for s in failing if only is None or s in only],
@@ -1434,11 +1859,11 @@ async def test_a_full_cursor_keeps_each_look_off_a_pass_over_every_shard(
     ran: list[Any] = []
     waiting = {s: 1_780_000_000 for s in range(1, 300)}
 
-    async def run(only: Any = None) -> cc.Result:
+    async def run(only: Any = None, **_kw: Any) -> cc.Result:
         ran.append(only)
         return cc.Result(deferred=dict(waiting))
 
-    async def retry(failed: Any, deferred: Any) -> cc.Result:
+    async def retry(failed: Any, deferred: Any, _started: datetime) -> cc.Result:
         ran.append(sorted(deferred))
         return cc.Result(deferred=dict(deferred))
 

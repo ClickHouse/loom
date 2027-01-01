@@ -666,15 +666,9 @@ def test_a_write_that_stores_only_a_stricter_class_is_recorded_as_new_text_is(
     async def nothing(*_: Any, **__: Any) -> None:
         return None
 
-    async def open_scope(*_: Any, **__: Any) -> label_scope.LabelScope:
-        # A scope that read the namespace whole: bulk_add refuses a short one before it writes.
-        return label_scope.LabelScope(targets=("n",))
-
     monkeypatch.setattr(kh.audit, "emit", emit)
     monkeypatch.setattr(kh.audit, "emit_unawaited", emit)
     monkeypatch.setattr(write_labels, "record_write", nothing)
-    monkeypatch.setattr(kh, "write_scope", open_scope)
-    monkeypatch.setattr(kh.label_scope, "scope", nothing)
     answers = []
     for sent, declared in ((TEXT, "imported"), ("second text", None)):
         store = _aged(monkeypatch)

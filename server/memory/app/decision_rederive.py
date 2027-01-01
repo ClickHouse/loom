@@ -51,11 +51,17 @@ from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError, PreconditionFailedError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.domain.removals import privacy_removal, removal_id_for
+from server.knowledge.domain.removals import TERMS_CAUSES, privacy_removal, removal_id_for
 from server.knowledge.domain.slack import channel_of
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.llm import customer
-from server.memory.app import decision_current, decision_gates, decision_purge, labels
+from server.memory.app import (
+    decision_current,
+    decision_gates,
+    decision_lineage,
+    decision_purge,
+    labels,
+)
 from server.memory.app import decision_lineage_write as placing
 from server.memory.app import decisions as svc
 from server.memory.app.decision_review import review_lease
@@ -917,7 +923,10 @@ async def _expire_key(org: str, key: MemoryKey, rows: Sequence[Rederivation]) ->
     those still pending as read, with the memory versions their rows say held the words
     the removal took (`Rederivation.scrub`); how many rows turned `purged`. A decision
     gone meanwhile ends them `GONE`. A decision left with no version, or whose row cannot
-    move to the version left (`_settled`), is purged whole; once that purge deleted its
+    move to the version left (`_settled`), is purged whole, under both names of its key
+    unless a person or a process stands behind its row under the other name
+    (`_kept_under_other_name`), whose history first loses the decision's texts as before
+    the cascade's delete under such a row (`_redacted_there`); once that purge deleted its
     pending rows, they are written again `purged`, so the removal's counts keep them."""
     from server.memory.app import decision_versions_read
 
@@ -946,12 +955,74 @@ async def _expire_key(org: str, key: MemoryKey, rows: Sequence[Rederivation]) ->
         )
         if plan.current is not None and await _settled(org, key, head, plan):
             return await _purged(org, key, left)
+    kept, there = await _kept_under_other_name(org, key, left[0].cause)
+    if kept is None:
+        return 0  # the author of the row under the other name not read: a later pass
+    if there is not None and not await _redacted_there(org, key, there):
+        return 0  # a version of the kept row's history left: tried again by a later pass
     await decision_purge.purge_decisions(
-        org, [key], cause=left[0].cause, pass_id=f"{WORKER}:{left[0].removal_id}", vectors="now"
+        org,
+        [key],
+        cause=left[0].cause,
+        pass_id=f"{WORKER}:{left[0].removal_id}",
+        vectors="now",
+        other_name=not kept,
     )
     if await _unmoved(org, key, left):
         return 0  # the purge did not reach the rows yet: tried again by a later pass
     return await _purged(org, key, left)
+
+
+async def _kept_under_other_name(
+    org: str, key: MemoryKey, cause: str
+) -> tuple[bool | None, MemoryRow | None]:
+    """Whether a person or a process stands behind the served row of the decision `key`
+    under the key's other name, where a labelled write stored it (`frozen_by`), for a
+    removal whose `cause` is not a provider's terms, with that row when one does. The plan
+    the expiry's rows came from may have read the namespace's row alone (a build that read
+    no other name, or a freeze written since), so the expiry's purge leaves that row, as
+    the cascade keeps it (R8). None when the author of the row's content was not read: the
+    frozen rule is never guessed."""
+    if cause in TERMS_CAUSES:
+        return False, None
+    ident = (org, *key)
+    row = (await decision_purge.heads_under_other_name([ident])).get(ident)
+    if row is None or not decision_lineage.served(row):
+        return False, None
+    author = (await decision_lineage.content_authors_of(org, key[0], [row])).get(key[4])
+    if author is None:
+        return None, None
+    edges = await decision_current.key_edges(org, key, str(row.memory_id))
+    kept = next((e for e in edges if e.state == "kept"), None)
+    if decision_lineage.frozen_by(row, kept, content_author=author) == "":
+        return False, None
+    return True, row
+
+
+async def _redacted_there(org: str, key: MemoryKey, row: MemoryRow) -> bool:
+    """Whether the purge of the whole decision `key` may take the namespace's name alone
+    under `row`, the row a person or a process keeps under the key's other name: the memory
+    versions of that row's history that state a text the purge takes
+    (`decision_purge.whole_texts`) redacted, none left. A strip an earlier build queued,
+    which read no other name, or a plan's redaction there still waiting at the deadline,
+    leaves such a version. A version the redaction refuses as the row's live head, which
+    only a head written there since the read can be, ends the wait, logged and noted a
+    failure of the pass, as in the cascade's redaction
+    (`decision_cascade_acts._redact_there`)."""
+    texts = await decision_purge.whole_texts(org, key, row)
+    found = await decision_purge.stating_under_other_name(
+        org, key, texts.goes, scrubbed=texts.scrubbed, keeping=texts.keeping
+    )
+    out = await decision_purge.redact_other_name(
+        org, key, texts.goes, found=found, scrubbed=texts.scrubbed, keeping=texts.keeping
+    )
+    if out.refused:
+        log.warning(
+            "%s: %d version(s) of %s refused under the other name", WORKER, out.refused, key[4]
+        )
+        pass_context.note_failure(RuntimeError("HEAD_REFUSED"), "redact_other_name")
+        return True
+    return not out.left
 
 
 async def _settled(org: str, key: MemoryKey, head: MemoryRow, plan: VersionPlan) -> bool:
