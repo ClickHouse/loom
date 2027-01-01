@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -202,10 +204,13 @@ async def _review_rows(expect: type[Exception] | None = None) -> None:
         await _written(REVIEW)
 
 
-async def _read_rows(monkeypatch: pytest.MonkeyPatch, *, marks_serve: bool = True) -> bool:
-    """`memory.get_by_id` of the decision, then the access rows it leaves: whether the
-    handler went on to judge the read against the history rules, where a stand-in stops
-    it. `marks_serve`: the request's marks let the row be served (`per_item_marks`)."""
+async def _read_rows(
+    monkeypatch: pytest.MonkeyPatch, *, marks_serve: bool = True, head: Any = HEAD
+) -> bool:
+    """`memory.get_by_id` of the decision, its head read as `head`, then the access rows it
+    leaves: whether the handler went on to judge the read against the history rules, where
+    a stand-in stops it. `marks_serve`: the request's marks let the row be served
+    (`per_item_marks`)."""
     import server.memory.store as memory_repo
     from server.memory.app import handlers, id_namespace, per_item_marks
 
@@ -213,7 +218,7 @@ async def _read_rows(monkeypatch: pytest.MonkeyPatch, *, marks_serve: bool = Tru
         return None
 
     async def get_by_id(memory_id: str, *, namespace: str, **kw: Any) -> Any:
-        return HEAD if namespace == MIRROR else None
+        return head if namespace == MIRROR else None
 
     async def served(org: str, namespace: str, rows: Any) -> bool:
         return marks_serve
@@ -236,6 +241,54 @@ async def _read_rows(monkeypatch: pytest.MonkeyPatch, *, marks_serve: bool = Tru
             judged = True
         await _written(READ)
     return judged
+
+
+async def _read_at_rows(monkeypatch: pytest.MonkeyPatch, *, dropped: bool = False) -> None:
+    """`memory.get_by_id` of the decision with a time field, then the access rows it leaves:
+    its read of the key's versions is stopped by a stand-in, or with `dropped` answers that
+    the history drops the row."""
+    from server.memory.app import handlers, id_namespace, past_time
+
+    async def none_of(org: str, memory_id: str, **kw: Any) -> None:
+        return None
+
+    async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> Any:
+        assert (namespace, live) == (MIRROR, True)
+        return ("agent", "-", "-", DECISION_KEY)
+
+    async def read_keys(*args: Any, **kw: Any) -> Any:
+        if not dropped:
+            raise _Judged
+        return SimpleNamespace(answers={DECISION_KEY: SimpleNamespace(dropped=True, row=None)})
+
+    monkeypatch.setattr(id_namespace, "namespace_for_id", none_of)
+    monkeypatch.setattr(handlers, "_history_namespace_of_id", none_of)
+    monkeypatch.setattr(past_time, "key_of_id", key_of_id)
+    monkeypatch.setattr(past_time, "read_keys", read_keys)
+    read = MemoryGetByIdInput(org=ORG, memory_id=DECISION_ID)
+    with _call():
+        if dropped:
+            assert not (await handlers._memory_get_by_id_at(read, Instants("record", 1))).found
+        else:
+            with pytest.raises(_Judged):
+                await handlers._memory_get_by_id_at(read, Instants("record", 1))
+        await _written(READ)
+
+
+async def _moved_review_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A review's lookup of the decision by its id, whose head is gone by the time its
+    reads are made under the lease (`decision_review._head_reads`), then the access rows
+    it leaves."""
+
+    async def review_reads(row: Any, collection: str) -> Any:
+        return SimpleNamespace(head=None)
+
+    monkeypatch.setattr(decision_review, "_review_reads", review_reads)
+    with _call():
+        row, collection = await decision_review._reviewed_row(ORG, DECISION_ID)
+        with pytest.raises(NotFoundError):
+            await decision_review._head_reads(DECISION_ID, row, collection)
+        await _written(REVIEW)
 
 
 async def _served(monkeypatch: pytest.MonkeyPatch, subject: str, governs: dict[str, str]) -> bool:
@@ -345,14 +398,26 @@ async def test_a_call_the_item_list_refuses_leaves_its_platform_row_to_no_reader
     await _unread(monkeypatch, subject)
 
 
-async def test_a_read_by_id_the_marks_refuse_after_its_list_admits_keeps_the_item_entry(
-    monkeypatch: pytest.MonkeyPatch, stored: dict[str, list[tuple[str, str]]]
+@pytest.mark.parametrize("path", ["marks", "lapsed", "dropped", "moved"])
+async def test_a_call_answered_as_not_found_after_its_list_admits_keeps_the_item_entry(
+    monkeypatch: pytest.MonkeyPatch, stored: dict[str, list[tuple[str, str]]], path: str
 ) -> None:
-    """Fails when `memory.get_by_id` of a per-item decision the item's list admits, then
-    answered as for an id no namespace holds since the request's marks refuse the row,
-    leaves the platform grant's row under the collection without the item's entry."""
+    """Fails when a call by the id of a per-item decision the item's list admits, then
+    answered as for an id no namespace holds, leaves the platform grant's row under the
+    collection without the item's entry: a read whose request's marks refuse the row, a
+    read of a row past its retention, a read with a time field whose history drops the
+    row, and a review whose head is gone under its lease. Such a call leaves no
+    restricted-access row."""
     _reached(monkeypatch, admitted=True, platform=True)
-    assert not await _read_rows(monkeypatch, marks_serve=False)
+    if path == "marks":
+        assert not await _read_rows(monkeypatch, marks_serve=False)
+    elif path == "lapsed":
+        update = {"sensitivity": "high", "expires_at": datetime(2000, 1, 1)}
+        assert not await _read_rows(monkeypatch, head=HEAD.model_copy(update=update))
+    elif path == "dropped":
+        await _read_at_rows(monkeypatch, dropped=True)
+    else:
+        await _moved_review_rows(monkeypatch)
     assert "namespace.restricted_access" not in stored
     ((namespace, subject),) = stored["namespace.platform_access"]
     assert namespace == COLLECTION
@@ -366,30 +431,8 @@ async def test_the_access_rows_of_a_per_item_read_by_id_at_another_time_name_its
     list admits, leaves the collection's access rows under the entry of a call its list
     has not admitted: then no reader, one the item's list admits included, is served the
     access."""
-    from server.memory.app import handlers, id_namespace, past_time
-
     _reached(monkeypatch, admitted=True, platform=True)
-
-    async def none_of(org: str, memory_id: str, **kw: Any) -> None:
-        return None
-
-    async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> Any:
-        assert (namespace, live) == (MIRROR, True)
-        return ("agent", "-", "-", DECISION_KEY)
-
-    async def read_keys(*args: Any, **kw: Any) -> Any:
-        raise _Judged
-
-    monkeypatch.setattr(id_namespace, "namespace_for_id", none_of)
-    monkeypatch.setattr(handlers, "_history_namespace_of_id", none_of)
-    monkeypatch.setattr(past_time, "key_of_id", key_of_id)
-    monkeypatch.setattr(past_time, "read_keys", read_keys)
-    with _call():
-        with pytest.raises(_Judged):
-            await handlers._memory_get_by_id_at(
-                MemoryGetByIdInput(org=ORG, memory_id=DECISION_ID), Instants("record", 1)
-            )
-        await _written(READ)
+    await _read_at_rows(monkeypatch)
     for event in ("namespace.restricted_access", "namespace.platform_access"):
         ((namespace, subject),) = stored[event]
         assert namespace == COLLECTION
@@ -448,6 +491,45 @@ async def test_a_repeat_of_a_stored_answer_that_served_an_item_lists_its_access_
         (_, first), (_, second) = stored[event]
         await _unread(monkeypatch, first)
         assert json.loads(second) == {**subject, "transport": "op"}
+
+
+@pytest.mark.parametrize("refused", [False, True])
+async def test_a_repeat_whose_checks_are_asked_again_lists_their_collection_access_to_no_reader(
+    monkeypatch: pytest.MonkeyPatch, stored: dict[str, list[tuple[str, str]]], refused: bool
+) -> None:
+    """Fails when the platform grant's row that a repeat's checks of the first call's
+    handler leave under the collection (`gates._handler_checks_held`) carries no entry,
+    where the stored answer served a mirrored item: whether the checks all hold or a later
+    one refuses, so the stored answer is not served. The row of another namespace those
+    checks admit is as before."""
+    import server.auth.authz as authz
+    from server.core.idempotency import CacheHit
+    from server.core.label_scope import ItemRef
+    from server.transport import gates
+    from server.transport.gates import Target
+
+    async def row_in_scope(org: str, namespace: str, role: Any, *, files_row: bool = False) -> bool:
+        if refused and namespace == "other":
+            return False
+        request_work.note_platform_access(org, namespace)
+        if files_row:
+            request_work.note_row_namespace(org, namespace)
+        return True
+
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    target = Target(org=ORG, namespace=None, named_namespace=None, register_namespace=None)
+    checks = {COLLECTION: "VIEWER", "other": "VIEWER"}
+    items = (ItemRef(MIRROR, ITEM),)
+    hit = CacheHit(200, {}, {}, row_namespace=COLLECTION, handler_checks=checks, served_items=items)
+    with request_work.bind(request_work.RequestWork()):
+        served = await gates._stored_answer_admitted(REVIEW, AUTH, target, hit, transport="op")
+        assert served is not refused
+        await gates._platform_admitted(REVIEW, AUTH, transport="op")
+    platform = dict(stored["namespace.platform_access"])
+    assert sorted(platform) == ([COLLECTION] if refused else [COLLECTION, "other"])
+    await _unread(monkeypatch, platform[COLLECTION])
+    if not refused:
+        assert json.loads(platform["other"]) == {**PLATFORM, "transport": "op"}
 
 
 async def test_the_access_rows_of_another_call_by_id_are_unchanged(

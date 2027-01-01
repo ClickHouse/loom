@@ -409,21 +409,24 @@ A `live.query` reply also counts one under `audience` for each `live` part of a 
 call that the audience cut
 ([running a composite read](../features/knowledge.md#running-a-composite-read)).
 
-`label` counts the rows of a namespace's derived shadow that a read under an audience
-left out for their label: one that names a namespace the caller reads and the audience
-does not, or the caller's own person entry, which the audience does not hold
-([labels](../architecture/labels.md#reading-a-shadow)). A search counts them by vector
-reads alone: a `memory.search` over the caller's namespaces ranks them with the fact leg of
-its main vector search, as it ranks the namespaces the audience cut, and the documents leg
-ranks them in one scan beside its vector leg's page, while each of its ranked reads counts
-`audience`. Each counts those at or above its page's last row, in the shadows of the
-namespaces the search reads and of those the audience cut. `memory.record.query` counts
-the records of those labels updated no earlier than the last row of its full page, or
-every one its page could hold when the page is shorter, and `memory.record.history` the
-versions of the record; a record of one user, which neither serves to an audience, leaves
-the leg `partial` with `audience`. A count reads only the labels whose every entry the
-caller holds, so it counts no row the caller could not read. The leg reads `partial` with
-`audience` when no count read them (a keyword-only search, a search of one memory
+`label` counts the rows of a namespace's derived shadow that a read under an audience left
+out for their label: one that names a namespace the caller reads and the audience does
+not, or the caller's own person entry, which the audience does not hold
+([labels](../architecture/labels.md#reading-a-shadow)). A search ranks them beside its
+page: a `memory.search` over the caller's namespaces ranks them with the fact leg of its
+main vector search, as it ranks the namespaces the audience cut, and the documents leg
+ranks them in one scan beside its vector leg's page or, in a search by words alone or by
+date, which runs no vector leg, in one statement beside its page in that page's order,
+while each of its ranked reads counts `audience`. Each counts those at or above its page's
+last row, in the shadows of the namespaces the search reads and of those the audience cut;
+the rank key alone decides, so a row tied with the last row on its distance, score or date
+counts whatever order breaks the tie on the page, as in the counts of an answer's cut.
+`memory.record.query` counts the records of those labels updated no earlier than the last
+row of its full page, or every one its page could hold when the page is shorter, and
+`memory.record.history` the versions of the record; a record of one user, which neither
+serves to an audience, leaves the leg `partial` with `audience`. A count reads only the
+labels whose every entry the caller holds, so it counts no row the caller could not read.
+The leg reads `partial` with `audience` when no count read them (a search of one memory
 namespace, a list other than the record reads), when the count fails, runs past its wait
 or is not sent for want of a free pool slot, and when their label carries mirrored items
 or the shadow holds more labels than one read loads or one statement binds. A narrowed

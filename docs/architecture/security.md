@@ -681,10 +681,11 @@ that org's admins gave it, audited in the org.
   decision's id is found in names the decision's key and the item's entry once the list
   of the decision's item admits the caller, and carries an entry no reader is served
   before then, a call the list refuses included, as the call's restricted-access row
-  there does ([per-item decisions](decision-lineage.md#per-item-decisions)). A stored
-  answer served for an idempotent retry writes them again, and the routes outside the op
-  registry write their own (`tests/unit/test_raw_route_platform_access.py` holds every such
-  route that calls the gate to it).
+  there does, where the call leaves one
+  ([per-item decisions](decision-lineage.md#per-item-decisions)). A stored answer served
+  for an idempotent retry writes them again, and the routes outside the op registry write
+  their own (`tests/unit/test_raw_route_platform_access.py` holds every such route that
+  calls the gate to it).
 - **In another org the operator is `platform:<subject>`** (`principals.subject_in`,
   `actor_in`, `in_org`, and `context.caller_in` for the request's caller). Its grants and
   aliases are read under that subject, so a member of the org who shares the operator's
@@ -6229,7 +6230,9 @@ The outbound calls of a server process pass one check, `egress_check` in
 - the object-store and analytics-export boto3 clients run it before each send, and the
   local model download and the cloud credential refresh before they connect. The
   download checks each redirect's host before it follows it: the model hub redirects a
-  file to a file host on another domain;
+  file to a file host on another domain. The cl100k encoding runs it before tiktoken
+  fetches its file, where the file is not in tiktoken's cache already
+  (`server/embedding/_provider.py`);
 - an absorb's pass checks the hosts of the source deployment's ClickHouse and Postgres,
   which a platform admin names in `instance.absorb`, before it opens either, and the
   operation refuses them in `enforce` before it queues the pass. It refuses an address

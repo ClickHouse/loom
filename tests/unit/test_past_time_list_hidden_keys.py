@@ -476,7 +476,7 @@ async def test_a_page_names_its_keys_about_the_world_time_of_its_instants(
             after=None,
             limit=10,
             stated_dates_only=False,
-            rule=past_time.ReadRule(served, served, expiry_applies=False),
+            served=served,
             lists=lambda answer: answer.found and answer.row is not None,
         )
     assert [key[3] for key in page.listed] == ["a", "m", "z"]
@@ -2060,7 +2060,9 @@ async def _heads_behind(ch: Any, world: datetime | None) -> dict[Any, Any]:
         up_to=None,
         since_s=int(_NOW.timestamp()),
         margin_s=60,
-        listed=past_time.store.Listed(world, None, _NOW),
+        listed=past_time.store.Listed(
+            world, None, _NOW, list_served_statuses(), stated_dates_only=False
+        ),
         ch=ch,
     )
 

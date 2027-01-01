@@ -284,7 +284,9 @@ def render_card(card: CatalogCard) -> str:
         facts += _mode_lines(card.mode)
     if card.quality_tier is not None:
         facts.append(f"- Quality tier: {card.quality_tier}")
-    if card.documents is not None:
+    if card.counts_withheld:
+        facts.append("- Documents: withheld")
+    elif card.documents is not None:
         facts.append(f"- Documents: {card.documents}")
     if card.tags:
         facts.append(f"- Tags: {', '.join(card.tags)}")

@@ -143,12 +143,15 @@ def _served_as(kind: str, model: str, reason: Any) -> Any:
     (`reason`), one serves whose envelope this environment's secret does not open, or
     which serves could not be read."""
     from server.cli.doctor import _Served
+    from server.core.embedding_space import inferred_provider
     from server.embedding.embedder import SavedEmbedder
 
     return {
         "environment": _Served(True),
-        "saved-embeds": _Served(False, SavedEmbedder(model, None)),
-        "saved-cannot-embed": _Served(False, SavedEmbedder(model, reason)),
+        "saved-embeds": _Served(False, SavedEmbedder(model, inferred_provider(model), None)),
+        "saved-cannot-embed": _Served(
+            False, SavedEmbedder(model, inferred_provider(model), reason)
+        ),
         "saved-unopened": _Served(False),
         "unread": _Served(None, unread=_UNREAD),
     }[kind]
@@ -375,7 +378,7 @@ def test_the_doctor_reads_whether_a_saved_model_configuration_serves(
     answer = doctor._doctor_models_served()
     assert answer.models_served is served
     assert answer.saved_embedder == (
-        None if served else SavedEmbedder("text-embedding-3-large", None)
+        None if served else SavedEmbedder("text-embedding-3-large", "openai", None)
     )
     assert any("loom.provider_configuration" in sql for sql in client.sql)
     assert not client.connected
@@ -413,7 +416,7 @@ def test_the_doctor_opens_the_saved_configuration_for_the_key_its_embedder_needs
     reason = KeysMissing(("OPENAI_API_KEY",)) if verdict == "lacks-the-key" else None
     empty = "openai" in keys and environment != ""
     assert doctor._doctor_models_served() == doctor._Served(
-        False, SavedEmbedder("text-embedding-3-large", reason, saved_empty=empty)
+        False, SavedEmbedder("text-embedding-3-large", "openai", reason, saved_empty=empty)
     )
     lines = doctor._problem_checks(doctor._doctor_problems())
     found = [(g, d) for n, g, d in lines if n == "problem:embedder_key_missing"]
@@ -542,7 +545,7 @@ def test_the_doctor_grades_a_saved_local_embedder_by_this_environments_fastembed
 
     reason = None if installed else LocalExtraMissing()
     assert doctor._doctor_models_served() == doctor._Served(
-        False, SavedEmbedder("local:bge-base", reason)
+        False, SavedEmbedder("local:bge-base", "local", reason)
     )
     lines = {n: g for n, g, _ in doctor._problem_checks(doctor._doctor_problems())}
     assert lines.get("problem:local_embedder_extra_missing") == (None if installed else doctor.FAIL)
@@ -2282,7 +2285,7 @@ def test_a_configuration_sealed_under_the_key_managers_root_is_graded_once_it_un
     lines = {n: (g, d) for n, g, d in doctor._run_doctor_checks()}
 
     assert lines["sealing_root"][0] == doctor.PASS
-    saved = SavedEmbedder("text-embedding-3-large", KeysMissing(("OPENAI_API_KEY",)))
+    saved = SavedEmbedder("text-embedding-3-large", "openai", KeysMissing(("OPENAI_API_KEY",)))
     [served] = graded
     assert (served["saved_embedder"], served["models_unread"]) == (saved, "")
     grade, detail = lines["problem:embedder_key_missing"]

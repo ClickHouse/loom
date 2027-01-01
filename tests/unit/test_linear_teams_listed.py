@@ -92,6 +92,7 @@ def _seen(
         _Plan(),  # type: ignore[arg-type]  # the plan's reads the view asks
         {src.source_id: dict(counts)} if counts is not None else {},
         team_states=states,
+        counted=True,
     )
 
 

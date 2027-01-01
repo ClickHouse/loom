@@ -1132,12 +1132,15 @@ async def copy_fields(
     """The distinct prefixes of the tags on the live copies of `namespace` that carry the
     ownership `tag` and that `actor` wrote, at most FIELDS_READ_MAX + 1, so the caller
     tells a read the bound cut. FINAL: the prefixes of the newest versions, not of one a
-    later write replaced."""
+    later write replaced. The fields are kept once per source and served to each reader
+    of its namespace, so a copy a removal may hide from one of them gives none, as
+    `pushed_sets` counts."""
     rows = await (ch or _default_client()).query_all(
         "SELECT DISTINCT splitByChar(':', t)[1] AS prefix FROM loom.documents FINAL"
         " ARRAY JOIN tags AS t"
         " WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL"
         " AND has(tags, {tag:String}) AND actor = {actor:String} AND position(t, ':') > 1"
+        " AND empty(reach_removed)"
         " LIMIT {n:UInt32}",
         params={"org": org, "ns": namespace, "tag": tag, "actor": actor, "n": FIELDS_READ_MAX + 1},
     )
