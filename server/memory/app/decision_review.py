@@ -51,7 +51,7 @@ from fastapi import HTTPException
 from server.auth import aliases, machines
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified, private_answer
-from server.core import ch, governance_journal, leases, org_registry, request_work
+from server.core import audit_label, ch, governance_journal, leases, org_registry, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, parse_iso_dt, to_naive_utc, utc_now
 from server.core.errors import (
@@ -1094,31 +1094,45 @@ async def _reviewed_row(org: str, memory_id: str) -> tuple[MemoryRow, str]:
     """The row `memory_id` names, in the one namespace holding it that the caller
     reads, and for a per-item decision the collection it is read through ('' for any
     other row): the list of its item must admit the caller now, before any role is asked
-    (`decision_mirror.collection_of_id`, `admitted_keys`). A row the caller cannot read
+    (`decision_mirror.collection_of_id`, `admitted_item`). A row the caller cannot read
     answers as a missing one, and a per-item decision's row is read as private work until
     its list admits the caller, so a refused one answers as an id nobody holds, its
     `Server-Timing` included. It answers nothing the row holds: the rules of the row's
     namespace judge the call before its type is named. The row is the shared version: a
     person's kept version, which keeps the id beside it, is never reviewed in its place
     (`live_head_by_id` with `shared`), so a review lands on the row the review queue
-    serves and its records count for that row."""
+    serves and its records count for that row. A per-item decision's key and item are kept
+    for the review's audit row (`_note_per_item_audit`)."""
     ns = await namespace_for_id(org, memory_id, Role.VIEWER, strong=True)
     collection = ""
     if ns is None and (found := await decision_mirror.collection_of_id(org, memory_id)):
         collection, ns = found
     with private_answer(bool(collection)):
         row = await live_head_by_id(org, ns, memory_id, shared=True) if ns is not None else None
-    if row is None or (collection and not await _admitted(collection, row)):
+    item = ""
+    if collection and row is not None:
+        item = await decision_mirror.admitted_item(
+            row.org, collection, row.namespace, row.memory_key
+        )
+    if row is None or (collection and not item):
         raise _not_found(memory_id)
     refuse_wildcard_row(row.namespace)
+    if collection:
+        _note_per_item_audit(row, collection, item)
     return row, collection
 
 
-async def _admitted(collection: str, row: MemoryRow) -> bool:
-    """Whether the list of the item the per-item decision `row` governs from admits the
-    caller now."""
-    key = row.memory_key
-    return key in await decision_mirror.admitted_keys(row.org, collection, row.namespace, [key])
+def _note_per_item_audit(row: MemoryRow, collection: str, item: str) -> None:
+    """Keep for the review's audit row, filed under `collection`, the key of the per-item
+    decision `row` and the entry of `item`, the item it governs from, by the keyed hash of
+    its address (`audit_label.per_item_field`): `audit_label.served` lists the row only to
+    a reader the decision's own check admits through that item, and to nobody once the
+    decision moves, is purged or governs from another item (`review_audit_subject`)."""
+    digest = decision_mirror.item_hmac(row.namespace, item)
+    request_work.note_audit(
+        memory_key=row.memory_key,
+        **audit_label.per_item_field(row, collection, row.namespace, digest),
+    )
 
 
 def _changed(row: MemoryRow | None) -> PreconditionFailedError:
@@ -2592,7 +2606,10 @@ def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[
     and records no review; never the reason, the note or a field's text,
     which `loom.audit_log` would keep past an erasure, nor the decision's hashes before and
     after, which any viewer of the namespace could test a guess of a `high` decision's
-    text against (the review row keeps them)."""
+    text against (the review row keeps them). A per-item decision's row, filed under its
+    collection, also names the decision's key and carries the entry of the item it governs
+    from (`_note_per_item_audit`), so it is listed only to a reader the decision is served
+    to."""
     subject = {
         "memory_id": str(out["memory_id"]),
         "action": inp.action,
@@ -2609,8 +2626,15 @@ def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[
         if out.get(flag):
             subject[flag] = True
     if out.get("review_rule"):
-        subject["review_rule"] = str(out["review_rule"])
-    return subject
+        # Set only for a per-item decision: a row with it and no item entry is served to
+        # nobody (`audit_label.PER_ITEM_REVIEW`).
+        subject[audit_label.PER_ITEM_REVIEW] = str(out["review_rule"])
+    per_item = request_work.audit_notes()
+    if audit_label.FIELD not in per_item:
+        return subject
+    subject["memory_key"] = str(per_item["memory_key"])
+    collection = str(out["namespace"])
+    return audit_label.with_labels(inp.org, collection, subject, per_item[audit_label.FIELD])
 
 
 # ---------------------------------------------------------------------------------------
