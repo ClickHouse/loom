@@ -2171,11 +2171,14 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     # 4d. The SQL surface's grants in Postgres, read through ClickHouse (Postgres only).
     if settings_ok and ch_ok:
         checks += _sql_surface_checks()
-    # 4e. The content warehouses' backups, deleted orgs' warehouses and the orgs due for
-    # dedicated shards (Postgres only).
+    # 4e. The content warehouses' backups, deleted orgs' warehouses, the orgs due for
+    # dedicated shards and the shards whose rewrite waits past its bound (Postgres only).
     if settings_ok:
         checks += (
-            _content_backups_checks() + _deleted_org_warehouse_checks() + _content_capacity_checks()
+            _content_backups_checks()
+            + _deleted_org_warehouse_checks()
+            + _content_capacity_checks()
+            + _content_compaction_checks()
         )
 
     # 5. LLM provider resolution: what extraction runs on and
@@ -2313,6 +2316,40 @@ def _content_capacity_checks() -> list[tuple[str, str, str]]:
         "have a shard under its target size to start on"
     )
     return _findings_line("content_capacity", content_capacity.findings, passed)
+
+
+def _content_compaction_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `content_compaction` line: a WARN for each content
+    shard whose rewrite waits for a writer replica past its compaction bound, read from the
+    compaction worker's cursor; nothing under ClickHouse-only."""
+    import asyncio
+
+    from server.core import pg
+    from server.settings import settings
+
+    if not pg.enabled():
+        return []
+    from server.erasure.workers import content_compaction
+
+    purpose = "loom doctor reads the content compaction's cursor"
+    read = _doctor_client_read(purpose, content_compaction.deferred_past_bound)
+    try:
+        late = asyncio.run(asyncio.wait_for(read, timeout=_CONTENT_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return [("content_compaction", WARN, f"not checked: {_read_failure(e, _CONTENT_READ_S)}")]
+    if not late:
+        return [("content_compaction", PASS, "no content shard's rewrite waits past its bound")]
+    interval = settings.content_compaction_interval_hours
+    return [
+        (
+            "content_compaction",
+            WARN,
+            f"content shard {shard}'s rewrite has waited for a writer replica {hours:.1f} h "
+            f"past its compaction bound; it runs on the replicas that answer once {interval} h "
+            "past the bound: bring the warehouse's writer replicas back",
+        )
+        for shard, hours in sorted(late.items())
+    ]
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:

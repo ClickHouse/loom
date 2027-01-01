@@ -2098,9 +2098,10 @@ The compaction pass (`server/erasure/app/content_compaction.py`, the `content_co
 worker) runs under the Postgres authority alone, with `erasure_reclaim_enabled`, once a
 `content_compaction_interval_hours` (24 by default; `erasure_compaction_interval_hours`
 keeps governing the cell's tables): the worker looks every 10 minutes and keeps the last
-pass's start in its cursor, with the shards whose run failed, which each look runs again
-until their run goes through. A pass runs within `content_compaction_pass_seconds`, and a
-run of a shard works on the namespaces the masking pass does:
+pass's start in its cursor, with the shards whose run failed and those whose rewrite waits
+for a writer replica, which each look runs again until their run goes through. A pass runs
+within `content_compaction_pass_seconds`, and a run of a shard works on the namespaces the
+masking pass does:
 
 1. Each slice with a version erased after its `compaction` watermark and up to the earliest
    head time a masking run can still stage from (its `masking` watermark, or a training's
@@ -2141,7 +2142,11 @@ run of a shard works on the namespaces the masking pass does:
    block, `content_compaction_part_batch` parts a statement: it applies the patches and
    drops the masked rows in one rewrite, and a rewrite of a whole table would run at the
    merge pool's pace. It rewrites every mask alike: an erasure's, a supersession's and the
-   [retired-version purge](#the-retired-version-purge)'s.
+   [retired-version purge](#the-retired-version-purge)'s. With `content_writer_replicas`
+   above 1, before each statement the step reads how many of the writer service's
+   replicas answer, through `clusterAllReplicas` over `system.one` on `ch_cluster` with
+   `skip_unavailable_shards = 1`: fewer than the setting, or a read that fails, is a
+   replica down ([with a writer replica down](#with-a-writer-replica-down)).
 7. Once `content_space_pass_days` have passed since the last, [the space
    pass](#the-space-pass).
 8. The forced merge of `vector_codes` ([the vector leg](#the-vector-leg)).
@@ -2172,9 +2177,29 @@ hour the metering worker metered them ([metering](#metering)), over
 shortest bound of the orgs with an active namespace on it, and the interval when its
 metering read fails. Each run writes the shard's `rewrite` mark in `pass_marks` (org and
 namespace 0) when step 6 returns, and step 6 runs once the bound less one interval has
-passed since, so no masked row waits past the bound. The bound never delays an erasure's
-effect: the head check refuses an erased version's rows from the erasure's acknowledgement,
-and the masking pass deletes them within the hour.
+passed since, so no masked row waits past the bound while the writer service's replicas
+answer. The bound never delays an erasure's effect: the head check refuses an erased
+version's rows from the erasure's acknowledgement, and the masking pass deletes them within
+the hour.
+
+### With a writer replica down
+
+A warehouse's writer service runs `content_writer_replicas` replicas (1 by default, 2 on a
+cell under the Postgres authority: `values-cell-postgres.yaml`). While one of them is down,
+the one left carries the hourly masking pass and the inserts, and step 6 waits: once a
+replica read finds one down, the run starts no further statement on the shard, and a
+statement already sent finishes. The shard keeps its `rewrite` mark and counts as waiting,
+and the worker keeps it on its cursor, so each 10-minute look runs it again and the rewrite
+starts within one look of every replica answering. Steps 1 to 5, 7 and 8 run as usual.
+
+The wait runs at most one interval past the bound: from the `rewrite` mark plus the bound
+plus `content_compaction_interval_hours` on, step 6 runs on the replicas that answer, with
+no replica read. At the defaults a shard of orgs under 12 PB has a bound of one interval,
+and its rewrite is due at every pass, so a wait that ended at the bound would hold nothing
+back; one interval covers an outage of about 5 hours at the load a cell is sized for.
+Masked rows stay unreadable throughout. The pass's worker status names each waiting shard
+with its bound's end (`deferred`, Unix seconds), and the `content_compaction` line of
+`loom doctor` warns of each one past its bound, with the hours past it.
 
 ### The space pass
 

@@ -37,7 +37,12 @@ service, over the namespaces the masking pass works on:
    parts (`heads`, `vectors`, `chunk_terms`) takes `DELETE WHERE _row_exists = 0` over the
    parts they may mask, `content_compaction_part_batch` parts a statement, each applied
    before the next. It rewrites what the steps before it deleted, supersessions' masks
-   and the retired-version purge's deletes with erasures'.
+   and the retired-version purge's deletes with erasures'. With `content_writer_replicas`
+   above 1, each statement first reads how many of the writer service's replicas answer;
+   while fewer do, or the read fails, the step starts no further statement, keeps the
+   shard's `rewrite` mark and leaves the shard to the worker's next look, so the rewrite
+   yields the one replica left to inserts and the masking pass. One interval past the
+   bound it runs whatever the replicas (`compaction_bound.overdue`).
 7. Once `content_space_pass_days` passed since the last, the space pass: each `segments`
    partition whose masked share passed `content_space_pass_masked_share` takes
    `APPLY DELETED MASK` (docs/architecture/content-shards.md#the-space-pass).
@@ -52,6 +57,7 @@ import logging
 from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from itertools import batched
 from typing import Any
 
@@ -106,12 +112,15 @@ class Result:
     tables: int = 0
     statements: int = 0
     merged: int = 0
-    # Shards whose rewrite waited for their compaction bound, and `segments` partitions
-    # the space pass rewrote.
+    # Shards whose rewrite waited for their compaction bound or a writer replica, and
+    # `segments` partitions the space pass rewrote.
     waiting: int = 0
     partitions: int = 0
     # The shards whose run failed, which the worker runs again at its next look.
     failed: list[int] = field(default_factory=list)
+    # The shards whose rewrite waits for a writer replica, each with when its compaction
+    # bound ends, Unix seconds: the worker runs them again at its next look too.
+    deferred: dict[int, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -157,11 +166,15 @@ async def compact_shard(shard_id: int, result: Result, bound_hours: int) -> None
     result.waits += await content_holds.forget_done_waits(c, waits_before)
     last = await store.marks(c, [REWRITE, SPACE])
     interval = settings.content_compaction_interval_hours
-    if compaction_bound.due(_last(last, REWRITE), now, bound_hours, interval):
-        await _rewrite(c, result)
+    rewritten = _last(last, REWRITE)
+    if not compaction_bound.due(rewritten, now, bound_hours, interval):
+        result.waiting += 1
+    elif await _rewrite(c, result, compaction_bound.overdue(rewritten, now, bound_hours, interval)):
         await store.write_marks(c, [store.shard_mark_row(REWRITE, now)])
     else:
+        log.info("content compaction: shard %d's rewrite waits for a writer replica", shard_id)
         result.waiting += 1
+        result.deferred[shard_id] = int((rewritten + timedelta(hours=bound_hours)).timestamp())
     if now - _last(last, SPACE) >= timedelta(days=settings.content_space_pass_days):
         await _space(c, result)
         await store.write_marks(c, [store.shard_mark_row(SPACE, now)])
@@ -307,23 +320,44 @@ async def _groups(
     result.groups += deleted
 
 
-async def _rewrite(c: ch.ContentShardClient, result: Result) -> None:
-    """Step 6: each table's masked rows out of its parts."""
+async def _rewrite(c: ch.ContentShardClient, result: Result, overdue: bool) -> bool:
+    """Step 6: each table's masked rows out of its parts. Unless `overdue`, each statement
+    waits for every writer replica to answer: False once one does not, with no further
+    statement sent."""
     for found in await store.masked_tables(c):
         if found.table not in store.DROPPED or found.table in store.SEALED:
             continue
         pass_context.check_stop()
-        sent = 0
+        statements = []
         if found.patched and found.table in store.PATCHED:
             parts = await store.patched_parts(c, found.table)
             for batch in batched(parts, settings.content_compaction_part_batch):
-                with within():
-                    await store.rewrite_patched(c, found.table, batch)
-                sent += 1
+                statements.append(partial(store.rewrite_patched, c, found.table, batch))
         if found.masked:
+            statements.append(partial(store.apply_mask, c, found.table))
+        sent = 0
+        for statement in statements:
+            if not overdue and not await _writers_answer(c):
+                break
             with within():
-                await store.apply_mask(c, found.table)
+                await statement()
             sent += 1
         if sent:
             result.tables += 1
             result.statements += sent
+        if sent < len(statements):
+            return False
+    return True
+
+
+async def _writers_answer(c: ch.ContentShardClient) -> bool:
+    """Whether each of the `content_writer_replicas` replicas of the shard's writer service
+    answers; with one, no read. A read that fails counts as a replica down."""
+    replicas = settings.content_writer_replicas
+    if replicas <= 1:
+        return True
+    try:
+        return await store.replicas_answering(c) >= replicas
+    except Exception as e:  # noqa: BLE001 — an unread replica count defers the rewrite
+        log.info("content compaction: the writer's replicas were not read: %s", e)
+        return False

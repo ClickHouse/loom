@@ -7,8 +7,10 @@ staging insert to its watermarks, which advance only after every delete; deleted
 in each table's one delete, with no writer stopped; a live training's hold on the watermark
 and the first run after it; held and dropped namespaces; the compaction's centre slices,
 then its erased heads below what both passes read, group deletion under the writer leases
-and part batches; the worker's interval and its failed shards; and the receipts a content
-scope leaves unstamped.
+and part batches, and its rewrite's wait for a writer replica, to one interval past the
+shard's bound; the worker's interval and its failed and waiting shards, and the doctor line
+that names a shard waiting past its bound; and the receipts a content scope leaves
+unstamped.
 tests/integration/test_content_passes_pg.py runs both passes on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -660,6 +662,10 @@ class _Compaction:
         # `segments` partitions with masked parts, and each org's stored bytes on the shard.
         self.shares: list[store.Share] = []
         self.stored: dict[int, int] = {7: 0}
+        # The writer replicas that answer: each read takes the next of `answering`, then
+        # `replicas`.
+        self.answering: list[int | Exception] = []
+        self.replicas = 2
 
 
 @pytest.fixture
@@ -698,6 +704,13 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     async def hand_back(_org: str, _ns: str, buckets: Any) -> None:
         calls.extend(("hand_back", b) for b in buckets)
 
+    async def replicas_answering(_c: Any) -> int:
+        calls.append(("replicas",))
+        found = k.answering.pop(0) if k.answering else k.replicas
+        if isinstance(found, Exception):
+            raise found
+        return found
+
     monkeypatch.setattr(store, "stage_erased_heads", recorder("stage_erased_heads", lambda: k.left))
     monkeypatch.setattr(store, "staged", recorder("staged", lambda: k.staged))
     monkeypatch.setattr(store, "erased_in", recorder("erased_in", lambda: k.erased))
@@ -705,6 +718,7 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     monkeypatch.setattr(store, "patched_parts", recorder("patched_parts", lambda: k.parts))
     monkeypatch.setattr(store, "space_shares", recorder("space_shares", lambda: k.shares))
     monkeypatch.setattr(store, "org_stored", recorder("org_stored", lambda: k.stored))
+    monkeypatch.setattr(store, "replicas_answering", replicas_answering)
     monkeypatch.setattr(access_groups, "records", recorder("group_records", lambda: k.records))
     monkeypatch.setattr(access_groups, "indexes_of", recorder("group_indexes", lambda: {4}))
     monkeypatch.setattr(access_groups, "insert_record", recorder("record_groups"))
@@ -952,6 +966,154 @@ async def test_the_rewrite_waits_for_the_shards_bound_less_one_interval(
     assert "forget_done_waits" in names and names[-1] == "forced_merge"
 
 
+# A rewrite last run 30 hours ago on a shard of a 24-hour bound: due, and 6 hours past it.
+_DUE = NOW - timedelta(hours=30)
+_BOUND_ENDED = int((NOW - timedelta(hours=6)).timestamp())
+
+
+def _rewrites(compaction: _Compaction) -> list[str]:
+    """The replica reads and the rewrite statements of a run, in order."""
+    kept = ("replicas", "rewrite_patched", "apply_mask")
+    return [c[0] for c in compaction.calls if c[0] in kept]
+
+
+def _rewrite_marked(compaction: _Compaction) -> bool:
+    written = [r for c in _of(compaction.calls, "write_marks") for r in c[1][0]]
+    return "rewrite" in [r["pass"] for r in written if r["ns_id"] == 0]
+
+
+async def test_a_due_shard_sends_no_rewrite_while_a_writer_replica_is_down(
+    shard: _Shard, compaction: _Compaction, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rewrite runs beside the one writer replica left, moves the shard's
+    `rewrite` mark, or goes uncounted, or when the steps before it wait with it."""
+    monkeypatch.setattr(settings, "content_writer_replicas", 2)
+    _shard_marks(shard, rewrite=_DUE, space=NOW)
+    compaction.replicas = 1
+    result = cc.Result()
+    await cc.compact_shard(5, result, 24)
+    assert _rewrites(compaction) == ["replicas"] and not _rewrite_marked(compaction)
+    assert result.waiting == 1 and result.deferred == {5: _BOUND_ENDED}
+    assert (result.tables, result.statements) == (0, 0)
+    names = [c[0] for c in compaction.calls]
+    assert {"erased_in", "forget_done_waits"} <= set(names) and names[-1] == "forced_merge"
+
+
+@pytest.mark.parametrize(
+    ("answering", "sent"),
+    [
+        # Lost after the first table's last statement: the next table's waits.
+        ([2, 2, 2, 1], ["rewrite_patched"] * 3),
+        # Lost while the first statement runs: it finishes, and no other starts.
+        ([2, 1], ["rewrite_patched"]),
+    ],
+)
+async def test_a_writer_replica_lost_mid_rewrite_lets_the_sent_statement_finish_and_starts_none(
+    shard: _Shard,
+    compaction: _Compaction,
+    monkeypatch: pytest.MonkeyPatch,
+    answering: list[int],
+    sent: list[str],
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_replicas", 2)
+    _shard_marks(shard, rewrite=_DUE, space=NOW)
+    compaction.answering = answering
+    result = cc.Result()
+    await cc.compact_shard(5, result, 24)
+    # A read before each statement, and one more that stops the step.
+    assert _rewrites(compaction) == [n for s in sent for n in ("replicas", s)] + ["replicas"]
+    assert result.deferred == {5: _BOUND_ENDED} and not _rewrite_marked(compaction)
+    assert (result.tables, result.statements) == (1, len(sent))
+
+
+async def test_the_rewrite_runs_at_the_first_look_both_writer_replicas_answer(
+    shard: _Shard, compaction: _Compaction, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_replicas", 2)
+    _shard_marks(shard, rewrite=_DUE, space=NOW)
+    compaction.answering = [1]
+    assert (await _compacted(5, 24)).deferred == {5: _BOUND_ENDED}
+    compaction.calls.clear()
+    result = await _compacted(5, 24)
+    assert _rewrites(compaction) == ["replicas", "rewrite_patched"] * 3 + ["replicas", "apply_mask"]
+    assert result.deferred == {} and result.waiting == 0 and _rewrite_marked(compaction)
+
+
+async def test_a_replica_read_that_fails_counts_as_a_replica_down(
+    shard: _Shard, compaction: _Compaction, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_replicas", 2)
+    _shard_marks(shard, rewrite=_DUE, space=NOW)
+    compaction.answering = [RuntimeError("cluster default does not exist")]
+    result = await _compacted(5, 24)
+    assert _rewrites(compaction) == ["replicas"] and result.deferred == {5: _BOUND_ENDED}
+
+
+@pytest.mark.parametrize(
+    ("bound", "since_h", "waits"),
+    [
+        (24, 30, True),
+        (24, 47, True),
+        (24, 48, False),
+        (48, 24, True),
+        (48, 71, True),
+        (48, 72, False),
+    ],
+)
+async def test_one_interval_past_the_bound_the_rewrite_runs_with_a_writer_replica_down(
+    shard: _Shard,
+    compaction: _Compaction,
+    monkeypatch: pytest.MonkeyPatch,
+    bound: int,
+    since_h: int,
+    waits: bool,
+) -> None:
+    """Fails when a replica down holds a rewrite more than one interval past its shard's
+    bound, or releases it sooner."""
+    monkeypatch.setattr(settings, "content_writer_replicas", 2)
+    _shard_marks(shard, rewrite=NOW - timedelta(hours=since_h), space=NOW)
+    compaction.replicas = 1
+    result = await _compacted(5, bound)
+    assert bool(result.deferred) is waits and _rewrite_marked(compaction) is not waits
+    if not waits:
+        assert "replicas" not in _rewrites(compaction) and result.statements == 4
+
+
+async def test_with_one_writer_replica_the_rewrite_reads_no_replica(
+    shard: _Shard, compaction: _Compaction
+) -> None:
+    assert settings.content_writer_replicas == 1
+    _shard_marks(shard, rewrite=_DUE, space=NOW)
+    compaction.replicas = 0
+    result = await _compacted(5, 24)
+    assert "replicas" not in _rewrites(compaction) and result.statements == 4
+    assert result.deferred == {} and _rewrite_marked(compaction)
+
+
+async def _compacted(shard_id: int, bound: int) -> cc.Result:
+    result = cc.Result()
+    await cc.compact_shard(shard_id, result, bound)
+    return result
+
+
+async def test_the_replica_read_counts_the_answering_replicas_of_the_cell_cluster() -> None:
+    """Fails when the read fails on a replica that does not answer rather than count it
+    out, or asks another cluster than `ch_cluster`."""
+    sent: list[Any] = []
+
+    class Client:
+        async def query_one(self, sql: str, params: Any) -> dict[str, int]:
+            sent.append((sql, params))
+            return {"n": 1}
+
+    assert await store.replicas_answering(Client()) == 1  # type: ignore[arg-type]
+    [(sql, params)] = sent
+    assert sql.endswith(
+        "FROM clusterAllReplicas({cluster:String}, system.one) SETTINGS skip_unavailable_shards = 1"
+    )
+    assert params == {"cluster": settings.ch_cluster}
+
+
 @pytest.mark.parametrize(
     ("since_days", "share", "past"),
     [(29, 0.2, []), (30, 0.2, ["3", "5", "6"]), (30, 0.5, ["5"])],
@@ -1085,6 +1247,78 @@ async def test_the_compaction_worker_runs_once_an_interval_and_a_failed_shard_at
     cursor["value"] = json.dumps(left)
     await compaction_worker.run_pass()
     assert ran == [None, [6], [6], None]
+
+
+async def test_a_shard_whose_rewrite_waits_for_a_writer_replica_is_tried_at_each_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a shard whose rewrite waits leaves the cursor before its rewrite runs, or
+    waits for the next pass over every shard."""
+    cursor = {"value": ""}
+    ran: list[Any] = []
+    failing, waiting = [6], {8: 1_780_000_000}
+
+    async def run(only: Any = None) -> cc.Result:
+        ran.append(only)
+        return cc.Result(
+            failed=[s for s in failing if only is None or s in only],
+            deferred={s: e for s, e in waiting.items() if only is None or s in only},
+        )
+
+    monkeypatch.setattr(cc, "run", run)
+    monkeypatch.setattr(pass_context, "resume_cursor", lambda: cursor["value"])
+    monkeypatch.setattr(pass_context, "set_cursor", lambda v: cursor.update(value=v))
+    # The pass's status names the waiting shard, and its cursor keeps it.
+    assert (await compaction_worker.run_pass())["deferred"] == {8: 1_780_000_000}
+    assert json.loads(cursor["value"])["deferred"] == {"8": 1_780_000_000}
+    await compaction_worker.run_pass()
+    failing.clear()
+    await compaction_worker.run_pass()
+    assert ran == [None, [6, 8], [6, 8]]
+    # Both replicas answer: the rewrite runs, and the looks after it run nothing.
+    waiting.clear()
+    await compaction_worker.run_pass()
+    await compaction_worker.run_pass()
+    assert ran == [None, [6, 8], [6, 8], [8]]
+    assert json.loads(cursor["value"])["deferred"] == {}
+
+
+def test_the_doctor_warns_of_each_shard_whose_rewrite_waits_past_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a shard waiting within its bound is reported, one past it is not, the line
+    shows under ClickHouse-only, or an unread cursor passes."""
+    from server.cli import doctor
+    from server.workers import status_store
+
+    now = datetime.now(UTC).timestamp()
+    cursor: Any = {"deferred": {"5": int(now - 2 * 3600), "6": int(now + 3600)}, "failed": []}
+    reads: list[Any] = []
+
+    async def read_resume_cursor(worker: str, *, ch: Any = None, **_kw: Any) -> str:
+        reads.append((worker, ch))
+        if isinstance(cursor, Exception):
+            raise cursor
+        return json.dumps(cursor)
+
+    async def client_read(_purpose: str, read: Any) -> Any:
+        return await read("cell")
+
+    monkeypatch.setattr(status_store, "read_resume_cursor", read_resume_cursor)
+    monkeypatch.setattr(doctor, "_doctor_client_read", client_read)
+    assert doctor._content_compaction_checks() == [] and reads == []
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    [(name, grade, detail)] = doctor._content_compaction_checks()
+    assert (name, grade) == ("content_compaction", "WARN")
+    assert detail.startswith("content shard 5's rewrite has waited for a writer replica 2.0 h")
+    assert reads == [("content_compaction", "cell")]
+    cursor = {"deferred": {"6": int(now + 3600)}}
+    assert doctor._content_compaction_checks() == [
+        ("content_compaction", "PASS", "no content shard's rewrite waits past its bound")
+    ]
+    cursor = RuntimeError("no answer")
+    [(name, grade, detail)] = doctor._content_compaction_checks()
+    assert (name, grade, detail.startswith("not checked:")) == ("content_compaction", "WARN", True)
 
 
 def test_each_pass_gets_its_settings_cadence_and_deadline(

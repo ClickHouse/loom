@@ -807,7 +807,7 @@
           "default": "default",
           "pattern": "^[A-Za-z0-9_.-]*$",
           "type": "string",
-          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A content search kills a hedge's losing statement on every replica of its content warehouse's cluster of this name, and an org deletion reads every replica's cache of a dedicated warehouse it drops there, waiting on a service that does not know the name rather than read one replica. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold. A failed knowledge write waits for its unanswered sends on every replica of this cluster, and on self-hosted ReplicatedMergeTree reads whether its document landed on each of them. On a replicated or Shared ClickHouse the write keeps its chunks, with a warning, when this is '' or a name the server does not know, a cluster of more than one shard, or on ReplicatedMergeTree one that lists fewer replicas than Loom's tables have (`default` on ClickHouse Cloud lists every replica)."
+          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A content search kills a hedge's losing statement on every replica of its content warehouse's cluster of this name, the compaction pass counts the writer replicas that answer there, and an org deletion reads every replica's cache of a dedicated warehouse it drops there, waiting on a service that does not know the name rather than read one replica. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold. A failed knowledge write waits for its unanswered sends on every replica of this cluster, and on self-hosted ReplicatedMergeTree reads whether its document landed on each of them. On a replicated or Shared ClickHouse the write keeps its chunks, with a warning, when this is '' or a name the server does not know, a cluster of more than one shard, or on ReplicatedMergeTree one that lists fewer replicas than Loom's tables have (`default` on ClickHouse Cloud lists every replica)."
         },
         "ch_database": {
           "default": "loom",
@@ -3885,6 +3885,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "How many ports from content_writer_port the processes of one pod may bind: at least its web processes."
+        },
+        "content_writer_replicas": {
+          "default": 1,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Replicas each content warehouse's writer service runs. Above 1, the compaction pass starts no rewrite on a shard while fewer of them of the `ch_cluster` cluster answer, until one interval past the shard's bound (docs/architecture/content-shards.md#with-a-writer-replica-down). Read at each statement."
         },
         "content_writer_start_wait_seconds": {
           "default": 5.0,

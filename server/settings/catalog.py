@@ -1257,10 +1257,11 @@ class ClickHouseSettings(BaseModel):
     # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
     # document vector index's graphs before a search reads them. A content search kills a
     # hedge's losing statement on every replica of its content warehouse's cluster of this
-    # name, and an org deletion reads every replica's cache of a dedicated warehouse it
-    # drops there, waiting on a service that does not know the name rather than read one
-    # replica. A server without it answers for itself; '' reads only the connected server.
-    # A ClickHouse of more than one replica sets it to the cluster that holds
+    # name, the compaction pass counts the writer replicas that answer there, and an org
+    # deletion reads every replica's cache of a dedicated warehouse it drops there, waiting
+    # on a service that does not know the name rather than read one replica. A server
+    # without it answers for itself; '' reads only the connected server. A ClickHouse of
+    # more than one replica sets it to the cluster that holds
     # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
     # server each read reaches, and a cluster with a replica that does not answer leaves
     # every graph cold. A failed knowledge write waits for its unanswered sends on every
@@ -4137,6 +4138,12 @@ class KnowledgeSettings(BaseModel):
     # The PB of source whose plaintext parts the compaction pass rewrites in a day: an org
     # past it takes a bound of its PB ÷ this many days, so no org rewrites more each day.
     content_compaction_pb_a_day: Annotated[int, LIVE] = Field(default=12, ge=1, le=10_000)
+    # Replicas each content warehouse's writer service runs. Above 1, the compaction pass
+    # starts no rewrite on a shard while fewer of them of the `ch_cluster` cluster answer,
+    # until one interval past the shard's bound
+    # (docs/architecture/content-shards.md#with-a-writer-replica-down). Read at each
+    # statement.
+    content_writer_replicas: Annotated[int, LIVE] = Field(default=1, ge=1, le=64)
     # Content shard bytes a PB of source takes, which turn an org's metered stored bytes
     # into PB of source: 3,675 B a chunk at 4.1×10^10 chunks a PB (an estimate).
     content_source_pb_bytes: Annotated[int, LIVE] = Field(
