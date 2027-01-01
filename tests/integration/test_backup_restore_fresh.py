@@ -132,11 +132,7 @@ async def test_every_group_restores_from_an_incremental_chain_into_a_fresh_datab
     assert views
     for view in views:
         await ch.execute(f"SYSTEM STOP VIEW loom.{view}")
-    # This process flushes the write marks earlier tests left in its buffer on a timer.
-    leave_out = await _view_targets(ch, views) | {
-        "loom.backup_points",
-        "loom.namespace_write_marks",
-    }
+    leave_out = await _view_targets(ch, views) | {"loom.backup_points"}
     await _namespace(ch, "eng")
     await _memory(ch, "k1")
     await _document(ch, "doc://0")

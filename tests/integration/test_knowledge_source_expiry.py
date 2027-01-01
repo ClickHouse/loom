@@ -482,8 +482,9 @@ async def test_the_admin_status_answers_the_newest_counts_and_the_28_day_reading
     rows = []
     for name in (RETIRE, twin):
         for days, counts in fixture.items():
-            at = now - timedelta(days=days, minutes=1 if days else 0)
-            named = dict(zip(KEYS, counts, strict=True))
+            # The newest row to the millisecond, so it ranks after the pass of a test before.
+            at = now - timedelta(days=days, minutes=1) if days else datetime.now(UTC)
+            named = dict(zip(KEYS, counts, strict=True)) | NARROWED
             detail = status_store.detail_text({"code": "ok", **named})
             rows.append(_ok_row(name, at, stamps=stamps, detail=detail))
         # A row of a build that records no counts, inside the window: no counted pass.
