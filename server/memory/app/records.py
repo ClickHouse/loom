@@ -1591,7 +1591,6 @@ def _as_stated(held: record_rewrites.StoredField | None) -> RecordFieldInput | N
     # An `absent` row is not kept beside a value in the record's JSON: it is what a rewrite
     # leaves when its record row is written and its field rows are not (every decision
     # record stores one for each empty field), and the next rewrite writes the value's row.
-    # One whose value stays empty keeps its evidence id (`_restamped_fields`).
     if held is None or held.value_state not in ("unknown", "rejected"):
         return None
     state: Literal["unknown", "rejected"] = (
@@ -1657,10 +1656,11 @@ def _restamped_fields(
                         "fields": [name],
                     },
                 )
-            if held is not None and held.value_state == "absent":
-                # The id was stated for the absence, which the rewrite leaves as stored.
-                stated = RecordFieldInput(state="absent", evidence_id=held.evidence_id)
-            fields[name] = stated if stated is not None else RecordFieldInput(state="absent")
+            # A stored `absent` row's id was stated for the absence, which stays.
+            evidence = (
+                held.evidence_id if held is not None and held.value_state == "absent" else None
+            )
+            fields[name] = stated or RecordFieldInput(state="absent", evidence_id=evidence)
             continue
         if stated is not None and name in was and same_value(value, was[name]):
             fields[name] = stated

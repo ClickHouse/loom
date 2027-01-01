@@ -552,16 +552,16 @@ async def test_a_rewrite_that_is_no_erasure_keeps_the_state_a_field_is_stored_in
     assert held.deleted == []
 
 
-@pytest.mark.parametrize("state", ["unknown", "rejected"])
+@pytest.mark.parametrize("state", ["unknown", "rejected", "absent"])
 async def test_a_field_stored_in_another_state_takes_a_value_brought_and_keeps_its_state_emptied(
     monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
-    """A change that brings another value to a field stored `unknown` or `rejected`
-    states that value: the row is a `value` and holds it, with no evidence, which the
-    stored row held for its state. One that empties the field leaves it in its stored
+    """A change that brings another value to a field stored `unknown`, `rejected` or
+    `absent` states that value: the row is a `value` and holds it, with no evidence, which
+    the stored row held for its state. One that empties the field leaves it in its stored
     state with its evidence and no value. Fails when a rewrite keeps the stored state or
-    its evidence over a value its change brings, or writes an emptied field `absent` or
-    without its evidence id."""
+    its evidence over a value its change brings, or writes an emptied field in another
+    state or without its evidence id."""
     whole, stored = _stated(state)
     held = _install(monkeypatch, whole, stored)
     brought = record_app.RecordChange({**whole, "run_id": "r-8"}, read_version=2)
@@ -779,14 +779,14 @@ async def test_the_erasure_form_writes_a_ref_stored_in_another_state_as_its_scru
     assert held.rows(OTHER)["outcome"] == ("value", "ship", 0.0, False)
 
 
-@pytest.mark.parametrize("state", ["unknown", "rejected"])
+@pytest.mark.parametrize("state", ["unknown", "rejected", "absent"])
 async def test_the_erasure_form_empties_a_text_stored_in_another_state_in_that_state(
     monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
-    """A record stores its reasoning `unknown` or `rejected` with a text in the record's
-    text, and a scrub empties the record's texts. The reasoning is written again in its
-    state with its evidence and no value, and empty in the text; a text stored as a
-    `value` is written `absent` with no evidence, and the scrub's mark as a `value`.
+    """A record stores its reasoning `unknown`, `rejected` or `absent` with a text in the
+    record's text, and a scrub empties the record's texts. The reasoning is written again
+    in its state with its evidence and no value, and empty in the text; a text stored as
+    a `value` is written `absent` with no evidence, and the scrub's mark as a `value`.
     Fails when the scrub keeps the text, or writes the field in another state or without
     its evidence id."""
     whole, stored = _stated(state, "reasoning", "it holds the load")
@@ -842,7 +842,7 @@ _EMPTY = "answered_via"
 _READ_BACK = """
 SELECT org, namespace, schema_name, field_name, field_type, toString(value_state) AS state,
        value_string, value_number, value_bool, toString(evidence_id) AS evidence, version,
-       tombstoned_at
+       tombstoned_at, label_set_id, reach_removed
 FROM loom.memory_record_fields FINAL
 WHERE record_id = {rid:UUID}"""
 
@@ -858,16 +858,17 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
     rewrites the record. The rows read back are one for each field of the record, all at
     the one version the rewrite writes, which is the record row's and above the seeded
     one. Each is compared on its org, namespace, schema, type, state, three values,
-    evidence id and tombstone time, not on its creation time or its label columns: the
-    first two fields in their states with their evidence and no value, the `absent` one
-    beside a value and the owner ref without the key as a `value`, the empty `absent` one
-    `absent` with its evidence, and every other field as the `value` its row held, with no
-    evidence. The text holds every value but the key. Fails when a row stored `unknown` or
-    `rejected` is read back as a `value` or holds no evidence, when the `absent` row is
-    kept beside its value, when the empty `absent` row is read back without its evidence
-    id, when a field is read back in no row, in two, or in a row of another org,
-    namespace, schema or version, or when a row is read back with another type, value or
-    evidence id."""
+    evidence id, tombstone time and label columns (no label set and no removal entry, as
+    the seeded record holds none), not on its creation time: the first two fields in
+    their states with their evidence and no value, the `absent` one beside a value and
+    the owner ref without the key as a `value`, the empty `absent` one `absent` with its
+    evidence, and every other field as the `value` its row held, with no evidence. The
+    text holds every value but the key. Fails when a row stored `unknown` or `rejected`
+    is read back as a `value` or holds no evidence, when the `absent` row is kept beside
+    its value, when the empty `absent` row is read back without its evidence id, when a
+    field is read back in no row, in two, or in a row of another org, namespace, schema
+    or version, or when a row is read back with another type, value, evidence id, label
+    set or removal entry."""
     ch = KeptCH(tmp_path, *(ddl(t) for t in _TABLES), view("memory_record_versions_mv"))
     whole = {**SAID, "addressed_to": "human:bo", _EMPTY: None}
     whole |= {name: value for name, (_state, value) in _IN_STATE.items()}
@@ -910,6 +911,8 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
             r["value_number"],
             r["value_bool"],
             r["tombstoned_at"],
+            int(r["label_set_id"]),
+            r["reach_removed"],
         )
         for r in read
     }
@@ -918,7 +921,7 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
     written |= {"owner_ref": ("value", _ref([])), _EMPTY: ("absent", "")}
     written |= {name: (state, "") for name, (state, _value) in _IN_STATE.items()}
     assert rows == {
-        name: (ORG, NS, "decision", "string", *row, 0.0, False, None)
+        name: (ORG, NS, "decision", "string", *row, 0.0, False, None, 0, [])
         for name, row in written.items()
     }
     assert {r["field_name"]: r["evidence"] for r in read} == {
