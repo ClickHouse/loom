@@ -339,6 +339,9 @@ async def test_qualified_calls_can_supply_an_independent_receiver(argument: str)
     "request_text",
     [
         "What does Pulse::signal return for a Clock?",
+        "On a Clock, what does Pulse::signal return?",
+        "Given other: Clock, what does Pulse::signal return on other?",
+        "For &Clock, what does Pulse::signal return?",
         "What does Pulse::signal return for &Clock?",
         "What does Pulse::signal return for &mut clocks::Clock?",
         "What does Pulse::signal return on other: Clock?",
@@ -352,6 +355,26 @@ async def test_another_receiver_need_not_appear_in_the_hits(request_text: str) -
     query = "I use beacons::Pulse::delay. " + request_text
     assert (await _order(st, rows, query))[:5] == rows[:5]
     assert not st.body_group
+
+
+async def test_other_traits_on_an_adapter_are_not_competing_receivers() -> None:
+    rows = _rows(True)
+    for trait, name in (("Inspect", "level"), ("Record", "tick")):
+        rows.append(
+            rows[2].model_copy(
+                update={
+                    "unit_id": trait,
+                    "path": "src/signals.rs",
+                    "symbol": f"crate::signals::{trait}::{name}",
+                    "body": f"fn {name}(&self) -> u32 {{ 42 }}\n",
+                }
+            )
+        )
+    st = _state()
+    query = _DIAL.replace("on the pair", "on a Pair").replace("show?", "show on a Dial?")
+    order = await _order(st, rows, query)
+    assert rows[5].unit_id in st.body_group
+    assert rows[5].unit_id in {u.unit_id for u in order[:5]}
 
 
 async def test_a_raw_identifier_can_override_a_default() -> None:

@@ -853,18 +853,27 @@ def _factory_scope(modules: list[str], entry: CodeUnit, trait: str) -> bool:
 
 
 def _other_receiver(
-    hits: list[CodeUnit], words: set[str], prose: str, owner: str, traits: set[str]
+    hits: list[CodeUnit], prose: str, receivers: dict[str, str], traits: set[str]
 ) -> bool:
-    # An explicit receiver can be absent from the ranking altogether.
-    explicit = re.findall(
-        r"\b(?:on|for) (?:(?:a|an|the|another|my|our|this|that) )?"
-        r"(?:\w+\s*:(?!:)\s*)?(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?"
-        r"(?:\w+::)*([A-Z]\w*)\b",
-        prose,
-    )
-    if set(explicit) - {owner}:
-        return True
-    candidates = words - traits - {owner}
+    # A consuming method can change the receiver. Check each explicit
+    # receiver against the method in that sentence, even for an unranked type.
+    for clause in re.split(r"(?<=[.?!;])\s+", prose):
+        explicit = re.findall(
+            r"(?i:\b(?:on|for) (?:(?:a|an|the|another|my|our|this|that) )?)"
+            r"(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?(?:\w+::)*(\w+)\b",
+            clause,
+        )
+        if not explicit:
+            continue
+        owners = {
+            owner for method, owner in receivers.items() if re.search(rf"\b{method}\b", clause)
+        }
+        if len(owners) != 1:
+            return True
+        owner = owners.pop()
+        if any(word not in {owner, owner.lower()} for word in explicit):
+            return True
+    candidates = set(re.findall(r"\b\w+\b", prose)) - traits - set(receivers.values())
     # A type may inherit the requested method. Any one of its other
     # methods can be the only ranked evidence of that receiver.
     for unit in hits:
@@ -891,7 +900,7 @@ def _adapters(
 
     # A relative path can lose its qualifier when scanned. An inner
     # call supplies an argument, not a method on the returned adapter.
-    if re.search(r"\b(?:self|Self|super)\s*::|\([^()]*\(", prose):
+    if re.search(r"\b(?:self|Self|super)\s*::|\([^()]*\(|(?<!:):(?!:)", prose):
         return None
     names, _ = spelled_names(prose, _FIRST_PAGE + 1)
     if (
@@ -916,16 +925,19 @@ def _adapters(
     ):
         return None
     selected = {entry.unit_id} if entry in ranked[:_FIRST_PAGE] else set()
-    words = set(re.findall(r"\b\w+\b", prose))
+    receivers = {}
+    traits = {trait}
     for i, parts in enumerate(names[1:], 1):
         # A qualified call supplies its own receiver as the first argument.
         # The factory's return type cannot establish that binding.
         if len(parts) == 2 and re.search(rf"::\s*{re.escape(parts[-1])}\s*\(", prose):
             return None
         # A trait qualifies the method, but does not fix the receiver.
-        role = parts[0] if len(parts) == 2 else trait
-        if _other_receiver(hits, words, prose, shape.owner, {trait, role}):
+        if len(parts) == 2:
+            traits.add(parts[0])
+        if parts[-1] in receivers:
             return None
+        receivers[parts[-1]] = shape.owner
         default = pool.one(f"{trait}::{parts[-1]}", first.path)
         method = _adapter_member(pool, shape, trait, parts, default)
         if (
@@ -949,6 +961,8 @@ def _adapters(
             if not (next_shape := _adapter_type(code, pool, trait)):
                 return None
             shape = next_shape
+    if _other_receiver(hits, prose, receivers, traits):
+        return None
     members = [u for u in ranked if u.unit_id in selected]
     if len(selected) < 2 or len(members) != len(selected):
         return None
