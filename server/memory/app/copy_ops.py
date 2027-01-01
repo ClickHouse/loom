@@ -269,13 +269,17 @@ class Proposed(NamedTuple):
 def judged_as_served(trigger: str) -> bool:
     """Whether a copy rule's call started by `trigger` judges the destination as its
     caller is served it, so that a copy of a candidate the caller is not served is no copy
-    for it (`copy_outcome.without_hidden_copies`): a person's call, a preview or the
-    owner's run, which answers that person. A run with nobody present judges every copy: a
-    scheduled run has no caller, and a requested run's service account is no writer of the
-    run, which writes on the owner's standing, so its label scope would have each requested
-    run write again over every copy the account does not read, a rejected or accepted one
-    included. A call with auth off has no caller to hide a row from."""
-    return trigger not in UNATTENDED_TRIGGERS and current_auth() is not None
+    for it (`copy_outcome.without_hidden_copies`): a person's preview or the owner's run,
+    which answers that person. A run with nobody present judges every copy: a scheduled
+    run has no caller, and a requested run's service account is no writer of the run,
+    which writes on the owner's standing, so its label scope would have each requested run
+    write again over every copy the account does not read, a rejected or accepted one
+    included. A service account's preview judges every copy too, so it predicts the
+    account's run. A call with auth off has no caller to hide a row from."""
+    caller = current_auth()
+    if trigger in UNATTENDED_TRIGGERS or caller is None:
+        return False
+    return not caller.is_service_account
 
 
 async def caller_served(org: str, namespace: str) -> Callable[[Any], bool]:

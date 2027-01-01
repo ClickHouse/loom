@@ -902,11 +902,16 @@ async def test_a_copy_over_its_copy_in_the_shadow_under_a_narrower_label_retires
     one: Any, monkeypatch: pytest.MonkeyPatch, held: tuple[str, ...], retired: bool
 ) -> None:
     """The rule's undecided copy is stored in the shadow under `k` and `legal`, and the
-    source now reads `k` alone: the copy written over it keeps its id. Fails when its links
-    to the turns stored in the shadow beside the old version stay live, which readers of
-    `k` alone then open; or when a copy under the same label retires them."""
+    source now reads `k` alone: the copy written over it keeps its id, since the caller
+    reads that copy. Fails when its links to the turns stored in the shadow beside the old
+    version stay live, which readers of `k` alone then open; or when a copy under the same
+    label retires them."""
+    from server.core import label_scope
     from server.memory.app import handlers
     from server.memory.store import apart_turns
+
+    async def serves_the_copy(org: str, targets: Any) -> Any:
+        return label_scope.LabelScope(targets=targets, shadows={shadow_of(TEAM): (copy_set,)})
 
     done: list[Any] = []
 
@@ -922,17 +927,19 @@ async def test_a_copy_over_its_copy_in_the_shadow_under_a_narrower_label_retires
     async def record_write(*args: Any, **named: Any) -> None:
         return None
 
+    copy_set = LabelSet(held, (), "person", "person").label_set_id
     monkeypatch.setattr(apart_turns, "retire_links_of", retire)
     monkeypatch.setattr(labels, "retire_landed_rows", landed)
     monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
     monkeypatch.setattr(labels, "record_write", record_write)
+    monkeypatch.setattr(label_scope, "_loader", serves_the_copy)
     one.label = LabelSet(("k#0",), (), "person", "person")
     one.head = _held(
         namespace=shadow_of(TEAM),
         status="proposed",
         content_sha256=H2,
         input_namespaces=held,
-        label_set_id=LabelSet(held, (), "person", "person").label_set_id,
+        label_set_id=copy_set,
     )
     out = await one.copy()
     [(row, _, _)] = one.inserts

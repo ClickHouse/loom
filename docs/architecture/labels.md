@@ -7632,15 +7632,18 @@ tombstoned one included.
     head. Served a document under the derived shadow, it refuses when its read of that
     document under the claim finds no live row it is served, since a head read so carries
     no label set ([storage authority](storage-authority.md#knowledge-documents)).
-  - **A copy rule's key.** A preview and the owner's run take a copy of the source that
-    their caller is not served for none, and a proposal over it takes a new id
-    ([copy rules](copy-rules.md#outcome)). Still, a live row at the key that is not the
+  - **A copy rule's key.** A person's preview and the owner's run take a copy of the
+    source that their caller is not served for none, and a proposal over it takes a new
+    id ([copy rules](copy-rules.md#outcome)). Still, a live row at the key that is not the
     source's copy refuses the proposal as `collision` whether or not the caller is served
     it, and so does a lock or a pin on a hidden copy the proposal would write over or
     supersede. A requested run judges every copy, since it writes on the owner's standing,
-    so an outcome a copy its service account is not served decided answers as
-    `collision`. The bound of 25 undecided proposals counts those the caller is not
-    served, so a new match beside them can answer `deferred`. Under the ClickHouse
+    and so does a service account's preview, so an outcome a copy the service account is
+    not served decided answers as `collision`. A proposal the owner's run wrote beside an
+    accepted copy it is not served leaves two live copies of the source across the two
+    names, and a call that reads both is answered by the accepted one. The bound of 25
+    undecided proposals counts those the caller is not served, so a new match beside them
+    can answer `deferred`. Under the ClickHouse
     authority a run on another replica within its watermark poll of a new label set
     (`acl_watermark_poll_seconds`) may not read the proposal just written under that set,
     and writes the source's proposal again over it, one more version and audit row.

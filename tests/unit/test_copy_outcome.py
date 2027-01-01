@@ -147,6 +147,23 @@ def test_a_live_copy_under_the_other_name_answers_before_its_tombstone() -> None
     assert outcome(gone, held(status="proposed")) == Outcome("noop", "pending", COPY_ID)
 
 
+def test_of_two_live_copies_the_one_that_holds_a_fact_answers_in_either_order() -> None:
+    """The owner's run proposes beside an accepted copy under the other name that its
+    caller is not served, and both stay live. Fails when the row order decides which one
+    answers, so one run says `already_copied` and the next `pending`, or, for an edited
+    source, `collision`; or when two undecided copies are judged by the order too."""
+    accepted = held(namespace=f"{DEST_NS}~derived", memory_id="accepted")
+    proposal = held(namespace=DEST_NS, status="proposed", memory_id="proposal")
+    edited = source(content_sha256=OTHER)
+    assert outcome(accepted, proposal) == outcome(proposal, accepted)
+    assert outcome(proposal, accepted) == Outcome("already_copied", "", "accepted")
+    assert outcome(proposal, accepted, src=edited) == Outcome("noop", "diverged", "accepted")
+    assert outcome(accepted, proposal, src=edited) == Outcome("noop", "diverged", "accepted")
+    shadowed = held(namespace=f"{DEST_NS}~derived", status="proposed", memory_id="shadowed")
+    assert deciding_copy(source(), [shadowed, proposal]) is proposal
+    assert deciding_copy(source(), [proposal, shadowed]) is proposal
+
+
 def test_of_two_tombstones_of_a_copy_the_later_answers_in_either_order() -> None:
     """A copy moved to the other name and then deleted leaves a tombstone under each.
     Fails when the row order decides which one answers, so one call says `removed` and

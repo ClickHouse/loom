@@ -36,6 +36,9 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 
 TEAM, SOURCE = "team", "alice-notes"
 WRITER = principal("writer", subject="sa:feeder", namespaces=(TEAM, SOURCE))
+# A person who writes the destination and reads the source: a preview judges the
+# destination as they are served it.
+PERSON = principal("writer", subject="feeder", namespaces=(TEAM, SOURCE), service_account=False)
 # A writer of the destination with no role on the source.
 OUTSIDER = principal("writer", subject="sa:outsider", namespaces=(TEAM,))
 NOW = datetime(2030, 1, 31, 12, 0, 0)
@@ -490,8 +493,8 @@ async def _serves_team_set_7(org: str, targets: Any) -> label_scope.LabelScope:
 async def test_a_copy_the_caller_does_not_read_is_no_copy_for_its_preview(
     preview: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The destination's shadow holds copies of label set 8, which the caller does not
-    read, and one of set 7, which it reads. A copy of set 8 is no copy for the caller's
+    """The destination's shadow holds copies of label set 8, which the caller, a person,
+    does not read, and one of set 7, which they read. A copy of set 8 is no copy for their
     preview: each of its candidates is `would_apply` with no id, as beside no copy, so no
     reason or count says what the hidden copy is. The copy of set 7 decides its candidate.
     The audit row keeps that answer and carries the label of set 7 alone. Fails when the
@@ -517,7 +520,7 @@ async def test_a_copy_the_caller_does_not_read_is_no_copy_for_its_preview(
         _labelled_copy("f/served-pending", 7, status="proposed"),
     )
     monkeypatch.setattr(label_scope, "_loader", _serves_team_set_7)
-    out = await run()
+    out = await run(PERSON)
     new = ("would_apply", "", "")
     assert {r.memory_key: (r.status, r.reason, r.target_memory_id) for r in out.rows} == {
         **dict.fromkeys(hidden, new),
@@ -556,10 +559,11 @@ async def test_the_copy_that_answers_decides_what_the_caller_is_told(
     preview: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A copy a run wrote again under the other name keeps its id and leaves a tombstone
-    behind it. Of the two, a row the caller does not read is no copy for it: a served copy
-    over a hidden tombstone answers for the candidate and is named, and beside a hidden
-    copy the served tombstone answers, `removed` while the source is unchanged. Fails when
-    the caller is judged by the id, which both rows carry, or a hidden copy answers."""
+    behind it. Of the two, a row the caller, a person, does not read is no copy for their
+    preview: a served copy over a hidden tombstone answers for the candidate and is named,
+    and beside a hidden copy the served tombstone answers, `removed` while the source is
+    unchanged. Fails when the caller is judged by the id, which both rows carry, or a
+    hidden copy answers."""
     served, hidden = "p/served-over-hidden-tombstone", "q/hidden-over-served-tombstone"
     preview.ch = LocalCH(
         *_setup(
@@ -572,7 +576,7 @@ async def test_the_copy_that_answers_decides_what_the_caller_is_told(
         _labelled_copy(hidden, 8, status="proposed"),
     )
     monkeypatch.setattr(label_scope, "_loader", _serves_team_set_7)
-    out = await run()
+    out = await run(PERSON)
     assert {r.memory_key: (r.status, r.reason, r.target_memory_id) for r in out.rows} == {
         served: ("noop", "pending", str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{served}"))),
         hidden: ("refused", "removed", str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{hidden}"))),

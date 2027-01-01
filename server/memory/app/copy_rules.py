@@ -724,10 +724,11 @@ async def evaluated(
     and for a run with nobody present in `owner_label` too, what the rule's owner reads of
     the source (`copy_rule_standing.owner_scope`); each proposal is stored under `actor`, and
     each proposal's audit row is written under `audit_actor` with `trigger`. The request's
-    label scope decides what the caller is answered of the destination: a preview and the
-    owner's run judge it less the copies the caller is not served, which are no copies for
-    them (`copy_ops.judged_as_served`), and a run with nobody present judges every copy and
-    answers what one its caller is not served decided as a collision (`_as_served`)."""
+    label scope decides what the caller is answered of the destination: a person's preview
+    and the owner's run judge it less the copies the caller is not served, which are no
+    copies for them (`copy_ops.judged_as_served`), and a run with nobody present and a
+    service account's preview judge every copy and answer what one the caller is not
+    served decided as a collision (`_as_served`)."""
     org, namespace = str(stored["org"]), str(stored["namespace"])
     rule_id, source = str(stored["rule_id"]), str(stored["from_namespace"])
     judged = await _evaluate(

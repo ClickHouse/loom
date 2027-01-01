@@ -994,7 +994,7 @@ A memory the destination already holds an unchanged copy of is counted in `alrea
 and not listed. A copy made with `memory.copy_to` counts as the rule's own. A copy you are
 not served, such as one stored under a label you do not read, is no copy for your preview
 or run: the memory is judged as with no copy at its key, and a run proposes it under a new
-id. The answer
+id. A service account's preview and run, and a scheduled run, judge every copy. The answer
 holds keys, ids and content hashes of source memories, and no memory text. `pending` is
 the number of the rule's undecided proposals you read; the bound of 25 counts the ones you
 do not read too.
