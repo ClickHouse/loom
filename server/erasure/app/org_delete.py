@@ -36,6 +36,7 @@ from typing import Any, NamedTuple
 from server.auth import local_orgs, org_claims, tenancy
 from server.core import (
     authority_copy,
+    ch_errors,
     election_fence,
     governance_journal,
     object_store,
@@ -299,7 +300,9 @@ async def _content_keys(work: _Pass) -> int:
                 )
                 waiting += 1
         except Exception as e:  # noqa: BLE001 — one org's failure must not stop the others
-            log.warning("org_delete: the content key step of org %r failed: %s", record.org, e)
+            log.warning(
+                "org_delete: the content key step of org %r failed: %s", record.org, _with_cause(e)
+            )
             why = caller_text(e)  # the log line above has the whole text
             _another_round(record, {"failed": why}, why)
             await store.save(record)
@@ -311,10 +314,10 @@ async def _content_shards(work: _Pass) -> int:
     (`org_delete_content.shard_step`), which moves it to its erase step once done. Each org
     has an even share of the pass's time left (`_share`), as at the key step, which bounds
     its cache drops: a warehouse replica that is down holds its own org, not the orgs after
-    it. An org the step waits for (the masking pass, a pooled shard that does not answer, a
-    backup, a cache, a Cloud configuration not read, its share run out) is left for a later
-    pass with no round counted, and so are the orgs the pass ends before, logged; a failure
-    counts a round. Returns the number of orgs left waiting."""
+    it. An org the step waits for (the masking pass, a shard or service that cannot answer
+    now, a backup, a cache, a Cloud configuration not read, its share run out) is left for a
+    later pass with no round counted, and so are the orgs the pass ends before, logged; a
+    failure counts a round. Returns the number of orgs left waiting."""
     from server.erasure.app import org_delete_content
 
     due = work.due(CONTENT_SHARDS)
@@ -336,11 +339,22 @@ async def _content_shards(work: _Pass) -> int:
                 continue
             record.step = ERASE
         except Exception as e:  # noqa: BLE001 — one org's failure must not stop the others
-            log.warning("org_delete: the content shard step of org %r failed: %s", record.org, e)
+            log.warning(
+                "org_delete: the content shard step of org %r failed: %s",
+                record.org,
+                _with_cause(e),
+            )
             why = caller_text(e)  # the log line above has the whole text
             _another_round(record, {"failed": why}, why)
         await store.save(record)
     return waiting
+
+
+def _with_cause(e: Exception) -> str:
+    """`e`'s text, then what failed under it where a content shard's client wrapped that
+    (`ch_errors.shard_cause`), which the wrapper's own text does not name."""
+    cause = ch_errors.shard_cause(e)
+    return str(e) if cause is e else f"{e} ({cause})"
 
 
 async def _recorded(record: Deletion) -> bool:

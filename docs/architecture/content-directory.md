@@ -295,8 +295,8 @@ searches. The registry row holds the writer service's endpoint, then the search 
 holds one, each statement routed to that service fails as one sent to a service that does
 not answer does: a request answers 503, and a search leaves the shard out and answers
 `partial`. A step that waits for a service that does not answer (an org deletion's
-pooled-shard read and cache drop, a set-back's source read) fails on it instead, and the org
-deletion logs the shard or warehouse and the endpoint.
+pooled-shard read, dedicated drop and cache drop, a set-back's source read) fails on it
+instead, and the org deletion logs the shard or warehouse and the endpoint.
 
 The row also records the search service's least and most replicas (`search_replicas`, one
 and one by default), which `register_warehouse` refuses below one or with the most under the

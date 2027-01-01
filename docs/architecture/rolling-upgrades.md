@@ -38766,6 +38766,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_stale_list_moved_address.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1442. **`memory.promote` refuses a row whose expiry anonymizes it** (no migration, no
+      setting, no wire field; `_refuse_anonymize_expiry` in
+      `server/memory/app/promote.py`). N answers 422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`
+      for a row that carries an `expires_at` whose `on_expire` is `anonymize`, after the
+      refusals that read nothing of the shared layer and before it reads the shared layer
+      or writes anything. Every other row is promoted as before. N-1 promotes such a row,
+      so during the upgrade the same call is refused or answered by the build that serves
+      it; both builds read the shared layer the same way. A rollback needs no step.
+      `tests/unit/test_promote_refuses_anonymize_timer.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 1442. **`knowledge.source.consolidate` answers its counts, and the outcomes and refusals
       they decide, only to a caller whose labels hide no copy in the namespaces it
       counts** (no migration, no setting, no stored form; on the wire the answer gains
