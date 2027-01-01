@@ -36022,9 +36022,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       may hold what the memory's readers may not read, and its agent asks again; N-1 still
       accepts it under the person's label. A user erasure on either build takes the asks of
       the user it names; N's takes the asks whose label names the user too, and N's label
-      erasure the asks its reach takes. N's decision move records the label of each labelled
-      ask it copies under the other store of the collection; N-1 never moves one, since none
-      is filed while it serves. A rollback below migration 555 is refused by
+      erasure the asks its reach takes; N-1's, which takes and counts none, never meets one,
+      since none is filed while it serves. N's decision move records the label of each
+      labelled ask it copies under the other store of the collection; N-1 never moves one,
+      since none is filed while it serves. A rollback below migration 555 is refused by
       `loom doctor --rollback-to` while any ask, of a change that waits or of one decided,
       carries a label that names something (`rollback_change_request_labels`): a decision
       keeps its asks, so only a roll-forward clears the check.

@@ -66,6 +66,7 @@ from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.marks import EpisodeKey
 from server.knowledge.domain.vector_copy import CopyRows
+from server.memory.domain.change_requests import TABLE as CHANGE_REQUESTS
 
 LABEL_SETS: Final = "loom.label_sets"
 LABEL_REMOVALS: Final = "loom.label_removals"
@@ -262,9 +263,6 @@ def reached_where(
 # is stored (`change_requests._ask_entry`): in the namespace's derived shadow when the label
 # has a set. So a shadow's reach takes its target's asks that carry a set, and a target's
 # those that carry none.
-CHANGE_REQUESTS: Final = "loom.memory_change_requests"
-
-
 def requests_reached_where(
     namespace: str, sets: Sequence[int], entries: Sequence[str], admitted: Sequence[int] | None
 ) -> tuple[str, dict[str, Any]]:
