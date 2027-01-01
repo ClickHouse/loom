@@ -1320,15 +1320,15 @@ async def test_the_oldest_owed_row_is_of_a_delivery_that_can_still_send_it(
 async def test_a_redacted_revision_counts_while_its_delivery_can_still_send_its_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The redacted operand sweep starts its walk once this answers no revision. Fails when
-    # a settled delivery, one owing no memory row, one parked with its payload cleared, one
+    # The redacted operand sweep starts its walk once this answers no revision. Fails when a
+    # settled delivery, one owing no memory row, one parked with its payload cleared, one
     # whose row carries no stamp or the stamp of an `anonymize` expiry, a folded profile
-    # version, a row written later than the seconds asked with or one stamped later holds
-    # the walk back, or when a stamped one that is leased, parked out of attempts (an
-    # operator's retry sends it), of another org, stored with no reason or of an org no
-    # claim takes does not, when the answer names another org or namespace than the
-    # revision's, or when the read follows a delivery into a journal partition other than
-    # the one its commit time names.
+    # version, a row of a version later than the seconds asked with, one stamped later or a
+    # delivery that points at no journal row holds the walk back, or when a stamped one that
+    # is leased, parked out of attempts (an operator's retry sends it), of another org,
+    # stored with no reason or of an org no claim takes does not, when the answer names
+    # another org or namespace than the revision's, or when the read follows a delivery into
+    # a journal partition other than the one its commit time names.
     import asyncpg
 
     from server.core import hourly_partitions
@@ -1425,6 +1425,14 @@ async def test_a_redacted_revision_counts_while_its_delivery_can_still_send_its_
             await owe(9, row, leased, stored=folded, agent="-")
             # A row written now that stores a stamp an hour old.
             await owe(10, row, leased, version=written_now)
+            # A delivery that points at no journal row.
+            await conn.execute(
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                f"lease_until, fenced_until, committed_at) VALUES ($1, 'a', 12, $2, {leased}, "
+                "now(), now())",
+                ORG,
+                row,
+            )
             assert await pg_memory.redacted_owed(half_hour) is None
 
             # Leased: stamped at least half an hour ago, and less than two hours ago.
@@ -1435,20 +1443,12 @@ async def test_a_redacted_revision_counts_while_its_delivery_can_still_send_its_
             # time names: no other partition is read.
             explained = await conn.fetchval(f"EXPLAIN (ANALYZE, FORMAT JSON) {sent[-1]}", half_hour)
             plan = (json.loads(explained) if isinstance(explained, str) else explained)[0]["Plan"]
-
-            def read(node: Any) -> set[str]:
-                name = node.get("Relation Name", "")
-                ran = name.removeprefix("memory_journal_").isdigit() and node["Actual Loops"]
-                found = {name} if ran else set()
-                for child in node.get("Plans", []):
-                    found |= read(child)
-                return found
-
+            read = _journal_partitions(plan, ran=True)
             committed = {
                 hourly_partitions.partition_name(pg_journal.TABLE, r["committed_at"])
                 for r in await conn.fetch("SELECT committed_at FROM loom.memory_deliveries")
             }
-            assert read(plan) and read(plan) <= committed, explained
+            assert read and read <= committed, explained
             await settle(7)
             assert await pg_memory.redacted_owed(half_hour) is None
 
@@ -1551,12 +1551,14 @@ def _through(plan: Any, table: str, index: str) -> bool:
     return bool(scans) and all(s.endswith(f" {index}") or s == "Bitmap Heap Scan" for s in scans)
 
 
-def _journal_partitions(plan: Any) -> set[str]:
-    """The partitions of memory_journal a plan reads."""
+def _journal_partitions(plan: Any, *, ran: bool = False) -> set[str]:
+    """The partitions of memory_journal a plan reads; with `ran`, those an analyzed plan
+    read at least once."""
     name = plan.get("Relation Name", "")
-    found = {name} if name.removeprefix("memory_journal_").isdigit() else set()
+    named = name.removeprefix("memory_journal_").isdigit()
+    found = {name} if named and (not ran or plan["Actual Loops"]) else set()
     for child in plan.get("Plans", []):
-        found |= _journal_partitions(child)
+        found |= _journal_partitions(child, ran=ran)
     return found
 
 

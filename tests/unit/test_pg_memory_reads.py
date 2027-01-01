@@ -695,8 +695,9 @@ async def test_the_redacted_versions_still_owed_are_one_read_of_every_orgs_deliv
     owed, parked = pg_memory._OWED_DELIVERY, pg_memory._PARKED_DELIVERY
     assert f"(({owed}) OR ({parked} AND {cleared}))" in sql
     assert f"AND d.targets & {pg_memory.MEMORY_ROW} <> 0 " in sql
-    # The journal row's payload, as a redaction's statements name it: a delivery has none.
-    row = "(payload->'row')->>"
+    # The journal row's fields on the probe's alias, so a delivery column of one of their
+    # names cannot make the statement ambiguous.
+    row = "(j.payload->'row')->>"
     # Stamped by a redaction: redacted, and not with the expiry's marker. A redacted row
     # that stores no reason reads NULL there, which is not the marker.
     assert (
@@ -705,7 +706,7 @@ async def test_the_redacted_versions_still_owed_are_one_read_of_every_orgs_deliv
     ) in sql
     # A folded profile version names no operand; a row that stores no type is not one.
     assert (
-        f"AND (agent = '-' AND {row}'memory_type' = 'profile' "
+        f"AND (j.agent = '-' AND {row}'memory_type' = 'profile' "
         f"AND starts_with({row}'source_trace', 'profile.fold:')) IS NOT TRUE "
     ) in sql
     by = "now() - make_interval(secs => $1)"

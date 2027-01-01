@@ -7322,10 +7322,16 @@ async def redacted_since(after: datetime) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+# `_PAYLOAD_FIELDS` on the alias `j` a journal probe gives its row (`_journal_probe`), for
+# a statement that names another table beside it.
+_PROBED_FIELDS = {
+    f: f"j.{sql}" if sql == f else sql.replace(_PAYLOAD_ROW, "(j.payload->'row')")
+    for f, sql in _PAYLOAD_FIELDS.items()
+}
 # A journal row as a redaction leaves it: not a row one has yet to clear (`_unscrubbed`),
 # so a redacted row that stores no reason is one, and a row an `anonymize` expiry stamped
 # is not.
-_REDACTION_STAMPED = _unscrubbed(_PAYLOAD_FIELDS) + " IS NOT TRUE"
+_REDACTION_STAMPED = _unscrubbed(_PROBED_FIELDS) + " IS NOT TRUE"
 # The time `redacted_owed` counts up to: its argument in seconds before the store's now.
 _OWED_BY = "now() - make_interval(secs => $1)"
 
@@ -7336,9 +7342,10 @@ async def redacted_owed(ago_s: float) -> tuple[str, str] | None:
     delivery owes MEMORY_ROW and points at a journal row that carries `redacted_at`, a
     time that long before Postgres's now, with a reason that does not start with the
     marker of an `anonymize` expiry (`_REDACTION_STAMPED`), so its send publishes the row
-    stamped. The row's version, drawn from a writer's clock, is no later than that time
-    either: a row of a later version is not counted, whatever stamp it stores. Nor is a
-    folded profile version (`_folded_profile`), which names no operand at its key.
+    stamped. The row's version, a writer's clock at a write or two above a head that ran
+    ahead of it (`rows.version_over`), is no later than that time either: a row of a later
+    version is not counted, whatever stamp it stores. Nor is a folded profile version
+    (`_folded_profile`), which names no operand at its key.
     What the redacted operand sweep asks before its walk starts, with the time since a
     process that stores an operand with no content hash could last stamp a row: a
     redaction stamped later deletes its operands itself. A parked delivery counts, since
@@ -7353,8 +7360,8 @@ async def redacted_owed(ago_s: float) -> tuple[str, str] | None:
         f"WHERE (({_OWED_DELIVERY}) OR ({_PARKED_DELIVERY} "
         f"AND d.last_error <> '{PAYLOAD_CLEARED}')) AND d.targets & {MEMORY_ROW} <> 0 "
         f"AND {_REDACTION_STAMPED} "
-        f"AND ({_folded_profile(_PAYLOAD_FIELDS)}) IS NOT TRUE "
-        f"AND ({_PAYLOAD_FIELDS['redacted_at']})::timestamp AT TIME ZONE 'UTC' <= {_OWED_BY} "
+        f"AND ({_folded_profile(_PROBED_FIELDS)}) IS NOT TRUE "
+        f"AND ({_PROBED_FIELDS['redacted_at']})::timestamp AT TIME ZONE 'UTC' <= {_OWED_BY} "
         f"AND j.version <= (extract(epoch FROM {_OWED_BY}) * 1000000000)::bigint "
         "LIMIT 1",
         float(ago_s),
