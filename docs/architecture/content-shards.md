@@ -2352,15 +2352,15 @@ bound.
 The content directory records the least replicas each warehouse's writer service keeps
 (`writer_replicas`: 1 when the warehouse is registered, which waits for none, and `loom
 content warehouse set` changes it), so each warehouse, a single-service one too, is judged
-by its own count. While one of a warehouse's writer replicas is down, the one left carries
-the hourly masking pass and the inserts, and step 6 waits: once a replica read finds one
-down, the run starts no further statement on the shard, and a statement already sent
-finishes. The shard keeps its `rewrite` mark and counts as waiting, and the worker keeps it
-on its cursor with its bound's end, so each 10-minute look runs step 6 alone on it, with no
-other step and no bound read, and the rewrite starts within one look of every replica
-answering. The daily step and steps 1 to 5 and 8 ran at the pass; the space pass (step 7)
-waits for the replica too, with no deadline: a replica down keeps the shard's `space` mark,
-and the next pass runs it.
+by its own count. While fewer of a warehouse's writer replicas answer than it records (with
+two, one down), the ones left carry the hourly masking pass and the inserts, and step 6
+waits: once a replica read finds fewer answering, the run starts no further statement on the
+shard, and a statement already sent finishes. The shard keeps its `rewrite` mark and counts
+as waiting, and the worker keeps it on its cursor with its bound's end, so each 10-minute
+look runs step 6 alone on it, with no other step and no bound read, and the rewrite starts
+within one look of the recorded count answering. The daily step and steps 1 to 5 and 8 ran
+at the pass; the space pass (step 7) waits for the replicas too, with no deadline: too few
+answering keeps the shard's `space` mark, and the next pass runs it.
 
 The wait runs at most one interval past the bound: from the `rewrite` mark plus the bound
 plus `content_compaction_interval_hours` on, step 6 runs on the replicas that answer, with

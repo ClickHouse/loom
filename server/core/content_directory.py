@@ -193,8 +193,8 @@ class Warehouse:
     merges and takes every search. `cloud_service` is the ClickHouse Cloud service whose
     backups hold the warehouse's storage, '' for a warehouse whose shards Loom backs up
     (docs/architecture/content-shards.md#backups). `writer_replicas` is the least replicas
-    the writer service keeps (its autoscaling's least), which the compaction pass waits for
-    (docs/architecture/content-shards.md#with-a-writer-replica-down)."""
+    the writer service keeps (under autoscaling, its minimum replicas), which the compaction
+    pass waits for (docs/architecture/content-shards.md#with-a-writer-replica-down)."""
 
     name: str
     writer: str

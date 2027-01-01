@@ -442,7 +442,7 @@ services](../architecture/content-directory.md#warehouse-services)):
 
 The writer runs two replicas so that replacing or upgrading one never stops its warehouse's
 writes. Once `loom content shard add` has registered a warehouse, record the least replicas
-its autoscaling keeps, two here: `loom content warehouse set --warehouse <name>
+the writer service keeps, two here: `loom content warehouse set --warehouse <name>
 --writer-replicas 2 --apply`, and again whenever that least changes. A warehouse is
 registered with one, and a warehouse recorded with one never waits for a replica. With one
 replica lost, writes continue, merges and masking passes run slower, and the erasure

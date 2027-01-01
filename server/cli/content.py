@@ -254,10 +254,10 @@ def _add_warehouse_parser(csub: Any) -> None:
     text = (
         "Record the least replicas warehouse --warehouse's writer service keeps: while "
         "fewer answer, the compaction pass starts no rewrite on its shards, up to one "
-        "interval past each shard's compaction bound. With autoscaling that is its least, "
-        "and for a single-service warehouse its search replicas' least. A warehouse is "
-        "registered with 1, which waits for none. Dry run by default: prints the count "
-        "recorded now and the one --apply records."
+        "interval past each shard's compaction bound. Under autoscaling, record its minimum "
+        "replicas; for a single-service warehouse, the least of its search replicas. A "
+        "warehouse is registered with 1, which waits for none. Dry run by default: prints "
+        "the count recorded now and the one --apply records."
     )
     set_ = wsub.add_parser("set", help=text, description=text)
     set_.add_argument("--warehouse", required=True, help="the registered warehouse")
