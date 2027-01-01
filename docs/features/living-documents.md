@@ -221,11 +221,12 @@ its state and reason alone.
 ### Where else stale sections are counted
 
 - `knowledge.inspect` answers `anchors`: the namespace's documents with an anchor, its
-  anchors by state and channel, and its open marks by cause and state
+  anchors by state and channel, and the open marks you are served by cause and state
   (`"code.changed": 3`). `repositories` holds each repository you can read that its
-  documents are scoped to, with its check state, its open code marks in the namespaces you
-  can read and their last 30 UTC days (open, raised and cleared per day). Each listed
-  document carries its `anchors` and `marks`.
+  documents are scoped to, with its check state, the open code marks you are served in the
+  namespaces you can read and their last 30 UTC days (open, raised and cleared per day). A
+  mark on a document your labels hide counts nowhere. Each listed document carries its
+  `anchors` and `marks`.
 - `namespace.worklist` lists the `stale_section` kind to every viewer: each section with
   an open mark that alarms (one whose open parts are all back to the text is left out),
   on a document of the namespace's own that the viewer's labels let them read, the oldest

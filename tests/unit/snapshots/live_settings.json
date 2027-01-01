@@ -275,6 +275,7 @@
  "knowledge_content_lexical_completion_one_namespace",
  "knowledge_content_lexical_cut_ranges",
  "knowledge_content_lexical_df_share_cap",
+ "knowledge_content_lexical_pair_reads",
  "knowledge_content_lexical_postings_per_term",
  "knowledge_content_lexical_read_margin",
  "knowledge_content_lexical_widen_below_share",

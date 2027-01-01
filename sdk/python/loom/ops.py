@@ -44993,6 +44993,7 @@ class NamespaceFindingsHistoryOutput(TypedDict, total=False):
     codes: Required[list["StoredFindingCode"]]
     days: Required[list["StoredFindingDay"]]
     not_shown: Required[list[str]]
+    counts_withheld: NotRequired[bool]
 
 
 class StoredFindingCode(TypedDict, total=False):

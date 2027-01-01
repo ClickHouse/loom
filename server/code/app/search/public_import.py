@@ -403,9 +403,7 @@ def _plan(
     return _Plan(f"{root}{package}/__init__.py", name, method, packages, shadows, modules, related)
 
 
-def _matches_source(
-    units: list[CodeUnit], text: str, loc: int, method: str, related: _Related | None
-) -> bool:
+def _matches_lines(units: list[CodeUnit], text: str, loc: int) -> bool:
     lines = text.split("\n")
     for unit in units:
         if not 1 <= unit.start_line <= unit.end_line <= loc:
@@ -413,7 +411,13 @@ def _matches_source(
         actual = "\n".join(lines[unit.start_line - 1 : unit.end_line])
         if actual != unit.body.removesuffix("\n"):
             return False
-    return _definition(
+    return True
+
+
+def _matches_source(
+    units: list[CodeUnit], text: str, loc: int, method: str, related: _Related | None
+) -> bool:
+    return _matches_lines(units, text, loc) and _definition(
         units[0],
         text,
         units[0].symbol.split("::")[1],

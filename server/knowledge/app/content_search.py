@@ -91,7 +91,13 @@ from server.knowledge.domain import content_postings, content_seal, segments
 from server.knowledge.domain import content_search as domain
 from server.knowledge.domain.access_groups import AccessScope, MirroredCopy
 from server.knowledge.domain.content_glossary import Synonyms
-from server.knowledge.domain.content_postings import Hit, LexicalPlan, ScopeStats, Summed
+from server.knowledge.domain.content_postings import (
+    Hit,
+    LexicalPlan,
+    QueryPair,
+    ScopeStats,
+    Summed,
+)
 from server.knowledge.domain.content_search import (
     HEDGE_AT,
     SET_ASIDE_AT,
@@ -130,7 +136,7 @@ PAGE_SHORT: Final = "page_short"
 # org's embedding cap, searched by their words alone.
 UNEMBEDDED: Final = "unembedded"
 # The lexical leg's plan of a scope with no term statistics: it reads nothing.
-_NO_LEXICAL: Final = LexicalPlan(Summed(0, 0.0, {}), ())
+_NO_LEXICAL: Final = LexicalPlan(Summed(0, 0.0, {}), (), (), {}, {})
 
 
 class Stage(StrEnum):
@@ -627,6 +633,10 @@ def _send(
         room=room,
         org_lists=s.planned.org_lists,
         owned=content_directory.owned_keys(s.entries, s.shard),
+        pair_reads=plan.pair_reads,
+        rarer_idfs=plan.rarer_idfs,
+        n=plan.summed.n,
+        pair_chunks=plan.pair_chunks.get(s.shard, {}),
     )
 
     def run(client: ch.ContentShardClient, query_id: str) -> Awaitable[ShardAnswer]:
@@ -764,21 +774,24 @@ async def _statistics(
         return None, stats
     if stats is None:
         return leg, more
-    return leg, ScopeStats(
-        stats.chunks, stats.length, {**more.terms, **stats.terms}, stats.namespaces
-    )
+    return leg, dataclasses.replace(stats, terms={**more.terms, **stats.terms})
 
 
 def _lexical_plan(
-    stats: ScopeStats, terms: Sequence[int], leg: Synonyms | None, shares: Mapping[int, float]
+    stats: ScopeStats,
+    terms: Sequence[int],
+    pairs: Sequence[QueryPair],
+    leg: Synonyms | None,
+    shares: Mapping[int, float],
 ) -> LexicalPlan:
-    """The lexical leg's plan from the scope's term statistics, for a reader of `shares[ns]`
-    of each namespace: with the glossary leg's names, each term it reads is read as a query
-    term is, and the terms it scores take the leg's IDFs (`content_glossary.summed`)."""
+    """The lexical leg's plan from the scope's term statistics and the query's `pairs`, for
+    a reader of `shares[ns]` of each namespace: with the glossary leg's names, each term it
+    reads is read as a query term is, and the terms it scores take the leg's IDFs
+    (`content_glossary.summed`)."""
     if leg is None:
-        return content_bm25.lexical_plan(stats, terms, shares)
-    plan = content_bm25.lexical_plan(stats, leg.terms(), shares)
-    return LexicalPlan(glossary_domain.summed(plan.summed, stats, leg), plan.reads)
+        return content_bm25.lexical_plan(stats, terms, shares, pairs)
+    plan = content_bm25.lexical_plan(stats, leg.terms(), shares, pairs)
+    return dataclasses.replace(plan, summed=glossary_domain.summed(plan.summed, stats, leg))
 
 
 def completion_count(entries: Collection[Entry]) -> int:
@@ -865,7 +878,8 @@ async def _candidates(
         # Off the event loop: a whole org's plan takes tens of milliseconds, a read a
         # (namespace, term).
         shares = _readable_shares(plans.values())
-        plan = await asyncio.to_thread(_lexical_plan, stats, terms, leg, shares)
+        pairs = content_bm25.query_pairs(query)
+        plan = await asyncio.to_thread(_lexical_plan, stats, terms, pairs, leg, shares)
     slice_count = sum(len(s.stats) for s in shards.values())
     for s in shards.values():
         s.planned = vector_leg.plan(s.stats, slice_count=slice_count)

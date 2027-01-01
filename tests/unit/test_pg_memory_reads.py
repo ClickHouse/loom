@@ -523,14 +523,28 @@ async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) 
     out = await pg_memory.chunk_heads("o", writers, servable=servable)
     apart = {("n", "a", "u", "j")} if servable else set()
     assert out == ({("n", "a", "u", "k"): [({"x": 1}, "semantic"), ("plain text", "")]}, apart)
-    sql, _ = fake.only()
+    sql, args = fake.only()
+    # Each writer's key under its other name too, where a labelled write moves it.
+    assert args[:6] == ("o", ["n", "n"], ["a", "a"], ["u", "u"], ["k", "j"], ["n~derived"] * 2)
+    # A move's deletion tells the search to probe the other name, by its trace.
+    assert (args[6:7] == ("superseded:label",)) is servable
     # Search serves only unexpired heads it may show; the check of a writer reads them all.
     assert ("rejected" in sql) is servable
     assert ("AND NOT coalesce(" in sql) is servable
-    # Whether a writer holds a head left out: one probe a writer, which stops at the first,
-    # run with the writers apart from their heads.
+    # Whether a writer holds a head left out, or a move's deletion whose key holds one
+    # under its other name: one probe a writer, which stops at the first, run with the
+    # writers apart from their heads.
     probe = " LIMIT 1) w ON true OFFSET 0) h LEFT JOIN LATERAL ("
     assert (probe in sql and "coalesce(w.hidden, false) AS hidden" in sql) is servable
+    moved = (
+        "(c.row->>'tombstoned_at' IS NOT NULL AND c.row->>'source_trace' = $7 "
+        "AND EXISTS (SELECT 1 FROM loom.memory_current o WHERE o.org = $1 "
+        "AND o.namespace = h.other AND o.agent = c.agent AND o.user_id = c.user_id "
+        "AND o.session_id = c.session_id AND o.memory_key = c.memory_key "
+        "AND (o.row->>'tombstoned_at' IS NULL OR o.version > c.version) "
+        "AND NOT coalesce("
+    )
+    assert (moved in sql) is servable
     assert " OFFSET 0) h LEFT JOIN LATERAL (" in sql and "h.hidden FROM (SELECT " in sql
     # Each writer's heads by index, in a probe the planner cannot flatten into a join.
     assert "LEFT JOIN LATERAL (" in sql and sql.endswith(" OFFSET 0) head ON true")
@@ -1716,13 +1730,25 @@ async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(
     names = "namespace agent user_id session_id memory_key memory_type version content_sha256"
     mid = uuid.uuid4()
 
-    def found(doc: tuple[Any, ...], head_version: int, admitted: bool = True) -> dict[str, Any]:
+    def found(
+        doc: tuple[Any, ...], head_version: int, admitted: bool = True, moved: bool = False
+    ) -> dict[str, Any]:
         heads = {"memory_id": mid, "head_version": head_version, "head_sha": head_sha}
-        return {**dict(zip(names.split(), doc, strict=True)), **heads, "admitted": admitted}
+        judged = {"admitted": admitted, "moved": moved}
+        return {**dict(zip(names.split(), doc, strict=True)), **heads, **judged}
 
     hidden = ("n", "a", "u", "s", "k3", "", 2, "")
+    # A head a move deleted under "n" while the key's head under "n~derived" is one left
+    # out.
+    moved = ("n", "a", "u", "s", "k4", "", 1, "")
     answers = [
-        [found(hashed, 8), found(above, 9), found(bare, 5), found(hidden, 4, admitted=False)],
+        [
+            found(hashed, 8),
+            found(above, 9),
+            found(bare, 5),
+            found(hidden, 4, admitted=False),
+            found(moved, 3, moved=True),
+        ],
         [{"i": 1}],
     ]
 
@@ -1732,30 +1758,50 @@ async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(
         return selected(sql, answers.pop(0))
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    docs = [hashed, above, bare, hidden]
-    # A head the label scope leaves out is reported apart, and reads no journal.
-    assert await pg_memory.live_versions("o", docs) == ({hashed, above, bare}, {hidden})
+    docs = [hashed, above, bare, hidden, moved]
+    # A head the label scope leaves out is reported apart, and reads no journal; so is a
+    # deleted head where the key's head under its other name is left out.
+    assert await pg_memory.live_versions("o", docs) == ({hashed, above, bare}, {hidden, moved})
     (heads, heads_args), (journal, journal_args) = fake.calls
     assert heads_args == (
         "o",
-        ["n", "n", "n", "n"],
-        ["a", "a", "a", "a"],
-        ["u", "u", "u", "u"],
-        ["s", "s", "s", "s"],
-        ["k", "k1", "k2", "k3"],
-        ["semantic", "", "", ""],
-        [7, 9, 3, 2],
-        [sha, "", "", ""],
+        ["n"] * 5,
+        ["a"] * 5,
+        ["u"] * 5,
+        ["s"] * 5,
+        ["k", "k1", "k2", "k3", "k4"],
+        ["semantic", "", "", "", ""],
+        [7, 9, 3, 2, 1],
+        [sha, "", "", "", ""],
+        ["n~derived"] * 5,
+        "superseded:label",
         ["n"],
     )
     # Whether the request's label scope admits the head is read whatever the head holds.
-    assert "coalesce((c.namespace = ANY($10::text[])), false) AS admitted" in heads
+    admitted = "coalesce((c.namespace = ANY($12::text[])), false)"
+    assert f"{admitted} AS admitted" in heads
     assert "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256), false)" in heads
     assert "memory_journal" not in heads
     # One head a document, by index, in a probe the planner cannot flatten into a join.
     assert "CROSS JOIN LATERAL (SELECT c.memory_id, c.version, c.content_sha256" in heads
+    # Under an admitted head a move deleted, and no other deletion, one probe of the key's
+    # head under its other name, for a live one the scope leaves out or a newer one,
+    # whatever it holds.
+    by_a_move = (
+        "coalesce(c.row->>'tombstoned_at' IS NOT NULL AND c.row->>'source_trace' = $11, "
+        "false) AS by_a_move"
+    )
+    assert by_a_move in heads
+    assert (
+        "LIMIT 1) head LEFT JOIN LATERAL (SELECT true AS hidden FROM loom.memory_current c "
+        "WHERE head.admitted AND head.by_a_move AND c.org = $1 AND c.namespace = h.other "
+        "AND c.agent = h.agent AND c.user_id = h.user_id AND c.session_id = h.session_id "
+        "AND c.memory_key = h.memory_key "
+        "AND (c.row->>'tombstoned_at' IS NULL OR c.version > head.version) "
+        f"AND NOT {admitted} LIMIT 1) other ON true "
+    ) in heads
     assert heads.endswith(
-        " LIMIT 1) head WHERE h.version > 0 AND (head.shows OR NOT head.admitted)"
+        " WHERE h.version > 0 AND (head.shows OR NOT head.admitted OR other.hidden IS NOT NULL)"
     )
     # Only the document below its head reads the journal, above its namespace's floor.
     assert journal_args == ("o", ["n"], ["a"], ["u"], ["s"], ["k2"], [mid], [3], [head_sha])
@@ -1763,6 +1809,12 @@ async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(
     fake.calls.clear()
     answers[:] = [[found(bare, 5)], []]
     assert await pg_memory.live_versions("o", [bare]) == (set(), set())
+    # A document of a shadow asks its target for the key's other head.
+    fake.calls.clear()
+    answers[:] = [[]]
+    await pg_memory.live_versions("o", [("n~derived", *bare[1:])])
+    ((_, shadow_args),) = fake.calls
+    assert shadow_args[9] == ["n"]
     fake.calls.clear()
     assert await pg_memory.live_versions("o", []) == (set(), set())
     assert fake.calls == []
