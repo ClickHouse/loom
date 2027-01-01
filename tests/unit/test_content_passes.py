@@ -821,17 +821,18 @@ async def test_a_daily_step_with_no_handed_run_sends_no_delete(shard: _Shard) ->
     assert [c[0] for c in shard.calls] == ["handed_runs", "write_marks"]
 
 
-def test_the_longest_interval_leaves_the_daily_step_two_days_before_the_keys_ttl() -> None:
-    """Fails when `content_compaction_interval_hours` may come within two days of the TTL of
-    `pass_sets`: the runs handed just after one daily step would lose their keys before
-    the next step, due an interval later, reads them."""
+def test_a_missed_daily_step_leaves_the_next_two_days_before_the_keys_ttl() -> None:
+    """Fails when two of the longest `content_compaction_interval_hours` may come within two
+    days of the TTL of `pass_sets`: on a shard whose step one pass missed, such as one the
+    compaction worker's cursor had no room to retry, the runs handed just after its last
+    step would lose their keys before the next pass's step reads them."""
     text = (ROOT / "schemas" / "content_schema.sql").read_text()
     table = text[text.index("CREATE TABLE pass_sets") :]
     ttl = re.search(r"TTL toDateTime\(ins_time\) \+ toIntervalDay\((\d+)\)", table)
     assert ttl is not None
     field = KnowledgeSettings.model_fields["content_compaction_interval_hours"]
     longest = next(m.le for m in field.metadata if isinstance(m, Le))
-    assert longest + 48 <= int(ttl[1]) * 24
+    assert 2 * longest + 48 <= int(ttl[1]) * 24
 
 
 @pytest.mark.parametrize("reclaim", [False, True])
@@ -1237,16 +1238,22 @@ async def test_a_run_sends_the_daily_deletes_first_whatever_the_writer_replicas(
 
 
 async def test_a_daily_step_that_fails_fails_the_shard_once_the_rest_of_its_run_went_on(
-    shard: _Shard, compaction: _Compaction, monkeypatch: pytest.MonkeyPatch
+    shard: _Shard,
+    compaction: _Compaction,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Fails when the daily step's failure skips a later step of the shard's run, whose
     bounds do not wait on posting deletes, or leaves the shard out of the failed ones, so
     no look runs the step again and its runs wait a whole interval more for the next
-    pass, by when the TTL can have taken their keys."""
+    pass, by when the TTL can have taken their keys; when the shard's failure does not name
+    the step, or is logged twice; or when a look while the step keeps failing rewrites the
+    shard the pass rewrote."""
     started = NOW - timedelta(minutes=30)
     last_step = started - timedelta(hours=24)
     _shard_marks(shard, rewrite=_DUE, space=NOW - timedelta(days=30), postings=last_step)
     fails = True
+    notes: list[tuple[str, str]] = []
 
     async def mask_postings(_c: Any, now: datetime) -> int:
         compaction.calls.append(("mask_postings",))
@@ -1261,22 +1268,38 @@ async def test_a_daily_step_that_fails_fails_the_shard_once_the_rest_of_its_run_
     async def bounds(shards: Any) -> dict[int, int]:
         return dict.fromkeys(shards, 24)
 
+    def note_failure(e: BaseException, what: str = "") -> None:
+        notes.append((what, str(e)))
+
     monkeypatch.setattr(cc, "mask_postings", mask_postings)
     monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
     monkeypatch.setattr(cc, "_bounds", bounds)
-    result = await cc.run()
+    monkeypatch.setattr(pass_context, "note_failure", note_failure)
+    with caplog.at_level("WARNING", logger=cc.log.name):
+        result = await cc.run()
     names = [c[0] for c in compaction.calls]
     for step in ("erased_in", "unreferenced_now", "forget_done_waits", "rewrite_patched"):
         assert step in names, step
     assert names[-1] == "forced_merge" and _rewrite_marked(compaction)
     assert (result.daily_runs, result.shards, result.failed) == (0, 0, [5])
-    # The next look runs the step again, before the rewrite statements.
+    assert notes == [("content shard 5", "daily step: RuntimeError: memory limit exceeded")]
+    assert [r.getMessage() for r in caplog.records] == [
+        "content compaction: shard 5 left for the next look: "
+        "daily step: RuntimeError: memory limit exceeded"
+    ]
+    # The pass rewrote the shard: each look runs the step again, and no rewrite.
+    _shard_marks(shard, rewrite=NOW)
+    for _ in range(2):
+        compaction.calls.clear()
+        result = await cc.retry(result.failed, result.deferred, started)
+        assert ("mask_postings",) in compaction.calls and not _rewrites(compaction)
+        assert (result.daily_runs, result.shards, result.failed) == (0, 0, [5])
+    # The look whose step goes through leaves what it deleted to the shard's next rewrite.
     fails = False
     compaction.calls.clear()
     result = await cc.retry(result.failed, result.deferred, started)
-    names = [c[0] for c in compaction.calls]
+    assert ("mask_postings",) in compaction.calls and not _rewrites(compaction)
     assert (result.daily_runs, result.shards, result.failed) == (1, 1, [])
-    assert names.index("mask_postings") < names.index("rewrite_patched")
 
 
 async def test_a_look_runs_the_daily_step_of_a_failed_shard_whose_pass_did_not(
@@ -1284,7 +1307,8 @@ async def test_a_look_runs_the_daily_step_of_a_failed_shard_whose_pass_did_not(
 ) -> None:
     """Fails when a look at a shard the pass failed before its daily step rewrites the
     shard without it, leaving the pass's handed runs to the next pass, or when each look at
-    a shard whose step went through sends the daily deletes again."""
+    a shard whose step and rewrite went through sends the daily deletes or the rewrite
+    again."""
     started = NOW - timedelta(minutes=30)
     _shard_marks(shard, rewrite=_DUE, space=NOW, postings=started - timedelta(hours=24))
     reachable = content_directory.writer_client
@@ -1316,11 +1340,14 @@ async def test_a_look_runs_the_daily_step_of_a_failed_shard_whose_pass_did_not(
     result = await cc.retry([5], {}, started)
     names = [c[0] for c in compaction.calls]
     assert result.daily_runs == 1 and names.index("mask_postings") < names.index("rewrite_patched")
-    # The step went through since the pass started: a later look runs the rest alone.
+    # The step and the rewrite went through since the pass started: a later look runs the
+    # rest alone.
+    _shard_marks(shard, rewrite=NOW)
     compaction.calls.clear()
     result = await cc.retry([5], {}, started)
     names = [c[0] for c in compaction.calls]
     assert result.daily_runs == 0 and "mask_postings" not in names and "forced_merge" in names
+    assert not _rewrites(compaction)
 
 
 def _shard_marks(shard: _Shard, **at: datetime) -> None:

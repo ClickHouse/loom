@@ -7,10 +7,10 @@ masked parts once its own compaction bound is due
 (`server.erasure.domain.compaction_bound`). The cursor on its status row holds that start,
 the shards whose run failed and the shards whose rewrite waits for a writer replica, each
 with when its bound ends, so the next lease holder keeps them: each look runs a failed shard
-again, its daily step only if none went through since the pass started, and a waiting
-shard's rewrite alone, until it goes through. The cursor names at most `_NAMED` shards; the
-others wait for the next pass. A pass cut short leaves the cursor as it was, and the next
-look starts again.
+again, its daily step and its rewrite only if none went through since the pass started, and
+a waiting shard's rewrite alone, until it goes through. The cursor names at most `_NAMED`
+shards; the others wait for the next pass. A pass cut short leaves the cursor as it was, and
+the next look starts again.
 """
 
 from __future__ import annotations

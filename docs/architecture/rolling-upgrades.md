@@ -38637,18 +38637,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       namespace 0, and the daily step, which N's compaction pass runs first on each shard
       (the masking pass does with `erasure_reclaim_enabled` off), deletes the handed runs'
       keys from both tables and drops their partitions. N takes
-      `content_compaction_interval_hours` up to 672, down from 720, so that the step reads a
-      handed run's keys before the table's 30-day TTL drops them. A deployment that sets
-      more in its environment or settings file lowers it before N starts, since N refuses to
-      start with it; N logs and ignores a higher override stored with `loom settings set`
-      until it is lowered or reset, and runs at the value it started with. Neither a mixed
-      fleet nor a rollback needs a step, because no N-1 process meets a posting N handed
-      over: a content shard holds documents only from the content tier's cutover on ([the
-      cutover copy](content-shards.md#the-cutover-copy)), before which no op, worker or CLI
-      command writes a document batch, v1.5.0's included, and the cutover ships in a later
-      release than this change. Every build that masks content-shard documents so runs the
-      daily step. `tests/unit/test_content_passes.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      `content_compaction_interval_hours` up to 336, down from 720, so that a shard whose
+      step one pass missed still reads a handed run's keys at the next pass, before the
+      table's 30-day TTL drops them. A deployment that sets more in its environment or
+      settings file lowers it before N starts, since N refuses to start with it; N logs and
+      ignores a higher override stored with `loom settings set` until it is lowered or
+      reset, and runs at the value it started with. Neither a mixed fleet nor a rollback
+      needs a step, because no N-1 process meets a posting N handed over: a content shard
+      holds documents only from the content tier's cutover on ([the cutover
+      copy](content-shards.md#the-cutover-copy)), before which no op, worker or CLI command
+      writes a document batch, v1.5.0's included, and the cutover ships in a later release
+      than this change. Every build that masks content-shard documents so runs the daily
+      step. `tests/unit/test_content_passes.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 
