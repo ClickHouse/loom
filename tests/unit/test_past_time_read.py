@@ -753,9 +753,10 @@ def _stamped(version: int) -> tuple[Head, KeyBounds]:
 
 # Under each name: its versions at or below the bound, its head today with its bounds, and
 # the figures the heads statement returns of it (`store.past_time._decides`): its newest
-# version at or below the bound the reader reads, and 2, 1 or 0 for a deciding version the
-# reader reads and the list's rule finds, one the reader may not read, or neither.
-type _Name = tuple[tuple[MemoryRow, ...], tuple[Head, KeyBounds], int, int]
+# version at or below the bound the reader reads, 2, 1 or 0 for a deciding version the
+# reader reads and the list's rule finds, one the reader may not read, or neither, and the
+# deciding version where the reader reads it, 0 otherwise.
+type _Name = tuple[tuple[MemoryRow, ...], tuple[Head, KeyBounds], int, int, int]
 
 # The rule `memory.list` judges the keys it names by, with its default statuses
 # (`past_time_list.list_at`), and an end before the world time `_PICK_WORLD`.
@@ -763,14 +764,16 @@ _LIST_SERVED = list_served_statuses()
 _LIST_RULE = past_time.ReadRule(_LIST_SERVED, _LIST_SERVED, expiry_applies=False)
 _ENDED = (NOW - timedelta(minutes=150)).replace(tzinfo=None)
 _STATED = (NOW - timedelta(days=2)).replace(tzinfo=None)
+# A stated start after the world time `_PICK_WORLD`.
+_HOLDS_LATER = (NOW - timedelta(hours=1)).replace(tzinfo=None)
 
 # Each layout: its names, the window, the world time asked, whether the list asks for
 # `stated_dates_only`, and the name the list's rule picks.
 _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | None, bool, str]] = {
     "a found version before a newer name the window removes": (
         {
-            "ns": ((_row(_H6),), _serves(_TODAY_NS), _H6, 2),
-            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2),
+            "ns": ((_row(_H6),), _serves(_TODAY_NS), _H6, 2, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
         },
         _MONTH,
         None,
@@ -779,8 +782,8 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "an expired version the list serves before a newer name": (
         {
-            "ns": ((_row(_H6, expires_at=_EXPIRED),), _serves(_TODAY_NS), _H6, 2),
-            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2),
+            "ns": ((_row(_H6, expires_at=_EXPIRED),), _serves(_TODAY_NS), _H6, 2, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
         },
         _MONTH,
         None,
@@ -789,8 +792,8 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a status the list does not serve after a newer name": (
         {
-            "ns": ((_row(_H6, status="superseded"),), _serves(_TODAY_NS), _H6, 0),
-            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2),
+            "ns": ((_row(_H6, status="superseded"),), _serves(_TODAY_NS), _H6, 0, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
         },
         _MONTH,
         None,
@@ -799,8 +802,8 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a status the list does not serve about a world time after a newer name": (
         {
-            "ns": ((_row(_H6, status="superseded"),), _serves(_TODAY_NS), _H6, 0),
-            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2),
+            "ns": ((_row(_H6, status="superseded"),), _serves(_TODAY_NS), _H6, 0, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
         },
         _MONTH,
         _PICK_WORLD,
@@ -809,8 +812,8 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a status the list does not serve before an older name": (
         {
-            "ns": ((_row(_H4, status="superseded"),), _serves(_TODAY_NS), _H4, 0),
-            _SHADOW: ((_shadowed(_H6),), _expired(_TODAY_SHADOW), _H6, 2),
+            "ns": ((_row(_H4, status="superseded"),), _serves(_TODAY_NS), _H4, 0, _H4),
+            _SHADOW: ((_shadowed(_H6),), _expired(_TODAY_SHADOW), _H6, 2, _H6),
         },
         _MONTH,
         None,
@@ -819,8 +822,8 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a version ended by the world time after a newer name": (
         {
-            "ns": ((_row(_H6, valid_to=_ENDED),), _serves(_TODAY_NS), _H6, 0),
-            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2),
+            "ns": ((_row(_H6, valid_to=_ENDED),), _serves(_TODAY_NS), _H6, 0, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
         },
         _MONTH,
         _PICK_WORLD,
@@ -829,8 +832,8 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a version with no stated start withheld after a newer name": (
         {
-            "ns": ((_row(_H6),), _serves(_TODAY_NS), _H6, 0),
-            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2),
+            "ns": ((_row(_H6),), _serves(_TODAY_NS), _H6, 0, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
         },
         _MONTH,
         None,
@@ -839,8 +842,8 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a version with a stated start before a newer name": (
         {
-            "ns": ((_row(_H6, valid_at=_STATED),), _serves(_TODAY_NS), _H6, 2),
-            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2),
+            "ns": ((_row(_H6, valid_at=_STATED),), _serves(_TODAY_NS), _H6, 2, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
         },
         _MONTH,
         None,
@@ -849,8 +852,8 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a redacted version with no stated start before a newer name": (
         {
-            "ns": ((_row(_H6, redacted_at=_STATED),), _serves(_TODAY_NS), _H6, 2),
-            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2),
+            "ns": ((_row(_H6, redacted_at=_STATED),), _serves(_TODAY_NS), _H6, 2, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
         },
         _MONTH,
         None,
@@ -859,8 +862,8 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a version the window removed after a newer name": (
         {
-            "ns": ((_row(_H6, created_at=_AGED),), _serves(_TODAY_NS), _H6, 0),
-            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2),
+            "ns": ((_row(_H6, created_at=_AGED),), _serves(_TODAY_NS), _H6, 0, 0),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
         },
         _MONTH,
         None,
@@ -869,8 +872,8 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a version the window removed before an older name": (
         {
-            "ns": ((_row(_H4, created_at=_AGED),), _serves(_TODAY_NS), _H4, 0),
-            _SHADOW: ((_shadowed(_H6),), _expired(_TODAY_SHADOW), _H6, 2),
+            "ns": ((_row(_H4, created_at=_AGED),), _serves(_TODAY_NS), _H4, 0, 0),
+            _SHADOW: ((_shadowed(_H6),), _expired(_TODAY_SHADOW), _H6, 2, _H6),
         },
         _MONTH,
         None,
@@ -879,8 +882,8 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a hidden deciding version before an older name": (
         {
-            "ns": ((_row(_H4), _hidden_row(_H3)), _serves(_TODAY_NS), _H4, 1),
-            _SHADOW: ((_shadowed(_H6),), _expired(_TODAY_SHADOW), _H6, 2),
+            "ns": ((_row(_H4), _hidden_row(_H3)), _serves(_TODAY_NS), _H4, 1, 0),
+            _SHADOW: ((_shadowed(_H6),), _expired(_TODAY_SHADOW), _H6, 2, _H6),
         },
         _MONTH,
         None,
@@ -889,11 +892,12 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a head the check drops before an older name": (
         {
-            "ns": ((_row(_H4),), _stamped(_TODAY_NS), _H4, 2),
+            "ns": ((_row(_H4),), _stamped(_TODAY_NS), _H4, 2, _H4),
             _SHADOW: (
                 (_shadowed(_H6), _shadowed(_H5, **_deleted(_H5))),
                 _serves(_TODAY_SHADOW, last_delete=_H5),
                 _H5,
+                0,
                 0,
             ),
         },
@@ -904,8 +908,8 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a deleted version after a newer name the history lacks": (
         {
-            "ns": ((_row(_H6), _row(_H5, **_deleted(_H5))), _serves(_TODAY_NS), _H5, 0),
-            _SHADOW: ((_shadowed(_H4),), _lacked(_TODAY_SHADOW, _H4), _H4, 2),
+            "ns": ((_row(_H6), _row(_H5, **_deleted(_H5))), _serves(_TODAY_NS), _H5, 0, 0),
+            _SHADOW: ((_shadowed(_H4),), _lacked(_TODAY_SHADOW, _H4), _H4, 2, _H4),
         },
         None,
         None,
@@ -914,18 +918,50 @@ _PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | No
     ),
     "a deleted version before an older name the history lacks": (
         {
-            "ns": ((_row(_H6), _row(_H3, **_deleted(_H3))), _serves(_TODAY_NS), _H3, 0),
-            _SHADOW: ((_shadowed(_H4),), _lacked(_TODAY_SHADOW, _H4), _H4, 2),
+            "ns": ((_row(_H6), _row(_H3, **_deleted(_H3))), _serves(_TODAY_NS), _H3, 0, 0),
+            _SHADOW: ((_shadowed(_H4),), _lacked(_TODAY_SHADOW, _H4), _H4, 2, _H4),
         },
         None,
         None,
         False,
         "ns",
     ),
+    "about a world time a status the list does not serve below a version that holds later": (
+        {
+            "ns": (
+                (_row(_H6, status="superseded"), _row(_H4, valid_at=_HOLDS_LATER)),
+                _serves(_TODAY_NS),
+                _H4,
+                0,
+                _H6,
+            ),
+            _SHADOW: ((_shadowed(_H5),), _expired(_TODAY_SHADOW), _H5, 2, _H5),
+        },
+        _MONTH,
+        _PICK_WORLD,
+        False,
+        _SHADOW,
+    ),
+    "about a world time hidden versions that hold later above a delete": (
+        {
+            "ns": (
+                (_row(_H5, **_deleted(_H5)), _hidden_row(_H4, valid_at=_HOLDS_LATER)),
+                _serves(_TODAY_NS, last_delete=_H5),
+                _H5,
+                0,
+                0,
+            ),
+            _SHADOW: ((_shadowed(_H6),), _expired(_TODAY_SHADOW), _H6, 2, _H6),
+        },
+        _MONTH,
+        _PICK_WORLD,
+        False,
+        "ns",
+    ),
     "no version under either name": (
         {
-            "ns": ((), _serves(_TODAY_NS, first_write=NOW - timedelta(minutes=90)), 0, 0),
-            _SHADOW: ((), _expired(_TODAY_SHADOW), 0, 0),
+            "ns": ((), _serves(_TODAY_NS, first_write=NOW - timedelta(minutes=90)), 0, 0, 0),
+            _SHADOW: ((), _expired(_TODAY_SHADOW), 0, 0, 0),
         },
         _MONTH,
         None,
@@ -946,8 +982,11 @@ def test_a_lists_hidden_key_ranks_its_names_as_the_list_judges_a_named_key(layou
     life the window removed) in either version order, a version past its expiry and one
     redacted or with a stated start under `stated_dates_only`, which it finds, a hidden
     deciding version or a head the check drops behind a name that answers, a deleted
-    version beside a head the history lacks in either order, and no version under either
-    name, where the first name in order wins. Fails when the two rankings drift apart."""
+    version beside a head the history lacks in either order, about a world time a version
+    the rule does not serve below one that holds later, which the rule ranks the name by,
+    and hidden versions that hold later above a delete, which decide nothing, and no
+    version under either name, where the first name in order wins. Fails when the two
+    rankings drift apart."""
     names, window, world, stated_dates_only, expected = _PICKS[layout]
     rows = [row for held, *_ in names.values() for row in held]
     heads = {name: judged[0] for name, (_, judged, *_) in names.items()}
@@ -978,9 +1017,10 @@ def test_a_lists_hidden_key_ranks_its_names_as_the_list_judges_a_named_key(layou
     held = HiddenKey(
         heads,
         bounds,
-        {name: at_bound for name, (*_, at_bound, _) in names.items()},
-        frozenset(name for name, (*_, decides) in names.items() if decides == 2),
-        frozenset(name for name, (*_, decides) in names.items() if decides == 1),
+        {name: at_bound for name, (_, _, at_bound, _, _) in names.items()},
+        frozenset(name for name, (*_, decides, _) in names.items() if decides == 2),
+        frozenset(name for name, (*_, decides, _) in names.items() if decides == 1),
+        {name: decided for name, (*_, decided) in names.items()},
     )
     assert (read, past_time._picked_name(held, window, NOW)) == (expected, expected)
     answer = past_time.judge_names(KEY, rows, bounds, heads, instants, **asked)

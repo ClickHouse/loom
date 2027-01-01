@@ -382,15 +382,16 @@ that row, the key counts by the name whose answer the list picks, as it judges a
 names: a name where the list serves the version the caller may read that decides at the
 time asked first, then one it does not answer as never held, as a hidden version deciding
 under a row a read serves makes it, then the one with the newer version the caller may
-read at that time. The key counts under `retention_window` when the window removes that
-name's row, and under `pending` when that row is above every version of the key under that
-name the caller may read; otherwise it adds `pending` when another name's row is above
-every version of the key under that name the caller may read and was first written by the
-end of the settle window after the time asked. Each such key counts once. A namespace
-without the hidden versions counts the key the same, except in the shapes listed under
-[reading labelled rows](../../architecture/labels.md#reading-labelled-rows). Two more
-shapes differ. Where a hidden version decides under the name whose row a read serves, that
-namespace answers by the version the caller may read there. While a user erasure is
+read at that time, which under a row a read serves is the version that decides there where
+the caller may read it. The key counts under `retention_window` when the window removes
+that name's row, and under `pending` when that row is above every version of the key under
+that name the caller may read; otherwise it adds `pending` when another name's row is
+above every version of the key under that name the caller may read and was first written
+by the end of the settle window after the time asked. Each such key counts once. A
+namespace without the hidden versions counts the key the same, except in the shapes listed
+under [reading labelled rows](../../architecture/labels.md#reading-labelled-rows). Two
+more shapes differ. Where a hidden version decides under the name whose row a read serves,
+that namespace answers by the version the caller may read there. While a user erasure is
 unfinished and a consolidation wrote a hidden version of the key at or below the time
 asked, a read by key drops the key, and so does the list when a hidden version decides,
 where that namespace counts the key; a key whose versions are all hidden still adds
