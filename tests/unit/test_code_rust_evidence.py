@@ -350,6 +350,8 @@ async def test_a_pinned_definition_cannot_change_its_trait_on_the_second_hit() -
         "What does Ticket::issue().to_string() print compared with the debug output?",
         "What does Ticket::issue().to_string() print compared with {:#?}?",
         "What does Ticket::issue().to_string() print compared with {:?}?",
+        'What does Ticket::issue().to_string() print compared with "{:?}"?',
+        'What does Ticket::issue().to_string() print compared with "{:#?}"?',
         "I used shop::Ticket::issue followed by to_string(). What does cache.read() return?",
         "Does shop::Ticket::issue followed by to_string() return the same value as format_text()?",
     ],

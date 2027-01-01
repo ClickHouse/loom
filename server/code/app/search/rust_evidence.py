@@ -301,7 +301,7 @@ def select_rust(
         # Each formatter needs its own conversion on the result.
         factories = list(_ASSOCIATED.finditer(prose))
         if (
-            re.search(r"\b(?:fmt|debug)\b|[{}]", prose, re.I)
+            re.search(r"\b(?:fmt|debug)\b|[{}]", query, re.I)
             or len(factories) != prose.count("to_string()")
             or not all(_OUTPUT.match(prose, m.end()) for m in factories)
         ):
