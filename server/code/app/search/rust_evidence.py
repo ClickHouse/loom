@@ -1067,6 +1067,27 @@ def _tuple_consumer(
     return method if re.fullmatch(signature, head) else None
 
 
+def _item_conflict(pool: _Pool, item: str, mapper: CodeUnit, consumer: CodeUnit) -> bool:
+    if item in pool.inline_types:
+        return True
+    # A private type is visible only in its own module and descendants.
+    # Both methods must be able to name the same declaration.
+    scopes = [module_scope_rust(u.path) + "::" for u in (mapper, consumer)]
+    found = False
+    for unit in pool.by_name.get(item, ()):
+        if _outline(unit, rf"\s*(?:enum|struct|union|type)\s+{item}\b"):
+            module = module_scope_rust(unit.path) + "::"
+            visible = [scope.startswith(module) for scope in scopes]
+            if not any(visible):
+                continue
+            if not all(visible):
+                return True
+        if found:
+            return True
+        found = True
+    return False
+
+
 def _mapped_tuple(
     ranked: list[CodeUnit], duplicates: list[CodeUnit], prose: str
 ) -> RustSelection | None:
@@ -1101,14 +1122,14 @@ def _mapped_tuple(
         or not _factory_scope(modules, mapper, trait)
     ):
         return None
-    # Only the trait default is known. A different implementation can
-    # supply the same method even if just its outline made the pool.
+    # An inherent method takes precedence over a trait default. Its
+    # declaration can rank even when its body missed the pool.
     for u in hits:
-        if u.path.endswith(".rs") and unnumbered(u.symbol).endswith(f"::impl {trait}"):
+        if u.path.endswith(".rs") and unnumbered(u.symbol).endswith(("::impl", f"::impl {trait}")):
             if (
                 u.elided
                 or len(u.body) > MAX_BODY_CHARS
-                or re.search(rf"\bfn\s+{call[4]}\b", u.body)
+                or re.search(rf"\bfn\s+(?:r#)?{call[4]}\b", u.body)
             ):
                 return None
     head = _function(mapper, leaf=True, receiver=True).partition("{")[0]
@@ -1117,7 +1138,7 @@ def _mapped_tuple(
     if not result:
         return None
     consumer = _tuple_consumer(pool, hits, call[2], arity, result[1], result[2].count(",") + 1)
-    if not consumer:
+    if not consumer or _item_conflict(pool, result[1], mapper, consumer):
         return None
     # The first hit is fixed. Keep a mapper already in the next slot
     # ahead of the consumer so a short page still shows the original call.

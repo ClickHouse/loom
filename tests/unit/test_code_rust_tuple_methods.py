@@ -14,7 +14,7 @@ from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.extract.lang_rust import parse_rust
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens, unit_from_chunk
 from tests.unit.test_code_related_methods import _order, _state
-from tests.unit.test_code_rust_evidence import _other
+from tests.unit.test_code_rust_evidence import _other, _unit
 
 _TRAIT = """pub trait Label: Sized {
     /// use crateset::{Label, Lane};
@@ -288,3 +288,51 @@ async def test_a_mapper_already_at_the_front_keeps_its_place() -> None:
     assert order[1] is rows[1]
     assert order[3].symbol.endswith("::(A, B)::extend")
     assert st.body_group == (rows[1].unit_id, order[3].unit_id)
+
+
+async def test_an_inherent_mapper_can_appear_only_in_an_impl_outline() -> None:
+    source = """impl Item {
+    fn mark<F>(self, check: F) -> Lane<Self, Self>
+    where F: FnOnce(&Self) -> bool,
+    {
+        if check(&self) { Lane::Low(self) } else { Lane::High(self) }
+    }
+}
+"""
+    rows = [
+        u for u in _rows(collections=_COLLECTIONS + source) if not u.symbol.endswith("::Item::mark")
+    ]
+    assert any(u.symbol.endswith("::Item::impl") and "fn mark" in u.body for u in rows)
+    query = (
+        _QUERY.replace("vec![2, 3]", "vec![]")
+        .replace("vec![6, 0]", "vec![Item, Item]")
+        .replace("|i| *i > 3", "|_| true")
+    )
+    st = _state()
+    assert await _order(st, rows, query) == rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("module", "visibility"),
+    [("collections", ""), ("collections", "pub "), ("other", "pub(crate) "), ("", "")],
+)
+async def test_two_visible_item_types_cannot_connect_the_methods(
+    module: str, visibility: str
+) -> None:
+    declaration = "enum Lane<L, R> { High(L), Low(R) }"
+    rows, st = _rows(), _state()
+    rows.append(_unit("Lane", 40, visibility + declaration, mod="label", kind="class_skeleton"))
+    rows.append(_unit("Lane", 50, visibility + declaration, mod=module, kind="class_skeleton"))
+    assert await _order(st, rows, _QUERY) == rows
+    assert not st.body_group
+
+
+async def test_a_private_item_in_an_unrelated_module_cannot_reach_either_method() -> None:
+    declaration = "enum Lane<L, R> { High(L), Low(R) }"
+    rows, st = _rows(), _state()
+    rows.append(_unit("Lane", 40, "pub " + declaration, kind="class_skeleton"))
+    rows.append(_unit("Lane", 50, declaration, mod="other", kind="class_skeleton"))
+    order = await _order(st, rows, _QUERY)
+    assert order[1].symbol.endswith("::(A, B)::extend")
+    assert st.body_group == (order[1].unit_id, rows[3].unit_id)
