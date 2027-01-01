@@ -204,6 +204,7 @@ def place_python_operations(
     if not _eligible(st, ranked, query, fixed=_FIRST_PAGE):
         return ranked
     selected = select_operations(ranked, query, duplicates)
+    priority: tuple[int, ...] = ()
     from server.code.app.search.function_question import group_subject
 
     # "My reader r calls r.seek()" supplies an input to the question.
@@ -216,17 +217,25 @@ def place_python_operations(
         budget = st.result.budget
         if (
             "with " not in query
-            or len(st.definition_rows) != 1
+            or len(st.definition_rows) > 1
             or (budget is not None and not budget.left_ms())
         ):
             return ranked
-        from server.code.app.search.python_context_manager import select_context_manager
+        if st.definition_rows:
+            from server.code.app.search.python_context_manager import select_context_manager
 
-        resolved = str(st.definition_rows[0]["chunk_id"])
-        context = select_context_manager(ranked, query, duplicates, resolved)
-        if not context or (budget is not None and not budget.left_ms()):
+            resolved = str(st.definition_rows[0]["chunk_id"])
+            if not (context := select_context_manager(ranked, query, duplicates, resolved)):
+                return ranked
+            selected, subject = context
+        else:
+            from server.code.app.search.python_with_block import select_with_block
+
+            if not (block := select_with_block(ranked, query, duplicates)):
+                return ranked
+            selected, priority, subject = block
+        if budget is not None and not budget.left_ms():
             return ranked
-        selected, subject = context
     if not group_subject(subject, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)):
         return ranked
     ids = {str(r["chunk_id"]) for r in st.definition_rows}
@@ -236,7 +245,7 @@ def place_python_operations(
         for i, u in enumerate(ranked[:_POOL_KEEP])
         if u.unit_id in ids or (i not in selected and bare_name(unnumbered(u.symbol)) in named)
     )
-    placed = _place(st, ranked, subject, duplicates, selected, reserved=reserved)
+    placed = _place(st, ranked, subject, duplicates, selected, priority=priority, reserved=reserved)
     if placed is not ranked and subject != query:
         st.group_question = subject
     return placed
