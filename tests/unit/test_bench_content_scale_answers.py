@@ -14,34 +14,29 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
 import numpy as np
 import pytest
 
 from bench import beir_knowledge as beir
+from bench import content_scale_agents as agents
 from bench import content_scale_answers as answers
+from bench import content_scale_corpus as corpus
 from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
 from bench.knowledge_retrieval import digest
-from server.core import ch, content_directory
+from server.core import content_directory
 from server.core.schema import content_migrate
 from server.embedding import content as content_embedding
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import content_search
-from server.knowledge.domain.access_groups import (
-    NIL_SOURCE,
-    PRINCIPAL_ALL,
-    PRINCIPAL_NAMESPACE,
-    BitmapRow,
-)
-from server.knowledge.domain.content_vectors import int8_of
+from server.knowledge.app.search_legs import fused_rows
+from server.knowledge.domain.access_groups import PRINCIPAL_ALL, PRINCIPAL_NAMESPACE
+from server.knowledge.domain.content_seal import doc_address
 from server.llm.embedding_route import Reads
 from server.observability import cost_accumulator
 from server.settings import settings
-from tests.unit import clickhouse_local
-from tests.unit import test_vector_leg as leg
-from tests.unit.clickhouse_local import CLICKHOUSE, STREAM_CHUNK_BYTES, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 
 def _per_query(n: int, delta: float = 0.0) -> tuple[dict[str, float], dict[str, float]]:
@@ -241,6 +236,7 @@ def test_todays_report_must_have_searched_the_same_set_at_the_ops_defaults(tmp_p
 
     assert s.namespace == "beir-toy"
     assert s.documents == {"beir:d0", "beir:d1"}
+    assert s.titles == {"beir:d0": "A", "beir:d1": ""}  # as today's search serves them
     assert s.queries == {"q1": "what is two"}  # as a search embeds it
     assert s.today == {"q1": 0.25}
     for arm in ({"rerank": "cohere"}, {"rerank": "none", "lexical_weight": 1.0}):
@@ -651,7 +647,7 @@ async def test_an_h1_run_naming_a_set_but_arguana_or_scidocs_refuses_before_it_w
     monkeypatch.setattr(answers, "write_set", written)
     monkeypatch.setattr(load, "write_batch", written)
     monkeypatch.setattr(answers.pg, "enabled", lambda: True)
-    monkeypatch.setenv(answers.AGENT_TOKEN, "agent-token")
+    monkeypatch.setenv(agents.TOKEN, "agent-token")
 
     for sets, why in (
         (("arguana", "scifact", "scidocs"), "alone, the sets whose licences allow this "),
@@ -666,10 +662,66 @@ async def test_an_h1_run_naming_a_set_but_arguana_or_scidocs_refuses_before_it_w
     (tmp_path / "h1.json").write_text(json.dumps({"rung": "H1"}))
     with pytest.raises(SystemExit, match="names no rung H1 run whose services are still kept"):
         await answers.run(answers.parser().parse_args(argv))
-    monkeypatch.delenv(answers.AGENT_TOKEN)
+    monkeypatch.delenv(agents.TOKEN)
     argv = _h1_argv(tmp_path, "scidocs", "arguana")
-    with pytest.raises(SystemExit, match=f"set {answers.AGENT_TOKEN}"):
+    with pytest.raises(SystemExit, match=f"set {agents.TOKEN}"):
         await answers.run(answers.parser().parse_args(argv))
+
+
+def _h1_set(name: str) -> answers.BeirSet:
+    """Set `name` as `read_set` gives it at rung H1: its namespace, as many test queries as
+    the gate asks, each judging d1 relevant, and today's report under this process's
+    model."""
+    queries = {f"q{i}": f"{name} query {i}" for i in range(gates.ANSWER_QUERIES)}
+    return dataclasses.replace(
+        _set(),
+        name=name,
+        namespace=f"{beir.PREFIX}{name}",
+        queries=queries,
+        qrels={q: {"d1": 1, "d0": 0} for q in queries},
+        instrument={"embedding_model": settings.embedding_model},
+    )
+
+
+async def test_an_h1_run_whose_todays_search_finds_nothing_refuses_before_it_writes(
+    monkeypatch, tmp_path
+) -> None:
+    async def opened(*args, **kw) -> Any:
+        raise AssertionError("the run went on past today's probe")
+
+    asked: list[tuple[str, str, int]] = []
+
+    async def today(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
+        asked.append((namespace, query, top_k))
+        return [{"source_uri": "beir:d1"}] if namespace == "beir-scidocs" else []
+
+    monkeypatch.setattr(answers, "read_set", lambda name, report, data_dir: _h1_set(name))
+    monkeypatch.setattr(answers.pg, "enabled", lambda: True)
+    monkeypatch.setattr(answers.pg, "open_pool", opened)
+    monkeypatch.setattr(answers, "write_set", opened)
+    monkeypatch.setenv(agents.TOKEN, "agent-token")
+    args = answers.parser().parse_args(_h1_argv(tmp_path, "scidocs", "arguana"))
+
+    async with agents.serving(agents.tool_app(today, "agent-token")) as url:
+        args.today_url = url + "/"
+        with pytest.raises(SystemExit, match="found nothing in beir-arguana"):
+            await answers.run(args)
+
+    # Each set's namespace asked once, for its first test query, at the tool's page.
+    assert asked == [
+        ("beir-scidocs", "scidocs query 0", agents.PAGE),
+        ("beir-arguana", "arguana query 0", agents.PAGE),
+    ]
+
+
+def test_a_rerun_keeps_the_spend_an_earlier_run_saved(tmp_path) -> None:
+    out = tmp_path / "h1-answers.json"
+    assert answers.earlier_spend(out) == []
+    out.write_text(json.dumps({"answers": {}}))
+    assert answers.earlier_spend(out) == []
+    spent = [{"what": "rung H1's answers, run r0: the agents' model calls", "dollars": 3.5}]
+    out.write_text(json.dumps({"answers": {}, "spend": spent}))
+    assert answers.earlier_spend(out) == spent
 
 
 def _principal(n: int) -> bytes:
@@ -723,10 +775,13 @@ async def test_each_readers_share_is_the_servers_count_of_the_other_rows(monkeyp
         assert shard == 3
         return Client()
 
+    # Rows the server counts readable beyond the bitmaps' count.
+    beyond = 0
+
     async def slice_stats(client, org_id, models, scope) -> Any:
         assert models == {entry.ns_id: "m"} and scope.ordinary == {entry.ns_id}
         read = rows[PRINCIPAL_NAMESPACE] + sum(rows.get(p, 0) for p in scope.principals)
-        return {entry.ns_id: SimpleNamespace(rows=rows[PRINCIPAL_ALL], readable=read)}
+        return {entry.ns_id: SimpleNamespace(rows=rows[PRINCIPAL_ALL], readable=read + beyond)}
 
     monkeypatch.setattr(content_directory, "search_client", search_client)
     monkeypatch.setattr(answers.vector_codes, "slice_stats", slice_stats)
@@ -739,10 +794,22 @@ async def test_each_readers_share_is_the_servers_count_of_the_other_rows(monkeyp
 
     await answers.readers_of(sets, entry, np.random.default_rng(6))
 
+    others = rows[PRINCIPAL_ALL] - 39000
     for name, p in sets.items():
-        assert p.reader is not None
+        assert p.reader is not None and p.share is not None
         assert answers.set_principal(name) in p.reader.principals
-        assert abs(p.reader.share - answers.DISTRACTOR_SHARE) <= 0.015
+        # The server's count: the rows it reads less its set's, over the rows of no set.
+        granted = (
+            sum(rows.get(g, 0) for g in p.reader.principals) - rows[answers.set_principal(name)]
+        )
+        assert p.share == pytest.approx((rows[PRINCIPAL_NAMESPACE] + granted) / others)
+        assert abs(p.share - answers.DISTRACTOR_SHARE) <= 0.015
+    # A reader the server counts reading a tenth more of the others' rows is refused: the
+    # same draw, as the seed is the same.
+    beyond = others // 10
+    counted = sets["arguana"].share + beyond / others
+    with pytest.raises(SystemExit, match=f"^arguana: its reader reads {counted:.4f} of the "):
+        await answers.readers_of(sets, entry, np.random.default_rng(6))
     # A set whose chunks do not all have their code row is refused before any grant.
     sets["scidocs"] = placed("scidocs", 30001)
     with pytest.raises(SystemExit, match="scidocs: 30,000 of its 30,001 chunks have a code row"):
@@ -769,19 +836,23 @@ async def test_the_distractor_rows_are_scored_query_by_query_with_corpus_hits_ra
         hits = [SimpleNamespace(source_uri=u) for u in found[query]]
         return SimpleNamespace(hits=hits, coverage=[], shards=1, answered=1)
 
-    async def reach(*args) -> dict[str, Any]:
+    reached: list[tuple[Any, ...]] = []
+
+    async def set_reach(*args) -> dict[str, Any]:
+        reached.append(args)
         return {"means": {}}
 
     async def search_client(shard) -> Any:
         return "search"
 
     monkeypatch.setattr(content_search, "search", search)
-    monkeypatch.setattr(answers, "reach", reach)
+    monkeypatch.setattr(answers.reach, "set_reach", set_reach)
     monkeypatch.setattr(content_directory, "search_client", search_client)
     entry = _placed_entry(3, "ns6", 60)
     reader = answers.Reader(frozenset({b"r" * 16}), 12, 0.3)
     docs = [SimpleNamespace(uri=f"ladder://doc/{base + i}") for i in range(2)]
-    p = answers.H1Set(s, docs, ["beir:d0", "beir:d1"], {}, reader=reader)
+    vectors = {"first query": [1.0, 0.0], "second query": [0.0, 1.0]}
+    p = answers.H1Set(s, docs, ["beir:d0", "beir:d1"], vectors, reader=reader, share=0.31)
 
     row = await answers.distractor_row("arguana", p, entry)
 
@@ -791,7 +862,15 @@ async def test_the_distractor_rows_are_scored_query_by_query_with_corpus_hits_ra
     assert row["per_query"] == pytest.approx({"q1": 1 / math.log2(3), "q2": 1.0})
     paired = answers.compared(row["per_query"], s.today)
     assert {k: row[k] for k in paired} == paired
-    assert (row["groups"], row["share"], row["reach"]) == (12, 0.3, {"means": {}})
+    assert (row["groups"], row["share"], row["drawn_share"]) == (12, 0.31, 0.3)
+    # The reach: the reader's scope, each query's vector and relevant documents by its id.
+    assert row["reach"] == {"means": {}}
+    [(client, at, scope, queries, relevant, keys)] = reached
+    assert (client, at, scope.ordinary) == ("search", entry, {60})
+    assert scope.principals == reader.principals
+    assert queries == {"q1": [1.0, 0.0], "q2": [0.0, 1.0]}
+    assert relevant == {"q1": {"d1"}, "q2": {"d0"}}
+    assert keys == p.keys
 
 
 def test_a_hit_is_its_sets_source_uri_only_from_the_sets_own_indexes() -> None:
@@ -805,231 +884,24 @@ def test_a_hit_is_its_sets_source_uri_only_from_the_sets_own_indexes() -> None:
     assert named("ladder://doc/7") == "ladder://doc/7"
 
 
-# -- the distractors' reach ------------------------------------------------------------------
-
-
-def _block(rows: list[tuple[bytes, int, int, np.ndarray]], dims: int) -> np.ndarray:
-    """RowBinary rows of (doc_key, content_version, chunk, vector), as `reach_sql` reads."""
-    block = np.zeros(len(rows), answers.row_dtype(dims))
-    for i, (key, version, chunk, vector) in enumerate(rows):
-        iv = int8_of(vector)
-        block[i]["key_hi"] = int.from_bytes(key[:8], "big")
-        block[i]["key_lo"] = int.from_bytes(key[8:], "big")
-        block[i]["version"], block[i]["chunk"], block[i]["scale"] = version, chunk, iv.scale
-        block[i]["length"] = np.frombuffer(answers._varint(dims), np.uint8)
-        block[i]["vector"] = iv.values
-    return block
-
-
-def _unit(v: np.ndarray) -> np.ndarray:
-    return (v / np.linalg.norm(v)).astype(np.float32)
-
-
-def test_a_planted_corpus_document_counts_once_and_a_set_document_outside_the_qrels_not() -> None:
-    dims = 16
-    rng = np.random.default_rng(8)
-    query = _unit(rng.normal(size=dims))
-    near = lambda scale: _unit(query + scale * _unit(rng.normal(size=dims)))  # noqa: E731
-    relevant, other, planted, spread = b"r" * 16, b"o" * 16, b"p" * 16, b"s" * 16
-    rows = [
-        (planted, 1, 0, query),  # a corpus document nearer the query than its relevant one
-        (relevant, 1, 0, near(0.3)),
-        (other, 1, 0, near(0.05)),  # a set document the qrels do not name
-        *((spread, 1, c, near(0.1)) for c in range(3)),  # one corpus document, three rows
-        *((bytes([9, i]) * 8, 1, 0, _unit(rng.normal(size=dims))) for i in range(150)),
-    ]
-    top = answers.Top(query[None, :])
-    for at in range(0, len(rows), 17):  # blocks as the rows arrive
-        top.add(_block(rows[at : at + 17], dims))
-
-    best = top.best(0)
-    counts = answers.reach_counts(best, {relevant: "d-rel", other: "d-other"}, {"d-rel", "d-x"})
-
-    assert best[0] == (planted, 1, 0)
-    assert len(best) == answers.REACH_ROWS == len(set(best))
-    # The top 10 rows: the planted document, the other set document, the spread one's three
-    # rows and the relevant one, then four of the far corpus documents.
-    assert set(best[:6]) == {
-        (planted, 1, 0),
-        (other, 1, 0),
-        *((spread, 1, c) for c in range(3)),
-        (relevant, 1, 0),
-    }
-    assert counts == {
-        "corpus_top10": 6,  # the planted, the spread one counted once, and four far ones
-        "corpus_top100": 96,  # 100 rows less the two set documents' and two spread rows
-        "relevant_top10": 1,
-        "relevant_top100": 1,
-        "relevant": 2,
-    }
-    assert list(counts) == list(gates.REACH_COUNTS)
-
-
-def test_a_row_read_twice_in_a_block_takes_one_place_of_the_top() -> None:
-    dims = 8
-    query = _unit(np.arange(1, dims + 1, dtype=np.float32))
-    best, second = b"a" * 16, b"b" * 16
-    rows = [
-        (best, 1, 0, query),
-        (best, 1, 0, query),  # the same row again, before its part merged
-        (second, 1, 0, _unit(query + 0.3)),
-        (b"c" * 16, 1, 0, -query),
-    ]
-    top = answers.Top(query[None, :], k=2)
-    top.add(_block(rows, dims))
-
-    assert top.best(0) == [(best, 1, 0), (second, 1, 0)]
-    assert top.read == 4
-
-
-class _Streamed:
-    """A search service whose reach read answers `body`, a RowBinary response, in chunks
-    cut at odd places."""
-
-    def __init__(self, body: bytes) -> None:
-        self.body = body
-        self.asked: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
-
-    @contextlib.asynccontextmanager
-    async def raw_stream(self, sql: str, params: dict[str, Any], *, settings: Any) -> Any:
-        self.asked.append((sql, params, {**settings, "bound": ch.statement_timeout_var.get()}))
-
-        async def chunks() -> Any:
-            for at in range(0, len(self.body), STREAM_CHUNK_BYTES):
-                yield self.body[at : at + STREAM_CHUNK_BYTES]
-
-        yield chunks()
-
-
-async def test_each_sets_reach_holds_each_querys_counts_and_their_means(monkeypatch) -> None:
-    dims = 8
-    rng = np.random.default_rng(9)
-    first = _unit(rng.normal(size=dims))
-    # The set document is the first query's nearest row and the second's farthest.
-    vectors = {"first query": first, "second query": -first}
-    relevant = b"\x00" * 15 + b"\x01"
-    rows = [(relevant, 1, 0, vectors["first query"])]
-    rows += [(bytes([7, i % 256, i // 256]) + bytes(13), 1, 0, _unit(rng.normal(size=dims)))
-             for i in range(300)]  # fmt: skip
-    client = _Streamed(_block(rows, dims).tobytes())
-    monkeypatch.setattr(answers, "REACH_BLOCK_ROWS", 64)
-    s = dataclasses.replace(
-        _set(),
-        queries={"q1": "first query", "d1": "second query"},
-        qrels={"q1": {"d1": 2, "d0": 0}, "d1": {"d0": 1}},
-    )
-    entry = dataclasses.replace(_placed_entry(3, "ns6", 60), models=("m",))
-    reader = answers.Reader(frozenset({b"r" * 16}), 1, 0.3)
-
-    found = await answers.reach(
-        client, entry, reader, s, {t: v.tolist() for t, v in vectors.items()}, {relevant: "d1"}
-    )
-
-    assert found["read"] == len(rows) and found["rows"] == answers.REACH_ROWS
-    assert found["per_query"] == {
-        "q1": dict(zip(gates.REACH_COUNTS, (9, 99, 1, 1, 1), strict=True)),
-        "d1": dict(zip(gates.REACH_COUNTS, (10, 100, 0, 0, 1), strict=True)),
-    }
-    assert found["means"] == dict(zip(gates.REACH_COUNTS, (9.5, 99.5, 0.5, 0.5, 1.0), strict=True))
-    [(sql, params, sent)] = client.asked
-    assert sql.startswith("/* content:answers_reach */") and sql.endswith("FORMAT RowBinary")
-    assert (params["org_id"], params["ns_id"], params["model"]) == (7, 60, "m")
-    assert sent == {**answers.vector_codes.TRUTH_READ, "bound": answers.REACH_READ_S}
-
-
-async def test_a_row_of_another_width_or_cut_short_is_refused() -> None:
-    entry = dataclasses.replace(_placed_entry(3, "ns6", 60), models=("m",))
-    scope = answers.AccessScope(frozenset({b"r" * 16}), ordinary=frozenset({60}))
-    block = _block([(b"k" * 16, 1, 0, np.ones(9, np.float32))], 9)
-    block["length"] = np.frombuffer(answers._varint(8), np.uint8)
-    with pytest.raises(ValueError, match="another width"):
-        async for _ in answers.readable_rows(_Streamed(block.tobytes()), entry, scope, 9):
-            pass
-    body = _block([(b"k" * 16, 1, 0, np.ones(8, np.float32))], 8).tobytes()
-    with pytest.raises(ValueError, match="end inside a row"):
-        async for _ in answers.readable_rows(_Streamed(body[:-1]), entry, scope, 8):
-            pass
-
-
-class _StreamedShard(leg.Shard):
-    """A `Shard` whose `raw_stream` answers a statement's output in chunks cut at odd
-    places, as the server's does."""
-
-    @contextlib.asynccontextmanager
-    async def raw_stream(self, sql: str, params: dict[str, Any], **_: Any) -> Any:
-        body = clickhouse_local._raw(f"USE loom; {sql}", params, path=self.path)
-
-        async def chunks() -> Any:
-            for at in range(0, len(body), STREAM_CHUNK_BYTES):
-                yield body[at : at + STREAM_CHUNK_BYTES]
-
-        yield chunks()
-
-
-@leg.needs_ch
-async def test_the_one_pass_top_100_is_the_recall_checks_exact_top_100(
-    monkeypatch, tmp_path
-) -> None:
-    shard = _StreamedShard(tmp_path)
-    rng = np.random.default_rng(10)
-    vectors = rng.normal(size=(300, leg.DIM)).astype(np.float32)
-    vectors[41] = vectors[40]  # two rows of one score, ranked by key
-    leg._codes(shard, vectors[:120], group=1)
-    leg._codes(shard, vectors[120:240], first=120, group=2)
-    leg._codes(shard, vectors[240:], first=240, group=3)  # a group the reader does not read
-    leg._bitmaps(
-        shard,
-        [
-            BitmapRow(leg.ANA, NIL_SOURCE, (1, 2), 240),
-            BitmapRow(PRINCIPAL_ALL, NIL_SOURCE, (1, 2, 3), 300),
-        ],
-    )
-    scope = answers.AccessScope(frozenset({leg.ANA}), ordinary=frozenset({leg.NS}))
-    entry = SimpleNamespace(org_id=leg.ORG, ns_id=leg.NS, models=("m",))
-    queries = np.stack([vectors[40], *rng.normal(size=(3, leg.DIM))]).astype(np.float32)
-    monkeypatch.setattr(answers, "REACH_BLOCK_ROWS", 50)
-    top = answers.Top(queries)
-
-    async for block in answers.readable_rows(shard, entry, scope, leg.DIM):
-        top.add(block)
-
-    assert top.read == 240
-    for q, query in enumerate(queries):
-        sql, params = leg.store.truth_sql(leg.ORG, leg.NS, "m", query, scope, rows=1000, depth=100)
-        truth, _ = await leg.store.truth(shard, sql, params, ns_id=leg.NS, threads=2)
-        assert top.best(q) == [(key, version, chunk) for (_, key, version, chunk), _ in truth]
-    assert top.best(0)[:2] == [(leg._doc(40), 140, 0), (leg._doc(41), 141, 0)]
-
-
 # -- the agents' tasks -----------------------------------------------------------------------
 
 
-def test_the_agents_verdict_passes_fails_and_stays_unresolved_under_the_tasks_asked() -> None:
-    n = gates.ANSWER_QUERIES
-    even = [(i % 3 == 0, i % 3 == 0) for i in range(n)]
-    worse = [(i % 3 == 0 and i % 150 != 0, i % 3 == 0) for i in range(n)]
-    lost = [(False, i % 2 == 0) if i < n // 5 else (True, True) for i in range(n)]
+def test_the_tasks_take_every_test_query_of_the_sets_in_turn_the_same_for_a_seed() -> None:
+    a = dataclasses.replace(
+        _set(),
+        name="arguana",
+        queries={f"a{i}": f"qa{i}" for i in range(5)},
+        qrels={f"a{i}": {"d1": 1, "d0": 0} for i in range(5)},
+    )
+    b = dataclasses.replace(
+        _set(),
+        name="scidocs",
+        queries={f"b{i}": f"qb{i}" for i in range(2)},
+        qrels={f"b{i}": {"d0": 2} for i in range(2)},
+    )
 
-    passed = answers.agents_row(even, broken=2)
-    assert (passed["verdict"], passed["tasks"], passed["broken"]) == ("pass", n, 2)
-    assert passed["lower"] == 0.0 and passed["shard_success"] == passed["today_success"]
-    assert passed["detail"].startswith(f"lower bound +0.00 points over {n} tasks")
-    assert answers.agents_row(worse, broken=0)["verdict"] == "pass"  # two tasks lost
-    failed = answers.agents_row(lost, broken=0)
-    assert failed["verdict"] == "fail" and failed["lower"] < gates.ANSWER_MARGIN
-    short = answers.agents_row(even[:-1], broken=0)
-    assert short["verdict"] == "unresolved" and short["detail"].startswith("unresolved: ")
-    for row, verdict in ((passed, "pass"), (failed, "fail"), (short, "fail")):
-        results = {"answers": {"agents": row}}
-        checks = {c.name: c for c in gates.hosted_answers(results, gates.Model()).checks}
-        assert checks["agents' tasks"].verdict == verdict
-
-
-def test_the_tasks_take_each_sets_test_queries_in_turn_the_same_for_a_seed() -> None:
-    a = dataclasses.replace(_set(), name="arguana", queries={f"a{i}": f"qa{i}" for i in range(5)})
-    b = dataclasses.replace(_set(), name="scidocs", queries={f"b{i}": f"qb{i}" for i in range(2)})
-
-    tasks = answers.agent_tasks([a, b], 6, seed=1)
+    tasks = answers.agent_tasks([a, b], seed=1)
 
     assert [t.set for t in tasks] == [
         "arguana",
@@ -1038,11 +910,13 @@ def test_the_tasks_take_each_sets_test_queries_in_turn_the_same_for_a_seed() -> 
         "scidocs",
         "arguana",
         "arguana",
+        "arguana",
     ]
-    assert len({(t.set, t.query_id) for t in tasks}) == 6
+    assert len({(t.set, t.query_id) for t in tasks}) == 7
     assert all(t.text == f"q{t.query_id}" for t in tasks)
-    assert answers.agent_tasks([a, b], 6, seed=1) == tasks
-    assert answers.agent_tasks([a, b], 6, seed=2) != tasks
+    assert {t.relevant for t in tasks} == {frozenset({"d1"}), frozenset({"d0"})}
+    assert answers.agent_tasks([a, b], seed=1) == tasks
+    assert answers.agent_tasks([a, b], seed=2) != tasks
 
 
 MODEL = next(iter(cost_accumulator.PRICE_PER_1K_TOKENS))
@@ -1072,6 +946,19 @@ print(json.dumps({
 """
 
 
+def _agent_args(**kw: Any) -> Any:
+    return SimpleNamespace(
+        org="bench",
+        run="r1",
+        agent_tasks=3,
+        agent_seconds=60.0,
+        agent_calls=2,
+        agent_concurrency=2,
+        seed=0,
+        **kw,
+    )
+
+
 async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
     monkeypatch, tmp_path
 ) -> None:
@@ -1081,14 +968,15 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
     # The shard path serves the relevant document first for "hit", a corpus document first
     # for "miss"; today's serves it first for both.
     served = {"hit": f"ladder://doc/{base + 1}", "miss": "ladder://doc/99"}
-    searched: list[tuple[str, str, frozenset[bytes], int]] = []
+    searched: list[tuple[str, str, frozenset[bytes], int, int]] = []
 
     async def search(org, namespaces, query, principals, *, limit, lexical_weight) -> Any:
-        searched.append((org, namespaces[0], principals, limit))
+        depth = content_search.fusion_depth(limit)
+        searched.append((org, namespaces[0], principals, limit, depth))
         hit = SimpleNamespace(source_uri=served[query], title="", text=query, score=1.0)
         return SimpleNamespace(hits=[hit])
 
-    async def today(namespace: str, query: str) -> list[dict[str, Any]]:
+    async def today(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
         assert namespace == "beir-arguana"
         return [{"namespace": namespace, "source_uri": "beir:d1", "content": query}]
 
@@ -1103,84 +991,248 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
     placed = {"arguana": answers.H1Set(s, [], ["beir:d0", "beir:d1"], {}, reader=reader)}
     entry = _placed_entry(3, "ns6", 60)
     saved: list[dict[str, Any]] = []
-    args = SimpleNamespace(
-        org="bench",
-        run="r1",
-        agent_command=shlex.join([sys.executable, str(script)]),
-        agent_tasks=3,
-        agent_seconds=60.0,
-        agent_calls=2,
-        agent_concurrency=2,
-        seed=0,
-        today_url="",
-    )
-    monkeypatch.setenv(answers.AGENT_TOKEN, "today-token")
-    results: dict[str, Any] = {"answers": {}}
+    args = _agent_args(agent_command=shlex.join([sys.executable, str(script)]))
+    earlier = {"what": "rung H1's answers, run r0: the agents' model calls", "hours": 0.0}
+    earlier["dollars"] = 2.0
+    results: dict[str, Any] = {"answers": {}, "spend": [earlier]}
 
-    async with answers.serving(answers.tool_app(today, "today-token")) as today_url:
-        args.today_url = today_url
+    async with agents.serving(agents.tool_app(today, "today-token")) as today_url:
         await answers.h1_agents(
-            args, entry, placed, results, lambda r: saved.append(json.loads(json.dumps(r)))
+            args,
+            entry,
+            placed,
+            agents.Served(today_url, "today-token"),
+            results,
+            lambda r: saved.append(json.loads(json.dumps(r))),
         )
 
-    row = results["answers"]["agents"]
+    row = results["answers"][gates.ANSWER_AGENTS]
     by_query = {t["query"]: t for t in row["per_task"]}
     assert by_query["q1"] == {"set": "arguana", "query": "q1", "shard": True, "today": True}
     assert by_query["q2"] == {"set": "arguana", "query": "q2", "shard": False, "today": True}
     assert by_query["q3"] == {"set": "arguana", "query": "q3", "shard": None, "today": None}
     assert (row["tasks"], row["broken"], row["unread_runs"]) == (2, 1, 2)
     assert row["verdict"] == "unresolved"
-    assert {(o, ns, lim) for o, ns, _, lim in searched} == {(load.ORG, "ns6", answers.AGENT_PAGE)}
-    assert {p for *_, p, _ in searched} == {reader.principals}
-    # Four replies, each 1,000 tokens in and 100 out, priced at the table's rates.
+    # Each search at the page the agent sent, fusing what knowledge.search fuses for it.
+    assert {(o, ns, lim, d) for o, ns, _, lim, d in searched} == {
+        (load.ORG, "ns6", agents.PAGE, fused_rows(agents.PAGE))
+    }
+    assert {p for _, _, p, _, _ in searched} == {reader.principals}
+    # Four replies, each 1,000 tokens in and 100 out, priced at the table's rates, beside the
+    # spend an earlier run saved.
     one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=1000, output_tokens=100)
-    [spend] = results["spend"]
+    earlier_entry, spend = results["spend"]
+    assert earlier_entry == earlier
+    assert spend["what"] == "rung H1's answers, run r1: the agents' model calls"
     assert spend["dollars"] == pytest.approx(4 * one) and spend["hours"] == 0.0
-    assert saved[-1]["spend"] == results["spend"]
-    found = gates.spend("H1", {"spend": [*saved[-1]["spend"]]}, gates.Model())
-    assert f"rung H1's answers: the agents' model calls: ${4 * one:,.0f}" in found.checks[0].detail
+    # Saved as each reply arrives, before the row is written.
+    arrived = [r["spend"][1]["dollars"] for r in saved[:4]]
+    assert arrived == pytest.approx([one, 2 * one, 3 * one, 4 * one])
+    assert all(gates.ANSWER_AGENTS not in r["answers"] for r in saved[:4])
+    assert saved[-1] == results
+    found = gates.spend("H1", {"spend": saved[-1]["spend"]}, gates.Model())
+    assert f"run r1: the agents' model calls: ${4 * one:,.0f}" in found.checks[0].detail
+    assert "run r0: the agents' model calls: $2" in found.checks[0].detail
 
 
-async def test_the_shard_paths_tool_refuses_another_token_and_a_namespace_of_no_set() -> None:
-    async def search(namespace: str, query: str) -> list[dict[str, Any]]:
-        if namespace != "beir-arguana":
-            raise KeyError(namespace)
-        return [{"source_uri": "beir:d1", "content": query}]
+async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_tool(
+    monkeypatch,
+) -> None:
+    async def ran(tasks, want, served, args, spent) -> dict[str, Any]:
+        spent(0.25)
+        return {"verdict": "pass", "detail": "no task searched"}
 
-    async with (
-        answers.serving(answers.tool_app(search, "right")) as url,
-        httpx.AsyncClient(base_url=url) as client,
-    ):
-        body = {"namespace": "beir-arguana", "query": "text"}
-        ok = await client.post("/v1/knowledge.search", json=body, headers=_bearer("right"))
-        wrong = await client.post("/v1/knowledge.search", json=body, headers=_bearer("wrong"))
-        other = await client.post(
-            "/v1/knowledge.search",
-            json={**body, "namespace": "beir-fiqa"},
-            headers=_bearer("right"),
+    monkeypatch.setattr(agents, "agents", ran)
+    reader = answers.Reader(frozenset({b"r" * 16}), 1, 0.3)
+    placed = {"arguana": answers.H1Set(_set(), [], [], {}, reader=reader)}
+    results: dict[str, Any] = {"answers": {}, "spend": []}
+    saved: list[dict[str, Any]] = []
+    today = agents.Served("http://answers.invalid", "today-token")
+
+    with pytest.raises(SystemExit, match="^no agent searched the shard path's tool"):
+        await answers.h1_agents(
+            _agent_args(), _placed_entry(3, "ns6", 60), placed, today, results, saved.append
         )
-        listed = await client.post("/v1/knowledge.search", json=[body], headers=_bearer("right"))
-        broken = await client.post("/v1/knowledge.search", content=b"{", headers=_bearer("right"))
-    assert ok.json() == {"results": [{"source_uri": "beir:d1", "content": "text"}]}
-    assert (wrong.status_code, other.status_code) == (401, 404)
-    assert (listed.status_code, broken.status_code) == (422, 422)
+
+    assert gates.ANSWER_AGENTS not in results["answers"]
+    assert [s["dollars"] for s in saved[-1]["spend"]] == [0.25]
 
 
-def _bearer(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
+async def test_the_shard_tool_serves_a_set_hit_with_its_title_at_the_page_asked(
+    monkeypatch,
+) -> None:
+    base = answers.SET_BASE["arguana"]
+    asked: list[tuple[Any, ...]] = []
+
+    async def search(org, namespaces, query, principals, *, limit, lexical_weight) -> Any:
+        asked.append((org, tuple(namespaces), principals, limit, lexical_weight))
+        hits = [
+            SimpleNamespace(
+                source_uri=f"ladder://doc/{base + 1}", title="", text="set passage", score=2.0
+            ),
+            SimpleNamespace(
+                source_uri="ladder://doc/99", title="A page", text="corpus passage", score=1.0
+            ),
+        ]
+        return SimpleNamespace(hits=hits)
+
+    monkeypatch.setattr(content_search, "search", search)
+    s = dataclasses.replace(_set(), name="arguana", titles={"beir:d0": "", "beir:d1": "A paper"})
+    reader = answers.Reader(frozenset({b"r" * 16}), 1, 0.3)
+    placed = {"arguana": answers.H1Set(s, [], ["beir:d0", "beir:d1"], {}, reader=reader)}
+    tool = answers.shard_tool(_placed_entry(3, "ns6", 60), placed)
+
+    found = await tool("beir-arguana", "a query", 7)
+
+    assert found == [
+        {
+            "namespace": "beir-arguana",
+            "source_uri": "beir:d1",
+            "title": "A paper",
+            "content": "set passage",
+            "score": 2.0,
+        },
+        {
+            "namespace": "beir-arguana",
+            "source_uri": "ladder://doc/99",
+            "title": "A page",
+            "content": "corpus passage",
+            "score": 1.0,
+        },
+    ]
+    assert asked == [(load.ORG, ("ns6",), reader.principals, 7, answers.rig.LEXICAL_WEIGHT)]
+    with pytest.raises(KeyError):
+        await tool("beir-scidocs", "a query", 7)
 
 
-def test_a_reply_is_priced_from_its_usage_and_refused_where_no_price_holds() -> None:
-    one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=10, output_tokens=5)
-    usage = {"calls": 1, "input_tokens": 10, "output_tokens": 5}
-    assert answers.reply_usd({"models": [MODEL], "usage": usage}) == one
-    by_model = {**usage, "by_model": {MODEL: {"input_tokens": 10, "output_tokens": 5}}}
-    assert answers.reply_usd({"models": [MODEL, "other"], "usage": by_model}) == one
-    assert (
-        answers.reply_usd({"models": [], "usage": {**usage, "input_tokens": 0, "output_tokens": 0}})
-        == 0
+# -- the H1 run ------------------------------------------------------------------------------
+
+
+def _doc(index: int, chunks: int) -> corpus.Document:
+    vectors = np.tile(np.asarray([0.6, 0.8], np.float32), (chunks, 1))
+    return corpus.Document(index, -1, vectors, ("text",) * chunks, ("",) * chunks)
+
+
+async def test_a_set_written_before_sends_only_the_vectors_that_did_not_land(
+    monkeypatch,
+) -> None:
+    base = answers.SET_BASE["arguana"]
+    docs = [_doc(base, 1), _doc(base + 1, 2), _doc(base + 2, 1)]
+    entry = _placed_entry(3, "ns6", 60)
+    writes: list[tuple[Any, ...]] = []
+
+    async def written_before(at, indices) -> dict[int, tuple[int, set[int]]]:
+        assert at is entry and indices == [d.index for d in docs]
+        return {base + 1: (5, {0})}  # its version 5 is live, chunk 0's vector landed
+
+    async def write_batch(at, part, layout, group_index, *, again) -> load.Loaded:
+        writes.append((at, [d.index for d in part], layout, group_index, again))
+        return load.Loaded()
+
+    monkeypatch.setattr(load, "written_before", written_before)
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    args = SimpleNamespace(batch=50, in_flight=1)
+
+    await answers.write_set(entry, docs, answers.SET_GROUP["arguana"], args)
+
+    [(at, indices, layout, group, again)] = writes
+    assert (at, indices, layout) == (entry, [base, base + 2], answers.NAMESPACE_WIDE)
+    assert group == answers.SET_GROUP["arguana"]
+    assert [(e.doc_key, e.content_version, e.chunk) for e in again] == [
+        (doc_address(docs[1].uri), 5, 1)
+    ]
+
+
+@pytest.mark.parametrize("role", ["content", "served"])
+async def test_each_set_is_written_in_its_group_and_whole_in_its_own_namespace_when_self_hosted(
+    monkeypatch, role
+) -> None:
+    base = answers.SET_BASE["arguana"]
+    entry = _placed_entry(3, "ns6", 60)
+    own = _placed_entry(3, "own", 61)
+    done: list[tuple[Any, ...]] = []
+
+    async def embedded(s, cell, store, embedder, dims, org, *, label) -> Any:
+        done.append(("embedded", s.name, dims, org, label))
+        return ["beir:d0"], [_doc(0, 1)], {"first query": [1.0, 0.0]}
+
+    async def write_set(at, docs, group, args) -> None:
+        done.append(("write_set", at.namespace, [d.index for d in docs], group))
+
+    async def one(shard, namespace) -> Any:
+        done.append(("placed", shard, namespace))
+        return own
+
+    async def dealt(entries, docs, args) -> None:
+        done.append(("dealt", [e.namespace for e in entries], [d.index for d in docs]))
+
+    @contextlib.asynccontextmanager
+    async def writing() -> Any:
+        yield
+
+    monkeypatch.setattr(answers, "embedded", embedded)
+    monkeypatch.setattr(answers, "write_set", write_set)
+    monkeypatch.setattr(answers, "_one", one)
+    monkeypatch.setattr(answers, "dealt", dealt)
+    monkeypatch.setattr(load, "writing", writing)
+    monkeypatch.setattr(content_embedding, "route_role", lambda model: role)
+    s = dataclasses.replace(_set(), name="arguana")
+    args = SimpleNamespace(org="bench", run="r1")
+    embedder = SimpleNamespace(dim=2)
+
+    placed = await answers.h1_sets([s], entry, "cell", "store", embedder, args)
+
+    assert done[:2] == [
+        ("embedded", "arguana", 2, "bench", settings.embedding_model),
+        ("write_set", "ns6", [base], answers.SET_GROUP["arguana"]),
+    ]
+    p = placed["arguana"]
+    assert ([d.index for d in p.docs], p.uris) == ([base], ["beir:d0"])
+    if role == "content":
+        assert done[2:] == [("placed", 3, "arguana-r1-own"), ("dealt", ["own"], [base])]
+        assert p.own is own
+
+        # A namespace placed under another model than the distractor namespace's is refused.
+        async def other_model(shard, namespace) -> Any:
+            return dataclasses.replace(own, models=("x",))
+
+        monkeypatch.setattr(answers, "_one", other_model)
+        with pytest.raises(SystemExit, match="^own is not under prefix:2:m$"):
+            await answers.h1_sets([s], entry, "cell", "store", embedder, args)
+    else:
+        assert done[2:] == [] and p.own is None
+
+
+async def test_the_self_hosted_row_reads_the_sets_own_namespace_once_its_training_settled(
+    monkeypatch,
+) -> None:
+    s = dataclasses.replace(
+        _set(), queries={"q1": "first query", "q2": "second query"}, today={"q1": 0.5, "q2": 1.0}
     )
-    with pytest.raises(answers.Unpriced, match="no usage by model"):
-        answers.reply_usd({"models": [MODEL, "other"], "usage": usage})
-    with pytest.raises(answers.Unpriced, match="no price"):
-        answers.reply_usd({"models": ["a-model-of-no-price"], "usage": usage})
+    s = dataclasses.replace(s, qrels={"q1": {"d1": 1}, "q2": {"d0": 1}})
+    own = _placed_entry(3, "own", 61)
+    asked: list[tuple[Any, ...]] = []
+
+    async def paths(entries, wait_s) -> set[str]:
+        asked.append(("paths", [e.namespace for e in entries], wait_s))
+        return {"lists", "exhaustive"}
+
+    async def search(org, namespaces, query, principals, **kw) -> Any:
+        asked.append(("search", org, tuple(namespaces), principals))
+        base = answers.SET_BASE["arguana"]
+        hits = [SimpleNamespace(source_uri=f"ladder://doc/{base + (query == 'first query')}")]
+        return SimpleNamespace(hits=hits, coverage=[], shards=1, answered=1)
+
+    monkeypatch.setattr(answers, "paths", paths)
+    monkeypatch.setattr(content_search, "search", search)
+    vectors = {"first query": [1.0, 0.0], "second query": [0.0, 1.0]}
+    p = answers.H1Set(s, [], ["beir:d0", "beir:d1"], vectors)
+
+    row = await answers.self_hosted_row("arguana", p, own, 30.0)
+
+    assert asked[0] == ("paths", ["own"], 30.0)
+    assert set(asked[1:]) == {("search", load.ANSWERS_ORG, ("own",), load.reader([]))}
+    assert row["per_query"] == {"q1": 1.0, "q2": 1.0}
+    assert row["read"] == ["exhaustive", "lists"]
+    paired = answers.compared(row["per_query"], s.today)
+    assert {k: row[k] for k in paired} == paired

@@ -2755,7 +2755,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   access group of its own; a set an earlier run wrote is not written again, and only the
   vectors that did not land are sent. Each set's reader reads its documents and, drawn from
   the namespace's other groups, a share of their rows within 5% of 0.3 as the server counts
-  them. The section is saved after each set and way.
+  them, which its row records. The section is saved after each set and way.
   - Inside the distractor namespace: each test query searched by the set's reader through
     the content search at `knowledge.search`'s lexical weight and fusion depth, paired with
     today's report query by query. Beside it, the distractors' reach: each query's exact top
@@ -2772,14 +2772,20 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   - The agents' tasks: `--agent-tasks` test queries of the two sets, 300 by default, each
     run by `--agent-command` under the [agent command contract](#run-an-agent-as-a-command)
     once on each path, with `knowledge.search` as its one tool at a page of 10: on the shard
-    path a tool this process serves over the distractor namespace as the set's reader, and
-    today's on `--today-url` with the token in `LOOM_ANSWERS_AGENT_TOKEN`. The two runs of a
-    task get the same request but for the tool's address. A task succeeds when a document
-    the reply relies on is among the query's relevant ones; a run past its budget fails, and
-    a task whose run broke on either path is left out. The verdict passes when the paired
-    bootstrap's lower bound of the shard path's success minus today's stays above -3 points
-    over 300 tasks or more. Each reply's model dollars, priced from its usage, are saved in
-    the results' spend as they arrive; a reply whose usage has no price stops the run.
+    path a tool this process serves over the distractor namespace as the set's reader, which
+    serves each set document's title and the `top_k` the agent sends as today's does, and
+    today's on `--today-url` with the token in `LOOM_ANSWERS_AGENT_TOKEN`. Today's is
+    searched once in each set's namespace before anything is written, and an error or an
+    empty page refuses the run. The two runs of a task get the same request but for the
+    tool's address. A task succeeds when a document the reply relies on is among the
+    query's relevant ones; a run past its budget fails, and a task whose run broke on either
+    path is left out and replaced by the next test query, while the broken tasks stay within
+    a tenth of those asked. No row is written when no agent searched the shard path's tool.
+    The verdict passes when the paired bootstrap's lower bound of the shard path's success
+    minus today's stays above -3 points over 300 tasks or more. Each reply's model dollars,
+    priced from its usage, are saved in the results' spend as they arrive, beside the spend
+    an earlier run saved in `--out`; a reply whose usage has no price, or whose usage by
+    model holds fewer tokens than its totals, stops the run.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings

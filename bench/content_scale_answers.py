@@ -13,15 +13,16 @@ written into it in an access group of its own (`SET_GROUP`).
 - inside the distractor namespace: each set's reader reads its documents and groups of the
   namespace's other documents drawn to `DISTRACTOR_SHARE` of their rows
   (`distractor_reader`); each query is searched and paired with today's, and the
-  distractors' reach is counted from each query's exact top `REACH_ROWS` rows of what the
-  reader reads, one read scored against every query (`reach`).
+  distractors' reach is counted from each query's exact top rows of what the reader reads
+  (`bench/content_scale_reach.py`).
 - the self-hosted model: where the namespace's model is the content endpoint's, each set
   whole in a namespace of its own of the answers org, paired with today's
   (`self_hosted_row`).
 - agents: tasks from the sets' test queries, each run by `--agent-command` under the agent
   command contract once with a search tool over the distractor namespace that this process
-  serves, and once with today's `knowledge.search` at `--today-url`, paired by task
-  (`agents`). Each reply's model dollars join the results' spend as they arrive.
+  serves (`shard_tool`), and once with today's `knowledge.search` at `--today-url`, paired
+  by task (`bench/content_scale_agents.py`). Each reply's model dollars join the results'
+  spend as they arrive.
 """
 
 from __future__ import annotations
@@ -35,32 +36,33 @@ import json
 import os
 import secrets
 import shlex
-import socket
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import fmean
 from typing import Any, Literal
 
 import numpy as np
 
-from bench import agent_command, prefix_dims
 from bench import beir_knowledge as beir
+from bench import content_scale_agents as agents
 from bench import content_scale_corpus as corpus
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
+from bench import content_scale_reach as reach
 from bench import content_scale_rig as rig
 from bench import content_scale_suites as suites
+from bench import prefix_dims
 from bench.bootstrap import paired_bootstrap
 from bench.content_scale import saver
 from bench.content_scale_gates import (
+    ANSWER_AGENTS,
     ANSWER_DISTRACTOR,
-    ANSWER_MARGIN,
     ANSWER_QUERIES,
+    ANSWER_SELF_HOSTED,
     ANSWER_WAYS,
-    REACH_COUNTS,
 )
 from bench.knowledge_retrieval import digest, sent_params
 from server.clients._http import aclose
@@ -114,7 +116,8 @@ Kind = Literal["document", "query"]
 class BeirSet:
     """A set as today's path searched it: its namespace, its documents, its test queries
     with their whitespace collapsed, as a search embeds them, their judgements and each
-    query's nDCG@10 on today's path, with the instrument today's report recorded."""
+    query's nDCG@10 on today's path, with the instrument today's report recorded, and
+    each document's title by its source_uri, which today's search serves with its hits."""
 
     name: str
     namespace: str
@@ -123,6 +126,7 @@ class BeirSet:
     qrels: dict[str, dict[str, int]]
     today: dict[str, float]
     instrument: dict[str, Any]
+    titles: dict[str, str] = field(default_factory=dict)
 
 
 def read_set(name: str, report: Path, data_dir: Path) -> BeirSet:
@@ -148,6 +152,7 @@ def read_set(name: str, report: Path, data_dir: Path) -> BeirSet:
         qrels=qrels,
         today={r["id"]: float(r["metrics"]["ndcg@10"]) for r in found["queries"]},
         instrument=instrument,
+        titles={d["source_uri"]: d["title"] for d in docs},
     )
 
 
@@ -514,25 +519,11 @@ async def answered(s: BeirSet, p: Placed, wait_s: float) -> dict[str, dict[str, 
 # The sets rung H1's answers take: the two rung L serves whose licences (CC BY 4.0 each)
 # allow this measurement.
 H1_SETS = ("arguana", "scidocs")
-DISTRACTOR, SELF_HOSTED, AGENTS = ANSWER_DISTRACTOR, "the self-hosted model", "agents"
 DISTRACTOR_SHARE = 0.3
 # Each set's documents in the distractor namespace: at indexes from its base, past every
 # corpus document's and every leg's own, and in an access group of its own.
 SET_BASE = {"arguana": 6 << 40, "scidocs": 7 << 40}
 SET_GROUP = {"arguana": 1 << 40, "scidocs": (1 << 40) + 1}
-REACH_ROWS, REACH_TOP = 100, 10
-REACH_BLOCK_ROWS = 16384  # rows scored at once against a set's queries
-# The reach read's bound: one pass over the reader's rows, about 27 GB at rung H1, each
-# block scored before the next is read.
-REACH_READ_S = 6 * 3600.0
-AGENT_PAGE = 10  # passages a search of the agents' tool answers, on either path
-AGENT_TOKEN = "LOOM_ANSWERS_AGENT_TOKEN"  # the agent's token on today's answers server
-AGENT_INSTRUCTION = (
-    "Answer the request from the passages the knowledge.search tool finds, and list each "
-    "passage that supports the answer in relied_on, as a document by its source_uri."
-)
-PATHS = ("shard", "today")
-_KEY = np.dtype([("key_hi", ">u8"), ("key_lo", ">u8"), ("version", "<u8"), ("chunk", "<u4")])
 # Each principal's code rows in a namespace, as the bitmaps count them.
 _PRINCIPAL_ROWS = (
     "SELECT principal, sum(row_count) AS n FROM access_principal_groups "
@@ -541,33 +532,43 @@ _PRINCIPAL_ROWS = (
 )
 
 
-def h1_refusal(args: argparse.Namespace) -> str | None:
-    """Why rung H1's answers may not start: a set but ArguAna and SCIDOCS, no results of an
-    H1 run whose services are kept, or no agent command, answers server or agent token."""
+def h1_services(args: argparse.Namespace) -> suites.Kept:
+    """The services rung H1's run kept (`--results`), which its answers run on. SystemExit
+    for a set but ArguAna and SCIDOCS, results of no H1 run whose services are kept, or no
+    agent command, answers server or agent token."""
     names = [name for name, _ in args.set]
     other = [name for name in names if name not in H1_SETS]
     if other:
-        return (
+        raise SystemExit(
             f"rung H1's answers take {' and '.join(H1_SETS)} alone, the sets whose licences "
             f"allow this measurement: not {', '.join(other)}"
         )
     if sorted(names) != sorted(H1_SETS):
-        return f"rung H1's answers take both {' and '.join(H1_SETS)}: --set each"
+        raise SystemExit(f"rung H1's answers take both {' and '.join(H1_SETS)}: --set each")
     if not args.results:
-        return "rung H1's answers run on the services its run kept: --results"
+        raise SystemExit("rung H1's answers run on the services its run kept: --results")
     try:
         found = json.loads(Path(args.results).read_text())
     except (OSError, ValueError) as e:
-        return str(e)
-    if found.get("rung") != "H1" or suites.kept(found) is None:
-        return f"{args.results} names no rung H1 run whose services are still kept"
+        raise SystemExit(str(e)) from e
+    services = suites.kept(found)
+    if found.get("rung") != "H1" or services is None:
+        raise SystemExit(f"{args.results} names no rung H1 run whose services are still kept")
     if not args.agent_command:
-        return "the agents' tasks run an agent command: --agent-command"
+        raise SystemExit("the agents' tasks run an agent command: --agent-command")
     if not args.today_url:
-        return "the agents' tasks search today's answers server too: --today-url"
-    if not os.environ.get(AGENT_TOKEN):
-        return f"the agent's token on today's answers server: set {AGENT_TOKEN}"
-    return None
+        raise SystemExit("the agents' tasks search today's answers server too: --today-url")
+    if not os.environ.get(agents.TOKEN):
+        raise SystemExit(f"the agent's token on today's answers server: set {agents.TOKEN}")
+    return services
+
+
+def earlier_spend(out: Path) -> list[dict[str, Any]]:
+    """The spend entries a run before this one saved in `out`: a run writes the file whole,
+    so a rerun keeps them, and the model dollars they hold stay counted."""
+    if not out.exists():
+        return []
+    return list(json.loads(out.read_text()).get("spend") or [])
 
 
 def set_documents(name: str, docs: Sequence[corpus.Document]) -> list[corpus.Document]:
@@ -591,10 +592,15 @@ def set_principal(name: str) -> bytes:
     return found
 
 
+def relevant_of(qrels: Mapping[str, int]) -> frozenset[str]:
+    return frozenset(d for d, g in qrels.items() if g > 0)
+
+
 @dataclass(frozen=True)
 class Reader:
     """A set's reader in the distractor namespace: its principals, the namespace's groups
-    granted beside the set's, and the share of the namespace's other rows it reads."""
+    granted beside the set's, and the share of the namespace's other rows it reads, as the
+    bitmaps count them."""
 
     principals: frozenset[bytes]
     groups: int
@@ -649,448 +655,52 @@ async def share_read(
     return (found.readable - own) / (found.rows - sets)
 
 
-def _varint(n: int) -> bytes:
-    out = bytearray()
-    while n >= 0x80:
-        out.append(n & 0x7F | 0x80)
-        n >>= 7
-    out.append(n)
-    return bytes(out)
-
-
-def row_dtype(dims: int) -> np.dtype:
-    """A `reach_sql` row as RowBinary lays it out: its key, version, chunk and scale, then
-    its vector's length as a varint and its values."""
-    return np.dtype(
-        [
-            *((f, _KEY.fields[f][0]) for f in ("key_hi", "key_lo")),
-            ("version", "<u8"),
-            ("chunk", "<u4"),
-            ("scale", "<f4"),
-            ("length", "u1", (len(_varint(dims)),)),
-            ("vector", "i1", (dims,)),
-        ]
-    )
-
-
-def reach_sql(entry: content_directory.Entry, scope: AccessScope) -> tuple[str, dict[str, Any]]:
-    """Every `vectors` row of the namespace's slice whose code row the caller of `scope`
-    reads, as `vector_codes.truth_sql` admits a row, in RowBinary: one read of the reader's
-    rows, which the loader host scores against every query of a set."""
-    params: dict[str, Any] = {
-        "org_id": entry.org_id,
-        "ns_id": entry.ns_id,
-        "model": entry.models[0],
-    }
-    [readable] = vector_codes.readable_sql(params, scope, [entry.ns_id])
-    slice_ = "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String}"
-    sql = (
-        "/* content:answers_reach */ SELECT doc_key, content_version, chunk, scale, vector "
-        f"FROM vectors {slice_} AND (doc_key, content_version, chunk) IN "
-        f"(WITH {readable} SELECT doc_key, content_version, chunk FROM vector_codes {slice_} "
-        f"AND {vector_codes.readable_term([entry.ns_id])}) FORMAT RowBinary"
-    )
-    return sql, params
-
-
-def _rows(body: bytes, dtype: np.dtype, length: np.ndarray) -> np.ndarray:
-    rows = np.frombuffer(body, dtype)
-    if not (rows["length"] == length).all():
-        raise ValueError("a vector of another width than its model's")
-    return rows
-
-
-async def readable_rows(
-    client: ch.ContentShardClient,
-    entry: content_directory.Entry,
-    scope: AccessScope,
-    dims: int,
-) -> AsyncIterator[np.ndarray]:
-    """The rows `reach_sql` reads, `REACH_BLOCK_ROWS` at a time as they arrive, read around
-    the search service's cache as the recall check reads, within `REACH_READ_S`."""
-    sql, params = reach_sql(entry, scope)
-    dtype = row_dtype(dims)
-    length = np.frombuffer(_varint(dims), np.uint8)
-    block = dtype.itemsize * REACH_BLOCK_ROWS
-    pending = bytearray()
-    with ch.statement_timeout(REACH_READ_S):
-        opened = client.raw_stream(sql, params, settings=dict(vector_codes.TRUTH_READ))
-        async with opened as stream:
-            async for chunk in stream:
-                pending += chunk
-                while len(pending) >= block:
-                    yield _rows(bytes(pending[:block]), dtype, length)
-                    del pending[:block]
-    if len(pending) % dtype.itemsize:
-        raise ValueError("the reader's rows end inside a row")
-    if pending:
-        yield _rows(bytes(pending), dtype, length)
-
-
-class Top:
-    """Each query's best `k` rows of those added, ranked as `vector_codes.truth_sql` ranks
-    them: the int8 values' dot product with the query times the row's scale, equal scores
-    by (doc_key, content_version, chunk), each of those once."""
-
-    def __init__(self, queries: np.ndarray, k: int = REACH_ROWS) -> None:
-        self.queries = np.asarray(queries, np.float32)
-        self.k = k
-        n = len(self.queries)
-        self.keys = [np.empty(0, _KEY) for _ in range(n)]
-        self.scores = [np.empty(0, np.float32) for _ in range(n)]
-        # Each query's kth best score so far: a row below it cannot enter.
-        self.floor = np.full(n, -np.inf, np.float32)
-        self.read = 0
-
-    def add(self, block: np.ndarray) -> None:
-        self.read += len(block)
-        keys = np.empty(len(block), _KEY)
-        for f in _KEY.names:
-            keys[f] = block[f]
-        # A row read twice, before its part merged, counts once, or the block's kth best
-        # score below would sit above the true one.
-        _, first = np.unique(keys, return_index=True)
-        if len(first) < len(block):
-            first.sort()
-            block, keys = block[first], keys[first]
-        scores = (block["vector"].astype(np.float32) @ self.queries.T) * block["scale"][:, None]
-        floor = self.floor
-        if len(block) > self.k:
-            kth = np.partition(scores, len(block) - self.k, axis=0)[len(block) - self.k]
-            floor = np.maximum(floor, kth)
-        entering = scores >= floor
-        for q in np.flatnonzero(entering.any(axis=0)):
-            at = np.flatnonzero(entering[:, q])
-            self._merge(q, keys[at], scores[at, q])
-
-    def _merge(self, q: int, keys: np.ndarray, scores: np.ndarray) -> None:
-        keys = np.concatenate([self.keys[q], keys])
-        scores = np.concatenate([self.scores[q], scores])
-        order = np.lexsort(
-            (keys["chunk"], keys["version"], keys["key_lo"], keys["key_hi"], -scores)
-        )
-        keys, scores = keys[order], scores[order]
-        _, first = np.unique(keys, return_index=True)  # a key's best row is its first
-        kept = np.sort(first)[: self.k]
-        self.keys[q], self.scores[q] = keys[kept], scores[kept]
-        if len(kept) == self.k:
-            self.floor[q] = self.scores[q][-1]
-
-    def best(self, q: int) -> list[tuple[bytes, int, int]]:
-        """Query `q`'s best rows, best first, each as (doc_key, content_version, chunk)."""
-        return [(_doc_key(r), int(r["version"]), int(r["chunk"])) for r in self.keys[q]]
-
-
-def _doc_key(row: np.void) -> bytes:
-    return int(row["key_hi"]).to_bytes(8, "big") + int(row["key_lo"]).to_bytes(8, "big")
-
-
-def reach_counts(
-    rows: Sequence[tuple[bytes, int, int]], set_docs: Mapping[bytes, str], relevant: set[str]
-) -> dict[str, int]:
-    """One query's reach from its best rows, best first, each counted by its document: the
-    corpus documents in the first `REACH_TOP` rows and in all of them, the query's relevant
-    documents in each, and how many relevant documents it has. A set document is its set's
-    (`set_docs`, by key) and counts only when relevant."""
-
-    def counted(part: Sequence[tuple[bytes, int, int]]) -> tuple[int, int]:
-        others = {key for key, _, _ in part if key not in set_docs}
-        found = {set_docs[key] for key, _, _ in part if key in set_docs} & relevant
-        return len(others), len(found)
-
-    c10, r10 = counted(rows[:REACH_TOP])
-    c100, r100 = counted(rows)
-    return dict(zip(REACH_COUNTS, (c10, c100, r10, r100, len(relevant)), strict=True))
-
-
-def relevant_of(qrels: Mapping[str, int]) -> set[str]:
-    return {d for d, g in qrels.items() if g > 0}
-
-
-async def reach(
-    client: ch.ContentShardClient,
-    entry: content_directory.Entry,
-    reader: Reader,
-    s: BeirSet,
-    vectors: Mapping[str, list[float]],
-    set_docs: Mapping[bytes, str],
-) -> dict[str, Any]:
-    """How far the distractors reach each query of `s`: its exact top `REACH_ROWS` rows of
-    those `reader` reads, one read of them scored against every query (`Top`), counted by
-    document (`reach_counts`), with each count's mean over the queries."""
-    qids = list(s.queries)
-    top = Top(np.asarray([vectors[s.queries[q]] for q in qids], np.float32))
-    scope = AccessScope(reader.principals, ordinary=frozenset({entry.ns_id}))
-    async for block in readable_rows(client, entry, scope, top.queries.shape[1]):
-        top.add(block)
-    per_query = {
-        q: reach_counts(top.best(i), set_docs, relevant_of(s.qrels[q])) for i, q in enumerate(qids)
-    }
-    means = {k: fmean(c[k] for c in per_query.values()) for k in REACH_COUNTS}
-    return {"rows": REACH_ROWS, "read": top.read, "means": means, "per_query": per_query}
-
-
-# --- the agents' tasks ----------------------------------------------------------------------
-@dataclass(frozen=True)
-class Task:
-    """A test query of a set, which an agent answers citing the passages that support it."""
-
-    set: str
-    query_id: str
-    text: str
-
-
-def agent_tasks(sets: Sequence[BeirSet], count: int, seed: int) -> list[Task]:
-    """`count` tasks, the same for a seed: each set's test queries shuffled, then taken from
-    the sets in turn, each query once."""
+def agent_tasks(sets: Sequence[BeirSet], seed: int) -> list[agents.Task]:
+    """Every test query of `sets` as a task, in an order the same for a seed: each set's
+    queries shuffled, then taken from the sets in turn."""
     rng = np.random.default_rng(seed)
     queues = [
-        [Task(s.name, str(q), s.queries[str(q)]) for q in rng.permutation(sorted(s.queries))]
+        [
+            agents.Task(s.name, q, s.queries[q], relevant_of(s.qrels[q]))
+            for q in map(str, rng.permutation(sorted(s.queries)))
+        ]
         for s in sets
     ]
-    turns = [t for turn in itertools.zip_longest(*queues) for t in turn if t is not None]
-    return turns[:count]
+    return [t for turn in itertools.zip_longest(*queues) for t in turn if t is not None]
 
 
-def cited(result: agent_command.CommandResult, relevant: set[str]) -> bool | None:
-    """Whether an agent's run succeeded: a document it relied on is among the query's
-    relevant ones. A run past its budget failed; None for a broken run (`agent_error`)."""
-    if result.outcome == "over_budget":
-        return False
-    if result.reply is None:
-        return None
-    keys = {
-        r["key"].removeprefix(beir.URI_PREFIX)
-        for r in result.reply["relied_on"]
-        if r["kind"] == "document"
-    }
-    return bool(keys & relevant)
-
-
-class Unpriced(ValueError):
-    """An agent's reply whose usage no price prices: its spend could not be counted."""
-
-
-def reply_usd(reply: Mapping[str, Any]) -> float:
-    """The model dollars of an agent's reply, priced from its usage by model at the price
-    table's rates: `by_model`, else the totals under its one model. Unpriced for usage the
-    table does not price."""
-    usage = reply["usage"]
-    by_model = usage.get("by_model")
-    if by_model is None:
-        spent = usage["input_tokens"] + usage["output_tokens"]
-        if not spent:
-            return 0.0
-        if len(reply["models"]) != 1:
-            raise Unpriced(
-                f"an agent's reply spent {spent:,} tokens over models {reply['models']} with "
-                "no usage by model: its spend cannot be counted"
-            )
-        by_model = {reply["models"][0]: usage}
-    unpriced = [m for m in by_model if not cost_accumulator.is_priced(m)]
-    if unpriced:
-        raise Unpriced(f"no price for the agent's models {unpriced}: its spend cannot be counted")
-    return sum(
-        cost_accumulator.turn_cost_usd(
-            m, input_tokens=t["input_tokens"], output_tokens=t["output_tokens"]
-        )
-        for m, t in by_model.items()
-    )
-
-
-def agents_row(pairs: Sequence[tuple[bool, bool]], broken: int) -> dict[str, Any]:
-    """The agents' verdict from each task's success on the shard path and on today's:
-    `pass` when the paired bootstrap's lower bound of the shard path minus today's, in
-    points of success, stays above `ANSWER_MARGIN` over at least `ANSWER_QUERIES` tasks;
-    `unresolved` under that many, else `fail`."""
-    n = len(pairs)
-    b = paired_bootstrap([float(shard) - float(today) for shard, today in pairs])
-    shard = fmean(float(s) for s, _ in pairs) if n else 0.0
-    today = fmean(float(t) for _, t in pairs) if n else 0.0
-    lower = b.lb * 100
-    verdict = "unresolved" if n < ANSWER_QUERIES else "pass" if lower > ANSWER_MARGIN else "fail"
-    detail = (
-        f"lower bound {lower:+.2f} points over {n} tasks, {shard:.3f} of them answered with a "
-        f"relevant citation on the shard path against {today:.3f} on today's; {broken} left "
-        "out as broken runs"
-    )
-    return {
-        "verdict": verdict,
-        "detail": f"unresolved: {detail}" if verdict == "unresolved" else detail,
-        "tasks": n,
-        "broken": broken,
-        "shard_success": shard,
-        "today_success": today,
-        "mean": b.mean * 100,
-        "lower": lower,
-        "upper": b.ub * 100,
-        "wins_losses_ties": [b.wins, b.losses, b.ties],
-    }
-
-
-@dataclass(frozen=True)
-class Served:
-    """Where an agent's search tool is served on one path, with the agent's token there."""
-
-    base_url: str
-    token: str
-
-
-async def agent_run(
-    task: Task, served: Served, held: Sequence[str], args: argparse.Namespace
-) -> agent_command.CommandResult:
-    """`task` run once by the agent command with the search tool `served`. Both paths send
-    the same request but for its endpoint's address: today's org and the set's namespace
-    there, whose name the shard path's tool reads as the set."""
-    endpoint = {
-        "base_url": served.base_url,
-        "org": args.org,
-        "run_id": args.run,
-        "namespace": f"{beir.PREFIX}{task.set}",
-        "ops": ["knowledge.search"],
-        "fields": {"knowledge.search": {"top_k": AGENT_PAGE, "namespace_scope": "this"}},
-    }
-    request = agent_command.build_request(
-        {"request": task.text, "instruction": AGENT_INSTRUCTION},
-        endpoint,
-        {"max_seconds": args.agent_seconds, "max_calls": args.agent_calls},
-    )
-    env = agent_command.child_environment(os.environ, held, served.token, served.base_url, args.org)
-    return await agent_command.run_command(
-        args.agent_command, request, env, args.agent_seconds, secrets=held
-    )
-
-
-async def agents(
-    tasks: Sequence[Task],
-    qrels: Mapping[str, Mapping[str, Mapping[str, int]]],
-    paths: Mapping[str, Served],
-    args: argparse.Namespace,
-    spent: Callable[[float], None],
-) -> dict[str, Any]:
-    """Each task run by the agent command once on each of `paths`, `--agent-concurrency`
-    tasks at once, and the verdict of each task's pair (`agents_row`). A task broken on
-    either path is left out. Each reply's model dollars go to `spent` as it arrives; a run
-    that ended with no reply leaves its dollars unread, and is counted."""
-    held = [p.token for p in paths.values()]
-    found: dict[int, dict[str, bool | None]] = {}
-    unread = 0
-
-    async def one(i: int, task: Task) -> None:
-        nonlocal unread
-        relevant = relevant_of(qrels[task.set][task.query_id])
-        found[i] = {}
-        for path in PATHS:
-            result = await agent_run(task, paths[path], held, args)
-            if result.reply is None:
-                unread += 1
-            else:
-                spent(reply_usd(result.reply))
-            found[i][path] = cited(result, relevant)
-
-    await load.bounded((one(i, t) for i, t in enumerate(tasks)), args.agent_concurrency)
-    outcomes = [found[i] for i in range(len(tasks))]
-    pairs = [
-        (bool(o["shard"]), bool(o["today"]))
-        for o in outcomes
-        if None not in (o["shard"], o["today"])
-    ]
-    row = agents_row(pairs, len(tasks) - len(pairs))
-    row["unread_runs"] = unread
-    row["per_task"] = [
-        {"set": t.set, "query": t.query_id, **o} for t, o in zip(tasks, outcomes, strict=True)
-    ]
-    return row
-
-
-def tool_app(search: Callable[[str, str], Awaitable[list[dict[str, Any]]]], token: str) -> Any:
-    """The agents' search tool on the shard path: `POST /v1/knowledge.search` with `token`
-    as its bearer, answered by `search(namespace, query)` in knowledge.search's shape."""
-    from starlette.applications import Starlette
-    from starlette.requests import Request
-    from starlette.responses import JSONResponse
-    from starlette.routing import Route
-
-    def refused(status: int, code: str, message: str) -> JSONResponse:
-        return JSONResponse({"detail": {"code": code, "message": message}}, status_code=status)
-
-    async def knowledge_search(request: Request) -> JSONResponse:
-        if request.headers.get("authorization") != f"Bearer {token}":
-            return refused(401, "unauthenticated", "not this run's agent token")
-        try:
-            body = await request.json()
-        except ValueError:
-            body = None
-        if not isinstance(body, dict):
-            return refused(422, "invalid_request", "knowledge.search takes a JSON object")
-        query, namespace = body.get("query"), body.get("namespace")
-        if not isinstance(query, str) or not query.strip() or not isinstance(namespace, str):
-            return refused(422, "invalid_request", "knowledge.search takes a query and a namespace")
-        try:
-            results = await search(namespace, query)
-        except KeyError:
-            return refused(404, "not_found", f"no namespace {namespace!r}")
-        return JSONResponse({"results": results})
-
-    return Starlette(routes=[Route("/v1/knowledge.search", knowledge_search, methods=["POST"])])
-
-
-@contextlib.asynccontextmanager
-async def serving(app: Any) -> AsyncIterator[str]:
-    """`app` served on a free local port on this process's loop, so its searches share the
-    process's clients: its base URL."""
-    import uvicorn
-
-    sock = socket.create_server(("127.0.0.1", 0))
-    server = uvicorn.Server(
-        uvicorn.Config(app, log_level="warning", access_log=False, log_config=None)
-    )
-    serve = asyncio.ensure_future(server.serve(sockets=[sock]))
-    try:
-        while not server.started:
-            if serve.done():
-                serve.result()
-                raise RuntimeError("the agents' search tool stopped before it listened")
-            await asyncio.sleep(0.05)
-        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
-    finally:
-        server.should_exit = True
-        await asyncio.wait({serve}, timeout=10)
-        serve.cancel()
-        sock.close()
-
-
-def shard_tool(
-    entry: content_directory.Entry,
-    readers: Mapping[str, Reader],
-    names: Mapping[str, Callable[[str], str]],
-) -> Callable[[str, str], Awaitable[list[dict[str, Any]]]]:
+def shard_tool(entry: content_directory.Entry, placed: Mapping[str, H1Set]) -> agents.Search:
     """The shard path's search of set namespace `beir-<set>`: the distractor namespace read
-    by the set's reader, a page of `AGENT_PAGE` at knowledge.search's lexical weight, each
-    hit a set document by its source_uri and any other by its own address. KeyError for a
-    namespace of no set."""
+    by the set's reader at knowledge.search's lexical weight, each hit of a set document
+    by its source_uri and its title as today's serves them, and any other by its own
+    address and title. KeyError for a namespace of no set."""
+    readers = {name: p.reader for name, p in placed.items() if p.reader is not None}
+    names = {name: hit_name(name, p.uris) for name, p in placed.items()}
 
-    async def search(namespace: str, query: str) -> list[dict[str, Any]]:
+    async def search(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
         name = namespace.removeprefix(beir.PREFIX)
-        reader, named = readers[name], names[name]
+        reader, named, titles = readers[name], names[name], placed[name].s.titles
         a = await content_search.search(
             load.ORG,
             [entry.namespace],
             query,
             reader.principals,
-            limit=AGENT_PAGE,
+            limit=top_k,
             lexical_weight=rig.LEXICAL_WEIGHT,
         )
-        return [
-            {
-                "namespace": namespace,
-                "source_uri": named(h.source_uri),
-                "title": h.title,
-                "content": h.text,
-                "score": h.score,
-            }
-            for h in a.hits
-        ]
+        hits = []
+        for h in a.hits:
+            uri = named(h.source_uri)
+            hits.append(
+                {
+                    "namespace": namespace,
+                    "source_uri": uri,
+                    "title": titles.get(uri, h.title),
+                    "content": h.text,
+                    "score": h.score,
+                }
+            )
+        return hits
 
     return search
 
@@ -1132,7 +742,8 @@ async def write_set(
 class H1Set:
     """A set on rung H1's shard: its documents, their source_uri by index, each query's
     vector, its own namespace for the self-hosted way (None where that way is not run), and
-    its reader in the distractor namespace once drawn."""
+    once drawn its reader in the distractor namespace, with the share of the namespace's
+    other rows that reader reads as the server counts them."""
 
     s: BeirSet
     docs: list[corpus.Document]
@@ -1140,6 +751,7 @@ class H1Set:
     vectors: dict[str, list[float]]
     own: content_directory.Entry | None = None
     reader: Reader | None = None
+    share: float | None = None
 
     @property
     def keys(self) -> dict[bytes, str]:
@@ -1201,24 +813,27 @@ async def readers_of(
             raise SystemExit(f"{name}: {own[name]:,} of its {chunks:,} chunks have a code row")
     for name, p in placed.items():
         p.reader = distractor_reader(name, rows, rng)
-        share = await share_read(client, entry, p.reader, own[name], sum(own.values()))
-        if abs(share - DISTRACTOR_SHARE) > corpus.SHARE_TOLERANCE * DISTRACTOR_SHARE:
-            raise SystemExit(f"{name}: its reader reads {share:.4f} of the others' rows")
-        print(f"{name}: {p.reader.groups:,} groups, {share:.4f} of the others' rows", flush=True)
+        p.share = await share_read(client, entry, p.reader, own[name], sum(own.values()))
+        if abs(p.share - DISTRACTOR_SHARE) > corpus.SHARE_TOLERANCE * DISTRACTOR_SHARE:
+            raise SystemExit(f"{name}: its reader reads {p.share:.4f} of the others' rows")
+        print(f"{name}: {p.reader.groups:,} groups, {p.share:.4f} of the others' rows", flush=True)
 
 
-async def run_h1(args: argparse.Namespace) -> dict[str, Any]:
-    """Rung H1's answers section, on the services its run kept (`--results`), under the
-    run's Postgres: each set inside the distractor namespace, by the self-hosted model, and
-    through the agents' tasks, with the agents' model dollars in the results' spend."""
+async def run_h1(args: argparse.Namespace, services: suites.Kept) -> dict[str, Any]:
+    """Rung H1's answers section, on the services its run kept, under the run's Postgres:
+    each set inside the distractor namespace, by the self-hosted model, and through the
+    agents' tasks, with the agents' model dollars in the results' spend beside the spend
+    an earlier run saved in `--out`. Today's search is probed before anything is written."""
     sets = [read_set(name, report, args.data_dir) for name, report in args.set]
     for s in sets:
         if len(s.queries) < ANSWER_QUERIES:
             raise SystemExit(f"{s.name} has {len(s.queries)} test queries, not {ANSWER_QUERIES}")
         if s.instrument["embedding_model"] != settings.embedding_model:
             raise SystemExit(f"{s.name} was embedded with another model than this process's")
-    services = suites.kept(json.loads(Path(args.results).read_text()))
-    assert services is not None
+    today = agents.Served(args.today_url.rstrip("/"), os.environ[agents.TOKEN])
+    asked = {s.namespace: next(iter(s.queries.values())) for s in sets}
+    await agents.today_probe(today, args.org, asked)
+    spend = earlier_spend(args.out)
     store = Vectors(args.vectors)
     save = saver(args.out)
     await pg.open_pool()
@@ -1237,18 +852,18 @@ async def run_h1(args: argparse.Namespace) -> dict[str, Any]:
         placed = await h1_sets(sets, entry, cell, store, embedder, args)
         await load.term_statistics(shard)
         await readers_of(placed, entry, np.random.default_rng(args.seed))
-        results: dict[str, Any] = {"answers": h1_section(args, entry, sets)}
-        section = results["answers"]
+        section = h1_section(args, entry, sets)
+        results = {"answers": section, "spend": spend}
         with hosted.uncut() if args.uncut else contextlib.nullcontext():
             for name, p in placed.items():
-                section[DISTRACTOR][name] = await distractor_row(name, p, entry)
+                section[ANSWER_DISTRACTOR][name] = await distractor_row(name, p, entry)
                 save(results)
             for name, p in placed.items():
                 if p.own is not None:
                     row = await self_hosted_row(name, p, p.own, args.training_wait)
-                    section.setdefault(SELF_HOSTED, {})[name] = row
+                    section.setdefault(ANSWER_SELF_HOSTED, {})[name] = row
                     save(results)
-            await h1_agents(args, entry, placed, results, save)
+            await h1_agents(args, entry, placed, today, results, save)
         return section
     finally:
         store.close()
@@ -1260,7 +875,9 @@ async def run_h1(args: argparse.Namespace) -> dict[str, Any]:
 
 async def distractor_row(name: str, p: H1Set, entry: content_directory.Entry) -> dict[str, Any]:
     """Set `name`'s row inside the distractor namespace: each query searched by the set's
-    reader and compared with today's, the reader's grant, and the distractors' reach."""
+    reader and compared with today's, the reader's grant with the share of the others' rows
+    it reads as the server counts them (`share`) and as the bitmaps do (`drawn_share`), and
+    the distractors' reach."""
     assert p.reader is not None
     caller = p.reader.principals
     found = await scored(
@@ -1268,13 +885,17 @@ async def distractor_row(name: str, p: H1Set, entry: content_directory.Entry) ->
     )
     ndcg = found.pop("ndcg")
     search = await content_directory.search_client(entry.shard_ids()[0])
+    scope = AccessScope(caller, ordinary=frozenset({entry.ns_id}))
+    queries = {q: p.vectors[text] for q, text in p.s.queries.items()}
+    relevant = {q: relevant_of(p.s.qrels[q]) for q in p.s.queries}
     return {
         **compared(ndcg, p.s.today),
         **found,
         "groups": p.reader.groups,
-        "share": p.reader.share,
+        "share": p.share,
+        "drawn_share": p.reader.share,
         "per_query": ndcg,
-        "reach": await reach(search, entry, p.reader, p.s, p.vectors, p.keys),
+        "reach": await reach.set_reach(search, entry, scope, queries, relevant, p.keys),
     }
 
 
@@ -1309,12 +930,12 @@ def h1_section(
             "agents": {
                 "program": Path(shlex.split(args.agent_command)[0]).name,
                 "tasks": args.agent_tasks,
-                "page": AGENT_PAGE,
+                "page": agents.PAGE,
                 "max_seconds": args.agent_seconds,
                 "max_calls": args.agent_calls,
             },
         },
-        DISTRACTOR: {},
+        ANSWER_DISTRACTOR: {},
     }
 
 
@@ -1322,40 +943,43 @@ async def h1_agents(
     args: argparse.Namespace,
     entry: content_directory.Entry,
     placed: Mapping[str, H1Set],
+    today: agents.Served,
     results: dict[str, Any],
     save: Callable[[dict[str, Any]], None],
 ) -> None:
-    """The agents' tasks, the shard path's tool served on this process, today's on
-    `--today-url`; the model dollars in the results' spend, saved as they arrive."""
-    entry_spend = {
-        "what": "rung H1's answers: the agents' model calls",
+    """The agents' tasks, the shard path's tool served on this process and `today`'s
+    knowledge.search, their model dollars an entry of the results' spend saved as each
+    reply arrives. No row is written when no agent searched the shard path's tool."""
+    dollars: dict[str, Any] = {
+        "what": f"rung H1's answers, run {args.run}: the agents' model calls",
         "hours": 0.0,
         "dollars": 0.0,
     }
-    results["spend"] = [entry_spend]
+    results["spend"].append(dollars)
 
     def spent(usd: float) -> None:
-        entry_spend["dollars"] += usd
+        dollars["dollars"] += usd
         save(results)
 
-    readers = {name: p.reader for name, p in placed.items() if p.reader is not None}
-    names = {name: hit_name(name, p.uris) for name, p in placed.items()}
     token = secrets.token_urlsafe(24)
-    tasks = agent_tasks([p.s for p in placed.values()], args.agent_tasks, args.seed)
-    qrels = {name: p.s.qrels for name, p in placed.items()}
-    with hosted.overridden("knowledge_content_fusion_depth", fused_rows(AGENT_PAGE)):
-        async with serving(tool_app(shard_tool(entry, readers, names), token)) as url:
-            paths = {
-                "shard": Served(url, token),
-                "today": Served(args.today_url.rstrip("/"), os.environ[AGENT_TOKEN]),
-            }
+    tool = agents.tool_app(shard_tool(entry, placed), token)
+    tasks = agent_tasks([p.s for p in placed.values()], args.seed)
+    # The setting at its least, so each search fuses what knowledge.search fuses for its
+    # page (`content_search.fusion_depth`), whatever top_k the agent sends.
+    with hosted.overridden("knowledge_content_fusion_depth", 1):
+        async with agents.serving(tool) as url:
+            served = {"shard": agents.Served(url, token), "today": today}
             try:
-                results["answers"][AGENTS] = await agents(tasks, qrels, paths, args, spent)
-            except Unpriced as e:
+                row = await agents.agents(tasks, args.agent_tasks, served, args, spent)
+            except agents.Unpriced as e:
                 raise SystemExit(str(e)) from e
             finally:
                 save(results)
-    print(f"agents: {results['answers'][AGENTS]['detail']}", flush=True)
+    if not tool.state.searches:
+        raise SystemExit("no agent searched the shard path's tool: the tasks measured nothing")
+    results["answers"][ANSWER_AGENTS] = row
+    save(results)
+    print(f"agents: {row['detail']}", flush=True)
 
 
 async def run(args: argparse.Namespace) -> dict[str, Any]:
@@ -1365,14 +989,11 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     twice = [name for name, n in Counter(name for name, _ in args.set).items() if n > 1]
     if twice:
         raise SystemExit(f"--set names each set once: {', '.join(twice)}")
-    if args.rung == "H1":
-        why = h1_refusal(args)
-        if why is not None:
-            raise SystemExit(why)
+    services = h1_services(args) if args.rung == "H1" else None
     if not pg.enabled():
         raise SystemExit("content shards need the Postgres authority: set LOOM_PG_DSN")
-    if args.rung == "H1":
-        return await run_h1(args)
+    if services is not None:
+        return await run_h1(args, services)
     sets = [read_set(name, report, args.data_dir) for name, report in args.set]
     for s in sets:
         if s.instrument["embedding_model"] != settings.embedding_model:
@@ -1471,7 +1092,8 @@ def parser() -> argparse.ArgumentParser:
         "--agent-tasks",
         type=int,
         default=ANSWER_QUERIES,
-        help="tasks drawn from the sets' test queries, each run on both paths",
+        help="tasks run on both paths, drawn from the sets' test queries; a task broken on "
+        "either path is replaced by the next query",
     )
     h1.add_argument("--agent-concurrency", type=int, default=4, help="tasks run at once")
     h1.add_argument("--agent-seconds", type=float, default=300.0, help="an agent run's budget")

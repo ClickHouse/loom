@@ -228,7 +228,10 @@ GROUP_LAYOUTS = ("fixed", "proportional", "directory")
 DIRECTORY_REMEDY = (
     "amend the design before the next hosted run; choose no probe count from this result"
 )
+# The keys of rung H1's answers section: two ways with a row a set, and the agents' tasks.
 ANSWER_DISTRACTOR = "inside a distractor namespace at f=0.3"
+ANSWER_SELF_HOSTED = "the self-hosted model"
+ANSWER_AGENTS = "agents"
 # How far the distractors reached each query of a distractor set, over its exact top 100 rows
 # counted as distinct documents: the corpus documents in its top 10 and top 100, the
 # query's relevant documents in each, and how many relevant documents it has.
@@ -1517,7 +1520,7 @@ def hosted_answers(results: Results, model: Model) -> GateResult:
             ANSWER_DISTRACTOR,
             "the cutover does not merge; swap stages back to find the one that fails",
         ),
-        ("the self-hosted model", "the self-hosted model is not the default"),
+        (ANSWER_SELF_HOSTED, "the self-hosted model is not the default"),
     ):
         sets = section.get(way)
         if not sets:
@@ -1529,7 +1532,7 @@ def hosted_answers(results: Results, model: Model) -> GateResult:
         checks += found
         if any(c.verdict == "fail" for c in found):
             then.append(fail)
-    agents = section.get("agents")
+    agents = section.get(ANSWER_AGENTS)
     if agents is None:
         checks.append(_missing("agents' tasks"))
     else:

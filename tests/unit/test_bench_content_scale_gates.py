@@ -412,8 +412,8 @@ def passing_h1() -> dict[str, Any]:
     }
     results["answers"] = {
         gates.ANSWER_DISTRACTOR: {"set-a": {"lower": -1.0, "queries": 300, "reach": _reach()}},
-        "the self-hosted model": {"set-a": {"lower": 0.5, "queries": 300}},
-        "agents": {"verdict": "pass", "detail": "within noise"},
+        gates.ANSWER_SELF_HOSTED: {"set-a": {"lower": 0.5, "queries": 300}},
+        gates.ANSWER_AGENTS: {"verdict": "pass", "detail": "within noise"},
     }
     results["embedder"] = _embedder("pass", 0.01)
     # Both runs' spend: the real corpus's and the generator's, each a results file.
@@ -2096,8 +2096,8 @@ def test_h1_latency_takes_a_figure_no_statement_gave_as_not_measured() -> None:
 
 def test_h1_answers_name_what_follows_each_miss() -> None:
     results = passing_h1()
-    results["answers"]["the self-hosted model"]["set-a"]["lower"] = -4.0
-    results["answers"]["agents"] = {"verdict": "fail", "detail": "two tasks lost"}
+    results["answers"][gates.ANSWER_SELF_HOSTED]["set-a"]["lower"] = -4.0
+    results["answers"][gates.ANSWER_AGENTS] = {"verdict": "fail", "detail": "two tasks lost"}
 
     found = _h1_line("answers", results)
 
@@ -2105,7 +2105,7 @@ def test_h1_answers_name_what_follows_each_miss() -> None:
         "the self-hosted model is not the default; the cutover does not merge; swap stages "
         "back to find the one that fails"
     )
-    del results["answers"]["agents"]
+    del results["answers"][gates.ANSWER_AGENTS]
     checks = {c.name: c for c in _h1_line("answers", results).checks}
     assert checks["agents' tasks"].detail == "not measured"
 
