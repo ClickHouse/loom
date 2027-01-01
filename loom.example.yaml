@@ -5315,8 +5315,8 @@ settings:
   # content_org_max_bytes: 0
 
   # Text bytes one org's content writers may write in a UTC hour: a write that adds text
-  # is refused with QUOTA_EXCEEDED once what the org wrote in the hour and the write's
-  # own bytes pass it. 0: no limit. [live]
+  # is refused with RATE_LIMITED, until the hour turns, once what the org wrote in the
+  # hour and the write's own bytes pass it. 0: no limit. [live]
   # content_org_max_written_bytes_per_hour: 0
 
   # Seconds between passes of the recount that corrects the term counts of each content
@@ -5349,10 +5349,12 @@ settings:
   # Statements a content restore runs at once across its namespaces, and term ranges a
   # split's or a cutover's recount reads at once. In a restore, a namespace's steps hold
   # one slot, and during its term_df recount each of its term ranges holds one instead.
-  # At most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. The
-  # restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones
-  # its recount takes about 5 hours and slows the shard's other writes
-  # (docs/architecture/content-shards.md#restore). [restart]
+  # At most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. A
+  # restore brings back at most LOOM_PG_POOL_MAX_SIZE namespaces at once, each holding
+  # one pooled Postgres connection at a time. The restore's times assume writer replicas
+  # of 2 × 32 vCPU for the run: on unscaled ones its recount takes about 5 hours and
+  # slows the shard's other writes (docs/architecture/content-shards.md#restore).
+  # [restart]
   # knowledge_content_recount_now_concurrency: 8
 
   # Seconds one recount pass may run. A step's statements get half of what is left after
@@ -7098,7 +7100,8 @@ settings:
   # Daily sweep: re-label live rows written `sensitivity = ''` by a path that skipped
   # the detector, as a new version per row; `high` rows' embeddings are tombstoned,
   # never ALTER UPDATE. Covers the trailing window; the backlog is `loom
-  # sensitivity-sweep --apply`. [restart]
+  # sensitivity-sweep --apply`. A pass also retires the embedding rows and chunks under
+  # live `high` rows, whatever the window; off turns that off too. [restart]
   # sensitivity_sweep_enabled: true
 
   # Seconds between sensitivity sweep passes. [restart]
@@ -7107,8 +7110,9 @@ settings:
   # Days back the sensitivity sweep re-labels rows created in. [restart]
   # sensitivity_sweep_window_days: 2
 
-  # Rows one sensitivity sweep pass re-labels, and the keys per page it reads (at least
-  # 1). [restart]
+  # Rows one sensitivity sweep pass re-labels, the keys per page it reads, and the keys
+  # of live `high` rows one pass retires embedding rows and chunks for; also the page
+  # size of that retire in `loom sensitivity-sweep --apply` (at least 1). [restart]
   # sensitivity_sweep_max_rows_per_pass: 500
 
   # Pages one sensitivity sweep pass reads at most, each of

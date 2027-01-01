@@ -1,8 +1,8 @@
 """A content namespace's document heads, read from its shards under the Postgres authority
 (docs/architecture/content-shards.md#heads-by-address): `heads`, `head_lists`,
-`head_revisions`, `head_hashes` and `serving`, with the signatures and answers of their
-`pg_documents` twins, and `mirror_copies`, the mirrored copies a source listing pages, for
-the content tier's cutover to point their readers at.
+`head_lists_with_metadata`, `head_revisions`, `head_hashes` and `serving`, with the
+signatures and answers of their `pg_documents` twins, and `mirror_copies`, the mirrored
+copies a source listing pages, for the content tier's cutover to point their readers at.
 
 A read by address sends one statement to each shard holding one of its sources, which reads
 the sources' head rows by key beside the namespace's `placement` row
@@ -24,7 +24,8 @@ from server.core.content_directory import Entry
 from server.knowledge.domain import access_groups as groups_domain
 from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.domain.serving import Serving
-from server.knowledge.store import shard_reads, vector_codes
+from server.knowledge.domain.source_fields import PARTS_INLINE_KEY
+from server.knowledge.store import shard_reads, shard_segments, vector_codes
 from server.knowledge.store.content_postings import DOC_KEY8
 from server.knowledge.store.pg_documents import Head, HeadHash, HeadRevision
 from server.knowledge.store.shard_reads import ShardRows
@@ -140,6 +141,27 @@ async def head_lists(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
     for uri, r in (await _newest(org, namespace, uris, lists=True)).items():
         form = str(r["access_json"] or "")
         out[uri] = groups_domain.copy_list(form, str(r["access_checked_at"])) if form else ""
+    return out
+
+
+async def head_lists_with_metadata(
+    org: str, namespace: str, uris: Sequence[str]
+) -> dict[str, tuple[str, str]]:
+    """`head_lists`, each list with its head's `metadata` where it may name the embedded
+    parts its text holds (`PARTS_INLINE_KEY`), '' elsewhere, as
+    `pg_documents.head_lists_with_metadata` answers them for a list refresh: the head's
+    sealed metadata opened with its first segment (`shard_segments.versions_at`), one more
+    statement a shard and the source keys' read."""
+    found = await _newest(org, namespace, uris, lists=True)
+    at = {uri: (int(r["content_version"]), False) for uri, r in found.items()}
+    opened = await shard_segments.versions_at(org, namespace, at, chars=0, sealed=True)
+    out = {}
+    for uri, r in found.items():
+        form = str(r["access_json"] or "")
+        listed = groups_domain.copy_list(form, str(r["access_checked_at"])) if form else ""
+        version = opened.get(uri)
+        metadata = "" if version is None else str(version.sealed.get("metadata") or "")
+        out[uri] = (listed, metadata if PARTS_INLINE_KEY in metadata else "")
     return out
 
 
@@ -284,6 +306,7 @@ __all__ = [
     "HEADS",
     "head_hashes",
     "head_lists",
+    "head_lists_with_metadata",
     "head_revisions",
     "heads",
     "mirror_copies",

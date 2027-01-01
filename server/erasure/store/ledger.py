@@ -526,21 +526,26 @@ async def decisions_started(
 ) -> dict[str, int]:
     """erasure id -> when its decisions step started (Unix milliseconds), for each of the
     org's speaker erasures of `erasure_ids` whose row's `detail` records it
-    (`decisions_started_at`, naive UTC or with an ISO offset). The ids bind the table's
-    sort key, so only their rows' `detail` is read. What it answers decides what the
-    lineage worker purges, so it is a decision read."""
-    if not erasure_ids:
-        return {}
-    ch = ch or _default_client()
+    (`decisions_started_at`, naive UTC or with an ISO offset), a form field's worth of ids
+    a statement, a row past the ledger's live days left out as every ledger read but the
+    fences leaves it. The ids bind the table's sort key, so only their rows' `detail` is
+    read. What it answers decides what the lineage worker purges, so it is a decision
+    read."""
+    client = ch or _default_client()
+    out: dict[str, int] = {}
     with decision_reads():
-        rows = await ch.query_all(
-            "SELECT toString(id) AS eid, toUnixTimestamp64Milli(parseDateTime64BestEffortOrZero("
-            "JSONExtractString(detail, 'decisions_started_at'), 3, 'UTC')) AS started_ms "
-            "FROM loom.erasure_requests FINAL "
-            "WHERE id IN {ids:Array(UUID)} AND org = {org:String} AND scope_type = 'speaker'",
-            params={"org": org, "ids": list(erasure_ids)},
-        )
-    return {str(r["eid"]): int(r["started_ms"]) for r in rows if int(r["started_ms"]) > 0}
+        for part in chunks(sorted(set(erasure_ids))):
+            rows = await client.query_all(
+                "SELECT toString(id) AS eid, toUnixTimestamp64Milli("
+                "parseDateTime64BestEffortOrZero(JSONExtractString(detail, "
+                "'decisions_started_at'), 3, 'UTC')) AS started_ms "
+                "FROM loom.erasure_requests FINAL "
+                "WHERE id IN {ids:Array(UUID)} AND org = {org:String} AND scope_type = 'speaker' "
+                f"AND {LIVE_LEDGER}",
+                params={"org": org, "ids": part},
+            )
+            out |= {str(r["eid"]): int(r["started_ms"]) for r in rows if int(r["started_ms"]) > 0}
+    return out
 
 
 async def unjudged_speaker_erasures(

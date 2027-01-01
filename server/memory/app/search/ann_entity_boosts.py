@@ -42,6 +42,13 @@ async def _ann_entity_boosts(
     contribute boost weighted by similarity, attenuated when a query
     entity links to many memories (the spread factor).
 
+    An edge stores the agent and the user of the memory it names, and neither a session
+    nor a run. A read bounded to a session does not open this read
+    (`side_legs._session_bounded`). A read filtered to a run does, with no run term: the
+    run is a filter of the request and no bound of a token's read scope, the read
+    returns no row content, and a boost counts only for a key a leg serves inside the
+    read's run.
+
     Returns: (namespace, memory_key) → cumulative boost (capped per-key
     at 0.5 so a single strong entity match can't dominate the composite rank).
     """

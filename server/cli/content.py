@@ -6,8 +6,8 @@ writer buckets, to another shard while it serves (`server.knowledge.app.content_
 docs/architecture/content-shards.md#moving-a-namespace); `buckets` changes a namespace's
 writer-bucket count (`server.knowledge.app.content_writer.change_buckets`); `shard add`
 registers a shard, pooled or dedicated to one org, and its warehouse when new
-(`server.knowledge.app.content_shard_add`); `warehouse set` records how many replicas a
-warehouse's writer service runs (`server.core.content_directory.set_writer_replicas`),
+(`server.knowledge.app.content_shard_add`); `warehouse set` records the least replicas a
+warehouse's writer service keeps (`server.core.content_directory.set_writer_replicas`),
 which the compaction pass waits for; `status` prints each shard's load, the orgs past
 a tenth of a shard's chunks, the namespaces past a shard's chunks, the sets where no shard
 placement draws from is under its target, the shards placement leaves out as stale and the
@@ -252,11 +252,12 @@ def _add_warehouse_parser(csub: Any) -> None:
     warehouse = csub.add_parser("warehouse", help=text, description=text)
     wsub = warehouse.add_subparsers(dest="content_warehouse_cmd", required=True, metavar="COMMAND")
     text = (
-        "Record how many replicas warehouse --warehouse's writer service runs: while fewer "
-        "answer, the compaction pass starts no rewrite on its shards, up to one interval "
-        "past each shard's compaction bound. A warehouse is registered with 1, which waits "
-        "for none. Dry run by default: prints the count recorded now and the one --apply "
-        "records."
+        "Record the least replicas warehouse --warehouse's writer service keeps: while "
+        "fewer answer, the compaction pass starts no rewrite on its shards, up to one "
+        "interval past each shard's compaction bound. Under autoscaling, record its minimum "
+        "replicas; for a single-service warehouse, the least of its search replicas. A "
+        "warehouse is registered with 1, which waits for none. Dry run by default: prints "
+        "the count recorded now and the one --apply records."
     )
     set_ = wsub.add_parser("set", help=text, description=text)
     set_.add_argument("--warehouse", required=True, help="the registered warehouse")
@@ -264,9 +265,9 @@ def _add_warehouse_parser(csub: Any) -> None:
         "--writer-replicas",
         type=int,
         required=True,
-        help="the replicas the warehouse's writer service runs, 1 or more",
+        help="the least replicas the warehouse's writer service keeps, 1 or more",
     )
-    add_apply_flags(set_, writes="record the writer service's replicas")
+    add_apply_flags(set_, writes="record the least replicas the writer service keeps")
     set_.set_defaults(func=_cmd_warehouse_set)
 
 

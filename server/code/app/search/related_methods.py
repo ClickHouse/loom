@@ -5,16 +5,21 @@ from __future__ import annotations
 import re
 
 from server.code.app.search.called_helpers import _SCRIPT
+from server.code.app.search.called_helpers import _place as _insert
 from server.code.app.search.emitted_hook import select_emitted_hook
 from server.code.app.search.factory_member import VerifyFactory, select_decorator
 from server.code.app.search.failure_source import select_failure
 from server.code.app.search.go_callbacks import extend_callback
+from server.code.app.search.go_context import select_go_context
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.go_method_path import select_go_path
+from server.code.app.search.java_context import select_java_context
+from server.code.app.search.java_documentation import select_documentation
 from server.code.app.search.java_members import select_java_members
 from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_request
 from server.code.app.search.priors import query_names_file
 from server.code.app.search.python_branches import select_python_branch
+from server.code.app.search.python_operations import select_operations
 from server.code.app.search.receiver_methods import select_receiver
 from server.code.app.search.rust_evidence import select_rust
 from server.code.app.search.script_evidence import select_script
@@ -26,7 +31,12 @@ from server.code.domain.units import CodeUnit
 
 
 def _eligible(
-    st: _SearchState, ranked: list[CodeUnit], query: str, *, fixed: int | None = None
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    *,
+    fixed: int | None = None,
+    outline_parts: tuple[str, ...] = (),
 ) -> bool:
     from server.code.app.search_fanout import FANOUT_MEMBER
 
@@ -68,12 +78,18 @@ def _eligible(
         len(ids) == len(rows) == st.work.get("named_definitions")
         and (fixed is not None or len(ids) == 1)
         and all(len(row.get("symbol_ids") or ()) == 1 for row in rows)
-        and ids.issubset(u.unit_id for u in ranked[: fixed or 2])
+        and ids.difference(outline_parts).issubset(u.unit_id for u in ranked[: fixed or 2])
     )
 
 
 def _order(
-    ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed: int, *, bound: str = ""
+    ranked: list[CodeUnit],
+    selected: tuple[int, ...],
+    query: str,
+    fixed: int,
+    *,
+    bound: str = "",
+    reserved: tuple[int, ...] = (),
 ) -> list[int]:
     # A cycle between a decorator and its callback cannot occupy two slots.
     if len(set(selected)) != len(selected):
@@ -103,6 +119,7 @@ def _order(
             and not mentioned.intersection(unnumbered(u.symbol).rpartition("::")[2].split(".")[:-1])
         )
     pinned = set(range(fixed))
+    pinned.update(reserved)
     if ranked[0].kind == "function" or ranked[0].path.endswith((".java", ".rs")):
         pinned.update(named.difference(selected))
     moved = [i for i in selected if i not in pinned]
@@ -115,6 +132,30 @@ def _order(
     if any(previous in named and position > previous for position, previous in enumerate(order)):
         return []
     return order
+
+
+def place_support(
+    ranked: list[CodeUnit], helpers: list[CodeUnit], query: str, *, fixed: int
+) -> list[CodeUnit]:
+    """Keep named slots fixed when a graph read adds definitions to a group."""
+    order = _insert(ranked, fixed - 1, helpers)
+    if order is ranked:
+        return ranked
+    known = {u.unit_id for u in ranked}
+    end = fixed + len(helpers)
+    pool = [*ranked, *(u for u in order[fixed:end] if u.unit_id not in known)]
+    position = {u.unit_id: i for i, u in enumerate(pool)}
+    selected = tuple(position[u.unit_id] for u in helpers)
+    slots = _order(pool, selected, query, fixed=fixed)
+    if tuple(slots[fixed:end]) != selected:
+        return ranked
+    # Added definitions have no retrieval rank and inherit their slot's score.
+    return [
+        pool[j].model_copy(update={"score": ranked[min(i, len(ranked) - 1)].score})
+        if j != i
+        else pool[j]
+        for i, j in enumerate(slots)
+    ]
 
 
 def _one_definition(unit: CodeUnit, duplicates: list[CodeUnit], *, python_parts: bool) -> bool:
@@ -148,13 +189,53 @@ def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> t
     return select_receiver(ranked, query, duplicates)
 
 
+def place_python_operations(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    """Keep the methods of an operation together before same-file scores decay."""
+    if not ranked or not ranked[0].path.endswith(".py"):
+        return ranked
+    query = " ".join(query.split())
+    if not _eligible(st, ranked, query, fixed=_FIRST_PAGE):
+        return ranked
+    if not (selected := select_operations(ranked, query, duplicates)):
+        return ranked
+    from server.code.app.search.function_question import group_subject
+
+    # "My reader r calls r.seek()" supplies an input to the question.
+    subject = re.sub(
+        r"^((?:My|Our) (?:\w+ ){1,3}([a-z_]\w*)) (?:calls|uses) (?=\2\.\w+\()",
+        r"\1 runs ",
+        query,
+    )
+    if not group_subject(subject, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)):
+        return ranked
+    ids = {str(r["chunk_id"]) for r in st.definition_rows}
+    named = set(re.findall(r"\b\w+\b", query))
+    reserved = tuple(
+        i
+        for i, u in enumerate(ranked[:_POOL_KEEP])
+        if u.unit_id in ids or (i not in selected and bare_name(unnumbered(u.symbol)) in named)
+    )
+    placed = _place(st, ranked, subject, duplicates, selected, reserved=reserved)
+    if placed is not ranked and subject != query:
+        st.group_question = subject
+    return placed
+
+
 def _place_path(
     st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> list[CodeUnit]:
-    if (
-        not _eligible(st, ranked, query, fixed=3)
-        or not (path := select_go_path(ranked, query, duplicates))
-        or not _eligible(st, ranked, query, fixed=path.fixed)
+    if not _eligible(st, ranked, query, fixed=3):
+        return ranked
+    if context := select_go_context(ranked, query, duplicates):
+        selected, subject = context
+        order = _place(st, ranked, query, duplicates, selected, fixed=3, priority=selected[:2])
+        if order is not ranked:
+            st.group_question = subject
+        return order
+    if not (path := select_go_path(ranked, query, duplicates)) or not _eligible(
+        st, ranked, query, fixed=path.fixed
     ):
         return ranked
     direct = select_go(ranked, query, duplicates) if _eligible(st, ranked, query) else ()
@@ -170,6 +251,67 @@ def _place_path(
     if order is not ranked:
         st.group_question = path.subject
     return order
+
+
+def _outline_declaration(root: CodeUnit, duplicates: list[CodeUnit]) -> tuple[str, ...]:
+    """A continuation can stand for a pinned declaration only across an unbroken range."""
+    prefixes = continuation_prefixes()
+    if (
+        root.kind != "class_skeleton"
+        or not root.body.startswith(prefixes)
+        or len(duplicates) > 3 * _POOL
+    ):
+        return ()
+    pieces = [
+        u
+        for u in duplicates
+        if u.path == root.path
+        and u.symbol == root.symbol
+        and u.kind == "class_skeleton"
+        and u.start_line < root.start_line
+    ]
+    if len({u.start_line for u in pieces}) != len(pieces):
+        return ()
+    start = root.start_line
+    for u in sorted(pieces, key=lambda u: u.start_line, reverse=True):
+        if (
+            not u.unit_id
+            or u.namespace
+            or not 0 < u.start_line <= u.end_line
+            or u.end_line + 1 != start
+        ):
+            return ()
+        if not u.body.startswith(prefixes):
+            return (u.unit_id,)
+        start = u.start_line
+    return ()
+
+
+def place_java_context(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    """Keep the best outline and every resolved position when choosing method bodies."""
+    if not ranked or not ranked[0].path.endswith(".java"):
+        return ranked
+    query = " ".join(query.split())
+    parts = _outline_declaration(ranked[0], duplicates)
+    if not _eligible(st, ranked, query, fixed=_FIRST_PAGE, outline_parts=parts):
+        return ranked
+    ids = {str(r["chunk_id"]) for r in st.definition_rows}
+    reserved = tuple(i for i, u in enumerate(ranked[:_FIRST_PAGE]) if u.unit_id in ids)
+    if not (selected := select_java_context(ranked, query, duplicates)):
+        documented, request = select_documentation(ranked, query, duplicates, reserved)
+        if not documented:
+            return ranked
+        # Evidence already on the page needs a body, not a new position.
+        keep = reserved + tuple(i for i in documented if i < _FIRST_PAGE)
+        order = _place(st, ranked, query, [], documented, reserved=keep)
+        if order is not ranked:
+            st.group_question = request
+        return order
+    # This selector checked every competing chunk, including overloads
+    # that cannot accept the literal supplied by the caller.
+    return _place(st, ranked, query, [], selected, reserved=reserved)
 
 
 async def place_related(
@@ -218,8 +360,12 @@ async def place_related(
     if ranked[0].path.endswith(".rs"):
         if not (rust := select_rust(ranked, query, duplicates)):
             return ranked
-        placed = _place(st, rust.ranked, query, rust.duplicates, rust.selected)
-        return ranked if placed is rust.ranked else placed
+        placed = _place(st, rust.ranked, rust.query or query, rust.duplicates, rust.selected)
+        if placed is rust.ranked:
+            return ranked
+        if rust.query:
+            st.group_question = rust.query
+        return placed
     if ranked[0].path.endswith(".py") and st.definition_rows:
         defined = {str(row["chunk_id"]) for row in st.definition_rows}
         if branch := select_python_branch(ranked, query, duplicates, defined):
@@ -281,6 +427,7 @@ def _place(
     entry: int | None = None,
     fixed: int = 1,
     bound: str = "",
+    reserved: tuple[int, ...] = (),
 ) -> list[CodeUnit]:
     from server.code.app.answer_excerpts import asks_for_named_callers
     from server.code.app.search.function_question import asks_for_wrapper
@@ -306,7 +453,7 @@ def _place(
         fixed = 2
     # Reserve the public card before larger helpers can exhaust a small page.
     placement = selected if entry is None or entry in selected else (entry, *selected)
-    order = _order(ranked, placement, query, fixed, bound=bound)
+    order = _order(ranked, placement, query, fixed, bound=bound, reserved=reserved)
     if not order:
         return ranked
     # A short page can fit the direct pair even when the supporting bodies are too large.

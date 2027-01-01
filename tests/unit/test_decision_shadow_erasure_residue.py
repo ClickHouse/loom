@@ -4,12 +4,13 @@ derived shadow (docs/architecture/decision-lineage.md, "Residue in the derived s
 
 Such a purge deleted every edge of the key and wrote no address-less `deleted` row, so
 the key has no edge at all, as a decision whose edges the cascade dropped with no privacy
-cause, which stays. The lineage worker's residue pass reads two records of such a purge,
-on clickhouse-local: a completed speaker erasure's `decision` item, whose saga purged
-every version and copy, frozen ones included, and the cascade's `decision.cascade` audit
-row of its purge under the erasure cause. A key written since, one an erasure still
-running or an audit under another cause names, and one whose head there is a label
-move's tombstone stay."""
+cause, which stays. The lineage worker's residue pass reads three records of such a
+purge, on clickhouse-local: a completed speaker erasure's `decision` item, whose saga
+purged every version and copy, frozen ones included, a speaker erasure's wait row for a
+held document, and the cascade's `decision.cascade` audit row of its purge under the
+erasure cause. A key written since, and one an erasure still running or an audit under
+another cause names, stay; a key whose head there is a move's tombstone is judged where
+the memory lives on."""
 
 from __future__ import annotations
 
@@ -21,10 +22,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 from server.core import ch as ch_mod
 from server.core import pg
+from server.core.ch_params import FIELD_BYTES
 from server.erasure.app import ledger_reads
+from server.erasure.app.ledger_reads import Erased
+from server.erasure.store import ledger, speaker_items
 from server.erasure.store.speaker_items import key_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision_residue
@@ -32,7 +37,7 @@ from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT
 from server.memory.store import decision_sources
 from server.observability import audit
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 from tests.unit.test_decision_shadow_residue import (
     KEPT,
     M1,
@@ -41,6 +46,7 @@ from tests.unit.test_decision_shadow_residue import (
     M4,
     M5,
     MINED,
+    MOVED_AT,
     NS,
     OLD,
     ORG,
@@ -59,6 +65,8 @@ E3 = "00000000-0000-0000-0000-0000000000e3"
 # decisions step started ten minutes later, and it completed an hour after the request.
 REQUESTED = (datetime.now(UTC) - timedelta(days=1)).replace(microsecond=0, tzinfo=None)
 STARTED = REQUESTED + timedelta(minutes=10)
+# A late extraction the saga recorded, and purged, after its decisions step started.
+LATE = STARTED + timedelta(minutes=30)
 COMPLETED = REQUESTED + timedelta(hours=1)
 
 
@@ -66,7 +74,12 @@ def _ns(at: datetime) -> int:
     return int(at.replace(tzinfo=UTC).timestamp()) * 10**9
 
 
-EVIDENCE = (ddl("speaker_erasure_items"), ddl("erasure_requests"), ddl("audit_log"))
+EVIDENCE = (
+    ddl("speaker_erasure_items"),
+    ddl("erasure_requests"),
+    ddl("erasure_hold_waits"),
+    ddl("audit_log"),
+)
 # A person's restore of the row, a version no edge records once the erasure's purge
 # deleted them.
 PERSON = "human:user:u-1"
@@ -76,12 +89,34 @@ def _key(memory_key: str) -> str:
     return key_text((NS, EXTRACTOR_AGENT, "-", "-", memory_key))
 
 
-def _item(erasure_id: str, memory_key: str, *, kind: str = "decision") -> str:
-    """The saga's write-ahead item of a decision it purges (`speaker_items.decision_item`)."""
+def _item(
+    erasure_id: str, memory_key: str, *, kind: str = "decision", at: datetime = STARTED
+) -> str:
+    """The saga's write-ahead item of a decision it purges (`speaker_items.decision_item`),
+    recorded in ClickHouse at `at`."""
     return (
         "INSERT INTO loom.speaker_erasure_items (org, erasure_id, kind, namespace, key, value,"
         f" requested_at, version) VALUES ('{ORG}', '{erasure_id}', '{kind}', '{NS}',"
-        f" '{_key(memory_key)}', '', '{REQUESTED:%Y-%m-%d %H:%M:%S}', 1)"
+        f" '{_key(memory_key)}', '', '{REQUESTED:%Y-%m-%d %H:%M:%S}', {_ns(at)})"
+    )
+
+
+def _wait(
+    erasure_id: str,
+    memory_keys: Sequence[str],
+    *,
+    at: datetime = COMPLETED,
+    scope_type: str = "speaker",
+    state: str = "done",
+) -> str:
+    """A speaker erasure's wait row for a held document whose release purged
+    `memory_keys`, written last at `at` (`hold_waits.note_decision_keys`)."""
+    keys = ", ".join(f"'{_key(k)}'" for k in memory_keys)
+    return (
+        "INSERT INTO loom.erasure_hold_waits (org, namespace, erasure_id, source_uri,"
+        " scope_type, hold_ids, state, decision_keys, version) VALUES"
+        f" ('{ORG}', '{NS}', '{erasure_id}', 'docs/a.md', '{scope_type}', [1], '{state}',"
+        f" [{keys}], {_ns(at)})"
     )
 
 
@@ -252,19 +287,26 @@ async def test_a_key_no_completed_erasure_purged_stays(
     [
         pytest.param([_item(E1, "decision:k1"), _ledger(E1)], STARTED, id="saga"),
         pytest.param(
-            [_item(E1, "decision:k1"), _ledger(E1, started=None)], REQUESTED, id="saga, no start"
+            [_item(E1, "decision:k1", at=REQUESTED), _ledger(E1, started=None)],
+            REQUESTED,
+            id="saga, no start",
         ),
+        pytest.param(
+            [_item(E1, "decision:k1", at=LATE), _ledger(E1)], LATE, id="saga, late extraction"
+        ),
+        pytest.param([_wait(E1, ["decision:k1"])], COMPLETED, id="wait row"),
         pytest.param([_cascade_audit(M1)], COMPLETED, id="cascade"),
     ],
 )
-async def test_a_key_written_since_the_erasure_s_decisions_step_started_stays(
+async def test_a_key_written_since_its_record_stays(
     monkeypatch: pytest.MonkeyPatch, records: list[str], since: datetime
 ) -> None:
-    """The key's newest version in the shadow was written a second after the erasure's
-    decisions step started (before the erasure completed), after the request where its
-    ledger row records no start, or after the cascade audited its purge: a write the purge
-    may never have seen. Fails when the pass takes it, or when a read of the records
-    fails."""
+    """The key's newest version in the shadow was written a second after the saga recorded
+    it and its decisions step started (before the erasure completed), after the request
+    where its ledger row records no start and the item is no later, after the saga
+    recorded a late extraction, after a wait row's newest write, or after the cascade
+    audited its purge: a write the purge may never have seen. Fails when the pass takes
+    it, or when a read of the records fails."""
     version = _ns(since) + 10**9
     world = _world(monkeypatch, _version("decision:k1", M1, version=version), records=records)
     world.head("decision:k1", M1, version=version)
@@ -296,28 +338,234 @@ async def test_of_several_erasures_that_recorded_a_key_the_latest_step_start_cou
     assert world.purged == [["decision:k1"]] and world.failures == []
 
 
+async def test_a_late_extraction_the_saga_recorded_after_its_step_started_is_taken_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The saga found a decision mined after its decisions step started (a late
+    extraction, `speaker_decisions.late_edges`), recorded it half an hour after the start
+    and purged it whole under the namespace's name alone; a person pinned its copy in the
+    shadow, written a second after the start. Fails when the pass bounds the key by the
+    step's start alone, which leaves the copy the saga's purge took."""
+    version = _ns(STARTED) + 10**9
+    world = _world(
+        monkeypatch,
+        _version("decision:k1", M1, version=version),
+        records=[_item(E1, "decision:k1", at=LATE), _ledger(E1)],
+    )
+    world.head("decision:k1", M1, version=version, pinned=True)
+    await world.run()
+    assert world.purged == [["decision:k1"]] and world.failures == []
+    assert _subjects(world) == [(M1, "deleted", "source_removed:erasure")]
+
+
+async def test_under_postgres_a_late_extraction_is_judged_as_a_privacy_cause_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority, where a build before this one stamped an item it wrote
+    back to ClickHouse at that read: the saga recorded k1 and k2, mined after its
+    decisions step started, half an hour after the start, and k3 at the start. k3's copy,
+    older than the start, pinned, goes whole; k1's and k2's, a second after the start, are
+    judged as a privacy cause's: k1's, with nothing freezing it, goes, and k2's, pinned,
+    stays. Fails when the pass bounds every key by the step's start alone, which leaves
+    k1's copy served, or takes k2's pinned copy whole by a time that may follow the
+    purge."""
+    version = _ns(STARTED) + 10**9
+    world = _world(
+        monkeypatch,
+        _version("decision:k1", M1, version=version),
+        _version("decision:k2", M2, version=version),
+        _version("decision:k3", M3),
+        records=[
+            _item(E1, "decision:k1", at=LATE),
+            _item(E1, "decision:k2", at=LATE),
+            _item(E1, "decision:k3"),
+            _ledger(E1),
+        ],
+    )
+    world.head("decision:k1", M1, version=version)
+    world.head("decision:k2", M2, version=version, pinned=True)
+    world.head("decision:k3", M3, pinned=True)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    items = [{"eid": E1, "key": _key(f"decision:k{i}")} for i in "123"]
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "erasure_ledger" in sql:
+            return [{"eid": E1, "done": True, "requested_s": _ns(REQUESTED) // 10**9}]
+        return [r for r in items if r["eid"] in args[1] and r["key"] in args[3]]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    await world.run()
+    assert [sorted(g) for g in world.purged] == [["decision:k1", "decision:k3"]]
+    assert world.failures == [] and sorted(_subjects(world)) == [
+        (M1, "deleted", "source_removed:erasure"),
+        (M3, "deleted", "source_removed:erasure"),
+    ]
+
+
+async def test_a_wait_row_s_keys_are_judged_as_a_privacy_cause_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A speaker erasure's release of a held document purged k1 and k2 under the
+    namespace's name alone and named them on its wait row; a person pinned k2's copy in
+    the shadow. A wait row of another scope (a namespace erasure's label reach, whose keys
+    are versions and drafts) names k3. Fails when the pass leaves k1 (no other record
+    names it), takes the pinned copy (a wait row's newest write may follow its purge, so
+    a person's version stays), or takes k3."""
+    world = _world(
+        monkeypatch,
+        _version("decision:k1", M1, actor=SYNC_WORKER_ACTOR),
+        _version("decision:k2", M2, actor=SYNC_WORKER_ACTOR),
+        _version("decision:k3", M3, actor=SYNC_WORKER_ACTOR),
+        records=[
+            _wait(E1, ["decision:k1", "decision:k2"]),
+            _wait(E2, ["decision:k3"], scope_type="namespace"),
+        ],
+    )
+    world.head("decision:k1", M1)
+    world.head("decision:k2", M2, pinned=True)
+    world.head("decision:k3", M3)
+    await world.run()
+    assert world.purged == [["decision:k1"]] and world.failures == []
+    assert _subjects(world) == [(M1, "deleted", "source_removed:erasure")]
+    assert "decision:k2" in world.heads and "decision:k3" in world.heads
+
+
+async def test_the_records_are_read_a_form_field_s_worth_of_erasure_ids_a_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An org with 4,000 completed speaker erasures, the last of which recorded k1: more
+    ids than one ClickHouse form field holds (`http_max_field_value_size`), which refuses
+    the read, and the residue leg of the org with it, at every pass. Fails when a read of
+    the items or of the steps' starts binds a list parameter wider than a field, or when
+    the key is not found."""
+    ids = [f"00000000-0000-0000-0000-{n:012x}" for n in range(4000)]
+    started = STARTED.isoformat(timespec="milliseconds")
+    local = LocalCH(
+        *EVIDENCE,
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester,"
+        " status, requested_at, completed_at, detail, version) SELECT"
+        " toUUID(concat('00000000-0000-0000-0000-', leftPad(lower(hex(number)), 12, '0'))),"
+        f" '{ORG}', 'speaker', '', '', 'completed', '{REQUESTED:%Y-%m-%d %H:%M:%S}',"
+        f" '{COMPLETED:%Y-%m-%d %H:%M:%S}', '{json.dumps({'decisions_started_at': started})}', 1"
+        " FROM numbers(4000)",
+        _item(ids[-1], "decision:k1"),
+    )
+    reads = 0
+    read = local.query_all
+
+    async def spy(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        for name, value in (params or {}).items():
+            if isinstance(value, list):
+                width = len(format_bind_value(value, top_level=False).encode())
+                assert width <= FIELD_BYTES, f"{name}: {width} bytes in one form field"
+        return await read(sql, params, **kw)
+
+    monkeypatch.setattr(local, "query_all", spy)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: local)
+    assert await ledger_reads.decisions_erased(ORG, NS, ["decision:k1"]) == {
+        "decision:k1": Erased(_ns(STARTED), _ns(STARTED))
+    }
+    assert len(await ledger.decisions_started(ORG, ids)) == 4000
+    assert reads > 3
+
+
+async def test_an_item_written_back_from_postgres_is_stamped_at_the_request_where_none_is(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority a page of a saga's items writes back to ClickHouse the
+    items Postgres holds another way: k1 kept with a value ClickHouse holds an older one
+    of (its insert failed after Postgres's), k2 only Postgres holds (a ClickHouse restore
+    lost it). Fails when k2's copy is stamped at the read, which may follow the saga's
+    purge (the lineage worker would then count a version written after that purge as one
+    it saw), or when k1's is stamped at the request, older than the value it replaces,
+    which `FINAL` then keeps reading."""
+    local = KeptCH(tmp_path, ddl("speaker_erasure_items"))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    old, new = '{"clear":false}', '{"clear":true}'
+    await local.insert(
+        "loom.speaker_erasure_items",
+        [
+            {
+                "org": ORG,
+                "erasure_id": E1,
+                "kind": "decision_kept",
+                "namespace": NS,
+                "key": _key("decision:k1"),
+                "value": old,
+                "requested_at": REQUESTED,
+                "version": _ns(STARTED),
+            }
+        ],
+    )
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [
+            {"namespace": NS, "key": _key("decision:k1"), "value": new},
+            {"namespace": NS, "key": _key("decision:k2"), "value": new},
+        ]
+
+    async def execute(sql: str, *args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "execute", execute)
+    before = time.time_ns()
+    rows = await speaker_items.page(
+        ORG, E1, "decision_kept", None, None, 10, requested_at=REQUESTED, ch=local
+    )
+    assert [(r[2], r[3]) for r in rows] == [(_key("decision:k1"), new), (_key("decision:k2"), new)]
+    stored = await local.query_all(
+        "SELECT key, value, version FROM loom.speaker_erasure_items FINAL ORDER BY key"
+    )
+    assert [(r["key"], r["value"]) for r in stored] == [
+        (_key("decision:k1"), new),
+        (_key("decision:k2"), new),
+    ]
+    assert int(stored[0]["version"]) >= before and int(stored[1]["version"]) == _ns(REQUESTED)
+
+
 @pytest.mark.parametrize(
-    "records",
+    ("records", "alone"),
     [
-        pytest.param([_item(E1, "decision:k1"), _ledger(E1)], id="saga"),
-        pytest.param([_cascade_audit(M1)], id="cascade"),
+        pytest.param(
+            [*(_item(E1, f"decision:k{i}") for i in "123"), _ledger(E1)],
+            [["decision:k2"]],
+            id="saga",
+        ),
+        pytest.param([_cascade_audit(m) for m in (M1, M2, M3)], [], id="cascade"),
     ],
 )
-async def test_a_label_move_s_tombstone_stays(
-    monkeypatch: pytest.MonkeyPatch, records: list[str]
+async def test_a_move_s_tombstone_is_judged_where_the_memory_lives_on(
+    monkeypatch: pytest.MonkeyPatch, records: list[str], alone: list[list[str]]
 ) -> None:
-    """The shadow's head is the tombstone a label move left there: the key's line lives
-    under the namespace's name, which the pass does not read, so it cannot tell a write
-    there since the erasure. Fails when the pass takes the key."""
-    world = _world(monkeypatch, _version("decision:k1", M1), records=records)
-    world.head(
-        "decision:k1",
-        M1,
-        tombstoned_at=datetime(2026, 1, 1, tzinfo=UTC),
-        source_trace=SUPERSEDED_TRACE,
+    """Keys whose head in the shadow is a move's tombstone, older than the purge of the
+    namespace's name alone. That name holds no row of k1's memory: the purge took it there
+    after the move, and the tombstone goes with the history under it. It holds a row with
+    the memory id of k2, pinned, and of k3, with nothing freezing it, both written after the
+    purge, which took every version there. k2 stays, a speaker erasure's record too, and
+    k3 goes with the key's rows under both names. A saga's record asked for every version
+    of k2 in the shadow, where the move's tombstone keeps the decision's text, so those go
+    alone, unaudited. Fails when the pass leaves k1's tombstone (the decision's text stays
+    in the shadow's history), takes k2 whole (a row a person stands behind, written since
+    the erasure), or leaves k2's rows in the shadow a saga's purge asked for."""
+    world = _world(
+        monkeypatch,
+        *(_version(f"decision:k{i}", m) for i, m in (("1", M1), ("2", M2), ("3", M3))),
+        records=records,
     )
+    world.head("decision:k1", M1, tombstoned_at=MOVED_AT, source_trace=SUPERSEDED_TRACE)
+    since = _ns(COMPLETED) + 1
+    world.moved_here("decision:k2", M2, pinned=True).version = since
+    world.moved_here("decision:k3", M3).version = since
     await world.run()
-    assert world.purged == [] and world.audited == [] and world.failures == []
+    assert world.purged == [["decision:k1"], *alone]
+    assert world.held[1:] == [{"decision:k2": OLD}] * len(alone)
+    assert world.purged_both == [(["decision:k3"], "erasure", {"decision:k3": since})]
+    assert world.author_reads == [["decision:k2", "decision:k3"]]
+    assert sorted(s["memory_id"] for s in world.audited) == [M1, M3]
+    assert set(world.here) == {"decision:k2"} and world.failures == []
 
 
 async def test_a_walk_reads_the_audit_from_a_day_before_the_last_whole_walk_started(
@@ -396,17 +644,20 @@ async def test_the_records_name_the_erasure_s_keys_and_no_other(
     """On the real schema: k1 an item of a completed erasure whose ledger row records its
     decisions step's start, k2 one of an erasure still running, k3 one of a completed
     erasure whose row records no start, k6 one whose start carries an ISO offset, k4 the
-    cascade's erasure audit, k5 an audit under another cause. Fails when a read names a
-    key the records do not, or bounds one by anything but its erasure's step start (the
-    request where none is recorded)."""
+    cascade's erasure audit, k5 an audit under another cause, k7 a speaker erasure's wait
+    row, k8 another scope's. Fails when a read names a key the records do not, or bounds
+    one by anything but the later of its erasure's step start (the request where none is
+    recorded) and its item's record, or a wait row's newest write."""
     e4 = "00000000-0000-0000-0000-0000000000e4"
     local = LocalCH(
         ddl("memory_versions"),
         *EVIDENCE,
         _item(E1, "decision:k1"),
         _item(E2, "decision:k2"),
-        _item(E3, "decision:k3"),
-        _item(e4, "decision:k6"),
+        _item(E3, "decision:k3", at=REQUESTED - timedelta(hours=3)),
+        _item(e4, "decision:k6", at=REQUESTED - timedelta(hours=3)),
+        _wait(E1, ["decision:k7"]),
+        _wait(E2, ["decision:k8"], scope_type="namespace"),
         _ledger(E1),
         _ledger(E2, status="in_progress"),
         _ledger(E3, started=None),
@@ -420,10 +671,14 @@ async def test_the_records_name_the_erasure_s_keys_and_no_other(
     monkeypatch.setattr(ch_mod, "get_client", lambda: local)
     keys = [f"decision:k{i}" for i in (1, 2, 3, 6)]
     assert await ledger_reads.decisions_erased(ORG, NS, keys) == {
-        "decision:k1": _ns(STARTED),
-        "decision:k3": _ns(REQUESTED),
-        "decision:k6": _ns(STARTED - timedelta(hours=2)),
+        "decision:k1": Erased(_ns(STARTED), _ns(STARTED)),
+        "decision:k3": Erased(_ns(REQUESTED), _ns(REQUESTED)),
+        "decision:k6": Erased(_ns(STARTED - timedelta(hours=2)), _ns(STARTED - timedelta(hours=2))),
     }
+    released = await ledger_reads.decisions_released(
+        ORG, NS, ["decision:k1", "decision:k7", "decision:k8"]
+    )
+    assert released == {"decision:k7": _ns(COMPLETED)}
     audited = await decision_sources.erasure_purges_audited(ORG, NS, [M4, M5, M1], OLD)
     assert audited == {M4: _ns(COMPLETED)}
     late = await decision_sources.erasure_purges_audited(ORG, NS, [M4], _ns(COMPLETED) + 10**9)
@@ -436,13 +691,15 @@ async def test_under_postgres_both_ledgers_and_both_copies_of_the_items_are_read
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under the Postgres authority, which keeps no speaker run's detail: ClickHouse's
-    record of a completed erasure's step start counts over Postgres's row of it; a
+    record of a completed erasure's step start counts over Postgres's row of it, and its
+    item's time in ClickHouse bounds only the versions judged as a privacy cause's (a
+    build before this one stamped an item written back from Postgres at that read); a
     completed erasure only Postgres's ledger holds, whose items only Postgres holds (a
     ClickHouse restore lost them), counts from its request; and one Postgres's ledger
-    holds unfinished (running again) records none. Fails when the pass reads
-    ClickHouse's ledger and items alone, or takes an erasure one ledger holds unfinished
-    as done."""
-    local = LocalCH(*EVIDENCE, _ledger(E1), _ledger(E2))
+    holds unfinished (running again) records none. Fails when the pass reads ClickHouse's
+    ledger and items alone, takes an erasure one ledger holds unfinished as done, or
+    bounds the versions taken whole by its item's time there."""
+    local = LocalCH(*EVIDENCE, _ledger(E1), _ledger(E2), _item(E1, "decision:k1", at=LATE))
     monkeypatch.setattr(ch_mod, "get_client", lambda: local)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     requested_s = _ns(REQUESTED) // 10**9
@@ -463,5 +720,9 @@ async def test_under_postgres_both_ledgers_and_both_copies_of_the_items_are_read
 
     monkeypatch.setattr(pg, "fetch", fetch)
     found = await ledger_reads.decisions_erased(ORG, NS, ["decision:k1", "decision:k2"])
-    assert found == {"decision:k1": _ns(STARTED), "decision:k2": _ns(REQUESTED) - 60 * 10**9}
+    only_pg = _ns(REQUESTED) - 60 * 10**9
+    assert found == {
+        "decision:k1": Erased(_ns(STARTED), _ns(LATE)),
+        "decision:k2": Erased(only_pg, only_pg),
+    }
     assert reads == ["loom.erasure_ledger", "loom.speaker_erasure_items"]

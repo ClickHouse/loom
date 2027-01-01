@@ -176,6 +176,51 @@ def test_a_skipped_case_leaves_no_section_and_says_so(suite: pytest.Pytester) ->
     result.stdout.fnmatch_lines(
         ["*1 skipped in test_cross_principal_leakage.py, so no leakage section*"]
     )
+    lines = result.stdout.lines
+    reason = lines.index("  ClickHouse's own authority alone (1):")
+    assert lines[reason + 1] == "    test_skipped"
+
+
+def test_each_skip_reason_is_given_once_with_its_cases(suite: pytest.Pytester) -> None:
+    suite.makepyfile(
+        test_cross_principal_leakage="""
+        import pytest
+
+        def test_clean():
+            pass
+
+        def test_delegated():
+            pytest.skip("the server under test has delegation off")
+
+        @pytest.fixture
+        def issuer():
+            pytest.skip("no test end-user issuer")
+
+        @pytest.mark.parametrize("token", ["a", "b"])
+        def test_signed(issuer, token):
+            pass
+
+        @pytest.mark.xfail(reason="not served yet")
+        def test_expected():
+            assert False
+        """
+    )
+    result, found = _run(suite, "test_cross_principal_leakage.py")
+    assert found is None
+    lines = result.stdout.lines
+    count = next(i for i, line in enumerate(lines) if "tests._leakage_section:" in line)
+    assert "4 skipped in test_cross_principal_leakage.py, so no leakage section" in lines[count]
+    # Sorted by reason, then case, so two runs' summaries compare line by line.
+    assert lines[count + 1 : count + 8] == [
+        "  no test end-user issuer (2):",
+        "    test_signed[a]",
+        "    test_signed[b]",
+        "  the server under test has delegation off (1):",
+        "    test_delegated",
+        "  xfail not served yet (1):",
+        "    test_expected",
+    ]
+    assert sum("no test end-user issuer" in line for line in lines) == 1
 
 
 def test_an_interrupted_run_leaves_no_section(suite: pytest.Pytester) -> None:

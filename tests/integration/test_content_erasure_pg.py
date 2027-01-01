@@ -221,9 +221,7 @@ async def test_a_user_step_ends_the_users_versions_and_scrubs_the_name_on_others
     assert await content_erasure.erase_user(org, "ann", ["ann"]) == 2
     [erased] = await _heads(entry, MINE)
     assert erased.state == "erased"
-    # `enc` is a binary column, read back as bytes.
-    expected = {**cb.ERASED_COLUMNS, "enc": b""}
-    assert {c: erased.row[c] for c in cb.ERASED_COLUMNS} == expected
+    assert {c: erased.row[c] for c in cb.ERASED_COLUMNS} == cb.ERASED_COLUMNS
     assert (erased.revision, erased.content_sha256) == (mine.revision, mine.content_sha256)
     [scrubbed] = await _heads(entry, THEIRS)
     assert (scrubbed.state, scrubbed.content_version) == ("live", before.content_version)

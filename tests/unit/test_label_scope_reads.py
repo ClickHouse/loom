@@ -546,6 +546,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
+            "server.memory.store.past_time:_heads_taken",
+            "server.memory.store.past_time:_newest_per_asked",
+            "server.memory.store.past_time:_readable_per_key",
             "server.memory.store.past_time:_with_hidden_keys",
             "server.memory.store.past_time:fenced_and",
             "server.memory.store.reads:_content_where",
@@ -752,6 +755,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.restore_backlog:_retire",
             "server.memory.store.restore_backlog:_slot_documents",
             "server.memory.store.restore_backlog:republish",
+            "server.memory.store.sensitivity_sweep_sql:high_with_embedding_keys_sql",
             "server.memory.store.sensitivity_sweep_sql:keys_sql",
             "server.memory.store.sensitivity_sweep_sql:scan_sql",
             "server.memory.store.sweeps:_orphan_heads",
@@ -876,7 +880,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "the stale list's page under the plain filter, which admits marks without reading "
         "their documents: it leaves out an address whose target holds a tombstone a "
         "shadow's row outranks whatever label that row carries, as `_judged_sql` judges it, "
-        "so the address pages as one that never held a document; it serves no row"
+        "so the address pages as one that never held a document, and takes the request's "
+        "label scope only to judge the addresses whose moved row waits on its publication "
+        "by the committed heads (`_moved_in`), to leave their tombstones out; it serves no "
+        "row"
     ),
     "server.knowledge.store.documents:item_addresses": (
         "a consolidation's map of one registration's copies to another's, for an org admin "
@@ -1588,6 +1595,7 @@ LABEL_ORDERED: frozenset[str] = frozenset(
     {
         "server.knowledge.store.documents:_judged_sql",
         "server.knowledge.store.documents:deleted_heads_and",
+        "server.knowledge.store.documents:outranked_and",
         "server.memory.store.reads:live_heads_of_key",
         "server.memory.store.reads:read_chunks",
         "server.memory.store.reads:read_entity_summaries",
