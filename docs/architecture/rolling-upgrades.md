@@ -35165,7 +35165,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_restore_existing_target.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1328. **A labelled write refuses an entry of an incarnation an erasure replaced, and a
+1334. **A labelled write refuses an entry of an incarnation an erasure replaced, and a
       namespace erasure's census counts the reached rows a late write left** (no
       migration, no setting, no wire field; `labels._fenced`, `label_reach.residue`,
       `steps_labels.count_reached`, `steps_pg.count_pg_reached`, `census.REACHED_RESIDUE`).
