@@ -95,14 +95,12 @@ def _judged_here(link: LinkRow) -> bool:
 
 async def current_links(org: str, links: list[LinkRow]) -> list[LinkRow]:
     """The links among `links` made from their stored memory as it is now, as they stand
-    for it (`standing`): each head's links are those stored at its name and id
+    for it (`standing`): each head's links are those stored at its row
     (`store.stored_at`)."""
     held = store.by_stored(links)
     # The links handed in name their memories. The heads only decide which of those
     # links are current and none is served, so they are read whatever the request's scope.
-    heads = await store.heads_by_identity(
-        org, [store.linked_memory(a) for a in links], scope=WHOLE_NAMESPACE
-    )
+    heads = await store.heads_by_identity(org, list(held), scope=WHOLE_NAMESPACE)
     with derived_once():  # each memory is asked for its trunk
         return [a for h in heads for a in standing(org, h, held.get(store.stored_at(h), []))]
 
@@ -390,7 +388,10 @@ def head_of(row: Any) -> dict[str, Any]:
     return {
         "mid": str(get("memory_id")),
         "namespace": get("namespace"),
+        "agent": get("agent"),
         "user_id": get("user_id"),
+        "session_id": get("session_id"),
+        "memory_key": get("memory_key"),
         "tags": list(get("tags", [])),
         "files": list(get("files", [])),
         "sha": hash_text(get("content_sha256")),

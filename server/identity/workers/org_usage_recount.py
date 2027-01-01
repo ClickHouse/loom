@@ -3,7 +3,7 @@ Postgres authority and corrects its usage counters (`server.core.usage_counts`;
 docs/architecture/org-quotas.md).
 
 It waits until no process of a build older than `usage_counts.GATE_MIGRATION`, whose commits
-change heads uncounted, is live or stopped within `usage_counts.older_build_margin_s()`,
+change heads uncounted, is live or stopped within `instances.older_build_margin_s()`,
 since its shutdown drains still commit after its stop beat. Each pass first marks not
 counted every org counted before such a build's last beat plus that margin, whether that
 build is still live or stopped before this one started (a rollback), so no limit is checked
@@ -27,7 +27,7 @@ import time
 
 import asyncpg
 
-from server.core import org_quota, usage_counts
+from server.core import instances, org_quota, usage_counts
 from server.core.ch import get_client
 from server.observability import metrics, metrics_gauges
 from server.settings import settings
@@ -53,7 +53,7 @@ async def run_pass() -> int:
     """The number of (org, unit) pairs counted."""
     with record_pass(WORKER) as rec:
         age_s = await usage_counts.older_build(get_client())
-        margin = usage_counts.older_build_margin_s()
+        margin = instances.older_build_margin_s()
         uncounted = await usage_counts.uncount(age_s - margin)
         if uncounted:
             log.info(

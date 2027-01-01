@@ -41,7 +41,7 @@ WHERE (public_namespace, public_uri, namespace, source_uri) > ($5, $6, $7, $8)
 ORDER BY public_namespace, public_uri, namespace, source_uri LIMIT 64
 """
 
-_TITLE_COLUMNS = (
+TITLE_COLUMNS = (
     "org",
     "namespace",
     "source_uri",
@@ -72,7 +72,7 @@ async def title_projection(
     """Read inspection scalars at one admitted live identity, without bodies or diagnostics."""
     if not pg.enabled():
         return await get_client().query_one(
-            f"SELECT {', '.join(_TITLE_COLUMNS)}, {_TITLE_FORMAT_SQL} AS doc_format, "
+            f"SELECT {', '.join(TITLE_COLUMNS)}, {_TITLE_FORMAT_SQL} AS doc_format, "
             f"{SCHEME_SQL} AS source_scheme, "
             "if(JSONType(metadata, 'source_revision') = 'String', "
             "JSONExtractString(metadata, 'source_revision'), '') AS source_revision "
@@ -87,7 +87,7 @@ async def title_projection(
                 "revision": revision,
             },
         )
-    fields = ", ".join(f"'{col}', row -> '{col}'" for col in _TITLE_COLUMNS)
+    fields = ", ".join(f"'{col}', row -> '{col}'" for col in TITLE_COLUMNS)
     saved = await pg.fetchrow(
         "WITH selected AS (SELECT h.row, h.source_uri, "
         "CASE WHEN pg_input_is_valid(h.row ->> 'metadata', 'jsonb') "
@@ -231,7 +231,7 @@ async def ordinary_families(
     return found
 
 
-_LIST_COLUMNS = (
+LIST_COLUMNS = (
     "org",
     "namespace",
     "source_uri",
@@ -296,7 +296,7 @@ async def list_projection(
     if not pg.enabled():
         columns = ", ".join(
             f"toString({col}) AS {col}" if col in _LOW_CARDINALITY else col
-            for col in (*_LIST_COLUMNS, "content_preview", "source_link")
+            for col in (*LIST_COLUMNS, "content_preview", "source_link")
         )
         columns += "".join(f", JSONExtractString(metadata, '{k}') AS {k}" for k in _METADATA_KEYS)
         return await get_client().query_one(
@@ -313,7 +313,7 @@ async def list_projection(
             },
         )
     # The head's list fields, then the text ones of its version (`document_text.text_at`).
-    plain = [c for c in (*_LIST_COLUMNS, "metadata") if c not in TEXT_FIELDS]
+    plain = [c for c in (*LIST_COLUMNS, "metadata") if c not in TEXT_FIELDS]
     fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in plain)
     saved = await pg.fetchrow(
         f"SELECT jsonb_build_object({fields}) AS row, {_OWED} AS owed "
@@ -330,12 +330,12 @@ async def list_projection(
     )
     if saved is None:
         return None
-    texts = tuple(c for c in (*_LIST_COLUMNS, "content_preview") if c in document_text.TEXT_COLUMNS)
+    texts = tuple(c for c in (*LIST_COLUMNS, "content_preview") if c in document_text.TEXT_COLUMNS)
     text = await _text(org, namespace, source_uri, version, bool(saved["owed"]), texts)
     if text is None:
         return None
     row = {**decode_row(saved["row"]), **text}
-    row.update(_metadata_fields(row.pop("metadata", None)))
+    row.update(metadata_fields(row.pop("metadata", None)))
     return row
 
 
@@ -361,7 +361,7 @@ async def _text(
     return got.get(source_uri)
 
 
-def _metadata_fields(metadata: object) -> dict[str, str]:
+def metadata_fields(metadata: object) -> dict[str, str]:
     """The text a stored `metadata` holds under the source link and `_METADATA_KEYS`,
     '' for none, as the ClickHouse read's `JSONExtractString` answers them."""
     held = json_object(metadata if isinstance(metadata, str) else "")

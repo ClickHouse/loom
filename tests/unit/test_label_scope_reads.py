@@ -745,6 +745,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records_copy:copy_heads_page",
             "server.memory.store.records_copy:projection_keys_since",
             "server.memory.store.records_copy:projection_of_keys",
+            "server.memory.store.redaction:redacted_operand_keys",
             "server.memory.store.redaction:redacted_since",
             "server.memory.store.restore_backlog:_documents",
             "server.memory.store.restore_backlog:_retire",
