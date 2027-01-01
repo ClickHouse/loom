@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch_params import spelled
 from server.erasure.store import census
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.knowledge.domain.removal_request import requester_of
@@ -56,8 +57,8 @@ def test_the_step_blanks_the_requester_and_erases_the_admin_in_both_tables() -> 
     assert [u.split()[2] for u, _ in ch.updates] == list(_TABLES)
     rules, changes = (u for u, _ in ch.updates)
     assert "requester = if(requester IN {forms:Array(String)}, '', requester)" in rules
-    assert "created_by = if(lowerUTF8(created_by) IN" in rules and "removed_by" in rules
-    assert "confirmed_by = if(lowerUTF8(confirmed_by) IN" in changes
+    assert f"created_by = if({spelled('created_by', 'forms')}," in rules and "removed_by" in rules
+    assert f"confirmed_by = if({spelled('confirmed_by', 'forms')}," in changes
     # Every version is rewritten, and the step counts both tables again itself, since
     # the census does not count them.
     assert all(" FINAL " not in c for c in ch.counted)

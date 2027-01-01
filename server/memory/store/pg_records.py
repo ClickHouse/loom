@@ -32,7 +32,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.core import governance_journal, jobs, label_scope, pg
+from server.core import governance_journal, jobs, label_scope, naming, pg
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.memory.domain.decision_schema import REF_FIELDS
 from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS, current_record_sql
@@ -567,13 +567,16 @@ _WRITER_HIDDEN = (
 )
 
 
-async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
-    """The term that holds for a head (`r`) of `namespace` the request may not read, its
-    values appended to `args`. Its record is a typed copy of its writer's memory row at the
-    key, so it is hidden when that row's head carries a removal the request's label scope
-    leaves out (`label_scope.pg_namespaces`), whatever label it was published with. ''
-    when the scope leaves out no row of the namespace."""
-    scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+async def _hidden(org: str, namespace: str | None, args: list[Any]) -> str:
+    """The term that holds for a head (`r`) of `namespace`, or of any namespace of the org
+    for None, that the request may not read, its values appended to `args`. Its record is a
+    typed copy of its writer's memory row at the key, so it is hidden when that row's head
+    carries a removal the request's label scope leaves out (`label_scope.pg_namespaces`),
+    whatever label it was published with. '' when the scope leaves out no row of the
+    namespace, or of the org."""
+    scope = label_scope.without_requested(
+        await label_scope.scope(org, None if namespace is None else [namespace])
+    )
     if not scope.narrows:
         return ""
     admits = label_scope.pg_namespaces(
@@ -582,9 +585,10 @@ async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
     return _WRITER_HIDDEN.format(admits=admits)
 
 
-async def _served(org: str, namespace: str, args: list[Any]) -> str:
-    """The term that keeps a read of `namespace`'s heads (`r`) to those the request may
-    read (`_hidden`), its values appended to `args`; '' when it reads them all."""
+async def _served(org: str, namespace: str | None, args: list[Any]) -> str:
+    """The term that keeps a read of `namespace`'s heads (`r`), or of the org's for None, to
+    those the request may read (`_hidden`), its values appended to `args`; '' when it reads
+    them all."""
     hidden = await _hidden(org, namespace, args)
     return f" AND NOT {hidden}" if hidden else ""
 
@@ -1235,8 +1239,10 @@ async def any_head(org: str, namespace: str, schema_name: str) -> bool:
 async def kind_heads(
     org: str, namespace: str, schema_name: str, keys: Sequence[str], *, tag: str
 ) -> list[dict[str, Any]]:
-    """The heads of `keys` the request may read (`_served`), each with its version and
-    whether its writer's live row of the schema's kind carries `tag` (`proposed`)."""
+    """The heads of `keys` the request may read (`_served`), each with its version,
+    whether its writer's live row of the schema's kind carries `tag` (`proposed`), and the
+    label columns of that writer's memory row at the key (`_WRITER_LABEL`), which `_served`
+    judges the head by and the run's record takes of a head a reader is served."""
     keys = _storable_only(keys)
     if not keys or not _storable(org, namespace, schema_name):
         return []
@@ -1246,12 +1252,12 @@ async def kind_heads(
     rows = await pg.fetch(
         "SELECT r.memory_key, r.record_id::text AS rid, r.record_json, r.valid_at, "
         "r.created_at, r.identity_agent, r.user_id, r.session_id, r.source_class, r.version, "
-        f"{tagged} AS proposed "
-        "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
+        f"{tagged} AS proposed, w.* FROM loom.records r {_WRITER_LABEL} "
+        "WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         f"AND r.memory_key = ANY($4::text[]){served}",
         *args,
     )
-    return [_times(r) for r in rows]
+    return [{**_times(r), **_writer_label(r)} for r in rows]
 
 
 async def head_labels(
@@ -1280,7 +1286,7 @@ async def head_labels(
 async def heads_by_ids(
     org: str, namespace: str, record_ids: Sequence[str]
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
-    """The heads of `record_ids` the request may read (`_served`), newest update first, as
+    """The heads of `record_ids` the request may read (`_served`), in no order, as
     memory.record.query hydrates them, and their field states by record id. An id no head
     holds, one whose writer's row the request's label scope leaves out, or one past its end
     (`record_kinds.current_record_sql`), is not answered: the scan judged the record by the
@@ -1293,10 +1299,10 @@ async def heads_by_ids(
     served = await _served(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.record_id::text AS rid, r.schema_name, r.memory_key, "
-        "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, r.updated_at, "
+        "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, "
         "r.version::text AS version, r.source_class FROM loom.records r "
         "WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) "
-        f"AND {current_record_sql('r')}{served} ORDER BY r.updated_at DESC",
+        f"AND {current_record_sql('r')}{served}",
         *args,
     )
     states: dict[str, dict[str, str]] = {}
@@ -1379,17 +1385,21 @@ async def current_records(
 async def namespaces_holding(
     org: str, schema_name: str, memory_key: str, *, limit: int
 ) -> list[str]:
-    """The namespaces of `org` holding a head of the schema at `memory_key`, at most
-    `limit`, in name order (the `records_decision_keys` index, for a decision)."""
+    """The namespaces of `org` holding a head of the schema at `memory_key` that the
+    request's org-wide label scope admits, at most `limit`, in name order (the
+    `records_decision_keys` index, for a decision): a mirror's, a code store's and a derived
+    shadow's heads left out, and a head whose writer's memory head at the key carries a
+    removal the request does not hold (`_served`), as the ClickHouse lookup's label
+    condition leaves them out."""
     if not _storable(org, schema_name, memory_key):
         return []
+    args: list[Any] = [org, schema_name, memory_key, int(limit)]
+    served = await _served(org, None, args)
     rows = await pg.fetch(
-        "SELECT DISTINCT namespace FROM loom.records "
-        "WHERE org = $1 AND schema_name = $2 AND memory_key = $3 ORDER BY namespace LIMIT $4",
-        org,
-        schema_name,
-        memory_key,
-        int(limit),
+        "SELECT DISTINCT r.namespace FROM loom.records r "
+        "WHERE r.org = $1 AND r.schema_name = $2 AND r.memory_key = $3 "
+        f"AND r.{naming.NOT_RESERVED_PG}{served} ORDER BY r.namespace LIMIT $4",
+        *args,
     )
     return [str(r["namespace"]) for r in rows]
 

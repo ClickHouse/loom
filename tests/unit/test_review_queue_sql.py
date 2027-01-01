@@ -4,7 +4,8 @@ clickhouse-local against the real `loom.decision_sources`, `loom.decision_propos
 whose newest live edge supports a pending proposed revision is selected, filtered and
 counted by its own source, the one that speaks for it, under the unconfirmed and the
 proposed revision kinds alike; one with no other live edge is still listed by the
-proposal's.
+proposal's; and the `owner_inactive` kind lists and counts the open decisions of an owner
+who left that are not `high`.
 
 A defect these fail on: a page that keeps or drops such a decision by the proposal's
 edge, so `has_check_flags` and `participant_mine` judge a source the served row never
@@ -19,9 +20,9 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, naming
+from server.core import label_scope, naming, pg
 from server.memory.store import review_queue as store
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run, view
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -219,6 +220,92 @@ def test_a_decision_row_in_the_shadow_never_waits_for_a_new_owner() -> None:
     ]
 
 
+ENTRY = "finance#1:everyone"
+# The writer's active record of decision:9 in the namespace, written with no removal, whose
+# owner a person has yet to confirm.
+LEAD = [
+    ddl("memory_record_fields"),
+    "INSERT INTO loom.memory_record_fields (org, namespace, schema_name, record_id, field_name,"
+    " field_type, value_string) VALUES"
+    f" ('{ORG}', '{NS}', 'decision', '{_id(90)}', 'owner_basis', 'string', 'asserted')",
+]
+
+
+def _writer_row(namespace: str, n: int, version: int, *, set_id: int = 0, removed: str = "") -> str:
+    """A version of the writer's decision:9 under `namespace`, row id `n`."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, memory_id, status, label_set_id, reach_removed,"
+        f" input_namespaces) VALUES ('{ORG}', '{namespace}', 'writer', '-', '-', 'decision:9',"
+        f" 'decision', 'Decided.', {version}, '{_id(n)}', 'active', {set_id},"
+        f" {[removed] if removed else []}, ['r1#0'])"
+    )
+
+
+# The namespace and its shadow each hold a live row of the writer's decision:9, as a labelled
+# write leaves them when retiring the other version fails. The namespace's row took the
+# removal after its record (`RESTATED`, `LEAD`) was written; the shadow's row carries a set
+# the request reads.
+REMOVED_SINCE = [
+    *TABLES,
+    *RESTATED,
+    *LEAD,
+    _writer_row(NS, 31, 1),
+    _writer_row(NS, 31, 2, removed=ENTRY),
+    _writer_row(SHADOW, 32, 1, set_id=READ_SET),
+]
+# That world without the namespace's row and the record written as its copy.
+WITHOUT_HIDDEN = [
+    *TABLES,
+    ddl("memory_records"),
+    ddl("memory_record_fields"),
+    _writer_row(SHADOW, 32, 1, set_id=READ_SET),
+]
+
+
+async def _record_kinds(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    unheld: tuple[str, ...],
+    setup: list[str],
+    *,
+    key: str = "",
+) -> tuple[list[tuple[str, list[str]]], int]:
+    """The rows and `total` of `kind`'s key page, at the one key `key` when it names one,
+    for a request that reads set 7 of the shadow and does not hold `unheld`
+    (`store.queue_keys`)."""
+
+    async def scope_of(org: str, targets: Any) -> label_scope.LabelScope:
+        unread = {NS: unheld} if unheld else {}
+        return label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (READ_SET,)}, unheld=unread)
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    f = store.QueueFilters(origins=("recorded",), since=None, kinds=(kind,), memory_key=key)
+    page = await store.queue_keys(ORG, NS, f, aliases=(), after=None, limit=10, ch=LocalCH(*setup))
+    return sorted((k.memory_id, list(k.kinds)) for k in page.rows), page.total
+
+
+@pytest.mark.parametrize("key", ["", "decision:9"], ids=["any key", "at its key"])
+@pytest.mark.parametrize("kind", ["people_lead", "returned"])
+async def test_a_record_whose_writer_row_the_request_does_not_read_lists_no_kind(
+    monkeypatch: pytest.MonkeyPatch, kind: str, key: str
+) -> None:
+    """Fails while the page judges the active record a kind is read from by its own label
+    alone: the record pairs with the shadow's row of its writer's identity, which the
+    request reads, so the page lists and counts that row as waiting by a record whose
+    writer's row the request does not read, which the handler's read of the active records
+    leaves out (`records.active_decision_records`). It answers as a world without that row
+    and its record answers; a request that holds the removal lists both rows. A page at
+    one key reads the writers' rows at that key alone, and answers the same."""
+    hidden = await _record_kinds(monkeypatch, kind, (ENTRY,), REMOVED_SINCE, key=key)
+    assert hidden == ([], 0)
+    assert await _record_kinds(monkeypatch, kind, (ENTRY,), WITHOUT_HIDDEN, key=key) == hidden
+    assert await _record_kinds(monkeypatch, kind, (), REMOVED_SINCE, key=key) == (
+        [(_id(31), [kind]), (_id(32), [kind])],
+        2,
+    )
+
+
 CY = "human:cy@acme.com"
 
 
@@ -338,17 +425,34 @@ def test_a_record_is_counted_by_the_versions_of_its_own_row_key() -> None:
     assert _shadow_page("returned", READS, hidden, caller=CY, participant_mine=True) == []
 
 
-def _rejected(n: int, namespace: str, label_set: int = 0, removed: tuple[str, ...] = ()) -> str:
-    """Decision `n`'s row, which a person marked wrong."""
+def _rejected(
+    n: int,
+    namespace: str,
+    label_set: int = 0,
+    removed: tuple[str, ...] = (),
+    *,
+    status: str = "rejected",
+) -> str:
+    """Decision `n`'s row, which a person marked wrong, stored `status`: `active` where
+    ClickHouse's copy of it lags a Postgres head that holds the mark."""
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
         " memory_type, value, version, memory_id, status, label_set_id, reach_removed) VALUES"
         f" ('{ORG}', '{namespace}', 'writer', '-', '-', 'decision:{n}', 'decision',"
-        f" 'Decided.', 1, '{_id(n)}', 'rejected', {label_set}, {list(removed)})"
+        f" 'Decided.', 1, '{_id(n)}', '{status}', {label_set}, {list(removed)})"
     )
 
 
-def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_reads() -> None:
+# The marked view's statement under each memory authority: a copy of the Postgres heads in
+# `loom.memory` pairs a mark with its row whatever status it holds (`mirrored`), and the
+# request's label condition keeps the same rows under both.
+AUTHORITIES = pytest.mark.parametrize("mirrored", [False, True], ids=["clickhouse", "postgres"])
+
+
+@AUTHORITIES
+def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_reads(
+    mirrored: bool,
+) -> None:
     """Fails when the marked view reads the reject records of the namespace alone, so a mark
     of a decision the request reads in the shadow, recorded under the shadow, is missed; or
     when it lists or counts in `total` a mark whose rejected row the request's label
@@ -373,7 +477,9 @@ def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_read
         params: dict[str, Any] = {"org": ORG, "ns": NS, "shadow": SHADOW, "limit_plus_one": 11}
         names = label_scope.namespaces_sql(reads, params)
         key_names = label_scope.key_sql(reads, params)
-        sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
+        sql = store.marked_keys_sql(
+            names, key_names, memory_key=False, after=False, mirrored=mirrored
+        )
         rows = run(setup, sql, params)
         return sorted(r["mid"] for r in rows), int(rows[0]["total"]) if rows else 0
 
@@ -385,19 +491,20 @@ def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_read
     assert marked(label_scope.LabelScope(targets=(NS,))) == ([_id(11)], 1)
 
 
-def _marked(setup: list[str]) -> tuple[list[str], int]:
+def _marked(setup: list[str], *, mirrored: bool) -> tuple[list[str], int]:
     """The marked view's ids and `total` for a request that reads set 7 of the shadow."""
     params: dict[str, Any] = {"org": ORG, "ns": NS, "shadow": SHADOW, "limit_plus_one": 11}
     names = label_scope.namespaces_sql(READS, params)
     key_names = label_scope.key_sql(READS, params)
-    sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
+    sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False, mirrored=mirrored)
     rows = run(setup, sql, params)
     return sorted(r["mid"] for r in rows), int(rows[0]["total"]) if rows else 0
 
 
+@AUTHORITIES
 @pytest.mark.parametrize("version", [UNREAD_VERSION, 0], ids=["unread_version", "older_build"])
 def test_the_marked_view_lists_and_counts_no_mark_of_a_version_the_request_does_not_read(
-    version: int,
+    version: int, mirrored: bool
 ) -> None:
     """The shadow's decision 9, rejected at version 1 under a set the request reads, whose
     only mark was made on a version of its row the request does not read, or stored by an
@@ -411,8 +518,51 @@ def test_the_marked_view_lists_and_counts_no_mark_of_a_version_the_request_does_
         _rejected(9, SHADOW, READ_SET),
         HIDDEN_VERSION,
     ]
-    assert _marked([*setup, _review("reject", version=version)]) == ([], 0)
-    assert _marked([*setup, _review("reject")]) == ([_id(9)], 1)
+    hidden = [*setup, _review("reject", version=version)]
+    assert _marked(hidden, mirrored=mirrored) == ([], 0)
+    assert _marked([*setup, _review("reject")], mirrored=mirrored) == ([_id(9)], 1)
+
+
+# Marks of the shadow's decision 9 and the namespace's decision 11, which the request reads,
+# and of the shadow's decision 10, under a set it does not read, each row still `active` in
+# ClickHouse, as a copy behind the Postgres heads that hold the marks stores it.
+STALE_MARKS = [
+    ddl("decision_reviews"),
+    ddl("decision_rederivations"),
+    *MEMORY,
+    _rejected(9, SHADOW, READ_SET, status="active"),
+    _review("reject"),
+    _rejected(10, SHADOW, READ_SET + 1, status="active"),
+    _review("reject", n=10),
+    _rejected(11, NS, status="active"),
+    _review("reject", n=11, namespace=NS),
+]
+
+
+@pytest.mark.parametrize(
+    ("postgres", "listed"),
+    [(True, [_id(9), _id(11)]), (False, [])],
+    ids=["postgres", "clickhouse"],
+)
+async def test_the_marked_view_pairs_a_mark_with_its_row_whatever_a_copy_of_it_says(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, listed: list[str]
+) -> None:
+    """Fails under the Postgres memory authority when the view keeps a mark only while
+    ClickHouse's copy of its row is `rejected`: a copy behind the Postgres head leaves
+    every mark out of the page and `total`, so the handler's read of the heads, which
+    decides `rejected` there, never runs. Fails too when the view lists or counts the mark
+    of the row under a set the request does not read, or, under the ClickHouse authority,
+    whose rows are the heads, a mark of an active row."""
+
+    async def scope_of(org: str, targets: Any) -> label_scope.LabelScope:
+        return READS
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    page = await store.marked_keys(
+        ORG, NS, memory_key="", after=None, limit=10, ch=LocalCH(*STALE_MARKS)
+    )
+    assert (sorted(m.memory_id for m in page.rows), page.total) == (listed, len(listed))
 
 
 PERSON = "ben@acme.com"
@@ -457,7 +607,8 @@ def _mark(n: int, user: str, at: str) -> str:
     )
 
 
-def test_a_mark_is_placed_by_the_record_of_its_own_row() -> None:
+@AUTHORITIES
+def test_a_mark_is_placed_by_the_record_of_its_own_row(mirrored: bool) -> None:
     """The shared version of decision 42 and its person's kept version, which keeps its
     id, are both rejected in the shadow, each with a reject record of its own identity.
     Fails when a record pairs with any rejected row of its name and id, so the kept
@@ -477,8 +628,34 @@ def test_a_mark_is_placed_by_the_record_of_its_own_row() -> None:
         params: dict[str, Any] = {"org": ORG, "ns": NS, "shadow": SHADOW, "limit_plus_one": 11}
         names = label_scope.namespaces_sql(READS, params)
         key_names = label_scope.key_sql(READS, params)
-        sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
+        sql = store.marked_keys_sql(
+            names, key_names, memory_key=False, after=False, mirrored=mirrored
+        )
         return [(r["mid"], r["marked_at"]) for r in run(setup, sql, params)]
 
     assert marks([*tables, *shared, *kept]) == [(_id(42), "2026-01-02 00:00:00.000")]
     assert marks([*tables, *kept]) == []
+
+
+def _open_decision(n: int, tag: str, sensitivity: str) -> str:
+    """An open decision a person recorded, owned by the person `tag` names."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, memory_id, status, tags, sensitivity) VALUES"
+        f" ('{ORG}', '{NS}', 'planner', '-', '-', 'decision:{n}', 'decision', 'Decided.', 1,"
+        f" '{_id(n)}', 'active', ['decision', '{tag}'], '{sensitivity}')"
+    )
+
+
+def test_an_owner_who_left_lists_and_counts_no_high_decision() -> None:
+    """Two open decisions of one owner who left, one of them `high`. Fails when the
+    `owner_inactive` page lists the `high` one or its `total` counts it: the kind takes
+    the decisions the worklist entry of that owner counts."""
+    tag = "decision:owner:k-left"
+    setup = [*TABLES, _open_decision(3, tag, ""), _open_decision(4, tag, "high")]
+    f = store.QueueFilters(origins=("recorded",), since=None, kinds=("owner_inactive",))
+    params = store.queue_keys_params(ORG, NS, f, aliases=(), caller="", after=None, limit=10)
+    params["ls_t0"] = NS
+    sql = store.queue_keys_sql(f, NAMES, KEYS, after=False, params=params, owner_tags=[tag])
+    listed = [(r["memory_key"], int(r["total"])) for r in run(setup, sql, params)]
+    assert listed == [("decision:3", 1)]

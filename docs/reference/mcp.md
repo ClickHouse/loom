@@ -1331,24 +1331,24 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 118,415 | 118.4 | 29,603 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,559 | 36.6 | 9,139 |
-| `coding`, `standard` | 24 | 42,452 | 42.5 | 10,613 |
-| `coding`, `compact` | 24 | 29,718 | 29.7 | 7,429 |
-| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,003 | 16.0 | 4,000 |
-| `coding`, `plugin` | 21 | 26,811 | 26.8 | 6,702 |
+| `core`, `full` | 9 | 118,472 | 118.5 | 29,618 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,607 | 36.6 | 9,151 |
+| `coding`, `standard` | 24 | 42,500 | 42.5 | 10,625 |
+| `coding`, `compact` | 24 | 29,722 | 29.7 | 7,430 |
+| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,007 | 16.0 | 4,001 |
+| `coding`, `plugin` | 21 | 26,815 | 26.8 | 6,703 |
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
-| `coding`, `plugin`, `mode=code` | 14 | 16,071 | 16.1 | 4,017 |
+| `coding`, `plugin`, `mode=code` | 14 | 16,075 | 16.1 | 4,018 |
 | `recall`, `standard` | 2 | 1,236 | 1.2 | 309 |
 | `atomic`, `standard` | 11 | 25,918 | 25.9 | 6,479 |
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 54 | 74,768 | 74.8 | 18,692 |
-| `assistant`, `standard` | 39 | 73,639 | 73.6 | 18,409 |
-| `all`, `standard` | 89 | 154,611 | 154.6 | 38,652 |
+| `readonly`, `standard` | 54 | 74,799 | 74.8 | 18,699 |
+| `assistant`, `standard` | 39 | 73,646 | 73.6 | 18,411 |
+| `all`, `standard` | 89 | 154,642 | 154.6 | 38,660 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
-| `coding+context`, `standard` | 26 | 51,599 | 51.6 | 12,899 |
+| `coding+context`, `standard` | 26 | 51,647 | 51.6 | 12,911 |
 
 Other combinations of the selectors:
 
@@ -1357,20 +1357,20 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 20,571 | 20.6 | 5,142 |
 | `tasks`, `compact` | 16 | 14,421 | 14.4 | 3,605 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
-| `readonly`, `compact` | 54 | 57,626 | 57.6 | 14,406 |
+| `readonly`, `compact` | 54 | 57,657 | 57.7 | 14,414 |
 | `assistant`, `compact` | 39 | 58,777 | 58.8 | 14,694 |
-| `all`, `compact` | 89 | 114,444 | 114.4 | 28,611 |
+| `all`, `compact` | 89 | 114,475 | 114.5 | 28,618 |
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
-| `coding+context`, `compact` | 26 | 39,550 | 39.5 | 9,887 |
-| `all`, `full` | 89 | 742,387 | 742.4 | 185,596 |
-| `coding+tracker`, `standard` | 34 | 53,510 | 53.5 | 13,377 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 177,482 | 177.5 | 44,370 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,639 | 97.6 | 24,409 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,272 | 44.3 | 11,068 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 178,517 | 178.5 | 44,629 |
-| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,697 | 26.7 | 6,674 |
-| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,957 | 16.0 | 3,989 |
+| `coding+context`, `compact` | 26 | 39,554 | 39.6 | 9,888 |
+| `all`, `full` | 89 | 743,050 | 743.0 | 185,762 |
+| `coding+tracker`, `standard` | 34 | 53,558 | 53.6 | 13,389 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 177,561 | 177.6 | 44,390 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,718 | 97.7 | 24,429 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,320 | 44.3 | 11,080 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 178,596 | 178.6 | 44,649 |
+| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,701 | 26.7 | 6,675 |
+| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,961 | 16.0 | 3,990 |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: mcp_footprint -->
@@ -1427,7 +1427,8 @@ its own line before the rest. Score components, explanations, retrieval plans an
 costs, hashes and empty fields are dropped. What a live source returned is not trimmed:
 the `rows` of a `live.query` call and a table's `constants`, and the `rows` of an
 entity's live read under `fresh`, keep a column named as a dropped field and an empty
-cell. **Why:** some clients hand `structuredContent` to the model as well as the text
+cell. A table that names each column as an object keeps its `rows` when they are empty.
+**Why:** some clients hand `structuredContent` to the model as well as the text
 block, and the full diagnostic shape costs several thousand tokens for a short answer.
 `explain: true` on the call returns the full shape. Every read result fits its reply
 budget: at most `mcp_reply_max_chars` characters (48,000 by default), less when the call
@@ -1537,7 +1538,9 @@ the full body is present, Loom can omit a short name already in the qualified
 name and a signature already in the source declaration.
 
 A `loom_code_search` reply lists places (path, span, definition, `reason` and
-matching lines) within 600 estimated tokens, without `next_cursor`. Pass
+matching lines) within 600 estimated tokens, without `next_cursor`. A question
+about one named function can spend the same budget on its body or an excerpt
+around a matching statement while keeping the other locations. Pass
 `bodies: "auto"` for source and paging
 ([search replies over MCP](../features/code-index/operations.md#search-replies-over-mcp)).
 

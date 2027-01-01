@@ -6,11 +6,12 @@ x's correction drawn from `P` alone, of the outcome or of a people field (the du
 is the decision's next version in the mirror, with no copy anywhere else: x and l read it,
 and r, who reads `eng` but is not on `P`'s list, reads no decision before or after. Its dry
 run, sent first, answers the decision as it stands and changes no row, record, review,
-label set, item set or run read. Once x also
-read `Q`, the correction and its dry run are refused 422 `derived_from_mirror`, naming
-`Q` to x, whom its list admits, and write nothing; `dry_run` with another action is
-refused before anything is written. The cases read the stored rows from ClickHouse, so
-they skip under the Postgres authority, as `served` does.
+label set, item set or run read: a dry run records x's read of `P` when its items are
+recorded, as any read does, and x's read of `P` is recorded already. Once x also read `Q`,
+the correction and its dry run are refused 422 `derived_from_mirror`, naming `Q` to x, whom
+its list admits, and write nothing; `dry_run` with another action is refused before
+anything is written. The cases read the stored rows from ClickHouse, so they skip under the
+Postgres authority, as `served` does.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import pytest
 
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.api.models_decision import DecisionRecordInput
+from server.memory.app import run_reads
 from server.memory.app.decision import handle_decision_record
 from server.memory.app.provenance import acting_as
 from server.memory.domain.decision_provenance import DecisionProvenance
@@ -51,7 +53,7 @@ CORRECTED_TAIL = "until the audit closes"
 DUE = "2027-03-31"
 
 # What a dry run leaves as it was: each live row of the decision's key, its records and its
-# review records, then the org's label sets, item sets and run reads.
+# review records, the org's label sets and item sets, and its run reads (`_READS`).
 _KEYED = {
     "rows": "SELECT namespace, user_id, version, value FROM loom.memory FINAL"
     " WHERE org = {org:String} AND memory_key = {key:String} ORDER BY namespace, user_id",
@@ -63,8 +65,14 @@ _KEYED = {
 _COUNTED = {
     "label_sets": "SELECT count() AS n FROM loom.label_sets WHERE org = {org:String}",
     "item_sets": "SELECT count() AS n FROM loom.label_item_sets WHERE org = {org:String}",
-    "run_reads": "SELECT count() AS n FROM loom.run_reads WHERE org = {org:String}",
 }
+# The org's run reads, each once by run key, kind, namespace and item. A dry run records x's
+# read of `P` when its items are recorded, as any read does: x's read of `P` under x's
+# writer key, in whatever context, which the state holds already.
+_READS = (
+    "SELECT DISTINCT run_key, kind, namespace, item FROM loom.run_reads"
+    " WHERE org = {org:String} ORDER BY run_key, kind, namespace, item"
+)
 _FRESH = " SETTINGS select_sequential_consistency = 1"
 
 
@@ -101,12 +109,14 @@ async def _mined(w: PerItemWorld) -> tuple[str, str]:
 
 
 async def _state(w: PerItemWorld, key: str) -> dict[str, list[dict[str, Any]]]:
-    """What a dry run must leave as it was (`_KEYED`, `_COUNTED`), read past every write."""
+    """What a dry run must leave as it was (`_KEYED`, `_COUNTED`, `_READS`), read past
+    every write."""
     state: dict[str, list[dict[str, Any]]] = {}
     for name, sql in _KEYED.items():
         state[name] = list(await w.store.query_all(sql + _FRESH, {"org": w.org, "key": key}))
     for name, sql in _COUNTED.items():
         state[name] = list(await w.store.query_all(sql + _FRESH, {"org": w.org}))
+    state["run_reads"] = list(await w.store.query_all(_READS + _FRESH, {"org": w.org}))
     return state
 
 
@@ -134,12 +144,16 @@ async def _by_id(w: PerItemWorld, who: str, memory_id: str) -> dict[str, Any]:
 
 async def test_a_correction_drawn_from_its_own_item_is_the_next_version_for_its_lists_readers(
     writes: Writes,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a correction drawn only from the decision's own item is refused, stored
     anywhere but the decision's row in the mirror, kept in the reviewer's scope, or served
     to a reader of the collection the item's list leaves out; or when its dry run answers
     otherwise than the decision as it stands, or changes a row, a record, a review, a label
-    set, an item set or a run read."""
+    set, an item set or a run read other than x's read of `P`, which it records again."""
+    # Reads record their items, as on a fleet that runs this build, so the dry run records
+    # x's read of `P` on every run: this process sends no heartbeat, which would say so.
+    monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
     w = writes.w
     key, mid = await _mined(w)
     await writes.read(w.item_p)

@@ -36,7 +36,10 @@ as stored through the authority's own insert, its search documents and chunks th
 their writers, its proposals, then the rows no other writer owns, each counted against the
 source's, its edges (`server/memory/store/decision_moves.py`) and, last, its records
 (`records.copy_records`, whose checks run before anything is written), so a move stopped
-partway holds no record at the target. The lineage link set is then sent under the
+partway holds no record at the target. The label of a change request's labelled ask is
+recorded at the target before the ask is copied, or, for one filed while the copy ran,
+right after the copy wrote it (`_carry_ask_labels`), so an erasure that reaches the label
+there finds the copy as it finds the ask. The lineage link set is then sent under the
 decision's new owner, with the scope links it held, and the decision purge removes every
 row of the key in the source namespace; its deletes run only while the source's head
 stands at the newest version the copy read, checked inside the fence that holds the key's
@@ -72,10 +75,12 @@ from typing import Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
 
-from server.core import pg
+from server.auth.namespace_labels import LabelStateUnavailable
+from server.core import label_scope, pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.errors import OverloadedError
+from server.core.naming import shadow_of
 from server.knowledge.app import document_state
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, mirror_uri_suffix
 from server.memory.app import (
@@ -83,6 +88,7 @@ from server.memory.app import (
     decision_gates,
     decision_lineage_links,
     decision_purge,
+    labels,
     records,
 )
 from server.memory.app import decision_lineage_write as placing
@@ -90,12 +96,15 @@ from server.memory.app.decision_lineage import decision_frozen_reason, memory_ke
 from server.memory.app.decision_review import review_lease
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.provenance import acting_as, writer_actor
+from server.memory.domain import labels as label_rules
+from server.memory.domain.change_requests import AskLabel
 from server.memory.domain.decision_lineage_links import NONE_MOVED, ScopeLink
 from server.memory.domain.decision_removal import DocRef
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
+    MOVED_CAUSE,
     SUPPORTING_STATES,
     LineageEdge,
     MemoryKey,
@@ -108,6 +117,7 @@ from server.memory.domain.trust import row_content_sha256
 from server.memory.store import (
     MemoryRow,
     build_memory_version_row,
+    change_requests,
     decision_sources,
     fetch_version_rows,
     insert_embedding_rows,
@@ -210,7 +220,12 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
     ),
     "loom.memory_chunks": ("copied", "a long value's chunks, by insert_content_rows"),
     "loom.memory_doc_stats": ("copied", "lexical statistics, by key"),
-    "loom.memory_reinforcement": ("copied", "the reinforcement row, by key"),
+    "loom.memory_folds": ("copied", "the folded rows, by key"),
+    "loom.memory_reinforcement": (
+        "dropped",
+        "the reinforcement row an older build folds into and reads, by key; this build reads"
+        " the folded rows",
+    ),
     "loom.entity_type_rows": (
         "dropped",
         "graph rows of the namespace's entities, built again by the decision's next write;"
@@ -237,7 +252,10 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
     "loom.derived_facts": ("dropped", "facts derived from the value, as entity_type_rows"),
     "loom.memory_code_links": ("copied", "code links, by memory id"),
     "loom.memory_event_refs": ("copied", "event references, by memory id"),
-    "loom.memory_change_requests": ("copied", "what agents asked to change, by memory id"),
+    "loom.memory_change_requests": (
+        "copied",
+        "what agents asked to change, by memory id, each ask's label recorded at the target",
+    ),
     "loom.memory_instruction_refs": ("copied", "instruction references, by memory id"),
     "loom.memory_belief_sources": ("copied", "belief sources, by memory id"),
     "loom.code_answers": ("dropped", "cached answers, answered again on demand"),
@@ -258,7 +276,8 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
     "loom.memory": ("copied", "every version, by insert_memory_versions"),
     "loom.decision_sources": (
         "copied",
-        "every edge, its scope set as the records', after every row but the records",
+        "every edge but a deleted one, its scope set as the records', after every row but"
+        " the records",
     ),
 }
 
@@ -870,7 +889,7 @@ async def _edges_deleted(edges: Mapping[str, list[LineageEdge]]) -> set[str]:
     left: set[str] = set()
     for memory_key, of_key in sorted(edges.items()):
         written = await decision_sources.set_edge_state(
-            of_key, state="deleted", cause="moved", pass_id=_PASS
+            of_key, state="deleted", cause=MOVED_CAUSE, pass_id=_PASS
         )
         if written != len(of_key):
             left.add(memory_key)
@@ -993,16 +1012,20 @@ async def require_delivered(
     memory_key: str,
     memory_ids: Collection[str],
     versions: Collection[int],
+    *,
+    before: int | None = None,
 ) -> None:
     """OverloadedError while the Postgres authority's journal holds a version of the
     extractor's key in `namespace`, under one of `memory_ids`, that `versions`, read from
-    ClickHouse, lack: a judgment or a copy of the key's versions waits for it to be
-    delivered. Nothing to wait for under ClickHouse alone."""
+    ClickHouse, lack, and that is older than `before` when given: a judgment or a copy of
+    the key's versions waits for it to be delivered. Nothing to wait for under ClickHouse
+    alone."""
     if not pg.enabled():
         return
     key = (org, *extractor_key(namespace, memory_key))
     journal = await pg_memory.key_versions(key, sorted(memory_ids))
-    if {v.version for v in journal}.difference(versions):
+    missing = {v.version for v in journal}.difference(versions)
+    if any(before is None or v < before for v in missing):
         raise OverloadedError("a version of the decision is not in ClickHouse yet")
 
 
@@ -1077,13 +1100,20 @@ async def _copy_keyed(
 ) -> None:
     """The keyed copies of the key at `to_key`, the edges after them and only once every
     other one wrote whole (`store.copy_rows`): RuntimeError naming what wrote short, so no
-    edge stands at the target beside rows written short."""
+    edge stands at the target beside rows written short. The label of each labelled ask of
+    a change request is recorded under the target before the copy (`_carry_ask_labels`).
+    Filing an ask (`memory.suggest_change`) takes no lease, so the target's labelled asks
+    are read after it, and the label of one filed since the first read is recorded then."""
     with decision_reads(), own_write_reads():
+        first = frozenset(await change_requests.labelled_asks(org, from_store, ids))
+        await _carry_ask_labels(org, first, from_store=from_store, to_store=to_store)
         short = await store.copy_rows(
             org, memory_key, ids, from_namespace=from_store, to_namespace=to_store, to_key=to_key
         )
         if short:
             raise RuntimeError(f"copies written short: {', '.join(short)}")
+        at_target = frozenset(await change_requests.labelled_asks(org, to_store, ids))
+        await _carry_ask_labels(org, at_target - first, from_store=from_store, to_store=to_store)
         if not await store.copy_edges(
             org,
             memory_key,
@@ -1093,6 +1123,49 @@ async def _copy_keyed(
             scope=scope,
         ):
             raise RuntimeError("edges written short")
+
+
+async def _carry_ask_labels(
+    org: str, asks: Iterable[AskLabel], *, from_store: str, to_store: str
+) -> None:
+    """Record under `to_store` the label of each of `asks` (`labels.record_carried`): its
+    label set under the target's shadow and its removal entries in the target's summary,
+    as the ask's own write recorded them under `from_store`. An erasure of a namespace the
+    label names, or of the person it holds, then finds the copy as it finds the source's
+    ask. Raises what a label read or write raises."""
+    for ask in sorted(asks):
+        label = await _ask_label_set(org, ask, from_store=from_store, to_store=to_store)
+        if label is not None:
+            await labels.record_carried(org, to_store, label, actor=writer_actor("-"))
+
+
+async def _ask_label_set(
+    org: str, ask: AskLabel, *, from_store: str, to_store: str
+) -> label_rules.LabelSet | None:
+    """The label `ask` carries, with the items of its label set in `from_store`'s shadow.
+    None for one whose set only `to_store`'s shadow holds: an ask filed at the target on a
+    copy there, whose own write recorded its label (LabelStateUnavailable when neither
+    shadow holds the set)."""
+    items: tuple[label_scope.ItemRef, ...]
+    item_set, items = 0, ()
+    if ask.label_set_id:
+        try:
+            item_set, items = await labels.items_of_set(
+                org, shadow_of(from_store), ask.label_set_id
+            )
+        except LabelStateUnavailable:
+            await labels.items_of_set(org, shadow_of(to_store), ask.label_set_id)
+            return None
+    entries, removed = label_rules.row_label(ask.columns)
+    return label_rules.LabelSet(
+        entries,
+        removed,
+        label_rules.NOT_COMPUTED,
+        label_rules.NOT_COMPUTED,
+        checked=False,
+        items=items,
+        item_set_id=item_set,
+    )
 
 
 async def _blacklisted(org: str, memory_key: str, *, from_store: str, to_store: str) -> bool:
@@ -1259,7 +1332,7 @@ async def _purge(
                 [extractor_key(namespace, k) for k in left],
                 identity=purge_store.EXTRACTOR,
                 lineage=True,
-                cause="moved",
+                cause=MOVED_CAUSE,
                 pass_id=_PASS,
                 vectors="now",
                 held_at=held,
@@ -1283,10 +1356,16 @@ async def _purge(
     return confirmed, stale
 
 
-async def _audit_moved(org: str, to_store: str, from_store: str, moved: Mapping[str, str]) -> None:
-    """The hash-only audit row of each confirmed move (the key it was moved to -> its
-    memory id)."""
-    for memory_key, memory_id in sorted(moved.items()):
+async def _audit_moved(
+    org: str, to_store: str, from_store: str, moved: Mapping[str, MemoryRow]
+) -> None:
+    """The hash-only audit row of each confirmed move (the key it was moved to -> the
+    decision's head as the move read it). A move copies the decision's label columns, so
+    each row carries the label of that head as stored in `to_store`
+    (`decision_current.audit_version`): a narrowing moves a collection's decision into the
+    mirror with its label, and a widening moves it back, where a finished move's retry
+    (`_finish_gone`) writes nothing a note reaches."""
+    for memory_key, head in sorted(moved.items()):
         await decision_current.audit_version(
             org,
             to_store,
@@ -1294,8 +1373,9 @@ async def _audit_moved(org: str, to_store: str, from_store: str, moved: Mapping[
                 "memory_key": memory_key,
                 "action": "moved",
                 "from_namespace": from_store,
-                "memory_id": memory_id,
+                "memory_id": str(head.memory_id),
             },
+            row={**label_scope.carried(head), "namespace": to_store},
         )
 
 
@@ -1416,7 +1496,7 @@ async def _move_held(
         org,
         to_store,
         from_store,
-        {at[k]: str(todo[k].memory_id) for k in sorted(confirmed)},
+        {at[k]: todo[k] for k in sorted(confirmed)},
     )
     return out, undo + sorted(stale)
 
@@ -1512,7 +1592,7 @@ async def _finish_gone(
             org,
             to_store,
             from_store,
-            {at[k]: str(landed[k].memory_id) for k in sorted(confirmed)},
+            {at[k]: landed[k] for k in sorted(confirmed)},
         )
     return out
 

@@ -473,7 +473,7 @@ def _two_commits(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> tuple[Any, A
     monkeypatch.setattr(code_backfill, "_backfill_head", _head)
     monkeypatch.setattr(code_backfill, "_backfill_paths", _paths)
     monkeypatch.setattr(code_backfill, "_held_batch", _batch)
-    monkeypatch.setattr(code_backfill, "_retire_orphan_contracts", _no_orphans)
+    monkeypatch.setattr(code_backfill, "_retire_orphan_facets", _no_orphans)
     return store, plan, rows
 
 

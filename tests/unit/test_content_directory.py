@@ -23,7 +23,14 @@ from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_load, content_placement, grant_cache, naming
+from server.core import (
+    ch_errors,
+    content_directory,
+    content_load,
+    content_placement,
+    grant_cache,
+    naming,
+)
 from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import (
     KIND,
@@ -780,7 +787,10 @@ SEARCH = "search.internal:8443"
 
 
 def _warehouse_row(
-    services: list[str], replicas: tuple[int, int] = (1, 1), cloud_service: str = ""
+    services: list[str],
+    replicas: tuple[int, int] = (1, 1),
+    cloud_service: str = "",
+    writer_replicas: int = 1,
 ) -> dict[str, Any]:
     least, most = replicas
     return {
@@ -789,6 +799,7 @@ def _warehouse_row(
         "search_replicas_min": least,
         "search_replicas_max": most,
         "cloud_service": cloud_service,
+        "writer_replicas": writer_replicas,
     }
 
 
@@ -844,6 +855,43 @@ async def test_register_warehouse_refuses(
     assert conn.inserted == []
 
 
+class _Replicas(_Conn):
+    """A connection whose one warehouse row is `w1`'s, recording the writer replicas set."""
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        if sql.startswith("UPDATE loom.content_warehouses SET writer_replicas = $2"):
+            self.inserted.append(args)
+            return args[0] if args[0] == "w1" else None
+        return await super().fetchval(sql, *args)
+
+
+async def test_a_warehouse_records_how_many_replicas_its_writer_service_runs() -> None:
+    """Fails when the count is not written, the registry's generation is not bumped so
+    processes keep the old count, or the registry does not read it back."""
+    conn = _Replicas()
+    w = content_directory.Writing(conn)
+    await content_directory.set_writer_replicas(w, "w1", 2)
+    assert conn.inserted == [("w1", 2)] and w.notices
+    read = content_directory._warehouse(_warehouse_row([WRITER, SEARCH], writer_replicas=2))
+    assert read == Warehouse("w1", WRITER, SEARCH, writer_replicas=2)
+    # A warehouse is registered with one, which waits for no replica.
+    assert Warehouse("w1", WRITER, SEARCH).writer_replicas == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "replicas", "refusal"),
+    [("w1", 0, "at least 1"), ("w2", 2, "not registered")],
+)
+async def test_the_writer_replicas_refuse_fewer_than_one_and_an_unregistered_warehouse(
+    name: str, replicas: int, refusal: str
+) -> None:
+    conn = _Replicas()
+    w = content_directory.Writing(conn)
+    with pytest.raises(ShardRefused, match=refusal):
+        await content_directory.set_writer_replicas(w, name, replicas)
+    assert not w.notices
+
+
 @pytest.mark.parametrize("services", [[], [WRITER], [WRITER, SEARCH, "other.internal:8443"]])
 def test_a_registry_row_without_exactly_two_services_raises(services: list[str]) -> None:
     with pytest.raises(ValueError):
@@ -871,13 +919,39 @@ def test_a_single_service_warehouse_serves_both_roles_from_its_one_endpoint() ->
         assert content_directory.search_route(shard, one) == route
 
 
+def _refused_for_its_endpoint(e: BackendUnavailableError) -> None:
+    """The error of a service that does not answer (a request answers 503), whose cause
+    tells a step that waits for one (`ch_errors.shard_cause`) that this one will not answer
+    later either."""
+    assert e.status_code == 503
+    cause = ch_errors.shard_cause(e)
+    assert isinstance(cause, ShardRefused)
+    assert "'no-port'" in str(cause)
+    assert not ch_errors.no_answer(cause)
+
+
 @pytest.mark.parametrize("route", [content_directory.writer_route, content_directory.search_route])
 def test_a_service_with_no_host_port_endpoint_refuses_its_statements(
     route: Callable[[Shard, Warehouse], tuple[str, int, str]],
 ) -> None:
     with pytest.raises(BackendUnavailableError, match="host:port") as e:
         route(_shard(1), Warehouse("w1", "no-port", "no-port"))
-    assert e.value.status_code == 503
+    _refused_for_its_endpoint(e.value)
+
+
+async def test_a_client_of_a_service_with_no_host_port_endpoint_refuses_as_its_routes_do(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def get_warehouse(name: str) -> Warehouse:
+        return Warehouse(name, "no-port", "no-port")
+
+    monkeypatch.setattr(content_directory, "get_warehouse", get_warehouse)
+    with pytest.raises(BackendUnavailableError, match="host:port") as e:
+        await content_directory.warehouse_client("w1")
+    _refused_for_its_endpoint(e.value)
+    with pytest.raises(BackendUnavailableError, match="host:port") as e:
+        await content_directory.endpoint_client("no-port")
+    _refused_for_its_endpoint(e.value)
 
 
 class _Endpoint:
@@ -1283,6 +1357,7 @@ CALLER_ROLES = {
     ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
     ("server/erasure/app/content_compaction.py", "compact_shard"): "writer",
     ("server/erasure/app/content_compaction.py", "_bounds"): "writer",
+    ("server/erasure/app/content_compaction.py", "rewrite_shard"): "writer",
     ("server/erasure/app/content_retired_purge.py", "purge_shard"): "writer",
     ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
     ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
@@ -1311,6 +1386,7 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_move.py", "_open"): "writer",
     # The source writer service's endpoint, which the target reads it at.
     ("server/knowledge/app/content_move.py", "_reach"): "writer",
+    ("server/knowledge/app/content_recount.py", "_shard_marked"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
     ("server/knowledge/app/content_recount.py", "_unembedded_marks"): "writer",
     ("server/knowledge/app/content_metering.py", "meter_shard"): "writer",
@@ -1333,8 +1409,9 @@ CALLER_ROLES = {
     ("server/knowledge/app/org_lists.py", "_code_rows"): "writer",
     ("server/knowledge/app/org_lists.py", "_count"): "writer",
     ("server/knowledge/app/org_lists.py", "_drop_left"): "writer",
-    ("server/knowledge/app/org_lists.py", "_drop_model"): "writer",
     ("server/knowledge/app/org_lists.py", "_sample"): "writer",
+    # The restored namespaces' org list rows on their other shards.
+    ("server/knowledge/app/org_lists.py", "after_shard_restore"): "writer",
     ("server/knowledge/app/org_lists.py", "relist"): "writer",
     ("server/knowledge/app/org_lists.py", "space_deleted"): "writer",
     ("server/knowledge/app/org_lists.py", "train"): "writer",

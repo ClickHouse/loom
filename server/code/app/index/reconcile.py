@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from server.code.app.index.dependents import DependentsResult
     from server.code.app.index.ingest_stats import FileIngestStats
     from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.app.index.round_reads import RoundReads
 
 logger = logging.getLogger("loom.code_index.reconcile")
 
@@ -679,7 +680,7 @@ async def _heal_rounds(
         _close_round(out, head, reads, batch)
 
 
-def _close_round(out: HealResult, head: str, reads: Any, batch: list[str]) -> None:
+def _close_round(out: HealResult, head: str, reads: RoundReads, batch: list[str]) -> None:
     if reads.unwritten:
         out.errors += 1
         out.lost_rounds += 1

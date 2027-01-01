@@ -76,7 +76,7 @@ from server.memory.app.instructions import (
     normalise_repo,
     resolve_namespaces,
 )
-from server.memory.app.reinforcement import fetch_reinforcement
+from server.memory.app.reinforcement import fetch_folds
 from server.memory.domain import served_label
 from server.memory.domain.event_refs import EventFlag, phrase
 from server.memory.domain.instruction_lines import (
@@ -756,19 +756,19 @@ class _Planner:
         self.scanned.truncated |= len(self.auto) > HEAD_POOL
 
     async def _read_helped(self, memories: list[_Memory]) -> dict[Key, int]:
-        """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: a
-        row folded for another memory of the key, in another session, is not its own."""
+        """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: the
+        fold's row of that memory under the name it is stored in, never one of another copy
+        of its key, in another session, under the other name or under other labels. A
+        pinned memory ranks by its write's count."""
         helped = {m.key: m.reinforcement for m in memories}
-        unpinned = [m for m in memories if not m.pinned]
-        folded = await fetch_reinforcement(
-            get_client(),
-            org=self.org,
-            namespaces=[m.namespace for m in unpinned],
-            memory_keys=[m.memory_key for m in unpinned],
-        )
-        for m in unpinned:
-            hit = folded.get((m.namespace, m.agent, m.user_id, m.memory_key))
-            if hit is not None and hit.memory_id == m.memory_id:
+        ranked = {
+            (m.namespace, m.agent, m.user_id, m.memory_key, m.memory_id): m
+            for m in memories
+            if not m.pinned
+        }
+        folded = await fetch_folds(get_client(), org=self.org, keys=ranked)
+        for own, hit in folded.items():
+            if (m := ranked.get(own)) is not None:
                 helped[m.key] = max(m.reinforcement, hit.score)
         return helped
 
@@ -1275,10 +1275,11 @@ class _Planner:
         """The rules' vectors, then the startup lines': one call per namespace the rules are
         stored in, which an org's embedding route judges by that namespace and its rows'
         label removals, as it judged their writes (`document_vectors`). The startup lines,
-        the client's own text, are judged as text of the first rule's namespace (its target,
-        for a rule stored in a derived shadow) and go in that namespace's call, alone when
-        no rule is stored there. The calls run together, within one timeout."""
-        first = target_of(rules[0].memory.namespace)
+        the client's own text, are judged as text of the plan's first namespace, the first
+        the request names, and go in its call, alone when no rule is stored there: which
+        route carries them never turns on how the rules rank. The calls run together,
+        within one timeout."""
+        first = self.namespaces[0]
         stored: dict[str, list[int]] = {first: []}
         for i, rule in enumerate(rules):
             stored.setdefault(rule.memory.namespace, []).append(i)
@@ -1400,7 +1401,7 @@ class _Planner:
             # A derived shadow has no directory row: its target is the one a caller owns.
             namespace_is_own(self.org, target_of(ns)),
             served_days_of(
-                self.org, ns, [e.memory_id for e in entries], window_days=SERVED_WINDOW_DAYS
+                self.org, [(ns, e.memory_id) for e in entries], window_days=SERVED_WINDOW_DAYS
             ),
         )
         for entry in entries:

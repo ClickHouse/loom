@@ -431,9 +431,9 @@ async def extractors_due(
     most `limit` of them. The kind's listing role already asked the caller for admin, the
     role that labels samples; every admin is answered the same, from the labels alone, so
     a version leaves the list at the read after it passes. An entry names the version as
-    `<source>/<id>@<version>`, why it waits (`too_few_labels`, `below_floor` or
-    `undecided`) and the correct labels that would promote it, and waits since its
-    profile was last applied."""
+    `<source>/<id>@<version>` and why it waits, its verdict (`below_floor` or
+    `undecided`), with no count of its labels (`link_audits.due_label`), and waits since
+    its profile was last applied."""
     # Imported here: the audit reads links, whose readers import the source handlers.
     from server.knowledge.app import link_audits
 
@@ -599,9 +599,12 @@ async def stale_sections(
 ) -> tuple[int, bool, list[Entry]]:
     """The namespace's document sections with an open mark that alarms (one whose open
     parts are all back to the text is left out): the count up to `STALE_COUNT_CAP`, and
-    at most `limit` of them, the oldest alarm first. Every reader of the namespace is
-    answered the same by this read, and `masked_for_request` then masks each label for
-    the request. An entry holds the document's address, the mark's id and worst
+    at most `limit` of them, the oldest alarm first. Both statements read the marks
+    under the namespace's own name of the documents the request's label condition admits
+    (`document_marks.open_count`, `open_oldest`), so a document the caller's labels hide
+    takes no place of the count or the page, and every reader of the namespace under one
+    label scope is answered the same by this read; `masked_for_request` then masks each
+    label for the request. An entry holds the document's address, the mark's id and worst
     state, and the section's address; no commit, author, path or name of the code. That
     address spells headings, so an entry that quotes one names the copied class they are
     read by (`_heading_class`), by which a reader fences the label: the live document's

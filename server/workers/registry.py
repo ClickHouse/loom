@@ -676,6 +676,17 @@ _WORKERS: tuple[_Worker, ...] = (
         60,
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Always on: once every live process stores an operand's content hash, deletes the
+    # operands stated beside redacted text, a page of keys at a time; once its walk has
+    # passed, a pass reads the newest beat of a process that stores none and the store's
+    # clock, and nothing else.
+    _Worker(
+        "redacted_operand_sweep",
+        "server.memory.workers.redacted_operands",
+        None,
+        60,
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     # Always on: pairs name-only entity mentions and records that share a name or a reused
     # key with candidate records, as suggestions for a namespace admin; it writes once
     # every live replica holds the suggestion table. A pass that left a namespace a full
@@ -1185,9 +1196,11 @@ _WORKERS: tuple[_Worker, ...] = (
     # Rewrites content shards' parts without the rows deletes masked, removes erased heads
     # past their evidence window and recomputes the centres of slices with an erased version
     # (Postgres authority: content shards): a look every 600 s; a pass starts once a
-    # `content_compaction_interval_hours`, and a shard whose run failed runs at each look.
-    # A shard's rewrite of its masked parts waits for its compaction bound
-    # (`compaction_bound.due`).
+    # `content_compaction_interval_hours`, a shard whose run failed runs again whole at each
+    # look, and a shard whose rewrite waits for a writer replica runs its rewrite alone at
+    # each look. A shard's rewrite of its masked parts waits for its compaction bound
+    # (`compaction_bound.due`), and while a writer replica is down for up to one interval
+    # past it (`compaction_bound.overdue`).
     _Worker(
         "content_compaction",
         "server.erasure.workers.content_compaction",
@@ -1754,6 +1767,10 @@ ORG_FREE_WORKERS: dict[str, str] = {
     ),
     "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
     "delete_version_check": "finishes deletes their writers asked for",
+    "redacted_operand_sweep": (
+        "deletes the operands stated beside redacted text, which its redaction asked for: "
+        "a deletion"
+    ),
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
     "worker_account_link_sweep": "undoes account links that did not complete: a deletion",
     "knowledge_retired_purge": (

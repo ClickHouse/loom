@@ -31,7 +31,7 @@ from server.core import (
     pg,
     request_work,
 )
-from server.core.background import gather_or_cancel
+from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.ch import CHClient, get_client
 from server.core.cursors import (
     decode_bound_cursor,
@@ -52,7 +52,7 @@ from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
 from server.core.read_envelope import NextCall
-from server.core.repo_base import query_all_sliced
+from server.core.repo_base import _CHClient, query_all_sliced
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import (
@@ -102,9 +102,18 @@ from server.memory.app.provenance import writer_actor
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.search.evidence_support import key_support_count
-from server.memory.app.upstream_worklist import dependents_total
+from server.memory.app.upstream_worklist import (
+    counted_edges_into,
+    dependents_total,
+    held_dependents,
+)
 from server.memory.domain import protection, trust
-from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
+from server.memory.domain.decision_schema import (
+    SCHEMA_NAME,
+    is_decision,
+    is_decision_key,
+    without_people_tags,
+)
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
@@ -379,16 +388,20 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     (`verified_summary_page`, which reads its source rows), and a link only beside the items
     at both its ends (`link_ends.unserved_ends`, which reads their rows and the digests of
     the sessions they name). The key is checked first: one the label scope leaves out is
-    answered, before any other read, as one nothing names, `found` false and nothing listed
-    or counted. Each list of links then reads on past the links it leaves out, the two side
-    by side (`filled_pages.filled`). The evidence count counts the links of the live
-    memories at the key the request is served, and none of another row of the key
+    answered as one nothing names, `found` false and nothing listed or counted, after the
+    reads of such a key: each read sends its statements through a client that finds nothing
+    (`_FindsNothing`), so none reads on from a row it found, and the statements sent after
+    the key check are those of a key nothing names. Each list of links reads on past the
+    links it leaves out, the two side by side (`filled_pages.filled`). The evidence count
+    counts the distinct turns named by the live links of the live memories at the key the
+    request is served, and none of another row of the key
     (`evidence_support.key_support_count`). A decision key adds the resting documents'
     reads (the reverse link table's prefix, a readability read per namespace, the readable
     ones' heads, the listed ones' titles and, where a field class is hidden from the
     request, the item values of the titled ones). Like memory.export_evidence it reads the
     whole namespace: a request bound below it is refused, by the transports first
-    (`read_scope.honours_read_scope`)."""
+    (`read_scope.honours_read_scope`). With `dependents_only` it reads the key check and
+    the count alone (`_dependents_alone`)."""
     from server.core.ch import get_client as _get_client
     from server.memory.store.summary_pages import verified_summary_page
 
@@ -396,11 +409,15 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         raise AuthInsufficientError(
             "memory.backlinks reads the whole namespace; call it with a namespace-scoped token"
         )
-    # A key the caller is not served is answered as one nothing names, whatever links it
-    # has: its lists and counts would tell of it.
+    if input.dependents_only:
+        return MemoryBacklinksOutput(
+            memory_key=input.memory_key, dependents_total=await _dependents_alone(input)
+        )
+    ch: _CHClient = _get_client()
+    # A key the caller is not served is answered as one nothing names, whatever it holds:
+    # its lists and counts would tell of it, and so would an answer that stopped here.
     if input.memory_key in await unserved_ends(input.org, input.namespace, [input.memory_key]):
-        return MemoryBacklinksOutput(memory_key=input.memory_key)
-    ch = _get_client()
+        ch = _FindsNothing(ch)
     base = {"o": input.org, "n": input.namespace, "k": input.memory_key}
     lim = int(input.limit)
 
@@ -463,7 +480,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     if is_decision_key(input.memory_key):
         try:
             resting = await resting_documents(
-                input.org, input.namespace, [input.memory_key], cap=lim
+                input.org, input.namespace, [input.memory_key], cap=lim, ch=ch
             )
         except Exception as e:  # noqa: BLE001 — backlinks are best effort per part
             log.warning("memory.backlinks: resting documents not read: %s", e)
@@ -500,7 +517,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
             for r in links_out
         ],
         dependents_total=await dependents_total(
-            input.org, input.namespace, input.memory_key, scope=request_scope()
+            input.org, input.namespace, input.memory_key, scope=request_scope(), ch=ch
         ),
         evidence_count=evidence_count,
         related=[
@@ -517,13 +534,54 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     )
 
 
+class _FindsNothing:
+    """`ch` as the reads of `memory.backlinks` take it for a key the request is not served:
+    each statement goes out as it would and finds no row, so each read goes on as for a key
+    nothing names, and none reads on from a row it found (the other ends of its links, a
+    digest's sources, the sharing memories' classes, a dependent's versions, a resting
+    document's heads). A write goes out as it is."""
+
+    def __init__(self, ch: _CHClient) -> None:
+        self._ch = ch
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        await self._ch.query_one(sql, params)
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        await self._ch.query_all(sql, params, **kw)
+        return []
+
+    async def execute(self, sql: str, *args: Any, **kw: Any) -> int:
+        return await self._ch.execute(sql, *args, **kw)
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], *args: Any, **kw: Any) -> None:
+        await self._ch.insert(table, rows, *args, **kw)
+
+
+async def _dependents_alone(input: MemoryBacklinksInput) -> int:
+    """`dependents_total` of `memory.backlinks` with nothing else read: the key check and
+    the edges into the key side by side, then the versions at the edges' source keys for a
+    key the caller is served. A key it is not is counted 0, as the whole answer counts it,
+    and the edges read for it are dropped, so the statements sent are those of a key
+    nothing names, whose edges read finds none."""
+    unserved, edges = await gather_pair_or_cancel(
+        unserved_ends(input.org, input.namespace, [input.memory_key]),
+        counted_edges_into(input.org, input.namespace, input.memory_key),
+    )
+    if input.memory_key in unserved:
+        return 0
+    return await held_dependents(input.org, input.namespace, edges, scope=request_scope())
+
+
 def _link_at(row: dict[str, Any]) -> tuple[str, str, str]:
     """A backlinks link's place in its list, the cursor `operator_edges.key_links` reads
     past."""
     return str(row["created_at"]), str(row["memory_key"]), str(row["relation"])
 
 
-async def _key_classes(ch: CHClient, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
+async def _key_classes(ch: _CHClient, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
     """The class each of `keys` is listed with (`provenance.copied_of`): copied when any
     version under it in the namespace is (`graph_reads.KEY_CLASSES_SQL`). A key with no
     version is absent. A keyed read per form field's worth of keys: the graph statement
@@ -578,7 +636,9 @@ def _served_sha256(r: HistoryVersion) -> str:
 
 def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _MemoryHistoryRow:
     """`r` as memory.history lists it: its text as `guard` serves it, and the ids its
-    `conflict_with` holds among `readable`, those the caller may read."""
+    `conflict_with` holds among `readable`, those the caller may read. A revision listed
+    without its text of a key with a `high` version is listed without its people tags,
+    which name the owner and the decision maker as the text does."""
     import server.memory.store as memory_repo
 
     withheld = guard.withholds(r)
@@ -610,7 +670,7 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
         if r.status == "rejected" and text_served
         else None,
         conflict_with=[p for p in r.conflict_with if str(p) in readable],
-        tags=list(r.tags),
+        tags=list(r.tags) if text_served or not guard.high_key(r) else without_people_tags(r.tags),
         verified_at=r.verified_at,
         verified_by=r.verified_by,
         verified_sha256=r.verified_sha256,
@@ -727,9 +787,10 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     """Version history of one memory_key, newest-first, including
     tombstoned/redacted rows — the audit trail. Read from the append-only mirror
     loom.memory_versions; the RMT rows in loom.memory are not a history — a merge keeps only
-    the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows,
-    a write that answered at its commit among them, reads sequentially when the barrier
-    says so, and leaves out the versions the authority lost (`_lost_versions`).
+    the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows
+    that the caller's label scope admits, a write that answered at its commit among them,
+    reads sequentially when the barrier says so, and leaves out the versions the authority
+    lost (`_lost_versions`).
 
     `since` and `until` keep the revisions recorded in that period, and `cursor`
     continues below the last revision the page before covered. Every page passes the
@@ -815,7 +876,10 @@ async def _memory_history(
         user_id=input.user_id,
         session_id=input.session_id,
     )
-    sequential = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    sequential = await pg_validation.admit(
+        input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, scope=scope
+    )
     reach = input.limit
     lost: list[tuple[str, int]] = []
     while True:
@@ -1268,7 +1332,7 @@ async def live_heads(org: str, target: HistoryTarget) -> KeyHeads:
         _key_identity(org, target), target.memory_key, scope=WHOLE_NAMESPACE, strong=True
     )
     by_name = {head.namespace: head for head in heads}
-    (other,) = (n for n in naming.key_names(target.namespace) if n != target.namespace)
+    other = naming.other_key_name(target.namespace)
     return KeyHeads(by_name.get(target.namespace), by_name.get(other))
 
 
@@ -1776,7 +1840,7 @@ async def _kept_set_chunks(
     if not pg.enabled():
         return None
     ident = (namespace, agent, user_id, key)
-    heads = (await pg_memory.chunk_heads(org, [ident], servable=False)).get(ident, [])
+    heads = (await pg_memory.chunk_heads(org, [ident], servable=False))[0].get(ident, [])
     if not heads:
         return []
     reach = await memory_repo.set_chunk_count(org, namespace, agent, user_id, key)
@@ -1791,11 +1855,18 @@ async def _kept_set_chunks(
 
 async def _live_link_inputs(org: str, head: MemoryRow | None) -> str:
     """The inputs hash a code link made from the live head carries ('' with none)."""
-    from server.memory.app.code_link_reads import inputs_now
+    from server.memory.app.code_link_reads import head_of, inputs_now
     from server.memory.store import code_links
 
-    # in the head shape the link worker hashes, so the two can only agree
-    rows = await code_links.memory_heads(org, [head.memory_id]) if head is not None else []
+    if head is None:
+        return ""
+    # in the head shape the link worker hashes, so the two can only agree; where it is stored
+    at = code_links.stored_at(head_of(head))
+    rows = [
+        h
+        for h in await code_links.memory_heads(org, [head.memory_id])
+        if code_links.stored_at(h) == at
+    ]
     return inputs_now(org, rows[0]) if rows else ""
 
 

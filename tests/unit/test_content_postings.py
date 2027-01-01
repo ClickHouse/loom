@@ -6,6 +6,7 @@ The lexical leg's plan and the term statistics are in test_content_term_stats.py
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -13,7 +14,6 @@ import math
 import os
 import random
 import re
-import subprocess
 import sys
 from collections import Counter
 from dataclasses import replace
@@ -40,6 +40,7 @@ from server.knowledge.store import content_postings as store
 from server.knowledge.store import shard_writes
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.workers import leader, pass_context
+from tests._inner_run import run_inner
 from tests.unit import clickhouse_local
 
 KEY = bytes(range(16))
@@ -58,10 +59,16 @@ TEXTS = [
 ]
 
 
-def _rows(chunks: list[Chunk], *, group_index: int = 0) -> list[postings.Posting]:
-    return postings.postings(
+def _both(
+    chunks: list[Chunk], *, group_index: int = 0
+) -> tuple[list[postings.Posting], list[postings.Posting]]:
+    return postings.posting_rows(
         org_id=1, ns_id=2, doc_key=KEY, content_version=3, group_index=group_index, chunks=chunks
     )
+
+
+def _rows(chunks: list[Chunk], *, group_index: int = 0) -> list[postings.Posting]:
+    return _both(chunks, group_index=group_index)[0]
 
 
 def _terms(rows: list[postings.Posting]) -> list[postings.Posting]:
@@ -75,9 +82,8 @@ def test_term_ids_are_pinned_and_the_same_in_every_process() -> None:
         f"print([term_id(w) for w in {list(PINNED)!r}])"
     )
     env = {**os.environ, "PYTHONHASHSEED": "random"}
-    out = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True
-    )
+    out = run_inner([sys.executable, "-c", code], env=env)
+    assert out.returncode == 0, out.stdout + out.stderr
     assert out.stdout.strip() == str(list(PINNED.values()))
     assert postings.CORPUS_TERM not in {postings.term_id(w) for w in PINNED}
 
@@ -194,6 +200,72 @@ def test_a_postings_level_comes_from_its_own_chunk_alone() -> None:
     alone = _rows([Chunk(0, "alpha alpha beta")])
     beside = _rows([Chunk(0, "alpha alpha beta"), Chunk(1, " ".join(["gamma"] * 500))])
     assert [r for r in beside if r.chunk == 0] == alone
+
+
+def _pairs(chunks: list[Chunk], *, group_index: int = 0) -> list[postings.Posting]:
+    return _both(chunks, group_index=group_index)[1]
+
+
+def _paired(rows: list[postings.Posting]) -> dict[int, tuple[int, int, int]]:
+    return {r.term: (r.term_count, r.level, r.chunk_length) for r in rows}
+
+
+def test_a_chunks_pairs_are_its_adjacent_terms_once_short_words_are_dropped() -> None:
+    """'of' is no term, so it is dropped before pairing: 'season america' is a pair and no
+    pair holds 'of'. Each pair counts once, at the chunk's length in every word."""
+    rows = _pairs([Chunk(0, "The season of America ended")])
+    assert _paired(rows) == {
+        postings.term_id(p): (1, postings.level(1, 5), 5)
+        for p in ("the season", "season america", "america ended")
+    }
+    # No corpus row, and no pair's id is a word's: a word holds no space.
+    assert postings.CORPUS_TERM not in _paired(rows)
+    assert not {r.term for r in rows} & {r.term for r in _rows([Chunk(0, "the season of it")])}
+
+
+def test_a_pair_spans_the_contexts_last_term_and_the_texts_first() -> None:
+    rows = _pairs([Chunk(0, "numbers rose", "Quarterly report, q3")])
+    assert _paired(rows) == {
+        postings.term_id(p): (1, postings.level(1, 5), 5)
+        for p in ("quarterly report", "report numbers", "numbers rose")
+    }
+
+
+def test_a_held_empty_or_one_term_chunk_has_no_pairs() -> None:
+    held = ChunkMark(HELD, "ab" * 32, 1)
+    chunks = [
+        Chunk(0, "alpha beta", mark=held),
+        Chunk(1, "", "context words"),
+        Chunk(2, "alpha"),
+        Chunk(3, "alpha of it", "an"),
+    ]
+    assert _pairs(chunks) == []
+    # The one-term chunks have postings all the same.
+    assert {r.chunk for r in _rows(chunks)} == {2, 3}
+
+
+def test_a_repeated_pair_is_one_row_with_its_count_capped_as_a_terms() -> None:
+    rows = _pairs([Chunk(0, "alpha beta alpha beta")])
+    assert _paired(rows) == {
+        postings.term_id("alpha beta"): (2, postings.level(2, 4), 4),
+        postings.term_id("beta alpha"): (1, postings.level(1, 4), 4),
+    }
+    long = " ".join(["alpha beta"] * 70_000)
+    capped = {r.term: r.term_count for r in _pairs([Chunk(0, long)])}
+    assert capped[postings.term_id("alpha beta")] == (1 << 16) - 1
+    assert {r.term_count for r in _terms(_rows([Chunk(0, long)]))} == {(1 << 16) - 1}
+
+
+def test_a_pair_carries_its_versions_group_and_its_chunks_hidden_mark() -> None:
+    mark = ChunkMark("screen", "0123456789abcdef" * 4, 1)
+    rows = _pairs([Chunk(0, "alpha beta"), Chunk(1, "gamma delta", mark=mark)], group_index=9)
+    assert {(r.chunk, r.group_index, r.hidden, r.hidden_passage) for r in rows} == {
+        (0, 9, 0, 0),
+        (1, 9, 1, 0x0123456789ABCDEF),
+    }
+    assert {(r.org_id, r.ns_id, r.doc_key8, r.content_version) for r in rows} == {
+        (1, 2, 0x0001020304050607, 3)
+    }
 
 
 def _counts(rows: list[postings.TermCount]) -> dict[tuple[int, int], tuple[int, int]]:
@@ -320,7 +392,7 @@ def test_the_statistics_read_sums_each_term_and_returns_its_crossings_alone() ->
     assert (2, 0) not in stats
     assert stats[2, a] == TermStats(6, ((2, 0, 6),))
     terms = {t: {ns: s for (ns, u), s in stats.items() if u == t} for t in (a, b)}
-    summed = postings.summed(ScopeStats(9, 1850, terms, (1, 2)), [a, b])
+    summed = postings.summed(ScopeStats(9, 1850, terms, (1, 2), {}), [a, b])
     assert (summed.n, summed.avgdl) == (9, 1850 / 9)
     assert summed.idfs == {a: bm25.idf(held.chunks + 6, 9), b: bm25.idf(2, 9)}
 
@@ -389,10 +461,10 @@ def test_the_recount_runs_on_its_interval_within_its_own_deadline(
     ("marked", "broken", "refused", "due", "read"),
     [
         ({}, set(), [], False, [1, 1, 2, 2, 3, 3]),
-        ({(2, store.UNEMBEDDED)}, set(), [], True, [1, 1, 2, 2]),
-        ({(2, store.RECOUNT)}, set(), [], True, [1, 1, 2]),
+        ({(2, store.UNEMBEDDED)}, set(), [], True, [1, 1, 2, 2, 3, 3]),
+        ({(2, store.RECOUNT)}, set(), [], True, [1, 1, 2, 3, 3]),
         ({(2, store.RECOUNT), (2, store.UNEMBEDDED)}, set(), ["acme"], False, [1, 1, 2, 2, 3, 3]),
-        ({(2, store.RECOUNT)}, {1}, [], True, [1, 2]),
+        ({(2, store.RECOUNT)}, {1}, [], True, [1, 2, 3, 3]),
         ({(2, store.RECOUNT)}, set(), None, False, []),
     ],
     ids=["none", "unembedded", "recount", "org-takes-no-work", "shard-down", "no-org-picked"],
@@ -408,9 +480,9 @@ async def test_the_recount_runs_at_start_only_when_a_namespace_is_marked(
 ) -> None:
     """Fails when a start with no mark of an org that takes work on any serving shard still
     runs a pass, ahead of the due time its last pass set, when a mark a writer left on
-    recovering waits for that due time, when the check reads past the first mark, when a
-    shard that does not answer stops it or is skipped without a warning naming it, or when
-    a process that may pick no org reads a shard."""
+    recovering waits for that due time, when a shard is read past its own first mark, when a
+    shard that does not answer stops it or is skipped without a warning naming it, or when a
+    process that may pick no org reads a shard."""
     from server.knowledge.workers import content_recount as worker
 
     caplog.set_level(logging.WARNING, logger=content_recount.__name__)
@@ -439,11 +511,74 @@ async def test_the_recount_runs_at_start_only_when_a_namespace_is_marked(
         content_recount.org_registry, "takes_work", lambda org, refused: org not in refused
     )
     assert await worker.first_pass_due() is due
-    assert sent == read
+    assert sorted(sent) == read
     warned = [r.getMessage() for r in caplog.records if "start check" in r.getMessage()]
     assert warned == [
         f"content_recount: shard {s} did not answer the start check: ConnectionError('shard down')"
         for s in sorted(broken)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("hung", "due"),
+    [
+        ({1: "connect"}, True),
+        ({1: "read"}, True),
+        ({1: "read", 2: "connect", 3: "read"}, False),
+    ],
+    ids=["connect", "read", "every-shard"],
+)
+async def test_a_shard_that_hangs_leaves_the_start_check_to_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    hung: dict[int, str],
+    due: bool,
+) -> None:
+    """Fails when a shard that accepts and never answers, at the connect or at a read, holds
+    the start check to the supervisor's bound, which reads "not due" and leaves the mark on
+    shard 3 for the daily pass, or when a shard cut at its own bound is skipped without a
+    warning naming it. The supervisor's bound never fires: no "first_pass_due failed"."""
+    from server.knowledge.workers import content_recount as worker
+    from server.workers import registry, supervisor
+
+    monkeypatch.setattr(supervisor, "FIRST_PASS_DUE_TIMEOUT_SECONDS", 0.4)
+    monkeypatch.setattr(worker, "FIRST_PASS_DUE_TIMEOUT_SECONDS", 0.4)
+    caplog.set_level(logging.WARNING)
+    never = asyncio.Event()
+    read: set[int] = set()
+
+    async def writer_client(shard: int) -> int:
+        if hung.get(shard) == "connect":
+            await never.wait()
+        return shard
+
+    async def marks(c: int, pass_name: str = store.RECOUNT) -> list[store.Mark]:
+        if hung.get(c) == "read":
+            await never.wait()
+        read.add(c)
+        return [_mark()] if (c, pass_name) == (3, store.RECOUNT) else []
+
+    async def serving_shards() -> list[int]:
+        return [1, 2, 3]
+
+    async def work_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(store, "marks", marks)
+    monkeypatch.setattr(content_recount.content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(content_recount.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_recount.org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(content_recount.org_registry, "takes_work", lambda org, refused: True)
+    assert await supervisor.first_pass_is_due(registry.worker_spec("content_recount")) is due
+    assert read == {1, 2, 3} - hung.keys()
+    warned = sorted(
+        r.getMessage()
+        for r in caplog.records
+        if "start check" in r.getMessage() or "first_pass_due" in r.getMessage()
+    )
+    assert warned == [
+        f"content_recount: shard {s} did not answer the start check: TimeoutError()"
+        for s in sorted(hung)
     ]
 
 

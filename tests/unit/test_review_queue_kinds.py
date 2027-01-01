@@ -19,6 +19,7 @@ import pytest
 from server.core import label_scope, naming
 from server.core.errors import AuthInsufficientError
 from server.core.hashing import served_content_sha256
+from server.core.request_work import RequestWork, bind
 from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
 from server.memory.app.decision_trust import CallerIds
@@ -256,13 +257,13 @@ async def test_a_decision_stored_in_the_shadow_waits_for_no_rewrite(
 ) -> None:
     """A decision listed for its people, with a pending proposed revision kept under the
     namespace and an owner whose account left, served to an admin, then to a reader below
-    writer. Stored in the namespace's derived shadow by a labelled write, it fails when
-    its row offers correct or accept, or names either among the reader's refusals: a
-    reviewer's version is written with no label beside the decision's records, which the
-    namespace alone keeps, so decision.review refuses both as for a decision with no live
-    record. It fails too when the row names owner_inactive, since decision.review corrects
-    no decision stored there. Confirm, reject and decline stay offered, and withdraw once
-    the admin's own confirmation stands, as on the decision stored in the namespace."""
+    writer. Stored in the namespace's derived shadow, it fails when its row offers correct
+    or accept, or names either among the reader's refusals: the decision's records are kept
+    beside the namespace's row alone, so decision.review refuses both there 422
+    `label_too_wide`. It fails too when the row names owner_inactive, since decision.review
+    corrects no decision stored there. Confirm, reject and decline stay offered, and
+    withdraw once the admin's own confirmation stands, as on the decision stored in the
+    namespace."""
 
     async def inactive_keys(org: str) -> Any:
         return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
@@ -300,6 +301,54 @@ async def test_a_decision_stored_in_the_shadow_waits_for_no_rewrite(
     assert served.review_actions == ["withdraw"]
     assert served.review_refusals == dict.fromkeys(refused, "writer_required")
     assert list(served.review_refusal_text) == refused
+
+
+async def test_a_high_decision_names_no_owner_who_left(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `high` decision is served without its people, so no row says its owner left.
+    Fails when a writer's row of a `high` decision whose owner left names
+    `owner_inactive` among its kinds, or loses the kind it is listed for."""
+
+    async def inactive_keys(org: str) -> Any:
+        return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    row = _confirmed(queue, 1, ("people_lead",), tags=["decision:owner:k1"], sensitivity="high")
+    queue.decisions.append(
+        _decision(row, {"outcome": "Ship on Friday", "owner": "Ann", "owner_basis": "field"})
+    )
+    queue.writer = True
+    (served,) = (await _list(kind="people_lead")).rows
+    assert served.kinds == ["people_lead"] and served.sensitivity == "high"
+
+
+@pytest.mark.parametrize(
+    ("kind", "left", "withheld"),
+    [
+        ("owner_inactive", True, True),
+        ("owner_inactive", False, True),
+        ("people_lead", True, False),
+    ],
+)
+async def test_a_list_by_the_owners_who_left_withholds_its_store_parts(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, kind: str, left: bool, withheld: bool
+) -> None:
+    """A list of the `owner_inactive` kind reports no store figures, whether or not the
+    directory holds a person who left. Fails when such a list answers the statements
+    counted or the bytes read in `Server-Timing`, or when a list of another kind
+    withholds them."""
+
+    async def inactive_keys(org: str) -> Any:
+        tags = {"decision:owner:k1": 1} if left else {}
+        return type("Left", (), {"owner_tags": tags})()
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    queue.writer = True
+    bag = RequestWork()
+    with bind(bag):
+        await _list(kind=kind)
+    assert bag.store_parts_withheld is withheld
 
 
 async def test_an_item_filter_lists_no_recorded_decision(queue: _Queue) -> None:

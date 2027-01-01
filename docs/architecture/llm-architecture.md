@@ -915,13 +915,14 @@ An ask starts with an empty list, and a model call of the ask that prints memory
 the list is empty runs outside the cache. A hit is listed under its own key and under the
 keys of the memories it quotes or names, as its leg read them: a chunk's parent memory
 (`parent_memory_key`), the memories a session digest compressed, the memory a current-state
-observation repeats, the memories whose derived facts a derived aggregate lists and the
-memories the note on code that moved, changed or went names (`derived_from`). A derived
-aggregate is a count, a sum or a date span over derived facts, and lists the object, amount
-and date of up to eight of them; a sum also prints the unit of the first fact that carries
-one, and names that fact's memory. The count, the total and a span's two dates are computed
-over every matching fact and add no key. The note on code that moved, changed or went
-(`code:staleness`,
+observation repeats, the memories whose derived facts a derived aggregate lists, the
+memories the note on code that moved, changed or went names (`derived_from`), and the row
+that replaced a superseded row (`superseded_by`), which that row's line names in an ask
+that includes superseded rows. A derived aggregate is a count, a sum or a date span over
+derived facts, and lists the object, amount and date of up to eight of them; a sum also
+prints the unit of the first fact that carries one, and names that fact's memory. The
+count, the total and a span's two dates are computed over every matching fact and add no
+key. The note on code that moved, changed or went (`code:staleness`,
 [memories linked to code](../concepts/memory.md#memories-linked-to-code)) is written from
 the code links of the memories among the first eight rows of the pool, before the window is
 cut. It prints up to eight lines, each naming a memory by its key, and carries the keys of
@@ -963,13 +964,19 @@ since the read that serves a precedent compares those rows with the fresh window
 answer is stored as no precedent when its window holds an entity summary, or a hit that
 quotes or names a memory under another key (a chunk with a parent memory, a digest of
 memories it names, an observation, a derived aggregate, the note on code that moved,
-changed or went) while no hit of the window has that memory's key. A precedent also lists
-each ranked row its window leaves out, which its synthesis prompt stands for with the one
-line: under the row's key and the keys of the memories it quotes, as a cached response of
-the ask lists it, with the namespace the row is stored in (`window_namespaces`) and `named`
-where a row of the window holds its content hash (`window_sha256`). The read that serves a
-precedent compares the rows that hold a hash and no other, so those rows change neither
-which ask a precedent answers nor when it is served. A `user_id` erasure and
+changed or went, a superseded row that names the row that replaced it) while no hit of the
+window has that memory's key. A precedent also lists each ranked row its window leaves out,
+which its synthesis prompt stands for with the one line: under the row's key and the keys
+of the memories it quotes or names, as a cached response of the ask lists it, with the
+namespace the row is stored in (`window_namespaces`) and `named` where a row of the window
+holds its content hash (`window_sha256`). A superseded row of the window holds there a hash
+of its content hash, the row that replaced it and the day it was replaced, which its line
+prints, and the read that hashes a window's rows leaves out a row past its `expires_at` or
+`valid_to`, as a search does. The read that serves a precedent compares the rows that hold
+a hash and no other, so the rows listed as `named` change neither which ask a precedent
+answers nor when it is served. They decide whether it is stored as a row of the window
+does: no answer is stored as a precedent when one of them is outside the scopes its key was
+hashed from ([labels](labels.md#reading-labelled-rows)). A `user_id` erasure and
 `memory.redact` delete the precedent by one of their keys, and a `namespace` erasure by a
 namespace one of them is stored in.
 

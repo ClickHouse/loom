@@ -398,7 +398,7 @@ def _search_set() -> past_time_search.SearchSet:
 
 async def _as_of(ch: _Local, label: LabelScope) -> list[tuple[Any, ...]]:
     as_of = past_time_search.as_of_set(
-        _search_set(), V4 + 1, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
+        _search_set(), V4 + 1, world=None, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
     )
     rows = await ch.query_all(as_of.sql, as_of.params)
     return [
@@ -1049,6 +1049,56 @@ async def test_a_head_whose_history_holds_only_a_kept_version_is_behind(served_b
     assert (found, sent) == await behind(_store((), (SHARED,)))
 
 
+async def test_a_list_counts_a_key_it_reads_for_a_hidden_version_as_if_the_kept_version_were_absent(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the shadow, a version the reader reads, another person's kept version above
+    it that is `high`, a version of a set the reader does not read above that, the
+    version there at the time asked, and today's head, which the reader reads and the
+    history holds; under the namespace an older head the reader reads, first written by
+    that time, of which the history holds no row; both heads past their own expiry. The
+    list leaves the key out for its hidden version and counts it once as `pending`, as
+    where the kept version was never written: the key is not `high`, so the head check
+    serves the shadow's head, which a read by key serves today as the newer, and the
+    namespace's head is above that name's history. A read of the key by its key holds it
+    not `high` and adds `pending` too. Fails when the heads statement counts the kept
+    version toward the key's `high`: the head check drops the shadow's head past its
+    expiry, and the page counts no gap."""
+    monkeypatch.setattr(past_time, "utc_now", lambda: START + timedelta(days=1))
+    # The shadow's versions but the kept one, one of them of a set the reader does not read.
+    history = (
+        _row(SHADOW, V1, "A", label=LABELLED),
+        _row(SHADOW, V3, "D", label=OTHER),
+        _row(SHADOW, V4, "E", label=LABELLED, expires=V4),
+    )
+    kept = _row(SHADOW, V2, "B", label=KEPT, high=True)
+    heads = (history[-1], _row(NS, V2, "C", expires=V4))
+    query = ScopeQuery(ORG, NS, "*", "*", "*", head=HeadFilters(served=SERVED))
+
+    async def page(ch: _Local) -> tuple[past_time.PastPage, list[Any]]:
+        served_by(ch, READER)
+        read = await past_time.read_scope(
+            query,
+            _at(V3),
+            after=None,
+            limit=10,
+            stated_dates_only=False,
+            rule=ReadRule(SERVED, SERVED, expiry_applies=False),
+            lists=lambda answer: answer.found,
+        )
+        return read, ch.sent
+
+    with_kept, sent = await page(_store((*history, kept), heads))
+    absent, sent_absent = await page(_store(history, heads))
+    assert absent.listed == ()
+    assert [sorted(answer.gaps) for answer in absent.behind] == [["pending"]]
+    assert with_kept == absent
+    assert sent == sent_absent
+    served_by(_store((*history, kept), heads), READER)
+    answer = (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V3))).answers[KEY]
+    assert not answer.high and "pending" in answer.gaps
+
+
 async def test_retained_history_starts_at_the_readers_oldest_version(served_by: Any) -> None:
     """Where the history starts, for a reader who does not read the kept set, is its
     oldest version that is not another person's kept version: a time before it is before
@@ -1088,14 +1138,16 @@ async def test_a_named_version_reads_as_if_the_kept_version_were_absent(
 
     async def named_read(ch: _Local, label: LabelScope) -> tuple[Any, Any, list[Any]]:
         served_by(ch, label)
-        listed = await store.versions_naming(ORG, NS, named, V4, scope=WHOLE_NAMESPACE)
+        listed = await store.versions_naming(
+            ORG, NS, [(KEY_ID, V4)], whole=named, scope=WHOLE_NAMESPACE
+        )
         read = await past_time.read_versions(
             ORG, NS, named, started_s=int(START.timestamp()), admitted=True
         )
         return listed, read, ch.sent
 
     listed, read, sent = await named_read(_with_kept(kept), READER)
-    assert [r.version for r in listed[KEY_ID]] == [V1]
+    assert [r.version for r in listed[(KEY_ID, V4)]] == [V1]
     answer = read.answers[(KEY_ID, V1)]
     assert answer.serves_value and answer.row is not None and not answer.high
     absent = await named_read(_without_kept(), READER)
@@ -1106,7 +1158,7 @@ async def test_a_named_version_reads_as_if_the_kept_version_were_absent(
         absent[2],
     )
     held, _, _ = await named_read(_with_kept(kept), HOLDER)
-    assert [r.namespace for r in held[KEY_ID]] == [SHADOW] * len(kept) + [NS]
+    assert [r.namespace for r in held[(KEY_ID, V4)]] == [SHADOW] * len(kept) + [NS]
 
 
 @ALL_KEPT
@@ -1156,7 +1208,10 @@ async def test_a_ladder_lists_the_key_as_if_the_kept_version_were_absent(
         return await store.ladder(ORG, NS, [KEY], scope=WHOLE_NAMESPACE), list(ch.sent)
 
     ladder, sent = await rungs(_with_kept(kept), READER)
-    assert ladder == ({KEY: [LadderVersion(KEY_ID, V1, "a" * 64, NS, True, False, "active")]}, {})
+    assert ladder == (
+        {KEY: [LadderVersion(KEY_ID, V1, "a" * 64, NS, True, False, "active", V1)]},
+        {},
+    )
     read = await past_time.read_versions(
         ORG, NS, [(KEY_ID, V1)], started_s=started_s, admitted=True
     )

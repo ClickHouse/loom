@@ -757,12 +757,15 @@ A fresh `bench-…` namespace is classed `bench`, so a load test does not starve
 
 ### Rate limits
 
-`server/core/ratelimit.py` keeps token buckets per (namespace, op class) and per (org, op
-class); the org tier is three times the namespace tier, except the two worker classes'
+`server/core/ratelimit.py` keeps token buckets per (org, namespace, op class) and per (org,
+op class); the org tier is three times the namespace tier, except the two worker classes'
 (`source.worker.poll` 200 / 40, `source.worker.write` 200 / 20). A subject tier per (org,
 credential, op class) takes a fraction of the org bucket (`LOOM_RATELIMIT_SUBJECT_FRACTION`,
-default 1.0, the org bucket's size). An optional per-actor tier takes a fraction of the
-namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). For the two worker classes
+default 1.0, the org bucket's size). An optional per-actor tier per (org, namespace, actor,
+op class) takes a fraction of the namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 =
+off). The actor is a delegation token's bot, at an op and at a route alike, else the token's
+subject as it is in the call's org (`ratelimit.bucket_actor`), so a bot never draws a second
+budget in a namespace by coming in through a route. For the two worker classes
 (`source.worker.poll`, `source.worker.write`) a trust-domain tier per (org, trust of the
 calling agent, op class) divides the org's limit among the trust domains active in the
 last minute; it is drawn and given back with the org bucket
@@ -805,6 +808,15 @@ target org, whether or not the op names a namespace. With auth off there is no s
 and a call with no token draws nothing early: one that names a namespace draws the target
 org's bucket in the late charge, beside the namespace's where the gate checks that
 namespace and alone where it does not, and one that names none draws no bucket.
+
+The org, namespace and actor buckets are keyed on the verified token's org
+(`gates._rate_limit_org`), and on the target org only for a `*` token or a call with no
+token (above). An operator whose token is of its own org, `ops`, therefore draws `ops`'s
+buckets wherever it acts: in `acme/team` it draws the `ops` org bucket, the `(ops, team)`
+namespace bucket and its `(ops, team, platform:<subject>)` actor bucket, and spends none of
+`acme`'s budget. The `(ops, team)` bucket is also the one the members of `ops/team` draw and
+the one its work in every other org's `team` draws, so traffic in `ops/team` can refuse its
+break-glass work in `acme/team`, and the reverse.
 
 `knowledge.upload`, `knowledge.download` (as `knowledge.get`), `task.watch` (as
 `task.updates`, once per stream) and the assistant's chat route take the same two charges,
@@ -967,6 +979,37 @@ Two processes then run the workers until the old holder's next renewal finds no 
 reconcile --restored postgres --allow-live` also lets two processes run the workers, for up
 to T/6 plus the drain, but the old holder's fenced writes match nothing: its row is gone,
 and the next take draws a token above every earlier one.
+
+A workers pod runs its passes on the serving loop the renewals wait for. There a thread
+posts a beat to the loop every T/48 and finds the loop held when a beat has not run within
+T/16, three quarters of a renewal call's T/12: the first beat posted during a hold of T/12
+waits at least that long (`server/workers/loop_hold.py`). The thread writes the hold to the
+pass whose task held the loop and logs one WARNING with the task, its pass and the loop
+thread's stack ([a pass holds the workers' event
+loop](../operations/troubleshooting.md#a-pass-holds-the-workers-event-loop)). A hold that
+stops the thread too (a step that keeps the GIL) is logged once over, with no stack.
+
+A hand-over stops the workers with the renewals current and is not a lapse. A shutdown ends
+the lease loop's renewals first and stops the workers only after the listeners and the
+instance row's stop write, so a lapse is judged as the renewals stood when the loop ended:
+the time the shutdown then takes does not count. The passes a hand-over cuts, or a shutdown
+whose renewals were current when the loop ended, run again at once when the workers next
+start under the process that takes the lease, reruns included. A workers child reads no
+lapse either: its passes run in a process of their own and cannot hold the loop or the GIL
+its parent renews on. When a lapse cuts a pass:
+
+- a pass whose own hold ended within T/2 before the lapse was judged (the cut, or on a
+  shutdown the end of the lease loop) is recorded `failed` with `LoopHeld` and waits at
+  least its interval, so it lapses the lease once a run while the passes cut with it run
+  again at once;
+- a rerun records its interval when any hold came within T/2, or under ClickHouse-only,
+  where nothing watches the loop and a step that keeps the GIL starves the Keeper renewal
+  thread unseen. So a holder that no cut pass is named for (a request, a sharded worker,
+  which a lapse does not stop) cuts each other pass at most twice a run;
+- any other cut pass runs again at once.
+
+A sharded pass on a workers pod stops only when the pod stands aside, so its cut is never
+`LoopHeld`.
 
 A process stands aside (the holder stops its workers and gives the key up; a contender
 does not ask) while:
@@ -1196,8 +1239,13 @@ These are such reads and tasks, each named by its query tag:
 - the mentor's read of an agent (`insights.mentor_read`);
 - the history policy's live-row count (`policy.namespace_rows`);
 - the review brief's conventions call (`code.review_brief.conventions`);
+- a repository's code index status, which its callers share, also when a caller of another
+  org starts it (tagged with the call that started it, `code.index_status` or `code.repos`);
 - a namespace's vector-row count for the scan ceiling (`memory.scan_ceiling_count`);
 - the coverage sources read (`knowledge.coverage_sources`);
+- the read of an org's extractor serving index (`knowledge.extractor_serving`);
+- a namespace's health audit for its context packs (`memory.namespace_health`);
+- the key axis probe of a namespace's key reuse (`memory.key_axis_probe`);
 - the copy stamps read (`knowledge.copy_stamps`) and the withhold read
   (`copy_withheld_sources`), which decide the source copies a read leaves out;
 - a bot's spend read for its daily cost bound (`budget.bot_spend`);
@@ -1216,7 +1264,9 @@ shards and, as a writer's batch, send none, since a shard meters a select with a
 as that org's search CPU ([metering](content-shards.md#metering)). The catalogue index
 refresh, the card probe, the cards run and the graph settle name their org as a job does
 (`customer.for_org`), which sends no quota key under ClickHouse alone; the reads before
-them send it under either authority.
+them send it under either authority, as they take both keys in one call
+(`set_org_keys` in `server/auth/context.py`). `tests/unit/test_org_keys_census.py` fails
+on a function that sets either key by hand unless it lists the function with why.
 
 A write a request moves off its path runs in a task with none of the request's context
 but its tenant key and quota key (`callers_keys` in `server/core/background.py`), so it
@@ -1661,9 +1711,10 @@ The metrics are described in [monitoring](../operations/monitoring.md).
 must never bring back what an erasure reached. An erasure leaves its own marks: it stamps
 every chunk of its scope, a deleted document's too, and supersedes a live row in place.
 Restore also reads the erasure ledger for an erasure that may reach the document and had
-not finished when the document was written: of its namespace, of a namespace list naming
-it, or of the user who wrote the restored revision (of any user, for the live leftovers of
-a cut-off restore, which no signature ties to a writer).
+not finished when the document was written: of its namespace (the target's, for a
+document a labelled write stored in the target's derived shadow), of a namespace list
+naming it, or of the user who wrote the restored revision (of any user, for the live
+leftovers of a cut-off restore, which no signature ties to a writer).
 
 It reads the ledger before writing the row and again after: when the second read finds an
 erasure, it takes back what it wrote, and it does the same when anything fails once it
@@ -2117,6 +2168,14 @@ admit nobody until a permissions listing that started after the gap completes, a
 resumes from the cursor that listing took; a revocation whose head row the writer did not
 acknowledge leaves the feed's cursor and drained time, and the next drain applies it
 ([permission feeds](document-sources.md#permission-feeds)).
+
+With `--faults-section FILE` a `content` run also writes its cases as the content scale
+ladder's faults section ([running](../benchmarks/running.md#content-scale-ladder)), whatever
+the run's outcome. A case is held when it recorded no problem and the run reached its end
+with its oracle's judgement. A run that stopped early, on an error or an interrupt, or whose
+oracle named a violation that names no case, leaves no case held. Beside each case stands
+the time it recorded for a restarted or added replica's searches to reach the warm figures,
+where it timed one.
 
 The full timelines run each night and on dispatch. Each phase has a budget
 (`schedule.py`), which adds up to an hour on Lite and five to six hours on the others. A

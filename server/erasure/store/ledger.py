@@ -328,7 +328,8 @@ async def list_requests(
     after: tuple[datetime, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The org's sagas newest first, each with its reversal count, narrowed by
+    """The org's sagas newest first, each with its reversal count and the JSON of the
+    count state its `detail` holds ('' for none, `count_readers.COUNT_STATE`), narrowed by
     `status` and by `scope_where` (bare-column AND fragments over
     erasure_requests, bound by `scope_params`), from just past `after` (the
     `requested_at` and id of the last one read)."""
@@ -369,6 +370,7 @@ async def list_requests(
                e.residue_count AS residue_count, e.verified_at AS verified_at,
                e.mirror_marked AS mirror_marked, e.reference AS reference,
                JSONExtract(e.detail, 'counts', 'Map(String, UInt64)') AS speaker_counts,
+               JSONExtractRaw(e.detail, 'count_state') AS count_state,
                e.speaker_namespaces AS speaker_namespaces, e.n_emails AS n_emails,
                e.n_slack AS n_slack, e.n_names AS n_names, e.n_upstream AS n_upstream
         FROM (
@@ -411,11 +413,11 @@ async def unfinished_since(
     cache, originals, the answer record, the close of an answer report) reads.
     `skip_abandoned` leaves out a saga the recovery worker gave up on; resumed, it is
     `in_progress` again. Each row has `erasure_id`, `scope_type`, `scope_value` and
-    `state`. Read with sequential consistency: a fence on it must see an erasure another
-    replica just registered."""
+    `state`. A decision statement, read with sequential consistency: a fence on it must
+    see an erasure another replica just registered."""
     ch = ch or _default_client()
     limit_clause = f"LIMIT {int(limit)}" if limit is not None else ""
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         return await ch.query_all(
             f"""
             SELECT toString(id) AS erasure_id, scope_type, {FENCE_SCOPE_VALUE} AS scope_value,
@@ -449,9 +451,10 @@ async def unfinished_reaching(
     the user scopes of `user_id` (of every user when None), and every other scope, which
     the caller parses (namespace lists). `skip_abandoned` leaves out a saga the recovery
     worker gave up on; resumed, it is `in_progress` again. Each row has `erasure_id`,
-    `scope_type` and `scope_value`."""
+    `scope_type` and `scope_value`. A decision statement, read with sequential
+    consistency: a fence on it must see an erasure another replica just registered."""
     ch = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         return await ch.query_all(
             f"""
             SELECT toString(id) AS erasure_id, scope_type, {FENCE_SCOPE_VALUE} AS scope_value
@@ -467,10 +470,11 @@ async def unfinished_reaching(
 async def open_namespace_erasures(org: str, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """The org's namespace and namespace-list erasures that will still run: queued, in
     progress, or failed and awaiting the recovery worker (not abandoned, not waiting for a
-    replay). Each row has `scope_type` and `scope_value`. Read with sequential consistency:
-    a fence on it must see an erasure another replica just registered."""
+    replay). Each row has `scope_type` and `scope_value`. A decision statement, read with
+    sequential consistency: a fence on it must see an erasure another replica just
+    registered."""
     ch = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         return await ch.query_all(
             "SELECT scope_type, scope_value FROM loom.erasure_requests FINAL "
             "WHERE org = {org:String} AND " + LIVE_LEDGER + " "
@@ -484,11 +488,11 @@ async def open_namespace_erasures(org: str, *, ch: _CHClient | None = None) -> l
 
 
 async def open_user_erasures(org: str, *, ch: _CHClient | None = None) -> list[str]:
-    """The users of the org whose erasure will still run (`WILL_RUN`). Read with
-    sequential consistency: a step that judges what another user's rows hold must see an
-    erasure another replica just registered."""
+    """The users of the org whose erasure will still run (`WILL_RUN`). A decision
+    statement, read with sequential consistency: a step that judges what another user's
+    rows hold must see an erasure another replica just registered."""
     ch = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         rows = await ch.query_all(
             "SELECT DISTINCT scope_value AS user_id FROM loom.erasure_requests FINAL "
             "WHERE org = {org:String} AND " + LIVE_LEDGER + " "
@@ -510,10 +514,10 @@ async def open_session_sagas(
     session and 3 of the requester's. The session's come first, `requester`'s own before
     another's, so the limit never cuts that one. Each row has `erasure_id`, `requester`, `state`,
     `namespace` and `session_id`. A session row older than 6 days is a straggler the TTL
-    left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
-    another replica just registered."""
+    left (`LIVE_LEDGER`). A decision statement, read with sequential consistency: the
+    dedup must see a saga another replica just registered."""
     ch = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         return await ch.query_all(
             "SELECT toString(id) AS erasure_id, requester, toString(status) AS state, "
             "JSONExtractString(scope_value, 'namespace') AS namespace, "

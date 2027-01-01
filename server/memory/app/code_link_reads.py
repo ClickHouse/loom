@@ -25,6 +25,7 @@ from server.memory.domain import code_change
 from server.memory.domain.files import names_file
 from server.memory.domain.proposal_review import row_field
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.search_types import hit_row_key
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
 from server.observability import degradations
@@ -94,17 +95,14 @@ def _judged_here(link: LinkRow) -> bool:
 
 async def current_links(org: str, links: list[LinkRow]) -> list[LinkRow]:
     """The links among `links` made from their stored memory as it is now, as they stand
-    for it (`standing`)."""
-    by_mid: dict[str, list[LinkRow]] = defaultdict(list)
-    for a in links:
-        by_mid[a["memory_id"]].append(a)
+    for it (`standing`): each head's links are those stored at its row
+    (`store.stored_at`)."""
+    held = store.by_stored(links)
     # The links handed in name their memories. The heads only decide which of those
     # links are current and none is served, so they are read whatever the request's scope.
-    heads = await store.heads_by_identity(
-        org, [store.linked_memory(a) for a in links], scope=WHOLE_NAMESPACE
-    )
+    heads = await store.heads_by_identity(org, list(held), scope=WHOLE_NAMESPACE)
     with derived_once():  # each memory is asked for its trunk
-        return [a for h in heads for a in standing(org, h, by_mid.get(str(h["mid"]), []))]
+        return [a for h in heads for a in standing(org, h, held.get(store.stored_at(h), []))]
 
 
 async def stale_links(
@@ -154,8 +152,10 @@ async def readable_namespaces(org: str, namespaces: set[str]) -> set[str]:
     be read is left out and noted (`identity: code_links_unverified`), naming no
     namespace."""
     from server.auth.authz import readable_among
+    from server.auth.fail_closed import keeping_unverified
 
-    return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
+    with keeping_unverified():
+        return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
 
 
 def guidance_link_state(
@@ -388,7 +388,10 @@ def head_of(row: Any) -> dict[str, Any]:
     return {
         "mid": str(get("memory_id")),
         "namespace": get("namespace"),
+        "agent": get("agent"),
         "user_id": get("user_id"),
+        "session_id": get("session_id"),
+        "memory_key": get("memory_key"),
         "tags": list(get("tags", [])),
         "files": list(get("files", [])),
         "sha": hash_text(get("content_sha256")),
@@ -450,11 +453,13 @@ def _ident_of(row: Mapping[str, Any]) -> Ident:
 
 def _identity(input: Any, hit: Any) -> Ident | None:
     """(namespace, agent, user_id, session_id, memory_key) of the memory the hit was read
-    from; None when its leg did not read who wrote it."""
-    who = getattr(hit, "_row_identity", None)
-    if who is None:
+    from, under the name its row is stored under (`search_types.hit_row_key`, and a listed
+    row's own): a labelled row's derived shadow, whose name its links carry, while the hit
+    names its target. None when its leg did not read who wrote it."""
+    if getattr(hit, "_row_identity", None) is None:
         return None
-    return (str(getattr(hit, "namespace", "") or input.namespace), *who, str(hit.memory_key))
+    row = getattr(hit, "row", None)  # a listed row (the startup recall), not a search hit
+    return hit_row_key(hit, input.namespace if row is None else row.namespace)
 
 
 async def _hit_links(
@@ -504,15 +509,15 @@ async def _annotation_reads(
     input: Any, hits: list[Any], scope: ReadFilters
 ) -> tuple[list[dict[str, Any] | None], set[str], dict[str, str]]:
     """`hit_memories` with its heads read inside `scope`, the code namespaces the caller
-    may read and the code-change policies: the last two read beside the memory heads, and
-    only once a hit holds a link."""
+    may read and the code-change policies of the memories' targets: the last two read
+    beside the memory heads, and only once a hit holds a link."""
     idents, links = await _hit_links(input, hits)
     if not links:
         return [None] * len(hits), set(), {}
     heads, seen, policies = await asyncio.gather(
         store.served_heads(input.org, sorted(links), scope=scope),
         readable_namespaces(input.org, {a["code_namespace"] for v in links.values() for a in v}),
-        store.code_change_policies(input.org, sorted({i[0] for i in links})),
+        store.code_change_policies(input.org, code_change.policy_namespaces(i[0] for i in links)),
     )
     return _heads_of(input.org, idents, links, heads), seen, policies
 
@@ -590,7 +595,7 @@ def demote_for_code(row: Mapping[str, Any], state: str) -> bool:
 def _hidden(memory: dict[str, Any], links: list[LinkRow], policies: dict[str, str]) -> bool:
     if not settings.memory_code_links_enabled:
         return False  # links that are not kept current never hide a memory
-    policy = code_change.policy_of(policies.get(str(memory["namespace"]), ""))
+    policy = code_change.policy_for(policies, str(memory["namespace"]))
     complete = all(a["complete"] for a in links)
     states = [a["state"] for a in links]
     return code_change.hidden(states, complete, policy, code_change.held(memory))

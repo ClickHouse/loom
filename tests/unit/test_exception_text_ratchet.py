@@ -78,7 +78,7 @@ BASELINE = {
     "server/code/app/index/gitrepo.py": 1,
     "server/code/app/index/ingest.py": 1,
     "server/code/app/index/instructions_lint.py": 2,
-    "server/code/app/index/ingest_pass.py": 7,
+    "server/code/app/index/ingest_pass.py": 6,
     "server/code/app/index/pass_commit.py": 2,
     # Six more sites record `gitrepo.failed_read(cfg, e)`: git's words for an operator's
     # entry and a network remote, the exit code alone for an entry added by path.
@@ -176,6 +176,9 @@ BASELINE = {
     # Why a replaced shard's database was not read or removed, and why its placement table
     # was not read: a store's error text in the report `loom content restore` prints and in
     # the finding `loom doctor` prints, each to the operator who ran it; no op answers it.
+    # One more site, uncounted, formats the cause `ch_errors.shard_cause(e)` returns: why a
+    # set-back did not read a move's source shard, in the refusal `loom content restore`
+    # prints to the operator who ran it.
     "server/knowledge/app/content_restore.py": 2,
     # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
     # the caller's own choice and what the source's contract allows.

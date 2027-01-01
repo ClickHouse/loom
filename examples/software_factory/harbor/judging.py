@@ -202,7 +202,7 @@ def apply_verdict(record, verdicts, path):
             }
 
 
-def run_judging(protocol, entries, *, meter=None, judge=None, on_update=None):
+def run_judging(protocol, entries, *, meter=None, judge=None, on_update=None, before_pair=None):
     settings = protocol.get("judge") or {}
     if settings.get("enabled") is not True:
         return {"status": "disabled", "attempts": {}}
@@ -230,6 +230,8 @@ def run_judging(protocol, entries, *, meter=None, judge=None, on_update=None):
             raise PermissionError("Reconcile the interrupted judge request before retrying")
         if judge is None and (meter is None or not meter.summary()["complete"]):
             raise PermissionError("Unsettled provider billing blocks the native judge")
+        if before_pair:
+            before_pair()
         verify(protocol)
         _, _, task, _ = task_inputs(protocol, task_id)
         candidates = [

@@ -13,6 +13,7 @@ Covered:
   - a redact scrubs the shared copy of its text, unless the live head holds it again
   - a redact deletes the operands stated beside its version's text, unless the live head
     holds that text, and the aggregate counts the rest
+  - a redact of a version an expiry anonymized keeps the reason the expiry stamped
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from __future__ import annotations
 import json
 import sys
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -229,6 +231,99 @@ async def test_a_restore_after_delete_and_redact_brings_back_no_redacted_text(
         restored = await a.memory.restore("k")
         assert restored["restored"] is False and restored["redacted"] is True
         assert await a.memory.get("k") is None
+
+
+async def _stamp(ns: str, memory_id: str, version: int) -> tuple[str, str] | None:
+    """The value and the `redaction_reason` the history holds for a version; None while it
+    holds no row of it."""
+    from server.core.ch import get_client
+
+    row = await get_client().query_one(
+        "SELECT value, redaction_reason FROM loom.memory_versions "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND memory_id = {mid:UUID} AND version = {v:UInt64} LIMIT 1",
+        params={"org": ORG, "ns": ns, "mid": memory_id, "v": version},
+    )
+    return None if row is None else (str(row["value"]), str(row["redaction_reason"]))
+
+
+def _to_the_second(at: str) -> datetime:
+    """A time the wire serves, in UTC, as the store stamps a redaction: to the second."""
+    return datetime.fromisoformat(at.replace("Z", "+00:00")).replace(tzinfo=None, microsecond=0)
+
+
+@pytest.mark.asyncio
+async def test_a_redact_of_a_version_an_expiry_anonymized_keeps_the_expirys_reason(
+    control_plane_url,
+    mint_test_token,
+) -> None:
+    """An expiry anonymizes a key, and the key is written again. A redaction of the
+    anonymized version scrubs it, and the history's row keeps the reason the expiry
+    stamped, whole: `expired:anonymize` and the expiry reason its write gave.
+    `memory.history` then lists the version below it without its text, under the marker
+    alone and with the redaction's time."""
+    from loom import Agent
+
+    ns = f"redact-expired-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        written = await a.memory.set(
+            "k",
+            "a private note",
+            memory_type="semantic",
+            ttl_seconds=1,
+            on_expire="anonymize",
+            expire_reason="retention",
+        )
+
+        async def _anonymized() -> dict[str, Any] | None:
+            # The sweep takes the key once its expiry has passed and its scan sees the row.
+            await a.call("memory.sweep_expired")
+            rows = await a.memory.history("k")
+            stamped = (r for r in rows if r["redaction_reason"] == "expired:anonymize|retention")
+            return next(stamped, None)
+
+        shell = await eventually(
+            _anonymized, max_wait=30.0, interval=1.0, description="the expiry anonymized the key"
+        )
+        await a.memory.set("k", "the note, written again", memory_type="semantic")
+
+        async def _rewritten() -> dict[str, Any] | None:
+            # The redact refuses the key's live head, which is the anonymized version
+            # until the read serves the new one.
+            got = await a.memory.get("k")
+            return got if got and got["value"] == "the note, written again" else None
+
+        await eventually(_rewritten, description="the rewritten head visible before redact")
+        result = await a.memory.redact(
+            written["memory_id"], shell["version"], reason="pii", redacted_by="t"
+        )
+        assert result["redacted"] is True
+
+        async def _scrubbed() -> tuple[str, str] | None:
+            held = await _stamp(ns, written["memory_id"], int(shell["version"]))
+            return held if held and held[0] == '"[REDACTED]"' else None
+
+        _, reason = await eventually(_scrubbed, description="the scrub visible in the history")
+        assert reason == "expired:anonymize|retention"
+
+        async def _listed() -> dict[int, dict[str, Any]] | None:
+            listed = {int(r["version"]): r for r in await a.memory.history("k")}
+            return listed if int(written["version"]) in listed else None
+
+        listed = await eventually(_listed, description="the history lists the version below")
+        below, scrubbed = listed[int(written["version"])], listed[int(shell["version"])]
+        assert (below["value"], below["redaction_reason"]) == (None, "expired:anonymize")
+        assert (scrubbed["value"], scrubbed["redaction_reason"]) == (
+            None,
+            "expired:anonymize|retention",
+        )
+        # The version below answers the time of the key's newest version under the marker,
+        # which the redaction stamped with its own, to the second.
+        assert below["redacted_at"] == scrubbed["redacted_at"]
+        assert _to_the_second(scrubbed["redacted_at"]) == _to_the_second(result["redacted_at"])
 
 
 async def _shared_value(ns: str, key: str) -> str:

@@ -98,24 +98,24 @@ past.
   holder, nonce and address with a new token (`WRITER_HAND_OVER`). Its answer carries what
   is left of its take's wait, which the operation waits before its first insert: none once
   the holder's bucket started. An org deletion's content key step skips that wait and a
-  take's, both of which the org's stop wait has outlasted ([deleting an
-  org](content-shards.md#deleting-an-org)). The operation reads the row each second and asks
-  each holder the row names once, so a write's take that won the row after the operation
-  read it is asked too. A request that arrives while the holder's take of the row runs,
-  after the take committed the row and before it made the bucket, waits for the take, at
-  most half the TTL, then hands over the bucket the take made. A write that waited for the
-  same take writes no batch: the take's end wakes the request first, so the write finds the
-  bucket let go and answers `writer_starting`. A request that arrives once the bucket is
-  made can find a write's epoch started; it closes it as a release does, and the write's
-  batch answers `writer_starting`. A holder that does not answer within the TTL, or whose
-  stop fails and answers an error, is waited out, and the operation takes the lease once the
-  row expires, with the full wait. While an operation holds the lease, a write forwarded to
-  it answers `writer_starting`. An operation that writes rows, a namespace erasure under a
-  legal hold, writes a bucket's as one batch under the lease it holds, in an epoch it opens
-  as a take does (`write_as_operation`). Its hand-back releases the row. An operation
-  cancelled inside its wait stops renewing the lease and lets the row go as a failed take
-  does: released when the row it read was missing or released, else left to expire, keeping
-  the wait.
+  take's for its own leases, both of which the org's stop wait has outlasted ([deleting an
+  org](cells.md#deleting-an-org)), but not for a move's abort. The operation reads the row
+  each second and asks each holder the row names once, so a write's take that won the row
+  after the operation read it is asked too. A request that arrives while the holder's take
+  of the row runs, after the take committed the row and before it made the bucket, waits for
+  the take, at most half the TTL, then hands over the bucket the take made. A write that
+  waited for the same take writes no batch: the take's end wakes the request first, so the
+  write finds the bucket let go and answers `writer_starting`. A request that arrives once
+  the bucket is made can find a write's epoch started; it closes it as a release does, and
+  the write's batch answers `writer_starting`. A holder that does not answer within the TTL,
+  or whose stop fails and answers an error, is waited out, and the operation takes the lease
+  once the row expires, with the full wait. While an operation holds the lease, a write
+  forwarded to it answers `writer_starting`. An operation that writes rows, a namespace
+  erasure under a legal hold, writes a bucket's as one batch under the lease it holds, in an
+  epoch it opens as a take does (`write_as_operation`). Its hand-back releases the row. An
+  operation cancelled inside its wait stops renewing the lease and lets the row go as a
+  failed take does: released when the row it read was missing or released, else left to
+  expire, keeping the wait.
 - **Sweep.** The leader's lease sweep (`ROW_SWEEP`) leaves rows named `content-writer:*`:
   a released row stays until its namespace's deletion deletes it, so a namespace idle for
   hours still takes its lease with no wait.
@@ -224,13 +224,13 @@ bug leaves.
    lease is held. A log that fails stops the batch with an error: while the cell's
    ClickHouse takes no write, writes stop and reads go on.
 4. **Rows.** In parallel, every one answered before the heads: the new versions' segments,
-   their postings, `chunk_terms` rows and `term_df` deltas (each version's delta under its
-   own deduplication token), the `vectors` rows reused from the document's live version by
-   input digest and the `embed_queue` rows of the other chunks, under each model the
-   namespace's directory row queues a chunk under (`model_switch.queued_models`), the row as
-   this process caches it at the batch, none for a document outside its org's embedding cap
-   ([the embedding drain](content-shards.md#the-embedding-drain)); the `metering` rows of
-   the namespace's counts of chunks without a vector ([unembedded
+   their postings and pairs, `chunk_terms` rows and `term_df` deltas (each version's delta
+   under its own deduplication token), the `vectors` rows reused from the document's live
+   version by input digest and the `embed_queue` rows of the other chunks, under each model
+   the namespace's directory row queues a chunk under (`model_switch.queued_models`), the
+   row as this process caches it at the batch, none for a document outside its org's
+   embedding cap ([the embedding drain](content-shards.md#the-embedding-drain)); the
+   `metering` rows of the namespace's counts of chunks without a vector ([unembedded
    chunks](content-shards.md#unembedded-chunks)), of its live documents and of the text
    bytes the batch writes, under the batch's token ([metering](content-shards.md#metering));
    the live versions' vectors are read at

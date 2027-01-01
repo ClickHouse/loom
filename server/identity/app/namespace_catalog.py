@@ -14,7 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from server.core import label_scope, leases
+from server.core import label_scope, leases, request_work
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.listed_names import quoted_name
@@ -62,10 +62,13 @@ async def handle_namespace_taxonomy(
     """Aggregate tag / entity / type frequencies for one namespace. The answer is kept for
     other readers only under the plain label condition (`LabelScope.plain`): a reader the
     condition narrows is served what it may read, and no community of a graph withheld
-    from it (`graph_support.withheld`)."""
+    from it (`graph_support.withheld`). Its reads scan the namespace's rows by its names,
+    so the request's store figures are held back by its scope (`request_work.decided_scope`)
+    before the first, whether or not the answer is kept."""
 
     ch = get_client()
-    plain = (await label_scope.scope(input.org, [input.namespace])).plain
+    label = await request_work.decided_scope(input.org, [input.namespace])
+    plain = label.plain
     versions = await identity.memo_versions(input.org, input.namespace, ch=ch) if plain else None
     memo_key = (
         input.org,
@@ -100,11 +103,11 @@ async def handle_namespace_taxonomy(
 
 def taxonomy_state_key(input: NamespaceTaxonomyInput, versions: _Versions) -> str:
     """The `code_index_state` key of the taxonomy answer for one shape of request at the
-    namespace's memory, map and decision versions. `v3`: an answer an earlier build
-    published counted stored names apart, so this build never reads one."""
+    namespace's memory, map and decision versions. `v4`: the answer counts a `high` row
+    under no people tag."""
     v, mv, dv = versions
     return (
-        f"taxonomy.v3@{int(v)}:{int(mv)}:{int(dv)}:{int(input.top_n_tags)}"
+        f"taxonomy.v4@{int(v)}:{int(mv)}:{int(dv)}:{int(input.top_n_tags)}"
         f":{int(input.top_n_entities)}:{int(input.top_n_communities)}"
     )
 
@@ -149,7 +152,9 @@ async def _publish_taxonomy(
 async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]:
     """The four scans in one round trip: the top tags, `identity.RANKED_PER_LISTED` times
     the top entities asked for (`identity.per_cluster` sums them per cluster), the memory
-    types and the total, each row with a `kind` column."""
+    types and the total, each row with a `kind` column. A `high` row counts under no
+    people tag (`TAGS_WITHOUT_VALUE_SQL`): the answer serves no value."""
+    from server.memory.domain.decision_schema import TAGS_WITHOUT_VALUE_SQL
     from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 
     params: dict[str, Any] = {
@@ -163,7 +168,7 @@ async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]
     )
     sql = f"""
         SELECT 'tag' AS kind, value, total AS count FROM (
-            SELECT arrayJoin(tags) AS value, count() AS total
+            SELECT arrayJoin({TAGS_WITHOUT_VALUE_SQL}) AS value, count() AS total
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND {names}
               AND tombstoned_at IS NULL

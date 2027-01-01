@@ -14,12 +14,13 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.domain.precedents import Evidence, Precedent
+from server.memory.domain.precedents import Evidence, Precedent, row_sha256
+from server.memory.store.reads import CURRENT_ROWS
 from server.memory.store.sql import probationary_sql
 
 TABLE = "loom.memory_ask_precedents"
@@ -33,33 +34,45 @@ async def evidence_for(
     ch: _CHClient | None = None,
 ) -> Evidence:
     """Current content_sha256 of every live (namespace, memory_key) in
-    `idents` the request may read. A pair with no such row is absent from the result,
+    `idents` the request may read. A superseded row answers a hash of that with the row that
+    replaced it and the day (`row_sha256`), and a row past its expiry or its stated validity is
+    not live, as for a search (`CURRENT_ROWS`). A pair with no such row is absent from the result,
     which the validity check reads as a changed window. A pair in a derived shadow is read
     under its target's scope on `loom.memory`, as the search legs read it: the shadow's
     label sets the request holds, and the request's own rows of a set it reads on its own
     rows alone (`LabelScope.own_only`, per-item `own`), but no version an open publication
     request lets in, which no search serves. With `hold_unattested`, a pair one of whose
-    live rows memory.ask's probation holds out (`probationary_sql`, read in the same
-    statement) is absent too, whatever the pair's other rows hold: the pair names a key,
-    not one identity's row at it, so a window that held one such row cannot be told from
-    one that read another identity's row there."""
+    rows memory.ask's probation holds out (`probationary_sql`, read in the same statement,
+    for a row past its expiry or its stated validity too) is absent too, whatever the
+    pair's other rows hold: the pair names a key, not one identity's row at it, so a
+    window that held one such row cannot be told from one that read another identity's row
+    there. A key is no prefix of the sort key past the namespace, so the read scans the
+    namespaces by their names and holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     if not idents:
         return Evidence({})
     ch = ch or _default_client()
     namespaces = sorted({target_of(ns) for ns, _k in idents})
     params: dict[str, Any] = {"org": org, "keys": sorted({k for _ns, k in idents})}
-    names = await label_scope.where(
-        params, org=org, targets=namespaces, table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, namespaces))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    # Under the hold a row probation holds is read whatever its time: its pair is absent.
+    in_time = f"({CURRENT_ROWS})"
+    if hold_unattested:
+        in_time = f"({in_time} OR {probationary_sql()})"
     rows = await ch.query_all(
         f"""
-        SELECT namespace, memory_key, content_sha256, {probationary_sql()} AS held
+        SELECT namespace, memory_key, content_sha256, {probationary_sql()} AS held,
+               if(status = 'superseded', concat(superseded_by, ' ', substring(toString(
+                   coalesce(invalid_at, updated_at, created_at)), 1, 10)), '') AS replaced
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {names}
           AND memory_key IN {{keys:Array(String)}}
           AND tombstoned_at IS NULL
           AND redacted_at IS NULL
+          AND {in_time}
         """,
         params=params,
     )
@@ -69,7 +82,11 @@ async def evidence_for(
     for r in rows:
         ident = (str(r.get("namespace") or ""), str(r.get("memory_key") or ""))
         if ident in wanted:
-            out[ident] = hash_text(r.get("content_sha256"))
+            # `replaced`: the row a superseded row names and the day of the instant
+            # `dedup.superseded_successors` reads, which is the day the row's line prints.
+            out[ident] = row_sha256(
+                hash_text(r.get("content_sha256")), str(r.get("replaced") or "")
+            )
             if hold_unattested and r.get("held"):
                 held.add(ident)
     return Evidence({i: h for i, h in out.items() if i not in held})
@@ -100,7 +117,9 @@ async def record_classes(
     namespace's target under its label scope, as `evidence_for` reads a pair. A key is a
     record's memory key, or `record:<schema>:<id>` for a record that names none, as the
     record leg keys its hits. A key with no such record is absent. One statement, one row
-    a key."""
+    a key, which scans the namespaces' records by their names (a key follows the schema in
+    the sort key), so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`)."""
     wanted = set(keys)
     if not wanted:
         return {}
@@ -114,9 +133,8 @@ async def record_classes(
         "schemas": sorted({schema for schema, _ in lone}),
         "ids": sorted({record_id for _, record_id in lone}),
     }
-    names = await label_scope.where(
-        params, org=org, targets=sorted({target_of(ns) for ns in namespaces})
-    )
+    label = await request_work.decided_scope(org, sorted({target_of(ns) for ns in namespaces}))
+    names = label_scope.namespaces_sql(label, params)
     rows = await ch.query_all(
         f"""
         SELECT if(memory_key = '',

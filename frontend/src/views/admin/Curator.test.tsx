@@ -431,6 +431,7 @@ describe("CuratorPanel", () => {
     opinions: {
       items: Array.from({ length: count }, (_, i) => ({
         memory_id: String(i),
+        memory_key: `key_${i}`,
         reason: { code: "in_scope", title: "The guide covers it" },
         verdict: { code: "fits", title: "Fits the guide" },
       })),
@@ -474,6 +475,7 @@ describe("CuratorPanel", () => {
     const previous = { ...queue({ pending: 1, with_opinion: 1, opinion_withheld: undefined }), mode: "assist" };
     const earlier = {
       memory_id: "m1",
+      memory_key: "deploy_window",
       earlier_guide: true,
       reason: { code: "in_scope", title: "The guide covers it" },
       verdict: { code: "fits", title: "Fits the guide" },
@@ -719,7 +721,13 @@ describe("CuratorPanel", () => {
 
   it("links a finding to its row and prints no op or role name", async () => {
     // The answer names the write of each finding and the role it needs; the tab shows neither.
-    const apply = { op: "memory.update_by_id", required_role: "admin", args: { memory_id: "id-refund-window" } };
+    const apply = {
+      op: "memory.update_by_id",
+      required_role: "admin",
+      args: { memory_id: "id-refund-window" },
+      args_complete: false,
+      guard: "",
+    };
     // Two people hold a fact under `tone`, and failed runs relied on the key: a finding each.
     const tone = (who: string) =>
       finding("tone", "graded_fails", "Relied on by runs graded fail", {
@@ -1060,6 +1068,32 @@ describe("CuratorPanel", () => {
     await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("tone"));
     expect(useStore.getState().inspectedAgent).toBe("");
     expect(useStore.getState().inspectedScope?.exact).toBe(true);
+  });
+
+  // Fails when a pin whose id another copy holds opens the copy a read by id serves, which
+  // can be the other pin and is unpinned from the drawer, or when a pin the server names a
+  // write for no longer opens.
+  it("opens no pin whose id another copy holds, and says what its key opens", async () => {
+    const OVER = "Among the least used pins while the pinned facts are over budget";
+    // A person's kept version and the shared row at one key: one id, two pins, no write.
+    const copies = [1, 4].map((count) => finding("tone", "over_budget_pin", OVER, { count, apply: null }));
+    const unpin = { op: "memory.unpin", args: {}, args_complete: true, required_role: "admin", guard: "" };
+    const single = finding("greeting", "unused_pin", "Pinned, with no use labelled in 30 days", { apply: unpin });
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-greeting", "greeting"));
+    await show({ ...FULL, unpin: { items: [...copies, single], unavailable: "" } });
+    const pins = within(card("Pins to remove"));
+    for (const key of pins.getAllByRole("button", { name: "tone" })) {
+      await userEvent.click(key);
+      const row = within(must(key.closest("tr"), "the row of a copy of tone"));
+      expect((await row.findByRole("status")).textContent).toBe(
+        "This pin's ID is held by more than one copy, so it can't be opened from here. Its key in Memories opens the copy you are served, which can be another one.",
+      );
+    }
+    expect(getMemoryById).not.toHaveBeenCalled();
+    expect(useStore.getState().inspectedMemoryKey).toBeFalsy();
+    await userEvent.click(pins.getByRole("button", { name: "greeting" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("greeting"));
+    expect(vi.mocked(getMemoryById).mock.calls[0]?.slice(0, 2)).toEqual(["acme", "id-greeting"]);
   });
 
   it("says on the row that a finding's fact did not open, and why a read of it failed", async () => {
@@ -1646,6 +1680,39 @@ describe("CuratorPanel's scheduled pass", () => {
     expect(useStore.getState().view).toBe("runs");
     expect(new URLSearchParams(window.location.search).get("agent")).toBe("loom-curator");
     expect(window.location.pathname).toBe("/runs");
+  });
+
+  // Fails when a pass whose figures the server withholds shows a model line, a duration or
+  // a count, or does not say why it shows none.
+  it("says the figures of a pass are withheld and shows none of them", async () => {
+    const withheld = lastPass({
+      mode: "assist",
+      outcome: "",
+      duration_ms: 0,
+      counts: {},
+      model: "",
+      llm_calls: 0,
+      spend_usd: 0,
+      questions: [],
+      corrections: [],
+      counts_withheld: true,
+    });
+    await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: withheld });
+    expect(passCard().getByText(/^Last run/)).toHaveTextContent(/^Last run 1h ago$/);
+    expect(
+      passCard().getByText("Figures withheld: your labels may hide a fact or document of this namespace."),
+    ).toBeVisible();
+    expect(passCard().queryByText(/^Model work/)).toBeNull();
+    expect(passCard().queryByText(/^Took/)).toBeNull();
+  });
+
+  // Fails when a failed pass whose figures the server withholds reads as one that recorded
+  // no reason.
+  it("says the reason of a withheld failed pass is withheld", async () => {
+    const failed = lastPass({ status: "failed", outcome: "", duration_ms: 0, counts: {}, counts_withheld: true });
+    await show({ ...FULL, state: "failed", next_due_at: at(22.5), last_pass: failed });
+    expect(passCard().getByText(/^Last run/)).toHaveTextContent(/^Last run 1h ago: failed: reason withheld$/);
+    expect(passCard().queryByText(/no reason recorded/)).toBeNull();
   });
 
   // Fails when a state is said in another's words: an off namespace told a pass is due, a
@@ -2356,6 +2423,20 @@ describe("CuratorPanel's Drafted answers card", () => {
     await show({ ...waiting(3), mirrored_source: false, mirrored_source_note: "" });
     expect(card("Drafted answers")).not.toHaveTextContent("Waiting for");
   });
+
+  // Fails when the waiting questions of a pass whose figures the server withholds read as
+  // none waiting.
+  it("says the count of waiting questions is withheld", async () => {
+    const withheld = lastPass({ mode: "assist", outcome: "", questions: [], counts_withheld: true });
+    await show(mirrored({ last_pass: withheld }));
+    expect(draftsCard().getByText(NOTE)).toBeInTheDocument();
+    expect(
+      draftsCard().getByText(
+        "The count of questions waiting for searches recorded before this rule is withheld: your labels may hide a fact or document of this namespace.",
+      ),
+    ).toBeInTheDocument();
+    expect(card("Drafted answers")).not.toHaveTextContent("Waiting for");
+  });
 });
 
 describe("CuratorPanel starts a skill draft", () => {
@@ -2589,6 +2670,36 @@ describe("CuratorPanel starts a skill draft", () => {
     expect(asked()).toEqual(["spring-sale-banner", "old-runbook"]);
     expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
     expect(vi.mocked(listMemories)).not.toHaveBeenCalled();
+  });
+
+  // Fails if the start keeps one finding of an id and stops when the read by id serves the
+  // copy another finding of that id lists: a restored copy at `k9` beside the pin at `k`,
+  // whichever of the two the read serves.
+  it.each(["k", "k9"])("starts a draft from a pin whose id two copies hold, served at %s", async (served) => {
+    const OVER = "Among the least used pins while the pinned facts are over budget";
+    const copy = (key: string) => finding(key, "over_budget_pin", OVER, { memory_id: "id-pin", apply: null });
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-pin", served));
+    vi.mocked(draftSkillFromMemories).mockImplementation(async (_id, refs) => ({
+      ...built(refs),
+      evidence: refs.map((r) => ({ kind: "memory", namespace: r.namespace, id: "id-pin" })),
+    }));
+    await show(unpin([copy("k"), copy("k9")]));
+    await userEvent.click(start(UNPIN));
+    await editor();
+    expect(vi.mocked(getMemoryById).mock.calls.map((c) => c[1])).toEqual(["id-pin"]);
+    expect(asked()).toEqual([served]);
+  });
+
+  // Fails if a start reads or drafts a fact the report names no writer of, as a server one
+  // release behind answers it.
+  it("stops a skill draft when the report names no writer of a listed pin", async () => {
+    await show(unpin([finding("checklist", "unused_pin", UNUSED, { agent: undefined })]));
+    await userEvent.click(start(UNPIN));
+    expect(await within(card(UNPIN)).findByRole("alert")).toHaveTextContent(
+      /^checklist could not be read, so no draft was started\.$/,
+    );
+    expect(getMemoryById).not.toHaveBeenCalled();
+    expect(draftSkillFromMemories).not.toHaveBeenCalled();
   });
 
   it.each([

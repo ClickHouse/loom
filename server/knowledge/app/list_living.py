@@ -21,6 +21,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from server.auth import authz
+from server.auth.fail_closed import keeping_unverified
 from server.core import label_scope, naming
 from server.core.background import bounded_gather
 from server.core.ch import caller_shaped
@@ -195,6 +196,8 @@ class Selection:
                 withheld.sql, self.rests_on, self._mine_term(), self.drafts, self.protected
             ),
             hidden=hidden,
+            uri_prefixes=input.uri_prefix,
+            uri_contains=input.uri_contains,
         )
 
     def _mine_term(self) -> Term | None:
@@ -333,8 +336,12 @@ async def stale_since_page(
 def stale_shaped() -> AbstractContextManager[None]:
     """The block a stale list's page or filter statement runs in: under the caller-shaped
     ceilings (`ch.caller_shaped`), since each reads every open mark of the namespaces'
-    readable shadows with its episode, hidden ones included, so an open set too large
-    fails the list, saying how to narrow it, rather than answering otherwise."""
+    readable shadows with its episode, and in an org that may hold a labelled row the
+    page's judgement of a deleted document reads the document rows of the namespaces and
+    their shadows at the addresses it judges (`documents.judged_and`,
+    `documents.outranked_and`), whatever their label, hidden ones included and counted
+    toward `max_rows_to_read`, so an open set too large fails the list, saying how to
+    narrow it, rather than answering otherwise."""
     return caller_shaped(narrow=STALE_NARROW)
 
 
@@ -530,9 +537,10 @@ async def _page_drafts(org: str, own: Sequence[Key]) -> tuple[frozenset[str], li
     """The namespaces of the page's own documents `own` the caller writes, and the open
     drafts of those documents there; None, noted, when the read fails."""
     namespaces = sorted({ns for ns, _ in own})
-    reach = await asyncio.gather(
-        *(authz.row_reach(org, ns, authz.Role.WRITER) for ns in namespaces)
-    )
+    with keeping_unverified():
+        reach = await asyncio.gather(
+            *(authz.row_reach(org, ns, authz.Role.WRITER) for ns in namespaces)
+        )
     writers = frozenset(ns for ns, ok in zip(namespaces, reach, strict=True) if ok)
     try:
         return writers, await drafts.open_rows_for(org, own, writer_namespaces=writers)

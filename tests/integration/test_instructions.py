@@ -104,11 +104,16 @@ class _Repo:
         namespaces: list[str],
         markers: list[str],
         loaded_by: tuple[str, ...] = (),
+        *,
+        written: int | None = None,
     ) -> None:
-        """Sync until every marker is present: under the Postgres memory authority the
-        lookup reads ClickHouse's copy of the memory, which can lag a write by seconds."""
+        """Sync until the call writes `written` refs present, every marker's when none is
+        given: `present` counts the refs a call wrote, so a sync counts no line an earlier
+        one carried. Under the Postgres memory authority the lookup reads ClickHouse's copy
+        of the memory, which can lag a write by seconds."""
+        want = len(markers) if written is None else written
         for _ in range(30):
-            if self.sync(token, namespaces, markers, loaded_by)["present"] == len(markers):
+            if self.sync(token, namespaces, markers, loaded_by)["present"] == want:
                 return
             time.sleep(1)
         pytest.fail("the markers never resolved")

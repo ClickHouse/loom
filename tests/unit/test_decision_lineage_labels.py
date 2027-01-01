@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, pg, request_work
+from server.core import label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
@@ -110,7 +110,10 @@ class _World:
     entry unless `holds`, and an org that may hold a labelled row unless `labelled_org` is
     False. memory.restore restores a head as it reads it, under the caller's scope.
     `calls` lists every read and write with what it was asked, and each read at keys or
-    addresses whether the request held its store figures back when it was asked."""
+    addresses whether the request held its store figures back when it was asked. No token
+    is bound, so `current_auth` sees no caller and `decision_lineage._hold_figures` holds
+    nothing: the "caller" is the scope the `label_scope` loader answers, and every hold
+    here comes from that scope and the org."""
 
     def __init__(
         self,
@@ -277,12 +280,14 @@ async def test_a_removal_preview_counts_a_labelled_decision_for_a_reader_of_its_
 
 
 @pytest.mark.parametrize("arm", ARMS)
-async def test_a_count_in_an_org_that_holds_no_labelled_row_keeps_its_store_figures(
+async def test_a_count_with_no_caller_in_an_org_that_holds_no_labelled_row_keeps_its_figures(
     monkeypatch: pytest.MonkeyPatch, arm: str
 ) -> None:
-    """With no removal entry and no label set in the org, every reader reads every row at
-    the keys, so the preview, the deleted list and the restore keep their figures. Fails
-    when the hold is set whatever the scope and the org."""
+    """A request with no caller (a worker, or a call with auth off), with no removal entry
+    and no label set in the org: every reader reads every row at the keys, so the
+    preview, the deleted list and the restore keep their figures. Fails when the hold is
+    set whatever the scope and the org. A caller's figures are held back in any org
+    (`decision_lineage._hold_figures`; `test_decision_counts_served_rows.py`)."""
     seen = _row("decision:seen", SEEN)
     edges = [_edge(seen), _edge(seen, source_uri="b.md")]
     plain = _World(
@@ -371,16 +376,16 @@ async def test_a_restore_reads_and_writes_nothing_of_a_decision_its_caller_is_no
 ) -> None:
     """A restored `a.md` whose cascade retired two decisions, one every reader of `ns`
     reads and one whose row carries a removal entry the caller does not hold, or no row at
-    all. Both answer one decision restored and one `replaced`, with the same reads and
-    writes and the store figures held back: fails when the hidden one's writer record is
-    read or memory.restore is asked for it, or the heads read holds nothing back. A caller
-    who holds the entry restores both."""
+    all. Both answer one decision restored and count the other in no outcome, with the
+    same reads and writes and the store figures held back: fails when the hidden one's
+    writer record is read or memory.restore is asked for it, or the heads read holds
+    nothing back. A caller who holds the entry restores both."""
     seen = _row("decision:seen", SEEN, **GONE)
     hidden = _labelled("decision:hidden", HIDDEN, **GONE)
     edges = [_retired(seen, 1), _retired(hidden, 1)]
     there = await _restored(_World(monkeypatch, arm, edges, [seen, hidden]))
     gone = await _restored(_World(monkeypatch, arm, edges, [seen]))
-    assert (there[0], there[3], _held_at_reads(there)) == ((1, 1, 0), True, {True})
+    assert (there[0], there[3], _held_at_reads(there)) == ((1, 0, 0), True, {True})
     assert there == gone
     held = _World(monkeypatch, arm, edges, [seen, hidden], holds=True)
     assert (await _restored(held))[0] == (2, 0, 0)
@@ -391,12 +396,12 @@ async def test_a_restore_reads_nothing_of_a_hidden_decision_in_a_namespace_its_c
     monkeypatch: pytest.MonkeyPatch, arm: str
 ) -> None:
     """As above, with the hidden decision in a namespace the caller may not read, which a
-    restore covers on purpose: a decision there that the caller's label scope admits is
-    restored and counted in nothing. Hidden by its label or with no row, it is neither
-    counted nor read: both answer the decision of `ns` restored alone, with the same reads
-    and writes and the figures held from the heads read on. Fails when the hidden one's
-    writer record is read or memory.restore is asked for it. A caller who holds the entry
-    has it restored, still counted in nothing."""
+    restore leaves to the cascade (R3) whatever its row: it is neither restored, counted
+    nor read. Hidden by its label or with no row, both answer the decision of `ns`
+    restored alone, with the same reads and writes and the figures held from the heads
+    read on. Fails when the hidden one's writer record is read or memory.restore is asked
+    for it. A caller who holds the entry is not served the decision's namespace either,
+    so it is not restored for that caller."""
     seen = _row("decision:seen", SEEN, **GONE)
     hidden = _labelled("decision:hidden", HIDDEN, **GONE)
     edges = [_retired(seen, 1), _retired(hidden, 1)]
@@ -408,4 +413,48 @@ async def test_a_restore_reads_nothing_of_a_hidden_decision_in_a_namespace_its_c
     held = _World(monkeypatch, arm, edges, [seen, hidden], holds=True, unreadable=walled)
     got = await _restored(held)
     assert got[0] == (1, 0, 0)
-    assert ("memory.restore", LABELLED_NS, "decision:hidden") in got[2]
+    assert ("memory.restore", LABELLED_NS, "decision:hidden") not in got[2]
+
+
+@pytest.mark.parametrize("reads_set", [False, True], ids=["set unread", "set read"])
+async def test_the_other_documents_read_leaves_out_a_document_a_labelled_write_moved_out_of_reach(
+    monkeypatch: pytest.MonkeyPatch, reads_set: bool
+) -> None:
+    """`document_state.admitted_head_facts` over the real label check
+    (`documents.label_hidden`) and faked keyed reads of the namespace and its derived
+    shadow: a labelled write moved `b.md` into the shadow under a set the caller does not
+    read, leaving a tombstone under the namespace that carries no label. Fails when that
+    tombstone is counted as a deleted head where an address that never held a document
+    reads as one with no row, or when the reads differ between the two. A caller who reads
+    the set is told of the deleted head."""
+    shadow = naming.shadow_of("docs")
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    sent: list[tuple[str, str]] = []
+
+    async def newest(org: str, ns: str, uris: list[str], *_a: Any, **_k: Any) -> Any:
+        sent.append(("labels", ns))
+        return {u: {"source_uri": u, **r} for u in uris if (r := rows.get((ns, u)))}
+
+    async def head_facts(org: str, ns: str, uris: list[str], **_: Any) -> Any:
+        sent.append(("heads", ns))
+        return {u: dict(r) for u in uris if (r := rows.get((ns, u)))}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (3, 7) if reads_set else (3,)})
+
+    async def possible(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(documents, "_newest", newest)
+    monkeypatch.setattr(documents, "head_facts", head_facts)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    plain = {"label_set_id": 0, "reach_removed": [], "input_namespaces": []}
+    never = await document_state.admitted_head_facts("o", "docs", ["b.md"]), list(sent)
+    sent.clear()
+    rows[("docs", "b.md")] = {**plain, "version": 1, "superseded_at": NOW}
+    rows[(shadow, "b.md")] = {**plain, "version": 2, "label_set_id": 7, "superseded_at": None}
+    moved = await document_state.admitted_head_facts("o", "docs", ["b.md"]), list(sent)
+    assert never[0] == {}
+    assert {uri: f.deleted for uri, f in moved[0].items()} == ({"b.md": True} if reads_set else {})
+    assert moved[1] == never[1] == [("heads", "docs"), ("labels", "docs"), ("labels", shadow)]

@@ -569,7 +569,9 @@ LLM is in force.
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, its status and its error ([worker status](monitoring.md#worker-status)). A worker
 that fails also raises [LoomWorkerFailing](#loomworkerfailing); one whose passes stopped,
-or never end, raises only this alert: look for a pass held at its deadline or a process
+or never end, raises only this alert: look for a pass held at its deadline, a pass a lost
+lease cut after it held the workers' event loop (`LoopHeld`,
+[troubleshooting](troubleshooting.md#a-pass-holds-the-workers-event-loop)), or a process
 that stopped running it.
 
 ## LoomTraceOrphans
@@ -980,6 +982,11 @@ First steps:
   owner through `decision.record`, as the same agent, user and session, or once it is
   superseded, rejected, deleted, expired or past its stated validity, or its outcome is
   recorded. The entry then names the next oldest at the next read.
+- A decision whose sensitivity is `high` counts in the gauge and in the log line, and has
+  no worklist entry and no row of the `owner_inactive` kind in the review queue: a
+  worklist entry and a review queue row serve such a decision without its people. Read
+  it by key (`memory.get`, an audited read) and review it with `decision.review`, as any
+  other.
 
 ## LoomDecisionMiningBudgetSpent
 
@@ -1145,7 +1152,8 @@ as `lead` ([extractor audits](../architecture/links.md#extractor-audits)).
 
 First step: `loom worklist --kind extractor_audit_due` lists each extractor that needs
 labels or is below the floor, with its source, id and version, for a namespace admin.
-`knowledge.source.list` shows each extractor's `serving`, `labels` and `lower_bound`.
+`knowledge.source.list` shows each extractor's `serving`; Review queue → Link audits shows
+the counts and the interval of the samples the admin can read.
 
 Causes and remedies:
 
@@ -2248,7 +2256,10 @@ replica of the replicated ClickHouse has not shown a published row for a minute 
 publication](../architecture/storage-authority.md#confirmed-publication)). Searches in that
 namespace score its marked writes from Postgres until they outnumber
 `LOOM_PG_SEARCH_OVERLAY_ROWS`, then wait for the markers and answer 503 `PROJECTION_BEHIND`,
-or read sequentially on SharedMergeTree.
+or read sequentially on SharedMergeTree. A search of a namespace its caller's label scope
+narrows has no overlay: it waits at once for the markers of the marked writes its caller
+reads, below the cap too, and answers 503 `PROJECTION_BEHIND` once the wait ends
+([waiting for publication](../architecture/labels.md#waiting-for-publication)).
 
 First step: the oldest markers' tables and namespaces, then the replicas that
 `LOOM_CH_CLUSTER` lists: `system.replication_queue` and `system.replicas` (`is_readonly`,

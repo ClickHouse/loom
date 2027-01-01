@@ -167,8 +167,9 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
     async def run_step(org: str, namespace: str, began: float) -> Any:
         return curator_opinions.ModelWork()
 
-    async def walk(org: str, namespace: str, began: float) -> Any:
-        # The worker names no day; the tests fix the one the window is read for.
+    async def walk(org: str, namespace: str, began: float, day: date) -> Any:
+        # The worker names the day its pass started; the tests fix the one the window is
+        # read for.
         q.walked = await _WALK(org, namespace, began, WINDOW)
         return q.walked
 

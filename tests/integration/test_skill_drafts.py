@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 from tests.integration._skills import draft_hint
@@ -188,6 +189,8 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
                 "actor": "process:sa:skill-writer",
                 "at": saved_at,
                 "note": "first cut",
+                "restored": False,
+                "replaced_revision": 0,
             }
         ],
         # A draft, read with a token by a writer, in a namespace that holds no admin
@@ -350,9 +353,10 @@ def test_a_namespace_erasure_leaves_no_skill_row_and_its_census_counts_zero(
         "erasure.request", admin, scope_type="namespace", scope_value=space.ns, requester="ops"
     )
     assert erased["status"] == "completed", erased
-    steps = {s["step"]: s for s in erased["steps"]}
+    erasure_counts.withheld(erased)
+    steps, census = erasure_counts.kept(ch_client, erased["erasure_id"])
     assert steps["skills.delete"]["rows_affected"] == 3
-    assert erased["census"]["loom.skills"] == 0 and erased["residue_count"] == 0
+    assert census["loom.skills"] == 0 and not any(census.values()), census
     assert _rows(ch_client, space) == []
     assert space.ok("skill.get", admin, name=space.name, revision=1)["found"] is False
     assert space.ok("skill.list", admin, kind="team", state="all")["total"] == 0

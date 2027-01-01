@@ -28,14 +28,14 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.llm.cache import read_sql
     from server.memory.app import chunk_links as cl
     from server.memory.app import sensitivity_sweep as sw
-    from server.memory.app.reinforcement import reinforcement_lookup_sql
+    from server.memory.app.reinforcement import folds_by_memory_sql, reinforcement_lookup_sql
     from server.memory.store import integrity as ir
     from server.memory.store import sensitivity_sweep_sql as sweep_sql
     from server.memory.store.sweeps import entity_vectors_live_sql
     from server.memory.workers.orphan_vector_reconcile import orphan_identities_sql
     from server.memory.workers.usage_fold import (
         ACTED_STATEMENT,
-        FOLDED_FOR_STATEMENT,
+        FOLDED_STATEMENT,
         IDENTITY_STATEMENT,
     )
 
@@ -77,12 +77,13 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ),
         sw.HIGH_WITH_EMBEDDING_SQL,
         reinforcement_lookup_sql(),
+        folds_by_memory_sql(),
         REGISTRY_CLASS_SQL,
         entity_vectors_live_sql(),
         orphan_identities_sql(),
         ACTED_STATEMENT,
         IDENTITY_STATEMENT,
-        FOLDED_FOR_STATEMENT,
+        FOLDED_STATEMENT,
         RECOUNT_SQL,
     ):
         await ch.query_all(sql, {})
@@ -1188,11 +1189,31 @@ async def _scoped_record_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The documents resting on some decisions: the reverse table's prefix."""
+    """The documents resting on some decisions: the reverse table's prefix, from its
+    start and on from the last document a read took; of one decision, a read on one
+    thread."""
     from server.knowledge.store import document_links
 
     keys = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
     await document_links.resting_pages(ORG, NS, keys, limit=1000, ch=ch)
+    await document_links.resting_pages(ORG, NS, keys, limit=1000, after=(NS, "a.md"), ch=ch)
+    await document_links.resting_pages(ORG, NS, keys[:1], limit=1000, after=(NS, "a.md"), ch=ch)
+
+
+async def _derived_into_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The pages built from some documents: the first keys of each in the reverse table,
+    then those of one document on from the last key a read took, and the edges at the keys
+    taken."""
+    from server.knowledge.store import document_links
+
+    docs = [(NS, "kb/one.md"), (NS, "kb/two.md")]
+    edge = "0f4e6b0a-5d7e-4c1a-9a51-3c0d6c9b2e11"
+    await document_links.reverse_keys(ORG, docs, kind="derived_from", per_target=101, ch=ch)
+    await document_links.reverse_keys(
+        ORG, docs[:1], kind="derived_from", per_target=202, after=(NS, "p.md", edge), ch=ch
+    )
+    taken = {docs[0]: [(NS, "p.md", edge), (NS, "q.md", edge)]}
+    await document_links.edges_at(ORG, taken, kind="derived_from", ch=ch)
 
 
 async def _decision_link_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1253,6 +1274,15 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # statement, grouped by the source id each address names.
     await sources.count_copies_by_source(
         ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], ch=ch
+    )
+    # The withheld counts list and inspect answer a reader of the namespace who does not
+    # hold a removal entry a copy may carry: the same key ranges, less those copies.
+    from server.core.label_scope import LabelScope
+
+    unheld = LabelScope(targets=(NS,), unheld={NS: ("ops#0:everyone",)})
+    await sources.count_assigned_copies(ORG, NS, item.source_id, labels=unheld, ch=ch)
+    await sources.count_copies_by_source(
+        ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], labels=unheld, ch=ch
     )
     # A mirrored source's copies whose access list is past each source's own cutoff, in
     # the namespace's mirror: several sources in one statement.
@@ -1342,8 +1372,10 @@ async def _source_exclusions(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The copies an exclusion names, each a point of the documents' sort key inside
     # (org, namespace): an assigned source's by its key range, any other's by its tag.
     uri = "source-doc:00000000-0000-0000-0000-000000000001:" + "a" * 64
-    await sources.copies_named(ORG, NS, [uri], prefix=uri[:-64], ch=ch)
-    await sources.copies_named(ORG, NS, ["https://docs.example.com/d/1"], tag="source:decks", ch=ch)
+    await sources.copies_named(ORG, NS, [uri], prefix=uri[:-64], scope=None, ch=ch)
+    await sources.copies_named(
+        ORG, NS, ["https://docs.example.com/d/1"], tag="source:decks", scope=None, ch=ch
+    )
 
 
 async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1576,6 +1608,12 @@ def cases() -> list[Case]:
             "knowledge.resting_pages",
             "server.knowledge.store.document_links",
             _resting_pages,
+            {},
+        ),
+        Case(
+            "knowledge.derived_into_reads",
+            "server.knowledge.store.document_links",
+            _derived_into_reads,
             {},
         ),
         Case(

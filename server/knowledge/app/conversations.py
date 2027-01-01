@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth import authz
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.fanout import namespaces_to_search
 from server.clients._http_errors import (
     ConfigurationRefused,
@@ -2076,8 +2076,10 @@ async def _update_head(input: ConversationUpdateInput) -> ConversationUpdateOutp
 # sagas a page (`refusals.py`), so a person cannot fill it.
 SESSION_SAGAS_PER_REQUESTER = 3
 
-# The steps that delete a session's rows; the saga's census step deletes nothing.
-_SESSION_STEPS = frozenset(name for name, _ in SESSION_STEPS)
+# The steps that delete a session's rows, which the answer counts: the saga's census step
+# deletes nothing, and `instance_transfers.drop` drops the org's transfer bundles whole,
+# which only a platform admin reads.
+_SESSION_STEPS = frozenset(name for name, _ in SESSION_STEPS) - {"instance_transfers.drop"}
 
 
 async def handle_conversation_delete(
@@ -2102,7 +2104,8 @@ async def handle_conversation_delete(
     turns and chunks a capture stored there, whatever the caller is served, so the answer
     counts what each step deleted only in an org that holds no labelled row
     (`label_scope.may_hold_labelled_rows`, decided before the erasure): elsewhere a count
-    would tell the caller how many rows the session held that they cannot read."""
+    would tell the caller how many rows the session held that they cannot read. It never
+    counts the org's transfer bundles the erasure drops (`_SESSION_STEPS`)."""
     from fastapi import HTTPException
 
     from server.knowledge.store import conversations as conversation_repo
@@ -2214,10 +2217,11 @@ async def deletable_sessions(
     if not sessions:
         return set()
     namespaces = sorted({namespace for namespace, _ in sessions})
-    found, admin_flags = await asyncio.gather(
-        session_lexical.session_writers(org, sorted(sessions)),
-        asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
-    )
+    with keeping_unverified():
+        found, admin_flags = await asyncio.gather(
+            session_lexical.session_writers(org, sorted(sessions)),
+            asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
+        )
     admin_of = {ns for ns, admin in zip(namespaces, admin_flags, strict=True) if admin}
     return {
         session

@@ -5,8 +5,10 @@ link answers the schedule, then the org_delete job's wait, whose bound leaves ou
 repository workers for an org with no repository, then the count that found nothing in any
 store. An org that held a repository counts them in its wait, a platform admin's resend
 keeps the receipt and an asked reissue replaces it, an operator's reactivation cancels a
-schedule, and a suspension of an active org leaves none. Under the Postgres authority with
-no router, org.delete answers 503. Needs LOOM_CH_HOST."""
+schedule, a suspension of an active org leaves none, a start naming a version the org has
+left writes nothing, and the job's close of an org that is not deleting is refused for its
+state. Under the Postgres authority with no router, org.delete answers 503. Needs
+LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -22,7 +24,11 @@ from fastapi import FastAPI
 from server.auth import local_orgs, org_claims, revocation, tenancy
 from server.core import instances, org_admins, org_registry, pg
 from server.core.ch import get_client, sequential_reads
-from server.core.errors import OrgRegistryUnavailableError, OrgSuspendedError
+from server.core.errors import (
+    OrgRegistryUnavailableError,
+    OrgSuspendedError,
+    PreconditionFailedError,
+)
 from server.erasure.app import org_delete
 from server.erasure.store import org_deletions
 from server.identity.api.models_org import (
@@ -251,6 +257,46 @@ async def test_the_operator_cancels_a_scheduled_deletion_and_the_orgs_tokens_wor
     # The job starts no deletion.
     await org_delete.run(300)
     assert await org_deletions.record(org) is None
+
+
+async def test_a_start_naming_the_version_it_read_never_deletes_an_org_reactivated_since(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("stale")
+    await _created(org)
+    monkeypatch.setattr(settings, "org_delete_grace_days", 30)
+    with acting_as(ADMIN):
+        scheduled = await handlers.handle_delete(OrgDeleteInput(name=org))
+        back = await handlers.handle_update(
+            OrgUpdateInput(name=org, version=scheduled.version, state="active")
+        )
+    before = await org_claims.directory_row(org)
+    start = OrgDeleteInput(
+        name=org, immediate=True, reason="legal request", version=scheduled.version
+    )
+    with acting_as(ADMIN), pytest.raises(PreconditionFailedError) as refused:
+        await handlers.handle_delete(start)
+    assert refused.value.extra["reason"] == "version"
+    assert await org_claims.directory_row(org) == before
+    assert before["state"] == "active" and before["version"] == back.version
+    at = start.model_copy(update={"version": back.version})
+    with acting_as(ADMIN):
+        started = await handlers.handle_delete(at)
+        assert (started.state, started.version) == ("deleting", back.version + 1)
+        assert started.delete_reason == "legal request" and len(started.receipt) == 64
+        # A resend of the call that landed answers the deletion under way.
+        again = await handlers.handle_delete(at)
+    assert (again.state, again.version, again.receipt) == ("deleting", started.version, "")
+
+
+async def test_the_close_of_an_org_not_deleting_is_refused_for_its_state(ch: Any) -> None:
+    org = unique_org("close")
+    await _created(org)
+    before = await org_claims.directory_row(org)
+    with pytest.raises(PreconditionFailedError, match="is active, not deleting") as refused:
+        await local_orgs.mark_deleted(org)
+    assert refused.value.extra["reason"] == "state"  # no retry at another version helps
+    assert await org_claims.directory_row(org) == before
 
 
 async def test_on_postgres_with_no_router_org_delete_answers_503(

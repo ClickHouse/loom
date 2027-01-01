@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -261,6 +261,32 @@ async def test_a_search_counts_a_head_the_history_holds_no_row_of(
     assert [(q.namespace, q.agent, q.user_id) for q in scopes] == [("ns", "a", "*")]
 
 
+async def test_a_search_does_not_count_a_head_of_a_candidate_the_guards_judged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A candidate the guards judged answers as a read of that key does, by the head that
+    read serves, so a head of the same key under its other name that the history holds no
+    row of is not counted again; a key that is no candidate still is. Fails when the
+    search counts every head the heads statement returns: it returns the key and counts
+    it `pending` too."""
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+
+    async def _heads(*_a: Any, **_k: Any) -> Any:
+        return {key: _head(INSTANTS.record_ns - 1) for key in (KEY, ("a", "-", "-", "cut"))}
+
+    async def _no_fence(*_a: Any, **_k: Any) -> reads.Fence:
+        return reads.Fence()
+
+    monkeypatch.setattr(reads.store, "heads_behind", _heads)
+    monkeypatch.setattr(reads, "_fence", _no_fence)
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert [h.memory_key for h in out.results] == ["k"]
+    assert out.coverage is not None
+    assert [(g.kind, g.reason, g.count) for g in out.coverage.gaps] == [("memory", "pending", 1)]
+
+
 async def test_the_two_legs_are_in_flight_together(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each leg waits, inside its statement, until the other has started. Fails by the
     timeout when the legs run one after the other: the first then waits for a leg the
@@ -337,7 +363,9 @@ async def test_search_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> 
     asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
     waited: list[tuple[str, list[str], int, str]] = []
 
-    async def _behind(org: str, namespaces: list[str], *, owed: int, parked: str) -> bool:
+    async def _behind(
+        org: str, namespaces: list[str], *, owed: int, parked: str, **_kw: object
+    ) -> bool:
         waited.append((org, namespaces, owed, parked))
         raise ProjectionBehindError("the namespace's rows are not in ClickHouse yet")
 
@@ -372,10 +400,18 @@ async def test_the_query_vector_is_none_when_the_embedder_fails_or_words_are_ask
 _LABEL = LabelScope(targets=("n",))
 
 
+# A world time a search is asked about.
+_WORLD = datetime(2030, 3, 1, tzinfo=UTC)
+
+
 def _as_of(label: LabelScope = _LABEL, **fields: Any) -> store.AsOfSet:
+    """The as-of set of a search of the whole namespace under `label`, about the record
+    alone, or about `world` (by default `_WORLD`) when `served` is None."""
+    served = fields.pop("served", ("active", "conflicted"))
+    world = fields.pop("world", _WORLD)
     search = SearchSet(
         query=ScopeQuery(org="o", namespace="n", agent="*", user_id="*", session_id="*"),
-        served=fields.pop("served", ("active", "conflicted")),
+        served=served,
         memory_type=None,
         excluded_types=("episodic",),
         tag_filter=fields.pop("tag_filter", None),
@@ -387,6 +423,7 @@ def _as_of(label: LabelScope = _LABEL, **fields: Any) -> store.AsOfSet:
     return store.as_of_set(
         search,
         1_900_000_000_000_000_000,
+        world=world if served is None else None,
         scope=WHOLE_NAMESPACE,
         label=label,
         since_s=0,
@@ -433,6 +470,66 @@ def test_the_as_of_set_reads_a_head_as_two_values_ordered_by_one_number(
     assert "AS head_sha" in sql and "AS head_passes" in sql
     assert "(head_differs OR head_passes)" in sql
     assert "(version, cityHash64(" not in sql and "(version, bitNot(" not in sql
+
+
+@pytest.mark.parametrize("served", [("active", "conflicted"), None])
+def test_the_as_of_set_of_a_scope_with_nothing_to_leave_out_tests_no_label(
+    served: tuple[str, ...] | None,
+) -> None:
+    """Under a label scope that reads no label column every row the set reads is one the
+    condition admits, so it tests no version by label, reads no start for a world time,
+    binds no world time, and a consolidation in any version leaves the key out. Fails
+    when the set renders the label test whatever the scope: each search reads the label
+    columns, and about a world time the start columns, of every version for nothing."""
+    plain = _as_of(served=served)
+    assert "admitted" not in plain.sql and "temporal_anchor" not in plain.sql
+    assert "w_s" not in plain.params
+    assert "max(has(tags, 'consolidated')) AS ever_consolidated" in plain.sql
+
+
+# A scope that reads label columns: it lacks a removal of the namespace's rows.
+_LABELLED = LabelScope(targets=("n",), unheld={"n": ("hr#3:default_label",)})
+
+
+@pytest.mark.parametrize("served", [("active", "conflicted"), None])
+def test_the_as_of_set_of_a_labelled_scope_tests_the_deciding_version_in_numbers(
+    served: tuple[str, ...] | None,
+) -> None:
+    """Under a scope that reads label columns the set picks the head from the versions
+    the condition admits, tests whether one of them decides, comparing numbers alone,
+    binds the world time only about one, and counts a consolidation after the bound
+    only where the condition admits it. Fails when the test of the deciding version
+    aggregates a pair, which holds more memory over a namespace's range, or when a
+    hidden consolidation after the bound leaves the key out."""
+    labelled = _as_of(_LABELLED, served=served)
+    assert "AS admitted" in labelled.sql and "AND admitted" in labelled.sql
+    assert ("w_s" in labelled.params) == (served is None)
+    assert "maxIf((" not in labelled.sql and "tupleElement(" not in labelled.sql
+    assert "has(tags, 'consolidated') AND (version <= {k:UInt64} OR (" in labelled.sql
+
+
+@pytest.mark.parametrize(
+    ("world", "test"),
+    [
+        (datetime(1960, 1, 1, tzinfo=UTC), "tombstoned_at IS NULL"),
+        (datetime(2200, 1, 1, tzinfo=UTC), ") = maxIf(version"),
+    ],
+    ids=["before-1970", "after-2106"],
+)
+def test_the_as_of_set_about_a_world_time_outside_a_datetime_column_binds_no_second(
+    world: datetime, test: str
+) -> None:
+    """About a world time before 1970, which no stored start is at or before, the set
+    tests whether the condition admits a live version not below the last delete; past
+    the end of a DateTime column, which every stored start is at or before, whether it
+    admits a row of the head. Either way it reads no start and binds no world time. Fails
+    when the set binds the world time's seconds as they are, which an unsigned 32-bit
+    parameter does not hold."""
+    as_of = _as_of(_LABELLED, served=None, world=world)
+    assert "w_s" not in as_of.params and "temporal_anchor" not in as_of.sql
+    admitted = as_of.sql.split(" AS admitted")[0].rsplit("AS anonymized_through,", 1)[1]
+    assert test in admitted, admitted
+    assert ("tombstoned_at IS NULL" in admitted) == (world.year < 1970)
 
 
 def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:

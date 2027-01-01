@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.workers.registry import FIRST_PASS_DUE_TIMEOUT_SECONDS
 from server.workers.status import record_pass
 
 
@@ -25,4 +26,6 @@ async def first_pass_due() -> bool:
     due time the last one set."""
     from server.knowledge.app import content_recount
 
-    return await content_recount.marked_anywhere()
+    # Half the supervisor's bound on the check: a shard cut at its own bound still leaves
+    # the check time to answer.
+    return await content_recount.marked_anywhere(FIRST_PASS_DUE_TIMEOUT_SECONDS / 2)

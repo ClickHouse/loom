@@ -503,6 +503,18 @@ def test_a_derived_label_rides_the_row_and_its_record(env) -> None:
     assert len(calls["set"]) == 1
 
 
+def test_an_in_process_caller_is_handed_the_row_the_write_stored(env) -> None:
+    """Fails when `on_row` is not given the memory row the write stored: the extractor
+    labels its own audit row from it, outside any request, where nothing notes the row."""
+    from server.memory.domain.labels import LabelSet
+
+    _ch, _calls, h = env
+    label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    rows: list[Any] = []
+    asyncio.run(h.handle_decision_record(record_input(), label=label, on_row=rows.append))
+    assert [r["reach_removed"] for r in rows] == [["k#3:default_label"]]
+
+
 @pytest.mark.parametrize("postgres", [False, True])
 def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, postgres) -> None:
     """The record write retires the record when the writer's row was deleted before it:
@@ -595,6 +607,24 @@ def test_under_postgres_a_pending_rows_record_carries_the_removals_it_holds(
     with pytest.raises(pg_lease.PublicationPending):
         asyncio.run(h.handle_decision_record(record_input()))
     assert calls["removals"] == [["k#3:default_label"]]
+
+
+def test_under_postgres_a_pending_rows_caller_is_handed_the_row_before_the_pending(
+    env, monkeypatch
+) -> None:
+    """Fails when an in-process caller is handed no row, or another one, for a write whose
+    publication is pending: the call raises PublicationPending, which the extractor takes
+    as recorded, and labels its audit row from the row Postgres holds."""
+    from server.core import pg_lease
+
+    _ch, _calls, h = env
+    key = decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    held = {"memory_id": "held-row", "reach_removed": ["k#3:default_label"]}
+    _publication_pending(monkeypatch, h, {key: held})
+    rows: list[Any] = []
+    with pytest.raises(pg_lease.PublicationPending):
+        asyncio.run(h.handle_decision_record(record_input(), on_row=rows.append))
+    assert rows == [held]
 
 
 def test_under_postgres_a_pending_row_deleted_since_refuses_once_recorded(env, monkeypatch) -> None:
@@ -1049,7 +1079,7 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     async def supersede(input, *, new_key, new_row, follows):
         return SupersedeResult([old], [])
 
-    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+    async def resting_pages(org, namespace, keys, *, limit, after=None, ch=None):
         return [page]
 
     async def readable(org, targets):
@@ -1275,6 +1305,43 @@ def test_a_stored_provenance_this_build_does_not_know_reads_empty(env) -> None:
         h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
     ).precedents
     assert row.answered_via == ""
+
+
+@pytest.mark.parametrize(
+    ("stored", "read"),
+    [
+        pytest.param(10**400, None, id="integer-past-a-float"),
+        pytest.param(float("nan"), None, id="nan"),
+        pytest.param(float("inf"), None, id="infinity"),
+        pytest.param(float("-inf"), None, id="negative-infinity"),
+        pytest.param("0.4", None, id="text"),
+        pytest.param(True, None, id="boolean"),
+        pytest.param(0.4, 0.4, id="number"),
+        pytest.param(1, 1.0, id="integer"),
+        pytest.param(0, 0.0, id="zero"),
+        pytest.param(-0.5, -0.5, id="negative"),
+        pytest.param(None, None, id="none"),
+    ],
+)
+def test_a_stored_confidence_that_is_no_finite_number_reads_as_none(env, stored, read) -> None:
+    """Fails when a read of a decision whose record stores a confidence that is no
+    finite number does not answer, or serves it (JSON has no token for a NaN or an
+    infinity, and the field takes no boolean): the decision is read with no confidence,
+    in the row and in the JSON answer, and a number a float holds is read as stored."""
+    from server.memory.api.models_decision import DecisionPrecedentsInput
+    from server.transport.arg_check import served
+
+    ch, calls, h = env
+    out = asyncio.run(h.handle_decision_record(record_input()))
+    ch.records[out.memory_key]["confidence"] = stored
+    result = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    )
+    (row,) = result.precedents
+    assert row.confidence == read
+    _result, body = served(result)
+    assert body["precedents"][0]["confidence"] == read
+    json.dumps(body, allow_nan=False)
 
 
 def test_ops_registered_and_search_accepts_decision_type() -> None:

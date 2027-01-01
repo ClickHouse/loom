@@ -45,12 +45,18 @@ from uuid import UUID
 from server.auth.grant_claims import account_change
 from server.core import ch, content_directory, content_placement, org_registry, pg
 from server.core.content_directory import Entry, ShardRefused
-from server.core.errors import BackendUnavailableError, HoldsUnreadableError
+from server.core.errors import (
+    BackendUnavailableError,
+    HoldsUnreadableError,
+    MoveHoldsWriters,
+    NamespaceRestoring,
+)
 from server.core.leases import RowLease
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_holds, content_move_abort, content_writer
+from server.knowledge.app.writer_client import WriterStarting
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.store import (
     content_moves,
@@ -81,15 +87,14 @@ async def erase_user(org: str, user_id: str, spellings: Sequence[str], *, saga: 
     head of every other version that is not erased, a page of
     `content_erasure_page_versions` versions of a shard at a time; a document an active hold
     names is skipped, with a `hold_waits` row naming the erasure `saga`. The heads written.
-    A namespace being dropped is left to its own erasure; one being restored, or moved since
-    a page read it (`_check_unmoved`), fails the step, which runs again."""
+    A namespace being dropped is left to its own erasure. Any namespace of the org being
+    restored when the step starts fails the step, which runs again, and so does a namespace
+    being restored when a page that read it is about to write, or one moved since the page
+    read it (`_check_still_placed`), or one whose move holds the writers the page writes
+    through (`MoveHoldsWriters`, whose attempt the saga gives back)."""
     entries = await content_directory.org_entries(org)
     if any(e.state == "restoring" for e in entries):
-        raise BackendUnavailableError(
-            "a content namespace of the org is being restored: the erasure runs again after",
-            reason="namespace_restoring",
-            retry_after_s=30,
-        )
+        raise _restoring("a content namespace of the org")
     by_shard: dict[int, list[Entry]] = defaultdict(list)
     for e in entries:
         if e.state != "dropping":
@@ -162,13 +167,26 @@ async def _erase_versions(
             shard, entry.org_id, entry.ns_id, holds.shard, {v.doc_key for v in versions}
         )
     # After the page's reads and before its writes, so what it read was the owner's.
-    await _check_unmoved(entry)
+    await _check_still_placed(entry)
     waits = _waits(entry, versions, named, user_id, erasure)
     changes = [_user_entry(v) for v in versions if v.doc_key not in named]
     # A version refused would stay unerased, and a wait refused would never run: the step
     # fails and runs again. The waits go apart: an erasure step's batch holds only its own.
     for part in (waits, changes):
-        if part and any(await content_writer.submit(entry, part)):
+        if not part:
+            continue
+        try:
+            refused = await content_writer.submit(entry, part)
+        except WriterStarting as e:
+            if not await _moving(entry):
+                raise
+            # A move holds the moved buckets' writers from its step 4 to its flip, a split
+            # for its range's recount, longer than the attempts a saga has.
+            raise MoveHoldsWriters(
+                f"content namespace {quoted_name(entry.namespace)} is being moved: the "
+                "erasure runs again once the move hands its writers back"
+            ) from e
+        if any(refused):
             raise BackendUnavailableError(
                 "a content writer refused an erasure entry: the erasure runs again",
                 retry_after_s=5,
@@ -176,20 +194,36 @@ async def _erase_versions(
     return len(changes)
 
 
-async def _check_unmoved(entry: Entry) -> None:
-    """BackendUnavailableError when `entry`'s namespace is no longer on the shards and at
-    the generation the step read it: a shard a flip since took documents from no longer
-    decides them (`Entry.owned`), so the step runs again on the row as it is now. A row
-    renumbered or gone since is the namespace step's."""
-    placed = (entry.shards, entry.generation)
+async def _check_still_placed(entry: Entry) -> None:
+    """BackendUnavailableError when `entry`'s namespace is being restored, or is no longer
+    on the shards and at the generation the step read it: a restore keeps both until it
+    ends, and its leases would refuse the page's writes at the writer; a shard a flip since
+    took documents from no longer decides them (`Entry.owned`). The step runs again on the
+    row as it is then. A row renumbered or gone since is the namespace step's."""
     for now in await content_directory.org_entries(entry.org, [entry.namespace]):
-        if now.ns_id == entry.ns_id and (now.shards, now.generation) != placed:
+        if now.ns_id != entry.ns_id:
+            continue
+        if now.state == "restoring":
+            raise _restoring(f"content namespace {quoted_name(entry.namespace)}")
+        if not now.placed_like(entry):
             raise BackendUnavailableError(
                 f"content namespace {quoted_name(entry.namespace)} moved while an erasure "
                 "read it: the erasure runs again",
                 reason="namespace_moved",
                 retry_after_s=1,
             )
+
+
+async def _moving(entry: Entry) -> bool:
+    """Whether `entry`'s namespace is being moved now."""
+    rows = await content_directory.org_entries(entry.org, [entry.namespace])
+    return any(now.ns_id == entry.ns_id and now.state == "moving" for now in rows)
+
+
+def _restoring(what: str) -> NamespaceRestoring:
+    return NamespaceRestoring(
+        f"{what} is being restored: the erasure runs again once the restore ends"
+    )
 
 
 def _waits(
@@ -245,10 +279,11 @@ async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
     random, and walks the waits of a namespace with more than a page of them from one drawn
     at random and round once. Every pass reads the waits a hold still names again, so each
     shard has a share of the time left, and each namespace a share of its shard's
-    (`_share`): the waits that outlast one take no time from the walks after theirs, and a
-    walk from a fixed start would never reach the waits after them. `left` is set for a
-    shard or a namespace the time ran out before, and by a walk its share cuts over waits no
-    hold names (`_finish_on`)."""
+    (`_share`): a walk stops after the page that passes its share, so the waits that outlast
+    one take no more than that page from the walks after theirs, and a walk from a fixed
+    start would never reach the waits after them. `left` is set for a shard the time ran out
+    before, for a namespace its shard's share ran out before, and by a walk its share cuts
+    over waits no hold names (`_finish_on`)."""
     shards = _drawn_order(await content_directory.serving_shards())
     for at, shard_id in enumerate(shards):
         if (share := _share(stop_at, len(shards) - at)) is None:
@@ -285,7 +320,9 @@ async def _finish_shard(shard_id: int, result: content_holds.Released, stop_at: 
     org's directory rows read once for the shard. A namespace on none of the shard's
     buckets, such as a whole move's source copy until its drop, keeps its waits there for
     the shard that holds it. An org a move between cells fences keeps them for the cell that
-    serves it after the flip: both cells reach the shard, and only one runs them."""
+    serves it after the flip: both cells reach the shard, and only one runs them. While the
+    cell gate is shut, when this process's listing may be older than such a fence, the walk
+    ends without setting `left`."""
     c = await content_directory.writer_client(shard_id)
     entries: dict[str, dict[int, Entry]] = {}
     waiting = _drawn_order(await shard_holds.waiting_namespaces(c, secrets.randbits(63)))
@@ -294,6 +331,8 @@ async def _finish_shard(shard_id: int, result: content_holds.Released, stop_at: 
             result.left = True
             return
         org = listed.org
+        if org_registry.gate_shut():
+            return
         if org_registry.fenced(org):
             continue
         if org not in entries:
@@ -437,10 +476,11 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
     serves the namespace, and only the unheld step can finish it."""
     org, namespace = entry.org, entry.namespace
     entry = await stop_move(entry)
-    if entry.state not in ("active", "dropping"):
+    if entry.state == "restoring":
+        raise _restoring(f"content namespace {quoted_name(namespace)}")
+    if entry.state not in ("active", "dropping"):  # a move started since the abort
         raise BackendUnavailableError(
-            f"content namespace {quoted_name(namespace)} is {entry.state}: "
-            "the erasure runs again after",
+            f"content namespace {quoted_name(namespace)} is {entry.state}: the erasure runs again",
             reason=f"namespace_{entry.state}",
             retry_after_s=30,
         )
@@ -571,18 +611,20 @@ async def _renumber(
     return fresh
 
 
-async def stop_move(entry: Entry) -> Entry:
+async def stop_move(entry: Entry, *, left_s: Callable[[], float] | None = None) -> Entry:
     """`entry`'s namespace as its row is now, with no unflipped move: a move found unflipped
     is aborted, and what an aborted move copied to its target is marked `dropping` there
     (`content_move_abort`). A namespace erasure and an org deletion's key step call it
-    before they take the namespace's leases."""
+    before they take the namespace's leases. The org deletion passes its time left
+    (`left_s`): an abort whose lease takes may run longer, or a drop whose wait for the
+    move's last announced write is longer, raises StillSending."""
     entry = await _now(entry)
     if entry.state == "moving":
-        await content_move_abort.abort(entry)
+        await content_move_abort.abort(entry, left_s=left_s)
         entry = await _now(entry)
     found = await content_moves.open_move(entry.org, entry.namespace)
     if found is not None and found.step == content_moves.ABORTED:
-        await content_move_abort.drop_aborted(entry, found)
+        await content_move_abort.drop_aborted(entry, found, left_s=left_s)
     return entry
 
 

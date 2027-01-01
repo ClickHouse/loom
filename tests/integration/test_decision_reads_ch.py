@@ -8,9 +8,10 @@ finds a key by a people tag through the tags bloom index and pages by key. A clo
 joins the key and leaves its active one. A rewrite keeps the record id and queues no
 mutation unless it is the erasure form, and the record-time history still serves what it
 served before it. A status swap whose record moved after the call's read leaves every
-record. The erasure form deletes every lower row of its records with one
-statement a table. The decision history's newest record and ordinal hold across a closed
-record and a rewrite, and on keys holding only unstamped records they answer as before.
+record. The erasure form deletes every lower row of its records, but the history's copy at
+the version each was first written at, with one statement a table. The decision history's
+newest record and ordinal hold across a closed record and a rewrite, and on keys holding
+only unstamped records they answer as before.
 
 Handlers run in-process; skips without LOOM_CH_HOST.
 """
@@ -443,7 +444,8 @@ async def test_a_rewrite_queues_no_mutation_and_the_record_time_history_keeps_th
 async def test_the_erasure_form_deletes_every_lower_row_with_one_statement_a_table(
     org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a scrub leaves a lower row of one of its records in a record table or a
+    """Fails when a scrub leaves a lower row of one of its records in a record table, but the
+    copy of its new row at the version it was first written at (`delete_below`), or a
     conflict row naming one, sends more than one delete a table for 50 records, or refuses
     to empty a required field."""
     key = await _decide(org, f"Which region serves Europe {uuid.uuid4().hex[:6]}")
@@ -487,6 +489,7 @@ async def test_the_erasure_form_deletes_every_lower_row_with_one_statement_a_tab
     changes = {
         rid: record_app.RecordChange(record | {"outcome": "", "scrubbed": True}) for rid in closed
     }
+    first = {rid: r["version"] for rid, r in (await _records(org, key)).items() if rid in closed}
     assert await record_app.restamp_records(org, NS, SCHEMA_NAME, key, changes, scrub=True) == 50
     monkeypatch.undo()
 
@@ -496,14 +499,21 @@ async def test_the_erasure_form_deletes_every_lower_row_with_one_statement_a_tab
     top = stored[closed[0]]["version"]
     params = {"org": org, "ns": NS, "ids": closed, "top": top}
     for table in RECORD_TABLES:
-        assert (
-            await _count(
-                f"loom.{table} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
-                " AND record_id IN {ids:Array(UUID)} AND version < {top:UInt64}",
-                params,
+        lower = (
+            f"loom.{table} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            " AND record_id IN {ids:Array(UUID)} AND version < {top:UInt64}"
+        )
+        # The history keeps one copy a record, which holds the scrubbed text alone.
+        kept = len(closed) if table == "memory_record_versions" else 0
+        assert await _count(lower, params) == kept, table
+        if kept:
+            copies = await client.query_all(
+                f"SELECT record_id, record_json, version FROM {lower}", params
             )
-            == 0
-        ), table
+            assert {str(c["record_id"]): c["version"] for c in copies} == first
+            assert all(
+                c["record_json"] == stored[str(c["record_id"])]["record_json"] for c in copies
+            )
     assert (
         await _count(
             "loom.memory_record_conflicts WHERE org = {org:String} AND namespace = {ns:String}",

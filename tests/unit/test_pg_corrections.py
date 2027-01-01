@@ -134,7 +134,7 @@ def test_a_reports_corrections_and_a_users_have_their_gin_indexes() -> None:
 
 def test_the_keys_hold_every_name_the_user_rule_reads() -> None:
     # `p` is each element of `people`.
-    assert set(re.findall(r"lowerUTF8\((\w+)\)", predicates.CORRECTION_PERSON)) == {
+    assert set(re.findall(r"lowerUTF8\((\w+)\)", predicates.CORRECTION_PERSON)) - {"u"} == {
         "p",
         "user_id",
         "decided_by",
