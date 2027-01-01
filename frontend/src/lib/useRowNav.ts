@@ -99,7 +99,7 @@ export function useRowNav({
   useEffect(() => {
     if (!list) return;
     // Focus on a row's open button or one of its controls makes that row the current one.
-    const focusAt = (at: EventTarget | null) => {
+    const focusIsAt = (at: EventTarget | null) => {
       const el = at instanceof Element && list.contains(at) ? at : null;
       const open = el?.closest<HTMLElement>(OPEN) ?? el?.closest(ROW)?.querySelector<HTMLElement>(OPEN);
       held.current = !!open;
@@ -107,8 +107,8 @@ export function useRowNav({
     };
     roveTo(stop.current);
     // A view's effect can focus a row before these listeners attach.
-    focusAt(document.activeElement);
-    const onFocusIn = (e: FocusEvent) => focusAt(e.target);
+    focusIsAt(document.activeElement);
+    const onFocusIn = (e: FocusEvent) => focusIsAt(e.target);
     // The focus left the rows, unless it left with its row or is in the list once the task
     // ends: a browser may say that the focus left an element it is taking out, which is out
     // of the page by then, and a window that loses the focus keeps the element as the active

@@ -218,7 +218,7 @@ describe("useRowNav", () => {
   it("makes a row current that had the focus before the hook listened", () => {
     render(<List focused="two" />);
     expect(open("two")).toHaveFocus();
-    // Fails when the first row is the tab stop: Shift+Tab and Tab would leave the row.
+    // Fails when the first row is the tab stop: Shift+Tab would land on the first row.
     expect(open("two")).toHaveAttribute("tabindex", "0");
     expect(open("one")).toHaveAttribute("tabindex", "-1");
   });
@@ -372,6 +372,24 @@ describe("useRowNav when the current row leaves", () => {
     rerender(<List focused="two" names={["one", "three"]} />);
     await changed();
     expect(open("three")).toHaveFocus();
+  });
+
+  it("takes no focus that was on a row of another list as the hook attached", async () => {
+    const lists = (names?: string[]) => (
+      <>
+        <List names={["a", "b"]} focused="b" />
+        <List names={names} />
+      </>
+    );
+    const { rerender } = render(lists());
+    expect(open("b")).toHaveFocus();
+    open("b").blur();
+    rerender(lists(["two", "three"]));
+    await changed();
+    // Fails when a focus outside the list counts as held by its current row: the row after
+    // the one that left would take the focus from the page.
+    expect(document.body).toHaveFocus();
+    expect(open("two")).toHaveAttribute("tabindex", "0");
   });
 
   it("moves no focus that something else took as the row left", async () => {
