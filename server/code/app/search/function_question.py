@@ -22,10 +22,8 @@ _RESULT_QUESTION = re.compile(r"(?:^|[.?!]\s+)(?:what|which|does|do|will|would|c
 _SUBJECT_REQUEST = (
     r"\b(?:which|what|list|identify|name|show)\s+(?:(?:other|class|public|private|the)\s+){0,2}"
 )
-_OTHER_SUBJECT = re.compile(
-    _SUBJECT_REQUEST + r"(?:functions?|methods?|components?|routines?|handlers?|wrappers?)\s+\w+",
-    re.I,
-)
+_CALLABLE_SUBJECT = r"(?:functions?|methods?|components?|routines?|handlers?|wrappers?)\s+\w+"
+_OTHER_SUBJECT = re.compile(_SUBJECT_REQUEST + _CALLABLE_SUBJECT, re.I)
 _WRAPPED = re.compile(
     r"\b(?:wrap(?:s|ping)?|returns?(?:\s+the\s+result\s+of)?|"
     r"depend(?:s|ing)?\s+on|delegat(?:e[sd]?|ing)\s+to|"
@@ -276,13 +274,24 @@ _OUTPUT_SUBJECT = re.compile(
     r"(?:do|does|will|would) (?:[\w.()]+ ){1,6}(?:return|list|report|choose|select))))\b",
     re.I,
 )
+_SOURCE_SUBJECT = (
+    r"(?:\b(?:which|what)|(?:^|,\s*|\b(?:and|or|also|please)\s+)(?:list|identify|name|show))"
+    r"\s+(?:(?:other|class|public|private|the)\s+){0,2}"
+)
 
 
 def _source_lookup(text: str) -> bool:
     from server.code.app.search.preview import _OTHER_INTENT
 
     # A caller can receive a result. A request for callers needs locations.
-    subject = re.sub(r"\b(?:to|a|the) caller\b(?! of\b)", "it", text, flags=re.I)
+    subject = re.sub(
+        r"\b(?:(?:returns?|returned|sends?|sent|passes|passed|yields?|propagates?) "
+        r"(?:\w+ ){0,3}to (?:a |the )?caller|reach(?:es)? (?:a|the) caller|"
+        r"(?:a|the) caller(?= (?:gets?|receives?|sees?|observes?)))\b(?! of\b)",
+        "it",
+        text,
+        flags=re.I,
+    )
     if (
         _OTHER_INTENT.search(subject)
         or re.fullmatch(r"what is an? [\w-]+\??", subject, re.I)
@@ -294,7 +303,7 @@ def _source_lookup(text: str) -> bool:
         return True
     # In "what happens if a worker calls it?", the call supplies the input.
     target = re.sub(
-        r"\b(?:if|unless|after|before|once)\b[^?;]*?"
+        r"\b(?:if|unless|after|before|once|(?<=happens )when)\b[^?;]*?"
         r"(?=\b(?:and|or|then|what|which|where|who|show|find|list|locate)\b|[?;]|$)",
         " ",
         _OUTPUT_SUBJECT.sub("result", subject),
@@ -303,8 +312,7 @@ def _source_lookup(text: str) -> bool:
     # "Which services call pop?" and "Which services call it?" ask for
     # the same locations. Keep conditional calls as example inputs.
     if re.search(
-        _SUBJECT_REQUEST
-        + r"(?:(?!(?:when|does|do|will|would|can|get|receive|I|we)\b)[\w-]+ +){1,5}"
+        _SOURCE_SUBJECT + r"(?:(?!(?:when|does|do|will|would|can|get|receive|I|we)\b)[\w-]+ +){1,5}"
         r"(?:calls?|calling|uses?|invokes?|references?|implements?)\s+(?!(?:and|or)\b)\w",
         target,
         re.I,
@@ -317,8 +325,7 @@ def _source_lookup(text: str) -> bool:
         _LOOKUP.search(target)
         or re.search(r"\b(?:called|invoked|referenced|used)\b", target, re.I)
         or _LOCATION.search(target)
-        or _OTHER_SUBJECT.search(target)
-        or re.search(_SUBJECT_REQUEST + r"class(?:es)?\b", target, re.I)
+        or re.search(_SOURCE_SUBJECT + rf"(?:class(?:es)?\b|{_CALLABLE_SUBJECT})", target, re.I)
         or asks_for_named_callers(target, "it")
         or (pronouns != target and asks_for_named_callers(pronouns, "it"))
     )
@@ -330,11 +337,11 @@ def asks_for_behavior_source(query: str) -> bool:
         return False
     prose = _QUALIFIED_CALL.sub("call(", _QUOTED_INPUT.sub("it", query.strip()))
     behavior = False
-    # A statement before the question can supply its inputs. A trailing
-    # request like "Point me to the tests." needs places even without a '?'.
-    for part in reversed(re.split(r"(?<=[.?!;])\s+|\n+", prose)):
+    # Setup can come before or after the request. Keep imperative and
+    # abbreviated requests like "Point me to the tests." and "Tests please."
+    for part in re.split(r"(?<=[.?!;])\s+|\n+", prose):
         ask = _REQUEST.search(part)
-        if not ask and behavior and not re.search(r"(?:\?|\bplease[.!]?)$", part, re.I):
+        if not ask and not re.search(r"(?:\?|\bplease[.!]?)$", part, re.I):
             continue
         text = part[ask.start() :].lstrip(", ") if ask else part
         if _source_lookup(text):
