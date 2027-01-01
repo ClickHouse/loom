@@ -6934,12 +6934,13 @@ async def test_a_clear_lands_on_the_row_it_read_verified_or_redacted_since(
 async def test_a_link_to_a_peer_that_is_gone_leaves_a_redacted_head_with_its_redaction(
     monkeypatch,
 ) -> None:
-    """Removing a link is no verdict on content, so a redacted head is not left out. The
-    version written names its links, its status and its version alone: every other
-    column, the redaction among them, is the store's copy of the head."""
+    """The write takes nothing from the row's content, so a redacted head is not left out.
+    It names the links, the status and the version alone, and the version written carries
+    the head's redaction."""
     import server.memory.store as memory_repo
 
     redaction = {
+        "value": REDACTED_VALUE,
         "value_text": REDACTED_VALUE,
         "value_json": "{}",
         "redacted_at": datetime(2026, 1, 3),
@@ -6948,11 +6949,14 @@ async def test_a_link_to_a_peer_that_is_gone_leaves_a_redacted_head_with_its_red
     head = _mem("m1", status="conflicted", conflict_with=["m2"], version=4, **redaction)
     sent: list[tuple[Any, ...]] = []
     written: list[dict[str, Any]] = []
+    versions: list[dict[str, Any]] = []
     mirrored: list[dict[str, Any]] = []
 
     async def write(org, ids, update, *, skip, on_written, **kw):
         sent.append((org, ids, kw))
         rows = [] if skip(head) else [{"memory_id": head.memory_id, **update(head)}]
+        # The row the store writes for each: the head's columns under the update's.
+        versions.extend(memory_repo.build_memory_version_row(head, **update(head)) for _ in rows)
         written.extend(rows)
         on_written(rows)
         return len(rows)
@@ -6969,8 +6973,13 @@ async def test_a_link_to_a_peer_that_is_gone_leaves_a_redacted_head_with_its_red
     assert sent == [
         ("o", ["m1"], {"namespace": "ns", "guard_versions": None, "strong": True, "judged": True})
     ]
-    assert mirrored == [row], "the search row learns the head is active again"
-    assert {k: getattr(head, k) for k in redaction} == redaction, "the head read is untouched"
+    assert mirrored == [row], "the status mirror is asked for the head made active again"
+    cols = ("value", "value_json", "redacted_at", "redaction_reason")
+    kept = (REDACTED_VALUE, "{}", datetime(2026, 1, 3), "requested")
+    assert [tuple(v[c] for c in cols) for v in versions] == [kept]
+    assert [(v["version"], v["conflict_with"], v["status"]) for v in versions] == [
+        (5, [], "active")
+    ]
 
 
 @pytest.fixture
