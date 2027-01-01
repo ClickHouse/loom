@@ -162,6 +162,35 @@ async def test_a_re_ingest_of_the_same_bytes_is_served_from_the_cache(extractor)
     assert (second.llm_result.tokens_in, second.llm_result.tokens_out) == (2000, 60)
 
 
+@pytest.mark.parametrize(
+    ("main", "model", "provider", "override"),
+    [
+        ("local", "qwen-local:3b", "openai", "gpt-6-sol"),
+        ("openai", "gpt-6-sol", "local", "qwen-local:3b"),
+    ],
+)
+async def test_prompt_key_uses_the_extraction_provider(
+    extractor, settings_override, monkeypatch, main, model, provider, override
+) -> None:
+    from server.memory.app.extract import client, extract_from_messages
+
+    settings_override(llm_provider=main, llm_model=model, memory_extract_model=override)
+    extractor.provider.provider = provider
+    extractor.provider.model = override
+    monkeypatch.setattr(client, "get_llm_client_for_model", lambda model: extractor.provider)
+
+    async def extract():
+        return await extract_from_messages(
+            _MSGS, judge=False, org="o", namespace="ns-a", llm_cache=True, operator_policy=""
+        )
+
+    first = await extract()
+    await _settle()
+    second = await extract()
+    assert first.llm_cache_misses == second.llm_cache_hits == 1
+    assert first.prompt_key == second.prompt_key == extractor.store.inserted[0]["key"]
+
+
 async def test_existing_memories_and_observation_date_change_the_key(extractor) -> None:
     from server.memory.app.extract import extract_from_messages
 

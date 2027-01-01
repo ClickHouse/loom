@@ -193,7 +193,14 @@ async def test_a_cited_document_names_the_class_it_is_read_by(
     quote = citations._Pending(
         0, CitationRef(key=row.source_uri, version=row.revision), compared_text(SAID), ""
     )
-    cited = citations._Document(row.namespace, row.source_uri, 0, len(SAID), [quote])
+    cited = citations._Document(
+        namespace=row.namespace,
+        stored_in=row.namespace,
+        key=row.source_uri,
+        first=0,
+        text_bytes=len(SAID),
+        citing=[quote],
+    )
     answers: dict[int, CitationAnswer] = {}
     await citations._compared("acme", {row.namespace: [cited]}, answers)
     assert (answers[0].verdict, answers[0]._doc_source_class) == ("found", named)

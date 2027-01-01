@@ -151,6 +151,7 @@ LEFT_BEHIND: Mapping[str, str] = {
     "graph_inflight": "graph projections of the source's processes, none once they stopped",
     "run_claims": "claims of the source's processes on runs",
     "org_scan_slots": "the source's scan slots, taken again here as its scans run",
+    "org_embedding_endpoints": "the target must admit the host and verify the route itself",
     "idempotency": "request replays, as in the ClickHouse copy: a retry runs again here",
     "idempotency_fences": "when an erasure last removed replays, which are not carried",
     "answer_keys": "the keys of the source's replays, which are not carried",
@@ -175,6 +176,8 @@ LEFT_BEHIND: Mapping[str, str] = {
     "content_orgs": "the orgs' ids on the source's content shards, which the copy does not read",
     "content_shards": "the source's content shards, which the copy does not read",
     "content_restores": "the restores of the source's content shards, which the copy does not read",
+    "content_moves": "the moves of namespaces between the source's content shards, which the "
+    "copy does not read",
     "content_source_keys": "the keys the source's content shards' rows are sealed under, "
     "which the copy does not read",
     "content_speaker_keys": "the key of the speaker HMACs on the source's content shards, "

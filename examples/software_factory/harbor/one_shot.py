@@ -16,6 +16,7 @@ from pathlib import Path
 from .catalog import load_evaluation
 from .gateway import Gateway
 from .launch import native_model
+from .pricing import PER_ATTEMPT_HIGH_USD
 from .profiles import load_profile
 from .provision import Provisioner
 from .runtime import read, write
@@ -120,6 +121,7 @@ def _judge_spending(folder):
     return {
         "status": "unsettled" if unsettled else status,
         "known_cost_pairs": len(known),
+        "unknown_cost_pairs": len(costs) - len(known),
         "reported_cost_usd": sum(known) if known else None,
     }
 
@@ -150,6 +152,47 @@ def spending_summary(meter, output):
         if complete and gateway["complete"] and judge["status"] != "unsettled"
         else None,
     }
+
+
+class SpendCapReached(RuntimeError):
+    """The run ends before an attempt or blind judgment that could pass --max-spend-usd."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def publish_spending(path, summary):
+    """Write a spending summary the operator can read during the run. It holds only
+    totals; the study folder beside it stays readable by the controller alone."""
+    staged = path.with_name(path.name + ".staged")
+    write(staged, summary)
+    # Readable before the rename, so a reader never sees a private summary.
+    staged.chmod(0o644)
+    staged.replace(path)
+
+
+def check_spend_cap(meter, output, cap):
+    """Before each live attempt and blind judgment: stop when the spend so far plus one more
+    at the high figure could pass the cap. A finished attempt or pair whose cost is
+    unknown counts at the high figure."""
+    summary = spending_summary(meter, output)
+    gateway, solver = summary["metered_setup_and_loom"], summary["native_solver"]
+    judge = summary["native_judge"]
+    unknown = solver["observed_attempts"] - solver["known_cost_attempts"]
+    unknown += judge["unknown_cost_pairs"]
+    spent = (
+        gateway["spent_usd"]
+        + gateway["pending_reserved_usd"]
+        + solver["observed_known_cost_usd"]
+        + (judge["reported_cost_usd"] or 0)
+        + unknown * PER_ATTEMPT_HIGH_USD
+    )
+    if spent + PER_ATTEMPT_HIGH_USD > float(cap):
+        raise SpendCapReached(
+            f"${spent:.2f} spent; one more attempt or blind judgment could pass "
+            f"--max-spend-usd {cap}"
+        )
 
 
 def preserve_ledger(output):
@@ -301,9 +344,12 @@ def execute(args):
         native_model=native_model(source),
     )
     gateway = runtime = None
+    summary_path = output / "spending-summary.json"
     try:
         if meter.blocked:
             raise PermissionError("Unsettled provider requests must be reconciled before resuming")
+        if study_name != "corrections":
+            publish_spending(summary_path, spending_summary(meter, output))
         gateway_token = secrets.token_urlsafe(32)
         gateway = Gateway(meter, os.environ["ANTHROPIC_API_KEY"], gateway_token)
         port = gateway.start()
@@ -455,6 +501,10 @@ def execute(args):
                         kind,
                         meter=meter,
                         workspaces=workspaces if kind == "live" else (),
+                        spend_check=lambda: check_spend_cap(meter, output, launch["max_spend_usd"]),
+                        publish=lambda: publish_spending(
+                            summary_path, spending_summary(meter, output)
+                        ),
                     )
                 ),
             )
@@ -472,10 +522,10 @@ def execute(args):
             try:
                 if study_name == "corrections":
                     corrections.preserve(output, meter)
-                    write(output / "spending-summary.json", corrections_spending(meter, output))
+                    publish_spending(summary_path, corrections_spending(meter, output))
                 else:
                     preserve_ledger(output)
-                    write(output / "spending-summary.json", spending_summary(meter, output))
+                    publish_spending(summary_path, spending_summary(meter, output))
             finally:
                 if runtime is not None:
                     write(output / "cleanup-receipt.json", runtime.cleanup())
@@ -503,14 +553,24 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     from .corrections import CorrectionsStopped
 
+    reason = None
     try:
-        print(json.dumps(execute(args), indent=2))
+        try:
+            print(json.dumps(execute(args), indent=2))
+        # A stop in a Harbor hook arrives inside the job's exception groups.
+        except* SpendCapReached as stops:
+            stop = stops
+            while isinstance(stop, BaseExceptionGroup):
+                stop = stop.exceptions[0]
+            reason = stop.reason
     except CorrectionsStopped as error:
-        print(json.dumps({"state": "stopped", "reason": error.reason}), file=sys.stderr)
-        raise SystemExit(3) from None
+        reason = error.reason
     except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001 — cleanup runs before exposing only the error type
         print(json.dumps({"state": "stopped", "error_type": type(error).__name__}), file=sys.stderr)
         raise SystemExit(1) from None
+    if reason is not None:
+        print(json.dumps({"state": "stopped", "reason": reason}), file=sys.stderr)
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":

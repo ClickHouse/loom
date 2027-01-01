@@ -178,14 +178,19 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
 async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> list[dict[str, Any]]:
     """The newest version of each key across the identity's sessions that the request is
     served, under the namespace or its derived shadow (`labels.served_by` under the
-    request's label scope of the namespace), as a keyed write compares against it. A key
-    with no live version the request is served answers the namespace's deleted head, if
-    any: a version the request is not served is never compared, so no entry is skipped
-    against text its writer cannot read. The derived shadow is read only when the request
-    may read a row there (`label_scope.reads_shadows`), since no version under it is
+    request's label scope of the namespace, on the memory rows' terms), as a keyed write
+    compares against it (`labels.key_pairs`): the writer's own version of a set it reads on
+    its own rows alone (`LabelScope.own_only`) among them, judged by the head's writer. A
+    key with no live version the request is served answers the namespace's deleted head,
+    if any: a version the request is not served is never compared, so no entry is skipped
+    against text its writer cannot read, nor one an open publication request lets in
+    (`label_scope.without_requested`), whose head names no memory id or content hash a
+    request names. The derived shadow is read only when the request may read a row there
+    (`label_scope.reads_shadows`), its own rows included, since no version under it is
     served otherwise."""
-    label = await label_scope.scope(input.org, [input.namespace])
-    names = [input.namespace, *label_scope.reads_shadows(label, [input.namespace])]
+    label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
+    shadows = label_scope.reads_shadows(label, [input.namespace], table="loom.memory")
+    names = [input.namespace, *shadows]
     held = await asyncio.gather(
         *(
             memory_repo.key_heads_across_sessions(
@@ -203,6 +208,7 @@ async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> l
         input.org,
         {key: [r for r in rows if not r["deleted"]] for key, rows in versions.items()},
         label,
+        table="loom.memory",
     )
     heads: list[dict[str, Any]] = []
     for key, rows in versions.items():
@@ -214,11 +220,13 @@ async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> l
 
 
 def _labelled_head(namespace: str, row: dict[str, Any]) -> dict[str, Any]:
-    """A key's head under `namespace` with the columns `label_scope.admits` reads."""
+    """A key's head under `namespace` with the columns `label_scope.admits` reads, its
+    writer among them."""
     return {
         **row,
         "namespace": namespace,
         "version": int(row.get("head_version") or 0),
+        "actor": str(row.get("head_actor") or ""),
         "input_namespaces": list(row.get("head_input_namespaces") or ()),
         "label_set_id": int(row.get("head_label_set_id") or 0),
         "reach_removed": list(row.get("head_reach_removed") or ()),

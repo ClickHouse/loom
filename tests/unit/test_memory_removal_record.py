@@ -170,8 +170,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(handlers.protection_gate, "refuse_early", nothing)
     monkeypatch.setattr(handlers.protection_gate, "left_to", all_of)
     monkeypatch.setattr(handlers, "hear_new_rows", nothing)
-    # memory.delete_version reads the head it deletes, and its reconciliation the history.
+    # memory.delete_version reads the head it deletes, and its reconciliation the history
+    # and the head under the name the version is stored in (`handlers._strong_head`).
     monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "fetch_version_rows", history)
     return s
 
@@ -929,6 +931,8 @@ async def test_a_partial_removals_held_line_and_stay_line_are_logged_from_no_req
     store.heads = [FIRST, SECOND]
     store.outbox_takes = 1
     _unannounced_followers(monkeypatch)
+    # The outbox warns once a minute per kind: another case's refusal must not drop this one.
+    monkeypatch.setattr(governance_journal, "_WARNED", {})
 
     async def retire(row: Any, **_: Any) -> None:
         handlers.log.warning("memory_embeddings tombstone write failed (non-fatal): %s", "E")

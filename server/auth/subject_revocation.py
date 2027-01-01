@@ -154,12 +154,12 @@ async def record(
 
 
 async def finish(subject: str, row: dict[str, Any], kept: bool, *, by: str, org: str) -> Revoked:
-    """After `record`: count the sign-in sessions the subject's revocations end
-    (a logout or a refusal ended some already; one refreshed since a cutoff
-    lives on), mark revoked the tokens they end, and audit it in `org`. All of them in the
-    org `row` holds in alone, else in every org. Raises, the revocation in force all the
-    same, when marking the tokens did not finish; run again, it finishes and answers the
-    same counts."""
+    """After `record`: stop the connected accounts the subject's revocations end, count
+    the sign-in sessions they end (a logout or a refusal ended some already; one refreshed
+    since a cutoff lives on), mark revoked the tokens they end, and audit it in `org`. All
+    of them in the org `row` holds in alone (an end user's connections in the org its key
+    names), else in every org. Raises, the revocation in force all the same, when marking
+    the tokens did not finish; run again, it finishes and answers the same counts."""
     from server.auth import oauth_store, service_accounts
     from server.auth.account_lifecycle import stop_connections
 
@@ -169,8 +169,11 @@ async def finish(subject: str, row: dict[str, Any], kept: bool, *, by: str, org:
     try:
         # Its own row, the cutoff's and SCIM's, and with an org its rows there.
         revoked = await revocation.cutoffs([subject], org=held_in)
-        # Each connection is judged by the revocations in its own org.
-        await stop_connections([subject], respect_cutoff=True)
+        # A revocation in one org reaches the connections there alone, an end user's key
+        # those of the org it names: the same name in another org is another account. One
+        # for every org reaches each org's, each judged by the revocations in its own org.
+        within = held_in or org_of_end_user_revocation(subject) or None
+        await stop_connections([subject], respect_cutoff=True, org=within)
         if subject in revoked:
             at = revoked[subject]
             outright = at is None
@@ -229,16 +232,16 @@ async def revoke_in_org(
 ) -> list[tuple[str, Revoked]]:
     """`revoke_subject` in `org` for `subject`, every spelling `org`'s directory
     pairs with it, its email verified or not (`aliases.spellings`), and each stored
-    handle that is the subject in another case, with or without an address
-    (`aliases.account_handles`, a second directory read): an email (and its lower
-    case) reaches the login handle of the account naming it, a handle its email, and
-    a token carries its handle as stored, which the token check reads by exact
-    subject. Raises, revoking nothing, when the directory cannot be read. A subject
-    that more pairs name than that read takes is revoked as written, an email under
-    its lower case too, under each spelling, as stored, of the accounts that hold it
-    as their handle or verified email (the same read of the verified pairs alone;
-    past its bound too, under none of them) and under those handles, and under no
-    other spelling the directory pairs with it; a subject that more stored handles
+    handle that is the subject in another case, both folded as `lowerUTF8` folds them,
+    with or without an address (`aliases.account_handles`, a second directory read): an
+    email (and its lower case) reaches the login handle of the account naming it, a
+    handle its email, and a token carries its handle as stored, which the token check
+    reads by exact subject. Raises, revoking nothing, when the directory cannot be
+    read. A subject that more pairs name than that read takes is revoked as written,
+    an email under its lower case too, under each spelling, as stored, of the accounts
+    that hold it as their handle or verified email (the same read of the verified pairs
+    alone; past its bound too, under none of them) and under those handles, and under
+    no other spelling the directory pairs with it; a subject that more stored handles
     than `aliases.WHOLE_TIE_ROWS` are in another case is revoked under its spellings
     and the first of those handles in order. Either call then raises
     `aliases.TooManySpellings`, which names what it revoked."""

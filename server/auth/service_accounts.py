@@ -461,7 +461,7 @@ async def revoke_created_by(subjects: list[str], *, revoked_by: str, org: str = 
     dead, those an earlier try marked included."""
     from server.auth import revocation
     from server.auth.delegation import MAX_CHAIN_DEPTH
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import get_client, own_write_reads, uncounted_in_request
 
     ch = get_client()
     seen = set(subjects)
@@ -474,18 +474,19 @@ async def revoke_created_by(subjects: list[str], *, revoked_by: str, org: str = 
         made: set[str] = set()
         for i in range(0, len(creators), _CREATORS_AT_ONCE):
             chunk = creators[i : i + _CREATORS_AT_ONCE]
-            if pg.enabled():
-                rows = await pg_service_accounts.made_by(chunk)
-            else:
-                with own_write_reads():
-                    rows = await ch.query_all(
-                        "SELECT org, name, sa_subject, created_by, created_at, lineage, "
-                        "revoked_at IS NULL AS live FROM loom.service_accounts FINAL "
-                        f"WHERE {_MADE_BY} AND {_UNEXPIRED}",
-                        params={"subs": chunk},
-                    )
-            if org:
-                rows = [r for r in rows if r["org"] == org]
+            # With no org it reads every org's tokens: in a request, as its private work.
+            with uncounted_in_request(not org):
+                if pg.enabled():
+                    rows = await pg_service_accounts.made_by(chunk, org=org)
+                else:
+                    in_org = " AND org = {org:String}" if org else ""
+                    with own_write_reads():
+                        rows = await ch.query_all(
+                            "SELECT org, name, sa_subject, created_by, created_at, lineage, "
+                            "revoked_at IS NULL AS live FROM loom.service_accounts FINAL "
+                            f"WHERE {_MADE_BY} AND {_UNEXPIRED}{in_org}",
+                            params={"subs": chunk, **({"org": org} if org else {})},
+                        )
             # Read after the list, so it tells whether each token listed is dead.
             revoked = await revocation.cutoffs(chunk, permanent=True, org=org)
             # Only those still dead: a row listed revoked is judged again, as the gate would.

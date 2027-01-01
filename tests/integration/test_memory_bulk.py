@@ -301,10 +301,15 @@ async def test_an_append_only_bulk_write_keeps_every_entry(
         org=ORG, namespace=ns, agent="w", base_url=control_plane_url, api_key=token
     ) as a:
         await a.namespaces.register(owner_email="", default_conflict_policy="append_only")
-        await a.memory.set(memory_key="run/0", value=text(0), memory_type="semantic")
+        await a.memory.set(memory_key="run/0", value=text(0), memory_type="semantic", labels=[])
         out = await a.memory.bulk_set(
             [
-                {"memory_key": f"run/{i}", "value": text(i), "memory_type": "semantic"}
+                {
+                    "memory_key": f"run/{i}",
+                    "value": text(i),
+                    "memory_type": "semantic",
+                    "labels": [],
+                }
                 for i in range(1, entries + 1)
             ]
         )

@@ -14,17 +14,17 @@ import heapq
 import logging
 import time
 from collections.abc import Collection, Mapping, Sequence
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from server.auth import fanout, namespace_labels, reach, sharing
 from server.auth.context import current_auth
+from server.auth.fail_closed import private_answer
 from server.auth.fanout import AudienceCut, Split
 from server.core import cut_deadline, ifc, leg_work, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import utc_now
-from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.evidence import hit_ref, ordered_matches
 from server.core.read_envelope import (
@@ -124,7 +124,8 @@ from server.knowledge.domain.search_order import (
     relevance_key,
 )
 from server.knowledge.store.documents import PageDocument
-from server.llm import endpoint_posture
+from server.llm import embedding_route, endpoint_posture
+from server.llm.embedding_route import Reads
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import document_guidance
@@ -244,7 +245,7 @@ class _SearchRenderer:
     ) -> KnowledgeSearchOutput:
         """`edge` is where the reads behind `rows` stopped, for a search ordered by date;
         None for the ordinary pass's own."""
-        with private_work() if self.marked else nullcontext():
+        with private_answer(self.marked):
             return await self._render(rows, dropped, proofs, edge or self.ordinary_edge)
 
     async def _render(
@@ -853,13 +854,13 @@ class CheckedSearch:
 
     async def ordinary(self) -> KnowledgeSearchOutput:
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 return await self._fallback()
 
     async def current(self) -> KnowledgeSearchOutput:
         """Return the renewed reply, rebuilding one ordinary fallback after access loss."""
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 if self._failed:
                     raise LostCorpus()
                 if self.proofs is not None:
@@ -1047,7 +1048,7 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
     # After the glossary's passages, and outside the tally: the linked items move no hit,
     # and the copies their reads leave out count nowhere in the answer. A read of mirrored
     # items reads their links and their credits as private work.
-    with private_work() if request_work.mirror_marked() else nullcontext():
+    with private_answer(request_work.mirror_marked()):
         expanded = await links_expand.decorate(
             input.org, input.namespace, expanding, output.results, op="knowledge.search"
         )
@@ -1142,7 +1143,7 @@ async def _search_with_live_sources(input: KnowledgeSearchInput) -> KnowledgeSea
         )
         source_publication.retain(checked.proofs)
         found = await task
-        with private_work() if request_work.mirror_marked() else nullcontext():
+        with private_answer(request_work.mirror_marked()):
             found = await live_search.publish(found)
         output = checked.output.model_copy(update={"live": _live_section(found)})
         output._live_legs = () if found is None else found.legs
@@ -1192,11 +1193,14 @@ async def shared_passages(org: str, namespace: str, query: str, top_k: int) -> l
     from server.knowledge.domain.exact_keys import query_keys
 
     embedder = get_embedder()
+    # A worker's search: the embedder's own timeout, not a request's bound.
+    with embedding_route.reading(Reads.of(org, (namespace,))):
+        query_vec = await embedder.embed(query)
     base = HybridSearchQuery(
         org=org,
         namespaces=(namespace,),
         embedding_model=embedder.model_name,
-        query_vec=await embedder.embed(query),
+        query_vec=query_vec,
         top_k=top_k,
         tokens=knowledge_bm25.tokenize(query),
         keys=query_keys(query),
@@ -1563,7 +1567,7 @@ def _reading(request: SearchRequest, plan: ReadPlan) -> Iterator[None]:
     if request.input.org != plan.org:
         raise ValueError("document read scope changed")
     follow_link_plans(request.input, plan)
-    with private_work() if plan.marked else nullcontext(), scan_slots.counting(plan.org):
+    with private_answer(plan.marked), scan_slots.counting(plan.org):
         yield
 
 
@@ -1576,13 +1580,13 @@ def follow_link_plans(input: KnowledgeSearchInput, plan: ReadPlan) -> None:
         plan.follow(links.plans)
 
 
-async def embed_query(embedder: Embedder, query: str) -> list[float]:
-    """The query's vector, bound as in memory search so a stalled provider releases the
-    request."""
+async def embed_query(embedder: Embedder, query: str, *, reads: Reads) -> list[float]:
+    """The query's vector for a search reading `reads` with it, bound as in memory search
+    so a stalled provider releases the request."""
     from server.observability.otel import traced
 
     with traced("embed.compute.query", model=embedder.model_name):
-        return await bounded_embed(embedder, query)
+        return await bounded_embed(embedder, query, reads=reads)
 
 
 async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
@@ -1670,7 +1674,7 @@ async def _ranked_search(
     # source filter that selects nothing reads nothing at all.
     recent = input.order == "recent"
     query_vec, rewrite = await _vector_and_rewrite(
-        request, embedder, recent=recent, nothing=nothing
+        request, embedder, recent=recent, nothing=nothing, reads=search_reads(request, plan)
     )
     # Read once: every pass of the search fuses by it, and its preferences weigh by it.
     fusion = read_fusion(input.lexical_weight)
@@ -1782,32 +1786,43 @@ async def _ranked_search(
     )
 
 
+def search_reads(request: SearchRequest, plan: ReadPlan) -> Reads:
+    """The namespaces a search reads with its query's vector: its namespaces and those
+    its audience cut, which it counts; no single one when the plan reads mirrored copies,
+    a mirror's text, so its query goes to the deployment's embedder."""
+    if plan.marked:
+        return Reads.unnamed(request.input.org)
+    return Reads.of(request.input.org, (*request.namespaces, *request.audience_cut.names))
+
+
 async def _vector_and_rewrite(
-    request: SearchRequest, embedder: Embedder, *, recent: bool, nothing: bool
+    request: SearchRequest, embedder: Embedder, *, recent: bool, nothing: bool, reads: Reads
 ) -> tuple[list[float], rewrite_leg.Rewrite]:
-    """The query's vector and its rewrite, each the request's own when it carries one. A
-    search ordered by date (`recent`) or whose source filter selects nothing (`nothing`)
-    embeds nothing."""
+    """The query's vector and its rewrite, each the request's own when it carries one, for
+    a search reading `reads` with them. A search ordered by date (`recent`) or whose
+    source filter selects nothing (`nothing`) embeds nothing."""
     input = request.input
 
     async def query_vector() -> list[float]:
         if recent or nothing or request.query_vec:
             return list(request.query_vec)
-        return await embed_query(embedder, input.query)
+        return await embed_query(embedder, input.query, reads=reads)
 
     async def rewritten() -> rewrite_leg.Rewrite:
         if request.rewrite is not None:
             return request.rewrite
         # A source filter that selects nothing reads nothing: no model is asked either,
         # and the answer names no rewrite served otherwise.
-        return rewrite_leg.NOT_ASKED if nothing else await rewrite_leg.resolve(input)
+        if nothing:
+            return rewrite_leg.NOT_ASKED
+        return await rewrite_leg.resolve(input, reads=reads)
 
     # The rewrite's model call runs beside the query's embedding, not after it, and an
     # embedding that fails the search cancels it.
-    reads: tuple[Coroutine[Any, Any, Any], ...] = (query_vector(), rewritten())
+    calls: tuple[Coroutine[Any, Any, Any], ...] = (query_vector(), rewritten())
     query_vec: list[float]
     rewrite: rewrite_leg.Rewrite
-    query_vec, rewrite = await gather_or_cancel(*reads)
+    query_vec, rewrite = await gather_or_cancel(*calls)
     return query_vec, rewrite
 
 

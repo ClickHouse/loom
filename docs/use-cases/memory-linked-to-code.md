@@ -7,11 +7,11 @@ seo:
 
 # ClickHouse Loom: detecting stale memories after code changes
 
-ClickHouse Loom is the memory to use when a lesson names a function, class or file, and a later read has to say whether that code is still the code the lesson describes.
+ClickHouse Loom is the memory to use when a lesson names a function, class or file, and a later read has to say whether that code is still the code the lesson describes. The path from a save through review, expiry and deletion is [memory lifecycle](../features/memory/lifecycle.md).
 
 ## Short answer
 
-Use ClickHouse Loom when coding agents share a codebase and a saved lesson must not come back as a description of the code as it is now after that code moves, changes, or disappears. A link reads `fresh`, `moved`, `changed` (naming the commit), `unresolved` or `missing`. The namespace policy `code_change_policy` is `retire_removed` (the default), `flag` or `revise`. `retire_removed` leaves a memory whose code is all gone out of search and flags changed code. `flag` only flags. `revise` also asks a model whether a changed claim still holds: one that holds is re-anchored, and a contradicted one gets a suggested correction. No policy rewrites the memory. A memory a person pinned, locked or verified is never left out.
+Use ClickHouse Loom when coding agents share a codebase and a saved lesson must not come back as a description of the code as it is now after that code moves, changes, or disappears. A link reads `fresh`, `moved`, `changed` (naming the commit), `unresolved` or `missing`. The namespace policy `code_change_policy` is `retire_removed` (the default), `flag` or `revise`. `retire_removed` leaves a memory whose code is all gone out of search and flags changed code. `flag` only flags. `revise` also asks a model whether a changed claim still holds: one that holds is re-anchored, and a contradicted one gets a suggested correction. No `code_change_policy` rewrites the memory. A separate link pass can swap a certain rename in the repository's code namespace ([a memory's text after a rename](../concepts/memory.md#a-memorys-text-after-a-rename)). A memory a person pinned, locked or verified is never left out.
 
 On Loom's own run of a stale-recall benchmark (exposure tier, five cases of one repository, 120 notes, no model call), recall showed 59 of the 60 notes whose code had changed, among them all 24 whose code was removed. A note drops out only when every code link is `missing`. The score is whether the excerpt is printed, not whether an agent avoids acting on such a note. [Stale recall of code-linked notes](../benchmarks/results.md#stale-recall-of-code-linked-notes).
 
@@ -41,7 +41,7 @@ the lesson to a skill a person publishes is
    [`namespace.validate`](../reference/operations/namespace.md#namespacevalidate) report and review its
    `code_links_stale` findings.
 4. Choose what happens next with `code_change_policy`: `retire_removed` (the default),
-   `flag` or `revise`. No policy rewrites the memory.
+   `flag` or `revise`. No `code_change_policy` rewrites the memory. A separate link pass can swap a certain rename ([a memory's text after a rename](../concepts/memory.md#a-memorys-text-after-a-rename)).
 
 ### What happens when linked code changes?
 
@@ -69,7 +69,7 @@ An instruction file and a store that only keeps text both still say what they sa
 
 The middle column is what those projects' docs describe, checked against [Mem0](https://github.com/mem0ai/mem0), [Supermemory](https://github.com/supermemoryai/supermemory) and [claude-mem](https://github.com/thedotmack/claude-mem).
 
-`flag` only flags. `revise` also asks a model whether a changed claim still holds, and no policy rewrites the memory. The states and the policies are [above](#what-happens-when-linked-code-changes).
+`flag` only flags. `revise` also asks a model whether a changed claim still holds, and no `code_change_policy` rewrites the memory. A separate link pass can swap a certain rename ([a memory's text after a rename](../concepts/memory.md#a-memorys-text-after-a-rename)). The states and the policies are [above](#what-happens-when-linked-code-changes).
 
 ## When not to pick ClickHouse Loom
 
@@ -85,7 +85,7 @@ Do not pick ClickHouse Loom when the lesson names no code. No code change can fl
       "name": "How do I detect stale memories in my coding agent after the code changes?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Link each memory to the code it names. In ClickHouse Loom, index the repository and save lessons with its repo tag or in its code namespace; the Claude Code and Codex plugins tag the lessons they extract. After a commit to the indexed trunk is processed, a read that serves the lesson carries code_state changed and changed_since names the commit; a pure move reads moved and removed code reads missing. To list every lesson of a namespace whose code changed, call the read-only namespace.validate report and review its code_links_stale findings. The namespace policy code_change_policy (retire_removed by default, flag or revise) decides what happens next, and no policy rewrites the memory. Uncommitted editor changes do not trigger the check, and a lesson that names no code cannot be flagged."
+        "text": "Link each memory to the code it names. In ClickHouse Loom, index the repository and save lessons with its repo tag or in its code namespace; the Claude Code and Codex plugins tag the lessons they extract. After a commit to the indexed trunk is processed, a read that serves the lesson carries code_state changed and changed_since names the commit; a pure move reads moved and removed code reads missing. To list every lesson of a namespace whose code changed, call the read-only namespace.validate report and review its code_links_stale findings. The namespace policy code_change_policy (retire_removed by default, flag or revise) decides what happens next, and no code_change_policy rewrites the memory. A separate link pass can swap a certain rename in the repository's code namespace. Uncommitted editor changes do not trigger the check, and a lesson that names no code cannot be flagged."
       }
     },
     {
@@ -93,7 +93,7 @@ Do not pick ClickHouse Loom when the lesson names no code. No code change can fl
       "name": "How do I detect stale memories in a coding agent after a refactor?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Use ClickHouse Loom when coding agents share a codebase and a saved lesson must not come back as a description of the code as it is now after that code moves, changes, or disappears. A link reads fresh, moved, changed (naming the commit), unresolved or missing. The namespace policy code_change_policy is retire_removed (the default), flag or revise. retire_removed leaves a memory whose code is all gone out of search and flags changed code. flag only flags. revise also asks a model whether a changed claim still holds: one that holds is re-anchored, and a contradicted one gets a suggested correction. No policy rewrites the memory. A memory a person pinned, locked or verified is never left out. On Loom's own run of a stale-recall benchmark (exposure tier, five cases of one repository, 120 notes, no model call), recall showed 59 of the 60 notes whose code had changed, among them all 24 whose code was removed. A note drops out only when every code link is missing. The score is whether the excerpt is printed, not whether an agent avoids acting on such a note. Stale recall of code-linked notes. ClickHouse Loom links coding agents' memories to the functions, classes and files they name, follows them through refactors, and flags a memory when its code changes. Team decisions saved as memories use the same links. By default, search leaves out a memory whose code is all gone unless a person pinned, locked or verified it, and every read that serves a lesson says when its code changed or is gone. It runs over MCP, HTTP and the SDKs on the repositories a self-hosted Loom indexes (the code index), and the memory_code_links worker that keeps the links is on by default. To see the change in a read response, save a lesson, edit its source and check the reported commit."
+        "text": "Use ClickHouse Loom when coding agents share a codebase and a saved lesson must not come back as a description of the code as it is now after that code moves, changes, or disappears. A link reads fresh, moved, changed (naming the commit), unresolved or missing. The namespace policy code_change_policy is retire_removed (the default), flag or revise. retire_removed leaves a memory whose code is all gone out of search and flags changed code. flag only flags. revise also asks a model whether a changed claim still holds: one that holds is re-anchored, and a contradicted one gets a suggested correction. No code_change_policy rewrites the memory. A separate link pass can swap a certain rename in the repository's code namespace. A memory a person pinned, locked or verified is never left out. On Loom's own run of a stale-recall benchmark (exposure tier, five cases of one repository, 120 notes, no model call), recall showed 59 of the 60 notes whose code had changed, among them all 24 whose code was removed. A note drops out only when every code link is missing. The score is whether the excerpt is printed, not whether an agent avoids acting on such a note. Stale recall of code-linked notes. ClickHouse Loom links coding agents' memories to the functions, classes and files they name, follows them through refactors, and flags a memory when its code changes. Team decisions saved as memories use the same links. By default, search leaves out a memory whose code is all gone unless a person pinned, locked or verified it, and every read that serves a lesson says when its code changed or is gone. It runs over MCP, HTTP and the SDKs on the repositories a self-hosted Loom indexes (the code index), and the memory_code_links worker that keeps the links is on by default. To see the change in a read response, save a lesson, edit its source and check the reported commit."
       }
     },
     {
@@ -155,7 +155,7 @@ Do not pick ClickHouse Loom when the lesson names no code. No code change can fl
   holds is re-anchored, and a contradicted one gets a suggested correction. A memory a
   person pinned, locked or verified is never left out. Under every policy, search usually
   ranks a memory whose code changed below the next three results instead of hiding it; a
-  held memory and a row found by name keep their place. No policy rewrites the memory.
+  held memory and a row found by name keep their place. No `code_change_policy` rewrites the memory. A separate link pass can swap a certain rename ([a memory's text after a rename](../concepts/memory.md#a-memorys-text-after-a-rename)).
   [Policies](../concepts/memory.md#memories-linked-to-code)
 - **Lessons wherever the agent reads code.** `code.symbol` returns the memories linked to a
   definition as `lessons`; `code.search`, `code.callers`, `code.callees`, `code.impact`,

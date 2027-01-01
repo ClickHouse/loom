@@ -36,8 +36,8 @@ from server.core import (
 from server.core import governance_journal_store as journal_store
 from server.core.backup_groups import backup_path, parse_path
 from server.core.backup_points import Attempt, PointRow
-from server.core.ch import current_query_tag
-from server.core.ch_names import database
+from server.core.ch import UNTIMED, current_query_tag
+from server.core.ch_names import database, telemetry_database
 from server.core.datetimes import iso_utc_ms
 from server.core.governance_journal_keys import retirable, retire_data_keys
 from server.core.governance_journal_store import DataKeyDestroyed, Pending
@@ -99,6 +99,10 @@ class _CH:
         self.registry_columns: tuple[str, ...] = pg_code_repos.NAMES  # of the backup's registry
         self.ops: dict[str, tuple[str, str]] = {}
         self.tables: int | None = 0  # tables of the target database; None: no database
+        # (database, name, definition) of each materialized view outside the target database
+        self.foreign: list[tuple[str, str, str]] = []
+        # (database, table, column) of the tables those views read
+        self.foreign_columns: set[tuple[str, str, str]] = set()
         self.views: list[str] = []
         self.codec: list[dict[str, Any]] = []  # the codec settings system.settings lists
         self.settings: dict[str, Any] = {}  # statement -> the settings it went with
@@ -133,7 +137,10 @@ class _CH:
                 )
         if m := re.search(r"SETTINGS id = '([^']+)'", sql):
             kind = "STRUCTURE" if "structure_only" in sql else sql.split()[0]
-            self.ops[m[1]] = self._lacking(sql) or self.ends[kind]
+            # As ClickHouse does: a time limit holds the whole copy, so a long one fails.
+            untimed = (settings or {}).get("max_execution_time") == 0
+            late = (f"{sql.split()[0]}_FAILED", "Code: 159. DB::Exception: Timeout exceeded")
+            self.ops[m[1]] = (self._lacking(sql) or self.ends[kind]) if untimed else late
 
     def _lacking(self, sql: str) -> tuple[str, str] | None:
         path = re.search(r" FROM Disk\('backups', '([^']+)/'\)", sql)
@@ -214,7 +221,13 @@ class _NoDatabase:
         self.ch.reads.append(sql)
         if "FROM system.named_collections" in sql or "FROM system.disks" in sql:
             return SimpleNamespace(result_rows=[[int(self.ch.destination)]])
+        if "FROM system.columns" in sql:
+            column = (parameters["db"], parameters["table"], parameters["column"])
+            return SimpleNamespace(result_rows=[[int(column in self.ch.foreign_columns)]])
         assert "FROM system.tables" in sql, sql
+        if "engine = 'MaterializedView'" in sql:
+            left_out = set(parameters.values())
+            return SimpleNamespace(result_rows=[v for v in self.ch.foreign if v[0] not in left_out])
         return SimpleNamespace(result_rows=[[self.ch.tables or 0]])
 
     def close(self) -> None:
@@ -1062,7 +1075,7 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
     assert not any("allow_different_table_def" in s for s in restores)
     assert [s.endswith(", structure_only = 1 ASYNC") for s in restores] == [False, True, False]
     coded = {"enable_quantized_codec": 1, "allow_suspicious_codecs": 1}
-    assert [ch.settings[s] for s in restores] == [coded] * 3
+    assert [ch.settings[s] for s in restores] == [coded | UNTIMED] * 3
     assert ch.reads[:2] == [
         "SELECT count() AS n FROM system.disks WHERE name = {name:String}",
         "SELECT count() FROM system.tables WHERE database = {db:String}",
@@ -1556,7 +1569,7 @@ def test_a_restore_sends_no_codec_setting_the_server_holds_or_lacks(offline: _Wo
     offline.ch.codec = [_codec_setting("enable_quantized_codec", value=1, readonly=1)]
     assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 0
     restores = [s for s in offline.ch.sent if s.startswith("RESTORE")]
-    assert [offline.ch.settings[s] for s in restores] == [{}, {}]
+    assert [offline.ch.settings[s] for s in restores] == [UNTIMED, UNTIMED]
 
 
 def test_a_restore_refuses_a_database_that_holds_a_table(
@@ -1578,6 +1591,100 @@ def test_a_restore_refuses_a_database_that_holds_a_table(
         f"DROP DATABASE {db} SYNC, then run it again\n"
     )
     assert offline.ch.sent == []
+
+
+@pytest.mark.parametrize("tables", [0, None])
+def test_a_restore_refuses_while_a_view_of_another_database_names_the_target(
+    offline: _World, capsys: pytest.CaptureFixture[str], tables: int | None
+) -> None:
+    """The restore's view stop reaches only the views of the target database, so a view left
+    in a renamed copy would write into the restored tables."""
+    db = database()
+    offline.ch.tables = tables  # None: the database does not exist yet
+    offline.ch.foreign = [
+        (
+            f"{db}_damaged",
+            "memory_term_freq_refresh",
+            f"CREATE MATERIALIZED VIEW {db}_damaged.memory_term_freq_refresh REFRESH EVERY 1 "
+            f"MINUTE APPEND TO {db}.memory_term_freq (`org` String) AS SELECT org FROM {db}.memory",
+        ),
+        # Reads the target, and writes elsewhere.
+        (
+            "my-reports",
+            "daily",
+            f"CREATE MATERIALIZED VIEW `my-reports`.daily TO `my-reports`.days (`org` String) "
+            f"AS SELECT org FROM {db}.memory",
+        ),
+        (
+            "reports",
+            "other",
+            f"CREATE MATERIALIZED VIEW reports.other TO reports.days (`org` String) AS "
+            f"SELECT '{db}.memory' AS org FROM {db}_damaged.memory",
+        ),
+        # An alias spelled as the database: the view reads and writes `reports` alone.
+        (
+            "reports",
+            "daily",
+            f"CREATE MATERIALIZED VIEW reports.daily TO reports.days (`org` String) AS "
+            f"SELECT {db}.org FROM reports.source AS {db}",
+        ),
+    ]
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 2
+    assert capsys.readouterr().err == (
+        f"loom backup restore: materialized views of other databases name tables of {db}. They "
+        "would run on the restored tables, and the restore does not stop them. Drop each, then "
+        "run the restore again:\n"
+        f"  {db}_damaged.memory_term_freq_refresh: "
+        f"DROP TABLE {db}_damaged.memory_term_freq_refresh SYNC\n"
+        "  `my-reports`.daily: DROP TABLE `my-reports`.daily SYNC\n"
+    )
+    assert offline.ch.sent == []
+    assert offline.no_database.closed
+
+
+@pytest.mark.parametrize("has_keys", [True, False])
+def test_a_restore_asks_to_check_a_view_whose_alias_may_hide_a_table(
+    offline: _World, capsys: pytest.CaptureFixture[str], has_keys: bool
+) -> None:
+    """`IN (loom.keys)` is the source's column where it has one, and else the table: the
+    refusal of a view the restore cannot tell names no DROP."""
+    db = database()
+    offline.ch.foreign = [
+        (
+            "reports",
+            "aliased",
+            f"CREATE MATERIALIZED VIEW reports.aliased TO reports.days (`k` UInt64) AS "
+            f"SELECT k FROM reports.source AS {db} WHERE k IN ({db}.keys)",
+        )
+    ]
+    offline.ch.foreign_columns = {("reports", "source", "k")}
+    if has_keys:
+        offline.ch.foreign_columns.add(("reports", "source", "keys"))
+        assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 0
+        return
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 2
+    assert capsys.readouterr().err == (
+        f"loom backup restore: materialized views of other databases use {db} as a name of their "
+        f"own, and an IN ({db}.x) in them reads a table of {db} where that name has no column x. "
+        "The restore cannot tell which it is. Check the query of each, give that name another "
+        "spelling in it with ALTER TABLE ... MODIFY QUERY, then run the restore again:\n"
+        "  reports.aliased: SHOW CREATE TABLE reports.aliased\n"
+    )
+    assert offline.ch.sent == []
+
+
+def test_a_restore_leaves_the_deployments_own_telemetry_view(offline: _World) -> None:
+    telemetry = telemetry_database()
+    offline.ch.foreign = [
+        (
+            telemetry,
+            "sli_minute_refresh",
+            f"CREATE MATERIALIZED VIEW {telemetry}.sli_minute_refresh REFRESH EVERY 1 MINUTE "
+            f"APPEND TO {telemetry}.sli_minute (`org` String) AS SELECT org FROM "
+            f"{database()}.agent_events",
+        )
+    ]
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 0
 
 
 @pytest.mark.parametrize("tables", [0, None])
@@ -2004,6 +2111,21 @@ def test_the_backup_reads_ask_every_replica_of_a_replicated_database(
     for sql, _ in reads:
         assert "FROM clusterAllReplicas({c:String}, system.backups) WHERE " in sql
         assert sql.endswith("SETTINGS skip_unavailable_shards = 1")
+
+
+@pytest.mark.parametrize(
+    ("ends", "status"),
+    [(backup.BACKUP_ENDS, "BACKUP_CANCELLED"), (backup.RESTORE_ENDS, "RESTORE_CANCELLED")],
+)
+def test_a_copy_an_operator_killed_has_ended(ends: frozenset[str], status: str) -> None:
+    """Fails when the wait for a killed backup or restore goes on, as its row stays."""
+
+    class _Killed:
+        async def query_one(self, _sql: str, _params: Any) -> dict[str, Any]:
+            return {"status": status, "error": "Code: 394. Query was cancelled.", "total_size": 0}
+
+    wait = asyncio.wait_for(backup._poll("loom-x", ends, "", _Killed()), timeout=5)
+    assert asyncio.run(wait) == (status, "Code: 394. Query was cancelled.", 0)
 
 
 # -- readers of the record ------------------------------------------------------------------

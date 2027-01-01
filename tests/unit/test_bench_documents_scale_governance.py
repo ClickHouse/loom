@@ -52,6 +52,7 @@ from server.observability import otel_probes
 from server.operations.arguments import CARRIED_KEYS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings
+from tests._inner_run import run_inner
 from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2977,6 +2978,42 @@ def test_an_erasure_must_end_complete_in_time_with_no_copy_left() -> None:
     assert gov.erasure_misses({"status": "failed"}, 1.0)[0].startswith("ended failed")
 
 
+class _Ledger:
+    """The erasure ledger's latest `detail`, as `ledger_copies` reads it."""
+
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
+        self.asked: list[dict[str, Any]] = []
+
+    def query(self, sql: str, *, parameters: dict[str, Any], **_kw: Any) -> Any:
+        assert "loom.erasure_requests" in sql
+        self.asked.append(parameters)
+        return type("Result", (), {"result_rows": [(self.detail,)]})()
+
+
+def test_a_withheld_receipts_copies_are_judged_as_the_ledger_row_keeps_them() -> None:
+    withheld = {
+        "erasure_id": "e-1",
+        "status": "completed",
+        "counts_withheld": True,
+        "copies_reached": [{"store": "loom.chunks", "residue": None, "rows": None}],
+    }
+    left = json.dumps({"copies_reached": [{"store": "loom.chunks", "residue": 2, "rows": 5}]})
+    ledger = _Ledger(left)
+    run = type("Run", (), {"ch": ledger, "result": {}, "out": ""})()
+    g = gov.Gov(gov.Leg("governance", run), None, {}, Path("."), "clickhouse")  # type: ignore[arg-type]
+    read = gov.ledger_copies(g, withheld)
+    assert gov.erasure_misses(read, 1.0) == ["copies left: loom.chunks 2"]
+    assert ledger.asked == [{"id": "e-1"}]
+    ledger.detail = "{}"
+    assert gov.erasure_misses(gov.ledger_copies(g, withheld), 1.0) == [
+        "copies uncounted: the receipt withholds them and the ledger row is unread"
+    ]
+    # A receipt that keeps its counts is judged as it reads.
+    kept = {**withheld, "counts_withheld": False}
+    assert gov.ledger_copies(g, kept) == kept and len(ledger.asked) == 2
+
+
 def test_the_verdict_ladder_puts_withheld_before_unresolved_before_fail() -> None:
     assert gov.leg_verdict("no shape file", ["mix"], ["miss"]) == "withheld"
     assert gov.leg_verdict("", ["mix"], ["miss"]) == "unresolved"
@@ -3304,15 +3341,12 @@ def test_the_dry_run_prints_the_legs_and_their_preconditions_sending_nothing(
 
 
 def test_the_class_run_help_names_the_legs_and_their_flags() -> None:
-    done = subprocess.run(
+    done = run_inner(
         [sys.executable, "bench/documents_scale_class.py", "--help"],
         cwd=ROOT,
         env={"PYTHONPATH": str(ROOT), "PATH": "/usr/bin:/bin"},
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=True,
     )
+    assert done.returncode == 0, done.stdout + done.stderr
     for word in ("--shape-file", "--plan-rates", "--dry-run", "failover", "labelled", "governance"):
         assert word in done.stdout
     args = dsc.parser().parse_args(

@@ -60,6 +60,7 @@ SITES = {
     "server/cli/cell_move_fence.py::shown": "system.tables, no mirror",
     "server/cli/cell_move_fence.py::unproved": "system.tables, no mirror",
     "server/cli/backup.py::_cmd_restore": "a message",
+    "server/cli/backup.py::_foreign_refusal": "a message",
     "server/cli/backup.py::_next_steps": "a message",
     "server/cli/backup.py::_print_plan": "a message",
     "server/cli/backup.py::_read_unsure": (

@@ -8,12 +8,14 @@ import logging
 import re
 from typing import Any
 
+from server.core import request_work
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.ask.identity import memory_identity_where
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain import probation
+from server.memory.domain.decision_filters import keeps_high
 from server.memory.domain.provenance import fenced_class
-from server.memory.domain.search_sql import hard_tag_where
+from server.memory.domain.search_sql import hard_tag_filter, hard_tag_where
 from server.memory.domain.search_types import row_identity, row_label, row_namespace
 from server.observability import degradations
 
@@ -58,7 +60,8 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
     returns the first hop's rows again (125 of 165 follows added nothing).
     Rows come back as wire hits with their label columns, each naming the class its row
     stores and whether an attestation binds its text, which memory.ask's probation reads;
-    fails open to []."""
+    fails open to []. Under hard tags that name a people tag the answer withholds its
+    store parts (`request_work.withhold_store_parts`)."""
     slug = key_slug(bridge)
     # The subject is literal text inside the LIKE pattern.
     escaped_slug = slug.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -71,6 +74,9 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
     # the hard tags, as the fact legs carry them: an off-tag row must not stand in for
     # the semantic follow
     where = [*where, *hard_tag_where(search_input, params, alias="")]
+    if not keeps_high(hard_tag_filter(search_input)):
+        # A read that names a person reports no store figures.
+        request_work.withhold_store_parts()
     try:
         from server.core.ch import get_client
         from server.memory.store.sql import attested_sql
@@ -125,6 +131,7 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
             hit._row_namespace = row_namespace(r)
             hit._row_label = row_label(r)  # what the window's note records it with
             stamp_row_tags(hit, r.get("tags"))  # so the hard tag belt judges this row
+            hit._unmeasured = True  # read by key, identifier or words: no cosine
             out.append(hit)
         return out
     except Exception as e:  # noqa: BLE001 — additive, never fatal
@@ -439,6 +446,7 @@ def _completion_hits(rows: list[dict[str, Any]], ranked: list[Any], explanation:
         hit._row_identity = row_identity(r)  # the row read, for the pool and the authority
         hit._row_namespace = row_namespace(r)
         hit._row_label = row_label(r)  # what the window's note records it with
+        hit._unmeasured = True  # read by key, identifier or words: no cosine
         out.append(hit)
     return out
 

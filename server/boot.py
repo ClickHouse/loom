@@ -171,7 +171,7 @@ def require_safe_bind(
 async def warn_collection_named_namespaces() -> list[str]:
     """Log one WARNING naming the first 20 active namespaces that use a
     collection's reserved prefix (`col-`) without being one: a `col-` name not in
-    the collection tree admits only a platform admin. Returns the names."""
+    the collection tree admits no one. Returns the names."""
     from server.core import pg, pg_registry
     from server.core.ch import get_client
     from server.core.principals import COLLECTION_PREFIX
@@ -203,7 +203,7 @@ async def warn_collection_named_namespaces() -> list[str]:
     names = [str(r["namespace"]) for r in rows]
     if names:
         logging.getLogger(__name__).warning(
-            "namespaces named like collections admit only a platform admin (the first 20): %s "
+            "namespaces named like collections admit no one (the first 20): %s "
             "(move their data to a new name, or recreate them with collection.create)",
             ", ".join(names),
         )
@@ -1028,6 +1028,22 @@ def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
     )
 
 
+# Each org's embedding route (`server.core.embedding_routes`), whose ClickHouse rows stay.
+COPY_ROUTES = "table_copied:org_embedding_endpoints"
+
+
+def _copy_embedding_routes(ch: Any, unfinished: Unfinished) -> Step:
+    from server.core import embedding_routes, pg_embedding_routes
+
+    return _org_copy(
+        ch,
+        embedding_routes.TABLE,
+        ("org", "role"),
+        embedding_routes.COLUMNS,
+        pg_embedding_routes.copy_rows,
+    )
+
+
 def _copy_types(ch: Any, unfinished: Unfinished) -> Step:
     from server.core import pg_namespace_types
 
@@ -1178,6 +1194,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     COPY_OVERRIDES: _copy_overrides,
     COPY_PROVIDERS: _copy_providers,
     COPY_MODEL_CALLS: _copy_model_calls,
+    COPY_ROUTES: _copy_embedding_routes,
     COPY_TYPES: _copy_types,
     COPY_ORG_RETENTION: _copy_org_retention,
     COPY_SQL_ACCESS: _copy_sql_access,

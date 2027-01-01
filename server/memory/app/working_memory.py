@@ -178,7 +178,10 @@ async def _block_rows(input: Any) -> list[dict[str, Any]]:
     shadow, a tombstone included: a write stamps its version above each, so a tombstone
     from a writer whose clock runs ahead cannot hide the write. The read sees the caller's
     own last write. Under the Postgres authority, the block's rows, which no tombstone
-    replaces (`pg_working_memory.heads`)."""
+    replaces (`pg_working_memory.heads`). The rows are read whatever the request's label
+    scope admits, so in an org that may hold one its caller is not served the request
+    holds its store figures back (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(input.org)
     if pg.enabled():
         return await pg_working_memory.heads(_row_identity(input), input.block_key)
     with own_write_reads():
@@ -470,7 +473,6 @@ async def _write_block(
     A write whose send may have landed answers 503 with `outcome_unknown` and leaves the
     lease to expire, so nothing reads the block before that send has landed or stopped.
     Every earlier refusal wrote nothing. Under the Postgres authority, `_write_pg`."""
-    await labels.hold_store_figures(input.org)
     if pg.enabled():
         return await _write_pg(input, change, label, keeps_text=keeps_text, ctx=ctx)
     scope = await _scope(input)
@@ -507,7 +509,6 @@ async def _delete_block(input: Any) -> bool:
     With no head served, the rows it removes are tombstoned as private work
     (`_tombstone_unserved`), so the delete sends and counts what it does over a missing
     block. Under the Postgres authority, the rows are deleted in one transaction."""
-    await labels.hold_store_figures(input.org)
     if pg.enabled():
         return await _delete_pg(input)
     scope = await _scope(input)
@@ -659,8 +660,8 @@ async def _write_pg(
     async def settle(head: dict[str, Any] | None) -> None:
         over = await _stored_over(input, head, label, keeps_text=keeps_text, ctx=ctx)
         if over.attributed:
-            # The row's own transaction stores the label set (`pg_working_memory.write`).
-            await labels.record_items(input.org, over)
+            # Its item set and removal entries: the row's own transaction stores the label
+            # set (`pg_working_memory.write`).
             await labels.record_removals(
                 input.org, input.namespace, over, actor=writer_actor() or ""
             )
@@ -761,6 +762,11 @@ async def _pg_write[T](
     *,
     held: bool = True,
 ) -> pg_working_memory.Decided[T]:
+    """The block's one Postgres transaction (`pg_working_memory.write`), which reads its
+    rows under both names whatever the request's label scope admits and deletes those
+    `decide` does not spare: in an org that may hold one its caller is not served, the
+    request holds its store figures back (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(str(identity["org"]))
     try:
         with traced("working_memory.commit"):
             decided = await pg_working_memory.write(
@@ -1244,10 +1250,10 @@ async def handle_working_memory_append(
     pointer bookmark, and appends atomically. Under the Postgres authority an append past
     a stored block's `char_limit` whose text Postgres cannot store is refused as the store
     refuses its row (`pg_working_memory.refuse_unstorable_content`), whatever `on_overflow`
-    holds, so it archives nothing. An addition to a missing block that is longer than the
-    default limit is refused for its size first, under either authority: it has nothing
-    to archive, so its refusal names no `on_overflow` option. `label`'s set is already
-    stored (`_label`)."""
+    holds, so it archives nothing. What is left of an addition to a missing block is checked
+    against the default limit before the store sees its text, under either authority: more
+    than the limit is refused for its size and, with nothing to archive, its refusal names no
+    `on_overflow` option. `label`'s set is already stored (`_label`)."""
     kept = await private_echo.unechoed(input.org, input.namespace, input.addition)
     kept_summary = (
         await private_echo.unechoed(input.org, input.namespace, input.compact_summary)
@@ -1531,13 +1537,17 @@ async def handle_working_memory_delete(
 async def _render_rows(input: WorkingMemoryRenderInput) -> list[dict[str, Any]]:
     """The identity's live blocks in `block_key` order, only `block_keys` when given: per
     key the newest live row the request's label scope admits (after FINAL, so each name's
-    newest version decides, and a tombstone retires the row of its own name alone)."""
+    newest version decides, and a tombstone retires the row of its own name alone). The
+    read holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
+    label = await label_scope.scope(input.org, [input.namespace])
+    await request_work.withhold_store_parts_under(input.org, label)
     if pg.enabled():
         return await pg_working_memory.blocks(
             _row_identity(input), input.block_keys, int(input.limit)
         )
     params = _identity_params(input)
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    names = label_scope.namespaces_sql(label, params)
     where = [_identity_where(names)]
     if input.block_keys:
         where.append("block_key IN {keys:Array(String)}")

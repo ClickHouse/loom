@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
 from server.core import request_work
 from server.core.background import bounded_gather, close_unstarted
+from server.core.diagnostics import codes_only, private_work
 
 # `note_unreadable` and its flag live in `request_work`, so a read below the auth layer notes a
 # failure too (`public_grants.serves`); the flag is read there at each call, never by a second name.
@@ -43,15 +44,24 @@ def note_answered_unverified() -> None:
     failed (`row_in_scope`'s found=False): its row is the server's. Kept on
     the request's work bag, which the tasks a handler gathers share, rather
     than in a ContextVar they would copy, and told to the `noting_unverified`
-    read running; inside one `apart`, told to that read alone."""
-    heard = _heard.get()
-    if heard is not None:
-        heard.noted = True
-        if heard.apart:
-            return
+    read running; inside one `apart`, told to that read alone. Under private work,
+    which hides the bag, a block that keeps the mark carries it to the request
+    (`keeping_unverified`)."""
+    if _told_apart():
+        return
     bag = request_work.current()
     if bag is not None:
         bag.answered_unverified = True
+
+
+def _told_apart() -> bool:
+    """Tell the `noting_unverified` read running, if any, that a check could not verify:
+    True when it is `apart`, so the mark goes no further."""
+    heard = _heard.get()
+    if heard is None:
+        return False
+    heard.noted = True
+    return heard.apart
 
 
 def answered_unverified() -> bool:
@@ -70,25 +80,60 @@ async def noting_unverified[T](read: Awaitable[T], *, apart: bool = False) -> tu
         return await read, own.noted
 
 
+async def unkept_in_private_work[T](read: Awaitable[T]) -> T:
+    """`read`'s answer, for a check whose mark private work drops by design: under private
+    work, which hides the request's bag, a check it could not verify marks nothing, inside
+    a block that keeps its checks' marks too (`private_answer`); outside private work it
+    marks the request as any check does."""
+    if not codes_only():
+        return await read
+    answer, _ = await noting_unverified(read, apart=True)
+    return answer
+
+
 async def noting_unverified_private[T](
     work: Coroutine[Any, Any, T], *private: AbstractContextManager[object]
 ) -> T:
     """`work`'s answer, awaited inside the `private` blocks, which run it as private work
     and so hide the request's bag from `note_answered_unverified`. A check it could not
     verify still marks the answer the server's once the blocks have exited, whether `work`
-    answers or raises: a caller that swallows the error answers with less. `work` is an
-    unstarted coroutine, awaited inside the blocks: an awaitable already running, such as
-    a task, would run outside them."""
+    answers or raises and whatever private work surrounds the call (`keeping_unverified`):
+    a caller that swallows the error answers with less. `work` is an unstarted coroutine,
+    awaited inside the blocks: an awaitable already running, such as a task, would run
+    outside them."""
+    with keeping_unverified(*private):
+        return await work
+
+
+@contextmanager
+def keeping_unverified(*private: AbstractContextManager[object]) -> Iterator[None]:
+    """The block run inside the `private` blocks, if any, which may hide the request's bag
+    from `note_answered_unverified`: a check it could not verify still marks the answer
+    the server's once they have exited, whether the block ends or raises, and whatever
+    private work surrounds the block, such as a listing's around the checks of its
+    selection: the mark goes to the bag bound to the context
+    (`request_work.mark_answered_unverified`). An enclosing `noting_unverified` hears it
+    first, and one `apart` keeps it."""
     heard: _Heard | None = None
     try:
         with ExitStack() as blocks:
             for block in private:
                 blocks.enter_context(block)
             with _hearing() as heard:
-                return await work
+                yield
     finally:
-        if heard is not None and heard.noted:
-            note_answered_unverified()
+        if heard is not None and heard.noted and not _told_apart():
+            request_work.mark_answered_unverified()
+
+
+def private_answer(private: bool = True) -> AbstractContextManager[None]:
+    """The block a request runs its own answer in as private work, when `private`: a
+    request whose read plan binds a mirror, or one that acts on a mirrored source. Private
+    work keeps the block's reads off the request's figures and diagnostics, while a check
+    inside that could not verify still marks the answer the server's once the block exits
+    (`keeping_unverified`), as the same check does outside private work. No block when
+    `private` is False."""
+    return keeping_unverified(private_work()) if private else nullcontext()
 
 
 @contextmanager

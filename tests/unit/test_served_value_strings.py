@@ -219,8 +219,10 @@ async def test_a_read_of_the_history_hands_the_stored_bytes() -> None:
         },
         "versions_naming": {
             key: versions[0]
-            for key, versions in (
-                await past_time.versions_naming("o", "n", named, 9, scope=WHOLE_NAMESPACE, ch=ch)
+            for (key, _), versions in (
+                await past_time.versions_naming(
+                    "o", "n", named, whole=named, scope=WHOLE_NAMESPACE, ch=ch
+                )
             ).items()
         },
         "version_rows": {
@@ -241,10 +243,11 @@ async def test_a_read_of_the_history_hands_the_stored_bytes() -> None:
         assert rows[("a", "-", "-", "as spelled")].value == json.loads(
             '{"b":[1,2],"day":"2024-1-1","whole":1}'
         ), read
+    dates = (("a", "-", "-", "dates"), 7)
     unnamed = await past_time.versions_naming(
-        "o", "n", [(("a", "-", "-", "dates"), 0)], 9, scope=WHOLE_NAMESPACE, ch=ch
+        "o", "n", [dates], whole=(), scope=WHOLE_NAMESPACE, ch=ch
     )
-    assert [row.value_text for row in unnamed[("a", "-", "-", "dates")]] == [""]
+    assert [row.value_text for row in unnamed[dates]] == [""]
 
 
 def test_the_final_projection_serves_the_value_these_cases_read() -> None:

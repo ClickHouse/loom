@@ -288,12 +288,12 @@ async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
 
 
 async def _count_rows(org: str, namespace: str, ch: Any) -> int:
-    from server.auth.context import org_quota_key
-    from server.core.ch import set_query_tag, set_quota_key
+    from server.auth.context import set_org_keys
+    from server.core.ch import set_query_tag
     from server.memory.app.query import live_row_count
 
     set_query_tag("policy.namespace_rows")
-    set_quota_key(org_quota_key(org))
+    set_org_keys(org)
     return await live_row_count(org, namespace, ch=ch)
 
 
