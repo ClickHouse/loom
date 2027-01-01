@@ -1720,8 +1720,8 @@ async def restamp_records(
     written `absent` and null in the JSON (`_restamped_fields`), so one such value never
     leaves a key unwritten. A field stored `unknown` or `rejected` is written again in
     that state, with its evidence id, while the change leaves its value, and one stored
-    `absent` with its evidence id while its value stays empty. A change that makes a
-    record active while another record of the key stays active is refused
+    `absent` with its evidence id while its value is empty. A change that makes a record
+    active while another record of the key stays active is refused
     (`SecondActiveRecordError`). Under the Postgres authority the key's held head and
     the pending `record.publish` rows of the records are rewritten first, under the
     key's record lock, and a record the authority holds at another version than the one

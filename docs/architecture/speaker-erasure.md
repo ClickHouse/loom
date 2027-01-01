@@ -1039,8 +1039,9 @@ the step, which runs again.
    `rejected` is written again in that state, with its evidence id, while its value is
    empty or the stored one; a value the scrub changes is written as a value. A field a
    record stores `absent` keeps that state and its evidence id while its value is empty.
-   Beside a value in its JSON it is written as that value, with no evidence id, which
-   repairs a record whose record row a rewrite writes and whose field rows it does not.
+   Beside a value in its written JSON it is written as that value, with no evidence id,
+   which repairs a record whose record row a rewrite writes and whose field rows it does
+   not.
 2. Each scrubbed version's quotes, and the speaker of an edge left supporting no other
    version, are emptied under the erasure cause, which no later extraction replaces, and
    each memory version holding its text is redacted as `memory.redact` redacts one,

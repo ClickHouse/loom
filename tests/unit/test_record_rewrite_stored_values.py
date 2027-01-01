@@ -12,8 +12,8 @@ drops a value a field row holds or keeps one no field row holds; one that stores
 holding a number JSON has no token for; one that takes a refused value its change
 brings; one that writes a field its record stores `unknown` or `rejected` as a
 `value`, or without the evidence its row holds; one that drops the evidence an `absent`
-row holds while its field stays empty; and one that keeps an `absent` row beside a value
-in the record's text, which a rewrite whose field rows are not written leaves.
+row holds while its field is empty; and one that keeps an `absent` row beside a value in
+the record's text, which a rewrite whose field rows are not written leaves.
 """
 
 from __future__ import annotations
