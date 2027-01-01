@@ -223,7 +223,7 @@ def uncounted_in_request(
     shadow's rows read by address under every label and judged after the read. It keeps
     apart only what the request counts: the request's notes of what it served and of the
     handler checks a repeat must pass, and the audience cut's notes, are the request's
-    inside it too (`namespace_labels._apart_from_request` keeps those apart), as are its
+    inside it too (`namespace_labels.apart_from_request` keeps those apart), as are its
     memos unless `memos_apart`. A block already inside private work runs as that work
     does, so its statements send the `log_comment` the enclosing work chose. Outside a
     request (a worker pass, a CLI) the read is for no caller and the block runs as

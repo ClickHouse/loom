@@ -38,6 +38,7 @@ from server.core.errors import (
     ErasureUnfinished,
     GovernanceOutboxUnavailable,
     HoldsUnreadableError,
+    MoveHoldsWriters,
     NamespaceRestoring,
     caller_text,
 )
@@ -160,7 +161,11 @@ def _gives_back_attempt(e: BaseException) -> bool:
     document written after the removal read it (`SpeakerDocumentsWrittenSince`), or a head
     ClickHouse does not hold (`SpeakerHeadsUnpublished`), counts: the next attempt reads
     the address again, a writer may write it at every attempt, and only a reconcile ends
-    the second."""
+    the second.
+    A content page whose writers a move holds (`MoveHoldsWriters`) does not count: the
+    move's leases go back at its flip or as it fails, or expire with its process, and a
+    split holds them for its range's `term_df` recount, up to an hour, longer than the
+    attempts last."""
     cause = getattr(e, "cause", None)
     if isinstance(cause, StepClaimBusy) and cause.by_erasure:
         return True
@@ -170,7 +175,7 @@ def _gives_back_attempt(e: BaseException) -> bool:
         return True
     if isinstance(cause, (erasure_mutations.ReplicaUnreachable, erasure_mutations.WaitCut)):
         return True
-    if isinstance(cause, NamespaceRestoring):
+    if isinstance(cause, (NamespaceRestoring, MoveHoldsWriters)):
         return True
     if isinstance(cause, CleanupProgressed):
         return True

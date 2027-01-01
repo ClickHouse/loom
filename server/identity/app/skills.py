@@ -1127,8 +1127,8 @@ async def stored_names(org: str, namespace: str, names: Collection[str]) -> set[
     `ledger_reads.LEDGER_CLOCK_MARGIN_S`). A skill that is hidden, never saved, or
     withdrawn from a reader below writer answers alike, its acts outside the fence's
     start too. A writer is answered a skill whose every revision was deleted, as a read
-    of its revisions answers it. Its one caller is run.reliance, whose package may not
-    import the skills store.
+    of its revisions answers it. Its callers are run.reliance and run.list's served key,
+    whose package may not import the skills store.
 
     The acts of every skill named are read sequentially, as a read of a skill is, in one
     statement for each slice of the names a parameter holds (`query_all_sliced`), and the
