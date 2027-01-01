@@ -13,6 +13,9 @@ from server.code.app.search import public_import
 from server.code.app.search.related_methods import _order, place_related
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
+from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.extract.lang_python import parse_python
+from server.code.domain.extract.py_decorated_chunks import python_chunks
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.repos import WHOLE_TREE
 from server.code.domain.units import CodeUnit
@@ -110,12 +113,15 @@ async def test_a_composite_cannot_return_to_the_decorator_method() -> None:
         ("from .model import build\nbuild = replacement", False),
     ],
 )
-async def test_visible_imports_must_agree_with_the_factory(declaration: str, valid: bool) -> None:
+@pytest.mark.parametrize("discarded", [False, True])
+async def test_visible_imports_must_agree_with_the_factory(
+    declaration: str, valid: bool, discarded: bool
+) -> None:
     rows, hidden = _rows()
     header = _row("", 1, declaration, module="api")
     header.unit_id = "api-header"
     header.kind, header.symbol = "file_header", ""
-    rows.append(header)
+    (hidden if discarded else rows).append(header)
     assert (await _place(rows, hidden) is not rows) == valid
 
 
@@ -142,7 +148,10 @@ async def test_a_later_import_cannot_prove_the_owner_of_a_split_export(header: s
     assert await _place(rows, hidden, _QUERY.replace("forms.", "public.")) is rows
 
 
-@pytest.mark.parametrize("case", ["match", "different", "changed", "missing"])
+@pytest.mark.parametrize(
+    "case",
+    ["match", "different", "changed", "missing", "other_module", "replaced", "changed_helper"],
+)
 async def test_a_sibling_package_needs_the_export_and_factory_at_one_revision(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -150,17 +159,37 @@ async def test_a_sibling_package_needs_the_export_and_factory_at_one_revision(
     source = "def option(check=None):\n    return build(check=check)\n"
     rows[0] = _row("option", 2, source, module="api")
     owner = "another" if case == "different" else "forms"
+    implementation = (
+        "\n" * 9
+        + rows[2].body
+        + "\n" * 19
+        + "class Setting:\n"
+        + rows[5].body
+        + "\n" * 6
+        + rows[6].body
+        + "\n" * 10
+        + "class Check:\n"
+        + rows[7].body
+        + "\n"
+    )
     files = {
         "src/public/__init__.py": (
             f"from {owner} import (\n    option,\n)\nfrom forms.api import describe\n"
         ).encode(),
         "src/forms/__init__.py": b"from .api import option\n",
         "src/forms/api.py": ("from .model import build\n" + source).encode(),
+        rows[2].path: implementation.encode(),
     }
     if case == "changed":
         files[rows[0].path] = files[rows[0].path].replace(b"build(", b"other(")
     if case == "missing":
         del files["src/public/__init__.py"]
+    if case == "other_module":
+        files[rows[0].path] = files[rows[0].path].replace(b".model", b".other")
+    if case == "changed_helper":
+        files[rows[2].path] = files[rows[2].path].replace(b"return Setting(", b"return Other(")
+    if case == "replaced":
+        files[rows[2].path] += b"Setting.check = replacement\n"
     head = "c" * 40
     index: Any = SimpleNamespace(
         get_state=AsyncMock(return_value=head),
@@ -217,6 +246,60 @@ async def test_a_visible_instance_override_hides_the_decorator(hook: str, body: 
     rows, hidden = _rows()
     rows.append(_row(f"Setting::{hook}", 28, "    " + body))
     assert await _place(rows, hidden) is rows
+
+
+@pytest.mark.parametrize("tail_first", [False, True])
+@pytest.mark.parametrize("field", ["_check", "check"])
+async def test_a_split_initializer_is_checked_once_in_source_order(
+    tail_first: bool, field: str
+) -> None:
+    rows, hidden = _rows()
+    head = _row("Setting::__init__", 35, "    def __init__(self, check):\n")
+    tail = _row(
+        "Setting::__init__",
+        36,
+        continuation_prefix("#") + "def __init__(\n" + f"        self.{field} = check\n",
+    )
+    rows.append(tail if tail_first else head)
+    hidden.append(head if tail_first else tail)
+    assert (await _place(rows, hidden) is rows) == (field == "check")
+
+
+@pytest.mark.parametrize(
+    "statement,replaced",
+    [("Setting.flag = True", False), ("Setting.check = other", True), ("Setting = other", True)],
+)
+async def test_a_module_write_can_replace_a_factory_method(statement: str, replaced: bool) -> None:
+    path = "src/forms/api.py"
+    source = (
+        "def option(): return Setting()\n\n"
+        "class Setting:\n"
+        "    def check(self, callback):\n"
+        "        self._check = callback\n"
+        "        return callback\n\n"
+        f"{statement}  # Apply the form settings to every new instance in the application.\n"
+    )
+    chunks = python_chunks(parse_python(path, source.encode()), max_chars=4096)
+    units = [
+        CodeUnit(
+            path=path,
+            unit_id=f"api-{i}",
+            symbol=c.scope,
+            kind=c.kind,
+            start_line=c.start_line,
+            end_line=c.end_line,
+            body=c.content,
+            via="both",
+        )
+        for i, c in enumerate(chunks)
+    ]
+    factory = next(u for u in units if u.symbol.endswith("::option"))
+    assert any(u.kind == "other" and statement in u.body for u in units)
+    rows = [factory, *_rows()[0][1:5], *(u for u in units if u is not factory)]
+    placed = await _place(rows, [], _QUERY.replace("check=small", ""))
+    assert (placed is rows) == replaced
+    if not replaced:
+        assert placed[1].symbol.endswith("::Setting::check")
 
 
 async def test_nested_arguments_can_belong_to_a_direct_factory_call() -> None:

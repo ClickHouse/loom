@@ -403,9 +403,7 @@ def _plan(
     return _Plan(f"{root}{package}/__init__.py", name, method, packages, shadows, modules, related)
 
 
-def _matches_source(
-    units: list[CodeUnit], text: str, loc: int, method: str, related: _Related | None
-) -> bool:
+def _matches_lines(units: list[CodeUnit], text: str, loc: int) -> bool:
     lines = text.split("\n")
     for unit in units:
         if not 1 <= unit.start_line <= unit.end_line <= loc:
@@ -413,7 +411,13 @@ def _matches_source(
         actual = "\n".join(lines[unit.start_line - 1 : unit.end_line])
         if actual != unit.body.removesuffix("\n"):
             return False
-    return _definition(
+    return True
+
+
+def _matches_source(
+    units: list[CodeUnit], text: str, loc: int, method: str, related: _Related | None
+) -> bool:
+    return _matches_lines(units, text, loc) and _definition(
         units[0],
         text,
         units[0].symbol.split("::")[1],
@@ -627,14 +631,6 @@ async def _ranked_export(
         degradations.unkeepable()
         return None
     return await _verified_symbol(repo, org, ns, plan, seconds, deadline=deadline)
-
-
-async def binds_factory(
-    repo: CodeRepo, org: str, ns: str, st: _SearchState, owner: str, unit: CodeUnit
-) -> bool:
-    """Check the complete definition and its export at the same indexed revision."""
-    plan = _plan((owner, unit.symbol.partition("::")[2]), [unit])
-    return bool(plan and await _ranked_export(repo, org, ns, st, plan) == unit.symbol)
 
 
 async def binds_helper(

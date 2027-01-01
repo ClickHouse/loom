@@ -10,9 +10,10 @@ from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
 from server.code.app.search import delivery
 from server.code.app.search.called_helpers import place_called
+from server.code.app.search.factory_export import binds_factory
 from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.priors import asks_for_tests, query_names_file
-from server.code.app.search.public_import import binds_factory, place_imported
+from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
 from server.code.app.search.registration_path import place_registration
 from server.code.app.search.related_methods import place_related
@@ -211,7 +212,9 @@ async def _focus_window(
             ranked,
             query,
             duplicates,
-            verify_factory=lambda owner, unit: binds_factory(repo, org, ns, st, owner, unit),
+            verify_factory=lambda owner, unit, helper, method: binds_factory(
+                repo, org, ns, st, owner, unit, helper, method
+            ),
         )
         if related is ranked:
             return ranked

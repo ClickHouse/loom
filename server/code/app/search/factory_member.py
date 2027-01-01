@@ -14,6 +14,7 @@ from server.code.app.search.python_bindings import (
     namespace_access,
     writes_attribute,
 )
+from server.code.app.search.receiver_methods import _outline_source, _replaced
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.extract.lang_python import module_scope
@@ -23,7 +24,7 @@ from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.symbol_body import python_function, retained_source_lines
 from server.code.domain.units import CodeUnit
 
-VerifyFactory = Callable[[str, CodeUnit], Awaitable[bool]]
+VerifyFactory = Callable[[str, CodeUnit, CodeUnit | None, CodeUnit], Awaitable[bool]]
 
 _DECORATOR = re.compile(r"(?<![\w.])@(\w+)\.(\w+)\b(?!\s*(?:\(|\.\w))")
 _CALL = re.compile(r"\s*(\w+)\.(\w+)\s*\(")
@@ -238,16 +239,28 @@ def _one(ranked: list[CodeUnit], folder: str, qualified: str) -> int | None:
     return None
 
 
-def _available(method: CodeUnit, ranked: list[CodeUnit], hidden: list[CodeUnit]) -> bool:
+def _available(
+    method: CodeUnit, ranked: list[CodeUnit], hidden: list[CodeUnit], *, check_module: bool
+) -> bool:
     """A constructor or dispatch hook can hide the declared method."""
     scope, _, member = method.symbol.rpartition("::")
     if member.startswith("_") and "__" in member and not member.endswith("__"):
         return False
     hooks = {"__new__", "__getattribute__", "__setattr__"}
-    constructor = False
-    for row in (*ranked, *hidden):
-        if row.path != method.path:
-            continue
+    constructors: list[CodeUnit] = []
+    rows = [u for u in (*ranked, *hidden) if u.path == method.path]
+    # For an export from another package the verifier checks the complete
+    # module, including class bindings split across multiple snippets.
+    if check_module:
+        headers = {
+            u.start_line: _outline_source(u).partition("\n")[0].strip()
+            for u in rows
+            if u.symbol == scope and len(u.body) <= MAX_BODY_CHARS
+        }
+        declarations = {scope.rpartition("::")[2]: headers}
+        if any(_replaced(u, declarations, {member}) for u in rows):
+            return False
+    for row in rows:
         symbol = unnumbered(row.symbol)
         parent, _, name = symbol.rpartition("::")
         if symbol == scope:
@@ -269,10 +282,13 @@ def _available(method: CodeUnit, ranked: list[CodeUnit], hidden: list[CodeUnit])
         if name in hooks:
             return False
         if name == "__init__":
-            init = _function(row, hidden)
-            if constructor or not init or writes_attribute(ast.walk(init), {member}):
+            if symbol != row.symbol:
                 return False
-            constructor = True
+            constructors.append(row)
+    if constructors:
+        init = _function(constructors[0], constructors[1:])
+        if not init or writes_attribute(ast.walk(init), {member}):
+            return False
     return True
 
 
@@ -283,7 +299,7 @@ async def select_decorator(
     verify: VerifyFactory | None,
 ) -> tuple[int, ...]:
     """Rank existing method bodies. A return path supplies evidence of the receiver type."""
-    if not ranked or not (request := _request(query)):
+    if not ranked or not (request := _request(query)) or any(u.namespace for u in hidden):
         return ()
     package, factory, member = request
     root = ranked[0]
@@ -298,16 +314,22 @@ async def select_decorator(
         return ()
     parent, sep, owner = folder.rpartition("/")
     entry = f"{parent}{sep}{package}/__init__.py"
-    if package == owner and not _imports(ranked, entry, root.path, factory):
+    evidence = [*ranked, *hidden]
+    if package == owner and not _imports(evidence, entry, root.path, factory):
         return ()
     source = root
+    forwarded = None
     # A public wrapper may forward to a single private factory.
     helper = _one(ranked, folder, made)
     if helper is not None:
         source = ranked[helper]
-        if not helper or not _imports(ranked, root.path, source.path, made):
+        if not helper or not _imports(evidence, root.path, source.path, made):
             return ()
-        if not (fn := _function(source, hidden)) or not (made := _creates(fn)):
+        if (
+            not (forwarded := _joined(source, hidden))
+            or not (fn := _parse(forwarded))
+            or not (made := _creates(fn))
+        ):
             return ()
     # Apply the filename prior to the proposed source. A wrapper that
     # already leads the ranking can live in a generation module.
@@ -317,8 +339,9 @@ async def select_decorator(
     if (
         index is None
         or ranked[index].path != source.path
-        or not _available(ranked[index], ranked, hidden)
-        or not (fn := _function(ranked[index], hidden))
+        or not (method := _joined(ranked[index], hidden))
+        or not _available(method, ranked, hidden, check_module=package == owner)
+        or not (fn := _parse(method))
     ):
         return ()
     calls = _storage(fn)
@@ -326,7 +349,9 @@ async def select_decorator(
         return ()
     # A split import can omit the package name. Only the indexed export
     # chain can establish that a different package binds this factory.
-    if package != owner and (not verify or not await verify(package, definition)):
+    if package != owner and (
+        not verify or not await verify(package, definition, forwarded, method)
+    ):
         return ()
     if len(calls) == 1:
         compose = _one(ranked, folder, calls.pop())
