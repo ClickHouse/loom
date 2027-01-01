@@ -287,34 +287,49 @@ def kept_record(
     `decision_people.to_record` writes it, holds one of the person's keys loses them and
     is written as `to_record` writes a ref. One that holds none of them stays as stored,
     in the text its writer gave it, so its field row is written again as stored too. An
-    entry of the list that is no text is nobody's key and stays in the list. One of any
-    other shape stays as stored, since no reader finds a key in it (`decision_people`
-    reads its name alone, the stored people-field match no key)."""
+    entry of the list that is no text is nobody's key and stays in the list. A ref that
+    names `keys` more than once is written as `to_record` writes a ref whatever its
+    `keys` hold: the stored people-field match reads the first of them and this function
+    the last, and the text written names `keys` once. One of any other shape stays as
+    stored, since no reader finds a key in it (`decision_people` reads its name alone,
+    the stored people-field match no key)."""
     out = dict(record)
     if scrub:
         out.update({f: "" for f in SCRUBBED_FIELDS if out.get(f)})
         out["scrubbed"] = True
     gone = set(person_keys)
     for name in REF_FIELDS:
-        ref = _json_object(out.get(name))
-        keys = ref.get("keys") if ref is not None else None
-        if ref is None or not isinstance(keys, list):
+        ref, repeated = _ref_object(out.get(name))
+        if ref is None:
             continue
-        # Only a text entry is a key: an entry of another kind is nobody's and stays.
-        stay = [k for k in keys if not (isinstance(k, str) and k in gone)]
-        if len(stay) == len(keys):
+        keys = ref.get("keys")
+        if isinstance(keys, list):
+            # Only a text entry is a key: an entry of another kind is nobody's and stays.
+            stay = [k for k in keys if not (isinstance(k, str) and k in gone)]
+            if not repeated and len(stay) == len(keys):
+                continue
+            ref["keys"] = stay
+        elif not repeated:
             continue
-        ref["keys"] = stay
         out[name] = json.dumps(ref, separators=(",", ":"), sort_keys=True)
     return out
 
 
-def _json_object(raw: object) -> dict[str, object] | None:
-    """`raw` as a JSON object; None for a value that is no JSON text of an object."""
+def _ref_object(raw: object) -> tuple[dict[str, object] | None, bool]:
+    """`raw` as a JSON object, and whether its text names `keys` more than once; None
+    for a value that is no JSON text of an object. The object holds the last of a
+    repeated member."""
     if not isinstance(raw, str):
-        return None
+        return None, False
+    named: list[int] = []
+
+    def members(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        named.append(sum(1 for member, _ in pairs if member == "keys"))
+        return dict(pairs)
+
     try:
-        value = json.loads(raw)
+        value = json.loads(raw, object_pairs_hook=members)
     except ValueError:
-        return None
-    return value if isinstance(value, dict) else None
+        return None, False
+    # The hook's last call is the outermost object's.
+    return (value, named[-1] > 1) if isinstance(value, dict) else (None, False)

@@ -8,7 +8,8 @@ decision named only as owner left linked, a kept decision's quoting proposal kep
 tagged to another version counted for this one, a scrub that redacts a memory version a
 version kept as written still holds, a kept record that loses its names or keeps the
 person's keys, one whose ref the rewrite removes no key from and writes in another text,
-and a record rewrite that fails on a ref holding no key.
+a record rewrite that fails on a ref holding no key, and a ref that names `keys` twice
+left as stored.
 """
 
 from __future__ import annotations
@@ -270,6 +271,31 @@ def test_a_kept_record_reads_only_the_text_entries_of_a_refs_keys() -> None:
     alone = json.dumps({"name": "Ana Ruiz", "keys": others})
     assert dv.kept_record({"owner_ref": alone}, scrub=False, person_keys=KEYS) == {
         "owner_ref": alone
+    }
+
+
+def test_a_kept_record_writes_a_ref_that_names_keys_twice_with_one_keys_member() -> None:
+    """A ref's text names `keys` twice: the stored people-field match reads the first
+    member and the rewrite the last. The rewrite writes such a ref as `to_record` writes
+    one, its last member without the person's keys, whatever the two hold, so the text
+    written names `keys` once. A nested object that names `keys` twice is not the ref's
+    own member, and that ref stays as stored. Fails when a ref that names `keys` twice
+    stays as stored, or when a ref is written again for a nested member."""
+    twice = '{{"keys":{},"name":"Ana Ruiz","keys":{}}}'
+    for first, last, written in (
+        ('["pk-ana"]', "[]", []),
+        ("[]", '["pk-ana","pk-other"]', ["pk-other"]),
+        ('["pk-ana"]', "null", None),
+        ('["pk-other"]', '["pk-other"]', ["pk-other"]),
+    ):
+        ref = twice.format(first, last)
+        one = json.dumps({"keys": written, "name": "Ana Ruiz"}, separators=(",", ":"))
+        assert dv.kept_record({"owner_ref": ref}, scrub=False, person_keys=KEYS) == {
+            "owner_ref": one
+        }, ref
+    nested = '{"keys":["pk-other"],"name":"Ana Ruiz","more":{"keys":1,"keys":2}}'
+    assert dv.kept_record({"owner_ref": nested}, scrub=False, person_keys=KEYS) == {
+        "owner_ref": nested
     }
 
 

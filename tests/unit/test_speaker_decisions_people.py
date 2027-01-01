@@ -226,6 +226,30 @@ _REWRITTEN_FIELDS: list[dict[str, Any]] = [
 ]
 
 
+async def _rewrite_kept(ch: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The kept decision at key k1 rewritten on `ch` for the person's keys, after which no
+    stored text of a record, version or field row holds the key."""
+
+    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
+        return "sid", _REWRITTEN_FIELDS, {str(f["field_name"]): f for f in _REWRITTEN_FIELDS}, ""
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(record_app, "_active_schema", schema)
+    monkeypatch.setattr(record_app, "get_client", lambda: ch)
+    monkeypatch.setattr(record_rewrites, "_default_client", lambda: ch)
+    monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
+    assert (
+        await sd.restamp_kept("acme", (NS, "planner", "-", "-", "k1"), [], person_keys=PKEYS) == 0
+    )
+    holding = "SELECT count() AS n FROM {} WHERE position({}, 'pk-ana') > 0"
+    for table, text in (
+        ("loom.memory_records", "record_json"),
+        ("loom.memory_record_versions", "record_json"),
+        ("loom.memory_record_fields", "value_string"),
+    ):
+        assert int((await ch.query_one(holding.format(table, text)))["n"]) == 0, table
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_rewrite_leaves_no_key_in_a_record_whose_text_the_json_functions_did_not_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -261,25 +285,7 @@ async def test_a_rewrite_leaves_no_key_in_a_record_whose_text_the_json_functions
             stored | {"field_name": "owner_ref", "field_type": "string", "value_string": ref},
         ],
     )
-
-    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
-        return "sid", _REWRITTEN_FIELDS, {str(f["field_name"]): f for f in _REWRITTEN_FIELDS}, ""
-
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(record_app, "_active_schema", schema)
-    monkeypatch.setattr(record_app, "get_client", lambda: ch)
-    monkeypatch.setattr(record_rewrites, "_default_client", lambda: ch)
-    monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
-    assert (
-        await sd.restamp_kept("acme", (NS, "planner", "-", "-", "k1"), [], person_keys=PKEYS) == 0
-    )
-    holding = "SELECT count() AS n FROM {} WHERE position({}, 'pk-ana') > 0"
-    for table, text in (
-        ("loom.memory_records", "record_json"),
-        ("loom.memory_record_versions", "record_json"),
-        ("loom.memory_record_fields", "value_string"),
-    ):
-        assert int((await ch.query_one(holding.format(table, text)))["n"]) == 0, table
+    await _rewrite_kept(ch, monkeypatch)
     rows = await ch.query_all(
         "SELECT toString(record_id) AS rid, record_json, isValidJSON(record_json) AS valid"
         " FROM loom.memory_records FINAL ORDER BY record_id"
@@ -289,6 +295,46 @@ async def test_a_rewrite_leaves_no_key_in_a_record_whose_text_the_json_functions
     assert [json.loads(r["record_json"]) for r in rows] == [
         {"outcome": "ship", "owner_ref": cleared},
         {"outcome": "hold", "owner_ref": cleared, "revision": None},
+    ]
+    assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_rewrite_leaves_no_key_in_a_ref_that_names_keys_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept decision's record whose owner ref names `keys` twice: the first member holds
+    the person's key, which the stored match and the census read, and the last holds none,
+    which the rewrite reads. The census counts the record before the rewrite. The rewrite
+    writes the ref with one `keys` member and deletes the lower rows: no stored text of
+    the key holds the key and the census counts nothing. Fails when the rewrite leaves
+    the ref as stored, which the census counts at every run, and when the stored match
+    reads another member than the first."""
+    rid = "00000000-0000-0000-0000-0000000000a1"
+    tables = (*_RECORD_TABLES, *_DEPENDENT_TABLES)
+    ch = KeptCH(tmp_path, *(ddl(t) for t in tables), view("memory_record_versions_mv"))
+    ref = '{"keys":["pk-ana"],"name":"Ana Ruiz","keys":[]}'
+    held = {"schema_id": "00000000-0000-0000-0000-0000000000c1", "schema_name": SCHEMA_NAME}
+    held |= {"org": "acme", "namespace": NS, "memory_key": "k1", "identity_agent": "planner"}
+    text = json.dumps({"outcome": "ship", "owner_ref": ref})
+    await ch.insert(
+        "loom.memory_records",
+        [held | {"record_id": rid, "record_json": text, "status": "active"}],
+    )
+    stored = {"org": "acme", "namespace": NS, "schema_name": SCHEMA_NAME, "record_id": rid}
+    await ch.insert(
+        "loom.memory_record_fields",
+        [
+            stored | {"field_name": "outcome", "field_type": "string", "value_string": "ship"},
+            stored | {"field_name": "owner_ref", "field_type": "string", "value_string": ref},
+        ],
+    )
+    assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) != {}
+    await _rewrite_kept(ch, monkeypatch)
+    rows = await ch.query_all("SELECT record_json FROM loom.memory_records FINAL")
+    cleared = json.dumps({"keys": [], "name": "Ana Ruiz"}, separators=(",", ":"))
+    assert [json.loads(r["record_json"]) for r in rows] == [
+        {"outcome": "ship", "owner_ref": cleared}
     ]
     assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {}
 
