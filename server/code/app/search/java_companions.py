@@ -124,6 +124,29 @@ def _same_outline(pool: list[CodeUnit], methods: list[_Method]) -> bool:
     return True
 
 
+def _one_owner(text: str, request: str, pool: list[CodeUnit]) -> bool:
+    root = pool[0]
+    owner = bare_name(unnumbered(root.symbol))
+    if _unresolved_type(request, {owner: root}):
+        return False
+    # The setup may name the receiver without repeating it at either call.
+    # Check types beyond the first page as well as explicit unindexed types.
+    names = set(re.findall(r"\b[A-Z]\w*\b", text))
+    possible = {
+        u.path.rsplit("/", 1)[-1].removesuffix(".java") for u in pool if u.path.endswith(".java")
+    }
+    if (names & possible) - {owner}:
+        return False
+    declared = re.findall(
+        r"\b(?i:is|as|using|use|of|on|for|from|with|an?|the|type|class|receiver|extends)"
+        r"(?: +(?:an?|the))? +`?([A-Z]\w*)\b",
+        text,
+    )
+    return all(name == owner for name in declared) and all(
+        name == owner for name in re.findall(r"\) +(?:on|of|from|for) +(\w+)", request)
+    )
+
+
 def select_java_companions(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit], reserved: tuple[int, ...]
 ) -> tuple[list[CodeUnit], tuple[int, ...]] | None:
@@ -148,22 +171,21 @@ def select_java_companions(
     text = _LITERAL.sub("#", query)
     request = _request(text)
     calls = set(re.findall(r"(?<![\w$.])([a-z]\w*) *\( *\)", request))
-    owner = bare_name(unnumbered(root.symbol))
     if (
         len(calls) != 2
         or text.count("(") != 2
         or re.search(r"[.#>$] *\w+ *\(", text)
-        # A receiver can follow the invocation in prose, even when its
-        # declaration did not make the page.
-        or _unresolved_type(request, {owner: root})
-        or any(name != owner for name in re.findall(r"\) +(?:on|of|from|for) +(\w+)", request))
         or any("(" not in part for part in request.split("?") if part.strip())
         or not _outcome(request)
         or any(token in text for token in ("::", "->", "/*", "//", r"\u"))
     ):
         return None
     pool = ranked + duplicates
-    if any(u.namespace for u in duplicates) or len({u.unit_id for u in pool}) != len(pool):
+    if (
+        any(u.namespace for u in duplicates)
+        or len({u.unit_id for u in pool}) != len(pool)
+        or not _one_owner(text, request, pool)
+    ):
         return None
     public = [
         m
