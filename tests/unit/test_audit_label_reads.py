@@ -185,6 +185,67 @@ async def test_the_evidence_reads_open_axis_head_is_noted_as_a_key_read_notes_it
     assert (out.found, out.memory_id) == (True, MEMORY_ID)
 
 
+class _SourcesCH:
+    """ClickHouse holding one `derived_from` link of a derived row to `source`, and
+    `source` as the row of that id."""
+
+    def __init__(self, source: dict[str, Any]) -> None:
+        self.source = source
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        if "memory_belief_sources" in sql:
+            link = {"eid": MEMORY_ID, "support_type": "derived_from"}
+            return [link | {"char_start": 0, "char_end": 0}]
+        return [self.source] if "memory_id IN {ids:Array(UUID)}" in sql else []
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_the_evidence_reads_source_memories_are_noted_as_an_id_read_notes_its_row(
+    bag: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """memory.evidence of a derived row serves the text of a source memory its links cite,
+    here a labelled row of the shadow, on either authority. It is noted as a read by id
+    notes the row it serves, under its key and id, and under the authority its content
+    hash too, so the call's audit rows that name it carry its label and the call's ledger
+    row keeps no argument. Fails when the source is served unnoted."""
+    # The columns ClickHouse's read selects, with no content hash, and the authority's
+    # head with its org and its hash.
+    source: dict[str, Any] = {
+        "memory_id": MEMORY_ID,
+        "memory_key": "plan",
+        "value": "text",
+        "created_at": datetime(2030, 1, 1, tzinfo=UTC),
+        "source_class": "",
+        **LABEL,
+    }
+    noted = {k: v for k, v in NOTED.items() if k[2] != "h1"}
+    if authority == "postgres":
+        source |= {"org": ORG, "content_sha256": "h1"}
+        noted = NOTED
+
+        async def heads(*_: Any, **__: Any) -> list[dict[str, Any]]:
+            return [source]
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg_memory, "source_heads_by_ids", heads)
+
+    async def derived(*_: Any, **__: Any) -> Any:
+        row = {"memory_id": OTHER_ID, "namespace": TARGET, "memory_key": "summary", **WHO}
+        return SimpleNamespace(**row, value="summary", sensitivity="", source_class="derived")
+
+    async def trusted(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", derived)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _SourcesCH(source))
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", trusted)
+    asked = MemoryEvidenceInput(org=ORG, namespace=TARGET, **WHO, memory_key="summary")
+    out = await evidence_reads.handle_memory_evidence(asked)
+    assert [(it.evidence_id, it.content) for it in out.items] == [(MEMORY_ID, "[plan] text")]
+    assert bag.row_labels == noted
+    assert request_work.touched_labelled()
+
+
 async def test_an_id_read_notes_its_row_a_writer_own_row_too(
     bag: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:

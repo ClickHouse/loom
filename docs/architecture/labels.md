@@ -1817,7 +1817,9 @@ reads (`past_time.retired_in_second`, `holds_imported`), the link reads
 the parse, mark and stratum reads (`document_parses._scoped`, the other reads of
 `document_marks` by namespace, `decision_strata._names`), a source's copies
 (`sources.source_documents`, `count_documents`, `count_items`, `sample_source_uris`,
-`documents.shared_items`, `held_items`, `item_addresses`, `uris_at_address_sha256`,
+the counts of an assigned source's copies by its key range, `count_assigned_copies`,
+`count_copies_by_source` and `count_stale_lists`, `documents.shared_items`,
+`held_items`, `item_addresses`, `uris_at_address_sha256`,
 `discussion_turns.precision_counts`) and the protection reads (`documents.protected_in`,
 `holds_protected`). In conversations: the reads of an import's turns in
 `conversation.undo_import` and the evidence recall (`evidence_recall.recall_page`). In
@@ -1863,6 +1865,21 @@ no labelled row and no shadow's row: no write path stores one there
 (`declassify.NOT_REWRITTEN`), each row is written under the namespace its request names,
 and a request cannot name a shadow (`naming.SHADOW_REFUSED`). No hidden row sorts beside a
 target's rows there, so their scans keep their figures.
+
+A copy of a namespace source names no namespace in its label, but it can carry a removal
+entry, and it is stored in the namespace itself, so the counts by a source's key range read
+it whatever their caller reads. The withheld copies that `knowledge.source.list` and
+`knowledge.source.inspect` answer in `copies_withheld` are counted under the caller's scope
+of the namespace over its own rows (`sources._copies_served`, with
+`label_scope.removals_and`): a copy that carries a removal the caller does not hold is left
+out, as every other read of the source answers it missing, and while the removals cannot be
+read so is every copy that carries one the caller does not hold. The count still reads the
+source's key range whole, so the request holds its figures back by that scope before the
+first count statement, and by the org check where the scope leaves nothing out. A count
+with no scope decides what happens to the copies, a retirement, a worker turn's room or a
+switch's preview, and counts every copy; it holds by the org check. A mirror's copies carry
+no label column (`source_worker_turns.upload_label`), and `count_stale_lists` runs as
+private work inside a request, which counts none of its statements.
 
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by
@@ -6780,7 +6797,8 @@ reads that serve a request its rows note each labelled row they serve, a writer'
 shadow row (`own_actor`) among them: the memory store's `get_by_key`,
 `get_by_id`, `heads_by_ids` and `kind_heads`, under either authority, the version a key
 pair serves (`labels.split_key`), the head `memory.evidence` serves under a `*` user or
-session (`evidence_reads._key_head`), the documents `document_pair`, `served_document`,
+session (`evidence_reads._key_head`) and the source memories it serves for a derived row
+(`evidence_reads._source_memories`), the documents `document_pair`, `served_document`,
 `served_documents` and `served_heads` serve, and the chunk read `knowledge.synthesize`
 serves. So an op that acts on a row it read there and writes nothing files an audit row that
 carries the row's entry: `memory.unlock` of a row with no lock, `memory.unpin` of one with
@@ -7983,14 +8001,20 @@ user or session too (`evidence_reads._key_head`, `pg_memory.heads_for_identity`)
 may not hold a revision committed there yet, and would serve a reader whom the revision's
 label leaves out the older version and the turns its id links. That open-axis read takes the
 head on `loom.memory`'s rules on either authority, with no version an open publication
-request lets in. Search's source passages and `memory.ask`'s deep pass read a hit's memory
-under the name it is stored in, under the caller's label condition, and its links under that
-name and, for a shadow, the target, whose links they follow by the memory's id alone: a fact
-revised under a label keeps its id in the shadow and the links and turns of its earlier
-versions in the target. A link joins a turn stored under its own name and, for a link of the
-shadow, under the target: a capture no per-item read attributes that restates a key whose
-live version is labelled stores the fact and its link in the shadow and its turns in the
-target. A link of the target joins only a turn of the target (`payload._source_passages`,
+request lets in. The source memories a derived row's links cite are read by id under the
+namespace and its shadow, on `loom.memory`'s rules with no requested version either, the
+newer head of an id held under both names served, and under the Postgres authority from the
+authority's heads (`pg_memory.source_heads_by_ids`), whose deletion or `high` mark
+ClickHouse may not hold yet. A source the caller's label scope leaves out answers as one
+with no row, in the same statement. Search's source passages and `memory.ask`'s deep pass
+read a hit's memory under the name it is stored in, under the caller's label condition, and
+its links under that name and, for a shadow, the target, whose links they follow by the
+memory's id alone: a fact revised under a label keeps its id in the shadow and the links and
+turns of its earlier versions in the target. A link joins a turn stored under its own name
+and, for a link of the shadow, under the target: a capture no per-item read attributes that
+restates a key whose live version is labelled stores the fact and its link in the shadow and
+its turns in the target. A link of the target joins only a turn of the target
+(`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
 its reader is served, never through a fact of the namespace that links it. Each of these
 reads judges such a turn by the label of the fact's version whose link it follows, so a
