@@ -1351,7 +1351,8 @@ settings:
   # self_signup: "off"
 
   # Default org for self-signed tokens, and the only org a sign-up without an org
-  # admin's invitation link makes accounts in. [restart]
+  # admin's invitation link makes accounts in. A blank value takes the default; `*` and
+  # `-` are refused: neither names an org. [restart]
   # self_signup_org: "dev"
 
   # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
