@@ -987,9 +987,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.app.session_outcomes:distil_contrasts": (
         "reflection_distill's pick of the failed sessions to contrast, a background job that "
         "serves no caller: a row at a session's key in the namespace itself leaves it out "
-        "only when it is the session's own reflection, which the pass would rewrite, a "
-        "reflection with no removal entry, which every reader reads whatever lapses, or an "
-        "accepted fact, beside which the write's fact guard refuses it (`_NEGATIVE_SQL`)"
+        "only when it is its own reflection (the row the write rewrites), a reflection of "
+        "its agent and user with no removals, or an accepted fact with none, which every "
+        "reader reads (`_NEGATIVE_SQL`); the write's fact guard, judged as no principal, "
+        "decides any other fact before the model call (`_key_holds_fact`)"
     ),
     "server.memory.store.usage:_newest_ids": _USAGE_LEDGER,
     "server.memory.store.pg_memory:_newest_heads": _USAGE_LEDGER,

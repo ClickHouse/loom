@@ -645,6 +645,7 @@ async def test_distil_pairs_a_failed_session_with_its_nearest_success_and_writes
 ):
     ch = FakeCH()
     ch.all_returns.append([_neg()])
+    ch.one_returns.append(None)  # no accepted fact holds the session's key
     ch.one_returns.append(
         {
             "session_id": "good",
@@ -692,9 +693,12 @@ async def test_distil_pairs_a_failed_session_with_its_nearest_success_and_writes
         and params["minc"] == 0.7
         and params["lim"] == 3
     )
+    # the write's fact guard reads the session's key before the pair is read
+    kind, sql, params = ch.calls[1]
+    assert params["key"] == "reflection:contrast:bad" and "status IN" in sql
     # the neighbour query is namespace-scoped, same model, self excluded, positives only,
     # and the failed session's own user: another user's session never feeds these lessons
-    kind, sql, params = ch.calls[1]
+    kind, sql, params = ch.calls[2]
     assert "outcome = 'positive'" in sql and params["sid"] == "bad" and params["model"] == "m"
     assert "s.user_id = {uid:String}" in sql and params["uid"] == "u"
     assert "o.agent = s.agent" in sql and "o.user_id = s.user_id" in sql
@@ -716,12 +720,13 @@ async def test_distil_pairs_a_failed_session_with_its_nearest_success_and_writes
 async def test_distil_skips_when_no_neighbour_is_close_enough_or_nothing_was_learned() -> None:
     ch = FakeCH()
     ch.all_returns.append([_neg("a"), _neg("b"), _neg("c")])
-    ch.one_returns.append(None)  # a: no positive session at all
-    ch.one_returns.append(
-        {"session_id": "far", "summary_text": "x", "similarity": 0.3}
+    # each key's fact guard read, then its neighbour
+    ch.one_returns.extend([None, None])  # a: no positive session at all
+    ch.one_returns.extend(
+        [None, {"session_id": "far", "summary_text": "x", "similarity": 0.3}]
     )  # b: below floor
-    ch.one_returns.append(
-        {"session_id": "good", "summary_text": "y", "similarity": 0.9}
+    ch.one_returns.extend(
+        [None, {"session_id": "good", "summary_text": "y", "similarity": 0.9}]
     )  # c: no lessons
     llm = FakeLLM(['{"lessons": [], "what_failed": ""}'])
     written: list[dict[str, Any]] = []
@@ -956,7 +961,8 @@ async def test_none_taking_effect_mid_pass_distils_no_further_pair(monkeypatch) 
     paired or sent, and nothing is counted as a failure."""
     ch = FakeCH()
     ch.all_returns.append([_neg("a"), _neg("b")])
-    for _ in range(2):
+    for _ in range(2):  # each key's fact guard read, then its neighbour
+        ch.one_returns.append(None)
         ch.one_returns.append({"session_id": "good", "summary_text": "y", "similarity": 0.9})
     lessons = json.dumps({"lessons": ["Run the suite first."], "what_failed": "No tests."})
     llm = NoneAfterTheCall(monkeypatch, [lessons] * 2)
@@ -969,4 +975,5 @@ async def test_none_taking_effect_mid_pass_distils_no_further_pair(monkeypatch) 
     await so.distil_contrasts(ch, llm, so.DistillConfig(), result, writer=writer, refused=())
     assert [w["neg_session"] for w in written] == ["a"] and len(llm.calls) == 1
     assert (result.reflections_written, result.unpaired, result.failures) == (1, 0, [])
-    assert sum(kind == "one" for kind, _, _ in ch.calls) == 1  # b's neighbour is not read
+    # a's key and neighbour are read; b's are not
+    assert sum(kind == "one" for kind, _, _ in ch.calls) == 2
