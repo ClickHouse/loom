@@ -6,6 +6,7 @@ import ast
 import asyncio
 import re
 import time
+from collections.abc import Iterable
 from contextlib import aclosing
 from dataclasses import dataclass
 from symtable import SymbolTable, symtable
@@ -21,6 +22,7 @@ from server.code.app.search.priors import _noise_path, asks_for_implementation
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.stable_head import at_stable_head
+from server.code.domain.deadline import Budget
 from server.code.domain.extract import py_member_reads
 from server.code.domain.extract.lang_python import (
     first_present_candidate,
@@ -43,11 +45,11 @@ _MAX_SECONDS = 0.15  # not a setting: limit the share an excerpt takes of the se
 _RANK_SECONDS = 0.35  # not a setting: one optional read within the same request budget
 
 
-def _changes_export(tree: ast.Module, owner: str, method: str) -> bool:
+def _changes_export(nodes: Iterable[ast.AST], owner: str, method: str) -> bool:
     # A qualified write can replace the export through an alias. Decline
     # either name without guessing the receiver.
     names = {owner, method}
-    for node in ast.walk(tree):
+    for node in nodes:
         if (
             isinstance(node, ast.Attribute)
             and isinstance(node.ctx, (ast.Store, ast.Del))
@@ -71,7 +73,7 @@ def _explicit_module(path: str, source: str, name: str, method: str) -> str | No
     if member != name or spec.startswith(".."):
         return None
     tree = ast.parse(source)
-    if _changes_export(tree, name, method):
+    if _changes_export(ast.walk(tree), name, method):
         return None
     # The binding table includes conditional imports. Require a direct one.
     direct = [
@@ -105,7 +107,7 @@ def _class_body(tree: ast.Module, module: SymbolTable, owner: str, method: str) 
         any(isinstance(n, ast.Return) for n in statements)
         or method not in definitions
         or scope.lookup(method).is_declared_global()
-        or _changes_export(tree, owner, method)
+        or _changes_export(ast.walk(tree), owner, method)
     ):
         return []
     return cls.body
@@ -129,6 +131,16 @@ def _definition(row: CodeUnit, text: str, name: str, method: str = "") -> bool:
     children = py_member_reads._child_scopes(module)
     if name not in py_member_reads._definitions(statements, module, children):
         return False
+    if not method:
+        # Class bodies execute on import. Unrelated functions can set arbitrary
+        # attributes on their arguments without changing the module.
+        for statement in statements:
+            if isinstance(statement, ast.ClassDef):
+                statements.extend(
+                    py_member_reads._binding_nodes(ast.Module(body=statement.body, type_ignores=[]))
+                )
+        if _changes_export(statements, name, method):
+            return False
     body = _class_body(tree, module, name, method) if method else tree.body
     return any(
         isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -154,8 +166,9 @@ def imported_function(
         entry = first_present_candidate(entry, spec, present)
         if entry in modules:
             # A dotted import can skip an initializer that still runs and
-            # changes the class. Only use a method after checking every one.
-            if method and visited != texts.keys():
+            # replaces a binding in the defining module.
+            initializer = entry.rpartition("/")[0] + "/__init__.py"
+            if initializer not in visited or (method and visited != texts.keys()):
                 return None
             return entry
     return None
@@ -308,7 +321,14 @@ def _remaining_seconds(limit: float) -> float:
 
 
 async def _verified_symbol(
-    repo: CodeRepo, org: str, ns: str, plan: _Plan, seconds: float, *, commit: str = ""
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    plan: _Plan,
+    seconds: float,
+    *,
+    commit: str = "",
+    deadline: Budget | None = None,
 ) -> str | None:
     if seconds <= 0:
         return None
@@ -318,6 +338,7 @@ async def _verified_symbol(
             return None
         return await _verify(repo, org, ns, head, plan)
 
+    started = time.monotonic()
     try:
         with (
             ch.stops_when_cut(),
@@ -333,6 +354,8 @@ async def _verified_symbol(
                 symbol, head, kept = await at_stable_head(
                     repo, org, ns, build, what="checking a public import"
                 )
+        if time.monotonic() - started >= seconds:
+            raise TimeoutError
         if symbol and kept and (not commit or head == commit):
             return symbol
     except Exception as exc:
@@ -341,7 +364,10 @@ async def _verified_symbol(
             exc, (BackendUnavailableError, OverloadedError)
         ):
             raise
-        degradations.partial("code_index", "public_import_unavailable", exc)
+        if isinstance(exc, TimeoutError) and deadline is not None:
+            deadline.drop("public import cut at the deadline")
+        else:
+            degradations.partial("code_index", "public_import_unavailable", exc)
     return None
 
 
@@ -395,15 +421,19 @@ async def place_imported(
     if not plan:
         return ranked
     seconds = _remaining_seconds(_RANK_SECONDS)
+    deadline = None
     if budget := st.result.budget:
-        seconds = min(seconds, (budget.left_ms() - 50) / 1000)
-        if seconds <= 0:
-            budget.drop("public import skipped")
+        left = budget.left_ms()
+        share = min(left / 2, left - 50) / 1000
+        if share < seconds:
+            seconds, deadline = share, budget
     if seconds <= 0:
+        if deadline is not None:
+            deadline.drop("public import skipped")
         # An unverified order must not answer a later call with more time.
         degradations.unkeepable()
         return ranked
-    symbol = await _verified_symbol(repo, org, ns, plan, seconds)
+    symbol = await _verified_symbol(repo, org, ns, plan, seconds, deadline=deadline)
     for j, unit in candidates:
         if j >= _FIRST_PAGE and unit.symbol == symbol and unit.path in slots:
             i = slots[unit.path]

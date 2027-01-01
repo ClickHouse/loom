@@ -7,7 +7,7 @@ import json
 import time
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -93,7 +93,7 @@ def _page() -> CodeSearchOutput:
 
 def test_the_imported_function_and_its_extent_use_one_syntax_tree() -> None:
     row = _page().results[1]
-    source = BODY + "def other(message): return message\n"
+    source = BODY + "def other(message, name): setattr(message, name, True)\n"
     with patch.object(ast, "parse", wraps=ast.parse) as parse:
         assert lookup._definition(row, source, "message")
     assert parse.call_count == 1
@@ -111,6 +111,10 @@ def test_the_imported_function_and_its_extent_use_one_syntax_tree() -> None:
         "del message",
         "class message: pass",
         "def reset():\n    global message\n    message = None",
+        "import sys\nsys.modules[__name__].message = replacement",
+        "import sys\nsetattr(sys.modules[__name__], 'message', replacement)",
+        "import sys\ndel sys.modules[__name__].message",
+        "class Hooks:\n    module.message = replacement",
         "def reset(x=(message := None)): pass",
         "match value:\n    case {'message': message}: pass",
         "def unfinished(",
@@ -489,8 +493,11 @@ async def test_require_a_live_import_and_definition_in_scope(
         "two_calls",
         "roomy",
         "spent",
+        "during_read",
         "replaced",
         "deleted_export",
+        "skipped_initializer",
+        "module_write",
         "bad_hash",
         "package_conflict",
         "reassigned",
@@ -511,8 +518,16 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     sources, files = _modules(case)
-    if case in ("replaced", "deleted_export"):
-        change = b"_queue.message = replacement" if case == "replaced" else b"del _queue.message"
+    if case == "module_write":
+        sources[MODULE] += b"import sys\nsys.modules[__name__].message = replacement\n"
+        files[MODULE].update(blob_sha=blob_sha(sources[MODULE]), loc=6)
+    if case == "skipped_initializer":
+        sources[PUBLIC] = b"from widget._queue import message\n"
+        files[PUBLIC].update(blob_sha=blob_sha(sources[PUBLIC]))
+    if case in ("replaced", "deleted_export", "skipped_initializer"):
+        change = (
+            b"del _queue.message" if case == "deleted_export" else b"_queue.message = replacement"
+        )
         sources[INIT] = b"from . import _queue\n" + change + b"\n" + sources[INIT]
         files[INIT].update(blob_sha=blob_sha(sources[INIT]), loc=3)
     index = SimpleNamespace(
@@ -545,6 +560,12 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
         st.reranked = frozenset({"top"})
     if case in ("roomy", "deadline"):
         st.result.budget = Budget(60000 if case == "roomy" else 1)
+    if case == "during_read":
+        st.result.budget = Budget(200)
+        monkeypatch.setattr(lookup, "_remaining_seconds", lambda _: 1.0)
+        timeout = Mock(wraps=lookup.ch.statement_timeout)
+        monkeypatch.setattr(lookup.ch, "statement_timeout", timeout)
+        index.file_rows_for_paths.side_effect = TimeoutError
     if case == "spent":
         monkeypatch.setattr(request_work, "age_s", lambda: 120.0)
     other, impl, *rest = _page().results
@@ -591,6 +612,10 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
         )
         if case in ("spent", "deadline"):
             assert not degradations.keepable() or st.result.partial
+        if case == "during_read":
+            assert 0 < timeout.call_args.args[0] <= 0.1
+            assert st.result.partial
+            assert "public import cut at the deadline" in st.result.partial_reason
     assert [u.path for u in ranked] == [u.path for u in rows]
     assert [u.score for u in ranked] == [u.score for u in rows]
     expected = [str(i) for i in range(len(rows))]
@@ -605,6 +630,9 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
         "differs",
         "replaced",
         "deleted_export",
+        "skipped_initializer",
+        "module_write",
+        "during_read",
     ):
         index.file_rows_for_paths.assert_not_awaited()
     assert [u.unit_id for u in ranked] == expected
