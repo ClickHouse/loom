@@ -35716,7 +35716,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_rows_private.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1345. **`knowledge.source.list` and `knowledge.source.inspect` name the holds a revocation
+1350. **`knowledge.source.list` and `knowledge.source.inspect` name the holds a revocation
       purge defers to a verified namespace admin alone** (no migration, no setting, no
       stored form, no wire field; `sources._revocation_shown`). Both builds answer a
       revocation's counts only to a request that reads every copy: it has no principal and
