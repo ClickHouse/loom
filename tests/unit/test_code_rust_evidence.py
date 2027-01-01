@@ -233,6 +233,33 @@ def _displays() -> list[CodeUnit]:
 _PRINT = "Our release tool calls shop::Ticket::issue and to_string(). What text comes back? What does shop::Pass::issue followed by to_string() print?"
 
 
+@pytest.mark.parametrize(
+    "returned",
+    [
+        "Self::Output",
+        "Ticket::Output",
+        "Result<Self::Output, Fault>",
+        "Option<Self::Output>",
+        "Self + Send",
+    ],
+)
+async def test_an_associated_output_cannot_select_the_factory_owners_formatter(
+    returned: str,
+) -> None:
+    rows = _displays()
+    rows[2].body = f"fn issue() -> {returned} {{ Receipt(7) }}\n"
+    for query in (_PRINT, "What does Ticket::issue().to_string() return?"):
+        assert await _order(_state(), rows, query) == [u for u in rows if u is not rows[10]]
+
+
+@pytest.mark.parametrize("call", ["Ticket::issue()", "shop::Ticket::issue()"])
+async def test_an_explicit_call_can_use_a_formatter_with_an_anonymous_lifetime(call: str) -> None:
+    rows = _displays()
+    rows[10].body = rows[10].body.replace("Formatter", "Formatter<'_>")
+    order = await _order(_state(), rows, f"What does {call}.to_string() return?")
+    assert order[1].unit_id == rows[10].unit_id
+
+
 async def test_display_can_win_a_shared_slot_without_moving_named_hits() -> None:
     rows, st = _displays(), _state()
     original = [u.model_copy() for u in rows]

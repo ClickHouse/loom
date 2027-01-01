@@ -77,6 +77,9 @@ def _function(unit: CodeUnit) -> str:
     if re.search(r'\br#*"|/\*', source):
         return ""
     code = _INERT.sub(" ", source)
+    # A formatter commonly takes Formatter<'_>. Remove lifetime markers
+    # only in type arguments, leaving malformed character literals visible.
+    code = re.sub(r"(?<=<)'(\w+)(?=\s*[,>])", r"\1", code)
     match = re.match(r"(?:pub(?:\(crate\))?\s+)?fn\s+(\w+)\(", code)
     if (
         not match
@@ -234,12 +237,14 @@ def _displays(pool: _Pool, first: CodeUnit, calls: list[tuple[str, str]]) -> lis
     selected: list[CodeUnit] = []
     for owner, name in calls:
         entry = pool.one(f"{owner}::{name}")
+        value = rf"(?:Self|{owner})"
         if (
             not entry
             or (not selected and first is not entry and first is not pool.one(owner))
             or f"{owner}::to_string" in pool.by_name
             or not re.search(
-                rf"->\s*(?:(?:Result|Option)<\s*)?(?:Self|{owner})\b",
+                rf"\)\s*->\s*(?:{value}|Option<\s*{value}\s*>|"
+                rf"Result<\s*{value}(?:\s*,\s*[\w:]+)?\s*>)\s*$",
                 _function(entry).partition("{")[0],
             )
             or not (method := pool.trait(owner, "Display", "fmt"))
@@ -266,7 +271,8 @@ def select_rust(
     # An example can supply the input to a different call. Do not trade
     # its implementation for helpers of the example.
     formatting = bool(re.search(r"\bto_string\(\)", prose))
-    rest = _ASSOCIATED.sub(" ", prose)
+    # Keep a placeholder so the preceding verb cannot inherit the call's parentheses.
+    rest = _ASSOCIATED.sub("#", prose)
     if formatting:
         rest = re.sub(r"\bto_string\(\)", " ", rest)
     elif not calls:
