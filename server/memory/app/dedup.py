@@ -22,7 +22,7 @@ from contextlib import suppress
 from itertools import batched
 from typing import Any, Literal
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import op_named
 from server.core.ch_params import fitting
 from server.core.diagnostics import private_work
@@ -374,7 +374,11 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
 
     Read the canonical keys and writers together for the page. A canonical the
     caller's label scope leaves out is not named, not even by its id, as a conflict's
-    hidden peer is not; its duplicates, which the caller reads, are listed.
+    hidden peer is not; its duplicates, which the caller reads, are listed. The listing
+    holds the request's store figures back by its scope
+    (`dedup.find_duplicate_clusters`); under Postgres the wait before it reads the
+    deliveries owed under each name the scope reads, a shadow's rows of each label set
+    among them, so it holds them back first (`request_work.withhold_store_parts_under`).
     """
     import server.memory.store as memory_repo
     from server.core.ch import decision_reads, sequential_reads
@@ -383,6 +387,7 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
     scope = await label_scope.scope(input.org, [input.namespace])
     current = True
     if pg.enabled():
+        await request_work.withhold_store_parts_under(input.org, scope)
         names = label_scope.read_names(scope)
         # Of a name whose rows the scope may leave out, the revisions it admits alone. The
         # shadow is listed so that another writer's duplicate there holds the list too: a

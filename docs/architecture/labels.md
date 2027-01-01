@@ -1803,7 +1803,26 @@ records: the counts and probes (`record_query.active_record_tally`, `shared_reco
 namespace tuning reads (`namespace_tune._label`, `row_identities`), `namespace.taxonomy`'s
 counts, `namespace.summary`'s type counts, which it reads before its served sum decides
 (`served.read_sum`), a run's derivations (`runs.written_keys`, `observation_count`) and the
-precedents' evidence (`ask_precedents.evidence_for`).
+keys its report names (`usage.live_memories_by_key`), the precedents' evidence
+(`ask_precedents.evidence_for`), the conflicts of `conflicts.list`
+(`conflicts.conflicted_keys`, `count_review`, `list_conflicted`, `ids_in_scope`,
+`count_conflict_backlog`), the target and peers of `conflicts.propose_revision`
+(`conflicts.lookup_target`, `revision_rows`, which holds before the Postgres heads too), the
+pending proposals of `memory.proposals` (`proposals._pending`, `count_deleted_captures`),
+the duplicates of `memory.dedup_list` and `memory.dedup_collapse`
+(`dedup.find_duplicate_clusters`, `find_duplicate_pairs`) and the pick of the served-reads
+and credit steps under the reader's label (`usage.newest_key_ids`), which run in their
+request's context and can end before its figures are reported. A status, an id, a run id
+or a key without its writer is no prefix of the sort key past the namespace, so each of
+these reads the namespace by its names. The scratchpad's block reads of
+`loom.working_memory` (`scratchpad.run_rows`, `_session_rows`, before the Postgres blocks
+too) and the key reads of `loom.memory_embeddings` (`entities.row_entities`,
+`procedure._load_key_embeddings`) decide the same way. The reads of a row's usage events by
+the name it is stored under and its id (`usage.rejection_count`, `evidence_recorded_by`,
+`session_signals`) take every event in those granules whatever their caller reads, so they
+hold by the org check. Under Postgres, `memory.proposals` (`proposals_ops._admit_proposals`)
+and `memory.dedup_list` hold before the wait for owed deliveries that precedes their scans,
+which reads every name the scope reads.
 `loom.skills`, `loom.session_briefs` with its revisions and `loom.knowledge_reports` hold
 no labelled row and no shadow's row: no write path stores one there
 (`declassify.NOT_REWRITTEN`), each row is written under the namespace its request names,
@@ -3173,7 +3192,12 @@ The other labelled tables follow the same placement:
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a
 reason, for a converted read that keeps a namespace term of its own, and for a function
 that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds a
-`LabelScope` by hand.
+`LabelScope` by hand. A function reads the tables of each module string it uses, and of
+each string of its module that one is built of: joined with `+`, changed by `replace`
+(made across the whole string, the strings it and its replacement are built of included)
+or another method, or handed to a call. It does not follow a string imported from another
+module past the tables that string names itself, the statement a called function builds,
+or the keys of a dict.
 
 ### Waiting for publication
 
@@ -5808,9 +5832,21 @@ cursor and counts under no folder prefix. The request holds its store figures ba
 scope and the org first. In an org that holds no labelled row the statement carries no
 such term. A decision sample's item check (`documents.admitted_at`) judges each address as
 `documents.known_uris` does, so an item whose document was moved out of the caller's reach
-is counted in `hidden_items`. Another read that answers from a deleted head still answers
-the tombstone as a deleted document to a reader who does not read the set: the stale
-list's page, whose addresses come from open marks.
+is counted in `hidden_items`. The stale list's `stale_since` page takes its addresses from
+open marks (`document_marks.stale_page`), and the marks the moved document held under the
+namespace stay open until the delete's effects close them, which a failed wave leaves to
+the reconcile worker. In an org that may hold a labelled row the page judges those
+addresses the same way, over the shadow's addresses that hold a mark the page keeps,
+whatever the scope reads. A scope that leaves rows out judges in its read of the documents
+at the marked addresses (`documents.judged_and`). The plain filter admits marks without
+reading their documents: it leaves out the namespace's marked addresses whose deleted row
+the judgement would not keep (`documents.outranked_and`), reading the rows of both names
+only at the shadow's addresses of those marks, so a marked address with no document row
+keeps its place. Such a tombstone takes no place on the page and moves no cursor for any
+caller. A document filter on the page judges the same with `include_superseded`
+(`documents.documents_term`), bounded by the list's address filter, and keeps no deleted
+document without. A reader of the set is served the moved document where the shadow holds
+an open mark of it that the reader is served, as the list by time serves it.
 
 The writes and deletes of an address judge such a tombstone the same way. Where the caller
 is served no live document at the address, `knowledge.delete`, `knowledge.bulk_delete`,
@@ -6650,7 +6686,10 @@ document's records and is withheld from such a caller with `hold_counts_withheld
 hold op's audit row records its counts over every document, whoever sent the op, and
 `audit.list` and `erasure.export` serve each count only to a reader the hold's answer would
 serve it to, null with `counts_withheld: true` to any other
-([legal holds](legal-holds.md#counts-and-labels)).
+([legal holds](legal-holds.md#counts-and-labels)). An erasure's `held_skipped` and
+`waiting_on_holds` count the documents it skipped in any namespace it reached, so in an org
+that may hold a labelled row a caller with a principal is answered neither, with
+`hold_counts_withheld: true`, and no wait row is read for them.
 
 ### Counts over every document
 
@@ -10586,17 +10625,20 @@ is still in force, and reads that version's label from its row. An episode there
 label neither a stored version nor a taken one carries stays. Their vector copies go at
 the leg's index rebuild, which keeps the row waiting until they are gone, as for every
 other runner. Meanwhile the receipt counts the document in `held_skipped` and
-`waiting_on_holds` for a caller who reads the holds of its namespace, a shadow's document
-under its target. The memory index of each namespace that lost a row, and the document
-index of each that lost a document or version with vector copies, are built again at their
-next audit; the document index's rebuild is asked for once the documents are gone, also
-when the step stopped part way, since a rerun no longer finds them. A page of whole
-documents, in the step or at the release, reads the document index's two tables,
-`loom.chunk_vectors_staging` and `loom.chunk_vectors`, before its steps; a page whose
-documents had no vector copy in either reads both again after them, once
-`chunk_ivf.recentre` waited out the index build's fill statements that may have read their
-chunks, and asks for the rebuild when a copy is stored then; a page whose steps or second
-read failed asks for it unread ([legal holds](legal-holds.md#erasures-and-legal-holds)).
+`waiting_on_holds`, a shadow's document under its target, only for a request with no
+caller: such a document exists only in an org that may hold a labelled row, where a
+caller with a principal is answered neither
+([legal holds](legal-holds.md#counts-and-labels)). The memory index of each namespace
+that lost a row, and the document index of each that lost a document or version with
+vector copies, are built again at their next audit; the document index's rebuild is asked
+for once the documents are gone, also when the step stopped part way, since a rerun no
+longer finds them. A page of whole documents, in the step or at the release, reads the
+document index's two tables, `loom.chunk_vectors_staging` and `loom.chunk_vectors`, before
+its steps; a page whose documents had no vector copy in either reads both again after them,
+once `chunk_ivf.recentre` waited out the index build's fill statements that may have read
+their chunks, and asks for the rebuild when a copy is stored then; a page whose steps or
+second read failed asks for it unread
+([legal holds](legal-holds.md#erasures-and-legal-holds)).
 
 The reached rows a scoped plan does not admit stay, and are counted into `detail` as
 `label_outside`: each version its table keeps once merged (a key's versions in one
