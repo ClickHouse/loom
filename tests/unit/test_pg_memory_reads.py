@@ -432,11 +432,11 @@ async def test_a_swept_head_is_read_sealed_and_opened_to_what_the_sweep_judges(
     ]
     (record,) = await pg_memory.swept_heads("o", "n", after=None, limit=10)
     sql, _ = fake.only()
-    selected = sql.split(" FROM loom.memory_current c ", 1)[0]
-    assert "::text AS row" in selected and "c.row," not in selected
+    columns = sql.split(" FROM loom.memory_current c ", 1)[0]
+    assert "::text AS row" in columns and "c.row," not in columns
     assert "memory_usage_counters" not in sql and "LATERAL" not in sql
     for field in fields:
-        assert f"'{field}', c.row->'{field}'" in selected, field
+        assert f"'{field}', c.row->'{field}'" in columns, field
     head = pg_memory.open_swept(record)
     assert (head["value"], head["pinned"], head["status"]) == ('"the secret"', 1, row["status"])
     assert {f: head[f] for f in pg_memory.SWEPT_FIELDS} == {

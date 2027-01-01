@@ -3276,14 +3276,17 @@ scope leaves out under another session of its writer changes neither. One whose 
 hit does not name is judged by its writer, as no session is known to judge it by: when no
 head the scope admits cuts it, it answers as hidden, uncounted, if the writer holds a head
 under some session the scope leaves out, whatever that head holds, deleted or expired too,
-and as stale, counted, if it holds none. For such a passage alone, `stale_dropped` can
-tell a writer holding a head the caller does not read from one holding none. A check that
-read could not verify marks the answer the server's, as a links read's does: its rows fill
-no place, so an outage can leave the page short. The page is the one served once that head
-is published only where the refill picks what the ranking would: a page with no name fills
-a place in rank order, as it fills a stale hit's, under none of the ranking's per-key,
-session, summary or speaker limits. `memory.search_trace`, the recent-first and
-anchor-first tiers, a parked page and `memory.ask`'s pool drop such a hit uncounted too.
+and as stale, counted, if it holds none. For such a passage alone, `stale_dropped`,
+whether validation sends its second, counted heads statement (`_reads_on` on the page as
+it is if hidden hits were served) and the rejected name and replacements it reports
+(`served_kept`, `named_replacements`) can tell a writer holding a head the caller does not
+read from one holding none. A check that read could not verify marks the answer the
+server's, as a links read's does: its rows fill no place, so an outage can leave the page
+short. The page is the one served once that head is published only where the refill picks
+what the ranking would: a page with no name fills a place in rank order, as it fills a
+stale hit's, under none of the ranking's per-key, session, summary or speaker limits.
+`memory.search_trace`, the recent-first and anchor-first tiers, a parked page and
+`memory.ask`'s pool drop such a hit uncounted too.
 
 ### The key-axis probe
 

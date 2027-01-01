@@ -1368,7 +1368,9 @@ what ClickHouse is still owed (`loom.ch.inserts` counts under either authority) 
 `loom.pg.search_wait_ms` counts a read's wait at the barrier and, in a namespace its label
 scope narrows, its wait for the revisions it reads (`pg_validation.admit_readable`), timed
 from when it begins to wait: its probe and the read that judges which revisions it reads
-are left out.
+are left out. A name holding more unpublished revisions than one read takes
+(`pg_memory.UNPUBLISHED_MAX`) is read again as a wait: its sample times the later probes
+and judging reads, whoever's revisions they are.
 
 | Metric                                                                                    | Type      | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ----------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
