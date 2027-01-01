@@ -10,6 +10,7 @@ import {
   workerModeWords,
   type KnowledgeSource,
   type KnowledgeSourceProgress,
+  syncCountsWithheld,
 } from "./knowledgeSources";
 import { wordLines } from "./catalogCard";
 import { listTimeTitle } from "./format";
@@ -127,7 +128,10 @@ export function sourceColumns(s: KnowledgeSource, admin = false): SourceColumn[]
     {
       key: "state",
       label: "State",
-      text: stateShown ? syncBadge(s.sync, s.credential_mode, s.max_documents, withheld).text : ABSENT,
+      text: stateShown
+        ? syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, { countsWithheld: syncCountsWithheld(s) })
+            .text
+        : ABSENT,
     },
     // How a source worker's registration reads ("read live"), else its contract's mode.
     { key: "mode", label: "Mode", text: workerModeWords(s) || contractMode(s.contract) || ABSENT },
