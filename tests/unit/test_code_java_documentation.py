@@ -636,6 +636,24 @@ def test_disjoint_literal_overload_and_same_outline_keep_a_verified_call() -> No
 
 
 @pytest.mark.parametrize(
+    "param,selected",
+    [
+        ("String id, Supplier<String> fallback", True),
+        ("String id, Supplier<String>... fallbacks", False),
+        ("Supplier<String> fallback", False),
+        ("Map<String, String> fallback", False),
+    ],
+)
+def test_a_generic_parameter_can_rule_out_another_arity(param: str, selected: bool) -> None:
+    rows = _typed()
+    rows[2] = _function(3, "getText", "String getText(String id) { return text; }", "Page")
+    other = _function(8, "getText", "String getText(" + param + ") { return text; }", "Page")
+    st = _state(2, 3)
+    place_java_context(st, rows, _TYPED.replace("getText()", 'getText("name")'), [other])
+    assert bool(st.body_group) is selected
+
+
+@pytest.mark.parametrize(
     "query",
     [
         _LINKS.replace("batch.currentKey", "record.currentKey"),

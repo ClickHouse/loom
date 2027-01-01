@@ -1416,7 +1416,9 @@ namespace, in groups of at most 500 keys:
    Postgres, the namespace's content delivery rows are read and waited for, within half
    the fence's time left (a content send holds no stripe either, and one admitted under a
    key's head lock before the purge's opened its row before that commit); then the
-   embeddings and the memory index's purge request, records, conflicts, chunks,
+   embeddings and the memory index's purge request, the records, the conflict rows of the
+   keys that name one of them as the prior or the incoming one, by the record ids read in
+   step 1, then the record history, the conflicts naming one of the memory ids, chunks,
    statistics, the entity rows, the graph rows no other key links, the key links, entity
    vectors, by-id references, cached answers and precedents, the history and the heads
    last. 3. Outside the fence: the consolidated summaries that cited a key are downgraded,
@@ -1509,7 +1511,15 @@ erasure's census of the decisions it purged counts their rows and heads under bo
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
 transaction, every pair in one statement (`jobs.scrub_memories`). The keys' proposals go
-with the by-id references, every version.
+with the by-id references, every version. A conflict row holds both records' values of its
+field, so one that pairs a purged record with another writer's record goes with the purged
+one, and one between two other writers' records at the key stays. The records go before
+their conflict rows: once `loom.memory_records` holds no row of a purged record, a later
+record write at the key finds no prior of it to pair with, so such a write does not undo
+the conflict delete that follows. The record history goes after both: the purge reads its
+record ids from it, so a call repeated after a failed statement reads the same ids. For
+the same reason the purge does not reach a conflict row whose record an older build's
+purge already deleted; such a row goes with its namespace's erasure.
 
 A decision's entities put its names in the alias map (`entity_canonical_map`), its
 blocking keys (`entity_name_keys`) and `entity_degree`. Before its fence, a group reads
