@@ -173,6 +173,13 @@ def test_a_partial_module_suffix_cannot_displace_another_result(prefix: str) -> 
     assert called_body("What does compose(x) return?", rows) == 1
 
 
+@pytest.mark.parametrize("prefix", ["this->", "cfg -> ", "cfg . ", "cfg :: ", "get()->", "cfg?."])
+def test_a_member_expression_cannot_restart_at_a_matching_suffix(prefix: str) -> None:
+    rows = [_body("Runner", kind="class_skeleton"), _body("ops::compose", path="src/ops.cpp")]
+    assert called_body(f"What does {prefix}ops.compose(x) return?", rows) is None
+    assert called_body("What does ops::compose(x) return?", rows) == 1
+
+
 @pytest.mark.parametrize("path", ["spec/ops_spec.rb", "src/OpsTests.cs"])
 def test_an_explicit_request_for_tests_keeps_their_source(path: str) -> None:
     rows = [_body("suite::setup", path=path), _body("ops::compose")]
@@ -310,6 +317,9 @@ def test_another_result_can_identify_the_written_owner() -> None:
         _body("src.alpha.ops::build", path="src/alpha/ops.py"),
         _body("src.ops::compose", path="src/ops.py"),
     ]
+    assert called_body("What does alpha.ops.compose(x) return?", rows) is None
+    assert called_body("What does src.alpha.ops.compose(x) return?", rows) is None
+    rows[0].symbol = "src.lib.alpha.ops::build"
     assert called_body("What does alpha.ops.compose(x) return?", rows) is None
     rows[0] = _body("app::Client", kind="class_skeleton")
     assert called_body("How does Client.send handle exceptions from ops.compose(x)?", rows) is None

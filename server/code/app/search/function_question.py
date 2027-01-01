@@ -239,7 +239,7 @@ def _owns_call(
     if not re.search(rf"(?:\.|::|->)\s*{re.escape(name)}\s*\(", query):
         return not method
     call = _QUALIFIED_CALL.search(query)
-    if not call or call[1] != name:
+    if not call or call[1] != name or query[: call.start()].rstrip().endswith((".", "::", "->")):
         return False
     written = call[0].removesuffix("(").rstrip()
     path = tuple(re.split(r"::|\.", written))
@@ -259,7 +259,9 @@ def _owns_call(
         and all(p.islower() for p in path[:-1])
         and (module == path[-2] or (leaf.startswith("_") and package == ".".join(path[:-2])))
         and path[-2] not in {bare_name(s).casefold() for s in symbols}
-        and all(s.partition("::")[0].removeprefix("src.") != ".".join(path[:-1]) for s in symbols)
+        and not any(
+            ("." + s.partition("::")[0]).endswith("." + ".".join(path[:-1])) for s in symbols
+        )
     )
 
 
