@@ -171,6 +171,7 @@ and any reranker that is not an LLM.
 | `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows are served ahead of the rest on the first page, each group in rank order ([kinds](#kinds)).                  |
 | `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides ([replaced facts](#replaced-facts)).                                                                                                  |
 | `reviewed_only`                                                | Only memory rows a person other than their writer attested at their current content ([reviewed rows only](#reviewed-rows-only)).                                   |
+| `exclude_stale`                                                | No memory whose linked code changed since it was written ([memories without stale code](#memories-without-stale-code)).                                            |
 | `since`, `until`                                               | Only rows dated inside the window: when what they state happened, else when they were written ([a date window](#a-date-window)).                                   |
 | `entity_type`                                                  | Only memory rows naming an entity of this accepted type or a subtype ([memories of one entity type](#memories-of-one-entity-type)).                                |
 | `known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`     | Search what was recorded at another time, in this namespace alone, with `coverage` ([past-time reads](./past-time-reads.md#search-and-ask)).                       |
@@ -402,6 +403,24 @@ field is in it.
 names the sections it did not search or left out
 ([`loom_search`](../unified-search.md#reviewed-rows-only),
 [`context.pack`](../unified-search.md#a-pack-of-reviewed-rows-only)).
+
+#### Memories without stale code
+
+`exclude_stale: true` leaves out a memory with a `changed`, `unresolved` or `missing`
+[code link](../../concepts/memory.md#memories-linked-to-code), as the namespace policy
+`retire_stale` does, whatever the policy of the namespace it is stored in. The window fills
+from the other rows, and `stale_dropped` counts each memory left out. A memory a person
+pinned, locked or verified stays, and so does one whose link a `memory.verify` cleared, one
+whose only such links are into code the caller may not read, and every memory while
+`memory_code_links_enabled` is off. When the links cannot be read, the search serves the
+memories and `degraded` names `code_links_unread`. Each later page checks the links again: a
+search made with the field keeps it, and a page call may add it. Private notes and
+`taken_up_results` are held to it too. A chunk, record or summary hit carries no link and is
+served. A search at a past time (`as_of`, `known_as_of`) refuses the field with 422.
+
+`context.pack` and `memory.for_file` take the field too. A pack applies it to its memory
+search, startup listing, memory stack, procedures and private notes. A server that does not
+know the field serves the stale memories and names it in `ignored_args`.
 
 #### A date window
 

@@ -1527,12 +1527,14 @@ that code instead: "Code it relies on changed: `apply_pricing_rules` in `billing
 commit 9b5c03f. Read it before you rely on this note." No card shows a badge for that.
 
 When all the linked code is gone, the drawer also says why a search does not find the memory:
-"Search and recall leave out a memory when all its linked code is gone." Where it shows
+"Search and recall leave out a memory when all its linked code is gone." Under the policy
+`retire_stale` it says so for any changed, possibly renamed or removed code: "Search and recall
+leave out a memory when any of its linked code changed or is gone." Where it shows
 **Still true**, "Still true brings it back." follows. The sentence is not there for a memory
 that search still serves, because it is pinned, locked or verified by a person, or because the
 namespace's [`code_change_policy`](../concepts/memory.md#memories-linked-to-code) is `flag`. It
-is not there either when the policy could not be read, or when the memory has the 32 links
-Loom keeps at most, since its list can then be cut.
+is not there either when the policy could not be read, or, except under `retire_stale`, when the
+memory has the 32 links Loom keeps at most, since its list can then be cut.
 
 Search can still serve the memory while the drawer, which cannot tell, shows the sentence: when
 one of its links is pending, when its text names more code than Loom looks up, when the server
