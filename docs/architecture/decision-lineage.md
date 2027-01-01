@@ -596,10 +596,16 @@ restorable removal record of that `doc_id` (`source_retired`, `store_retired`,
 `copy_expired`: a sync's retirement records one, which names its cause before its delete
 row does); the sync's own delete row (`store_retired`); any other tombstone (`deleted`);
 no row: `ttl` where documents expire, else `unknown`. The audit rows come before the
-record because a restored document keeps its `doc_id`: a person's delete after a restore
-answers `deleted`, never the cause of the retirement the restore undid. A `deferred`
-privacy record is never a privacy cause: a held document stays restorable, and its
-decisions retire like any deleted document's.
+record because a restored document keeps its `doc_id`: a person's delete whose row the
+cascade is served answers `deleted` after a restore, never the cause of the retirement the
+restore undid. A delete's row is filed under the namespace, so it counts for a document
+cited under the namespace or its derived shadow; a move's own row counts only for the
+name it left. The cascade runs with no caller, so it is served no audit row that carries
+a label, and it reads no event of a tombstone whose candidate rows carry more than eight
+distinct label lists (`deletions.LABEL_LISTS_MAX`): such a tombstone takes the rules
+after the audit rows, so a person's labelled delete after a restore answers the cause of
+the retirement the restore undid. A `deferred` privacy record is never a privacy cause:
+a held document stays restorable, and its decisions retire like any deleted document's.
 `excluded` is a cause only the deleted list reads (`knowledge.list` `deleted_only`).
 
 ### Acting
