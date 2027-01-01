@@ -55,10 +55,7 @@ def _eligible(st: _SearchState, ranked: list[CodeUnit], query: str) -> bool:
 def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed: int) -> list[int]:
     # Keep the leading result, any resolved name and explicitly mentioned
     # methods on the first page. Leave all other hits in their relative order.
-    leaf = re.compile(r"\b\w+\b(?!\.\w)")
-    mentioned = set(leaf.findall(query))
-    requests = [s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?")]
-    requested = set(leaf.findall(" ".join(requests))) if requests else mentioned
+    mentioned = set(re.findall(r"\b\w+\b(?!\.\w)", query))
     order = list(range(fixed))
     order.extend(i for i in selected if i >= fixed)
     if len(order) > _FIRST_PAGE:
@@ -69,8 +66,7 @@ def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed:
     for position, previous in enumerate(order):
         if previous >= _POOL_KEEP or position <= previous:
             continue
-        names = mentioned if previous < _FIRST_PAGE <= position else requested
-        if bare_name(unnumbered(ranked[previous].symbol)) in names:
+        if bare_name(unnumbered(ranked[previous].symbol)) in mentioned:
             return []
     return order
 

@@ -148,8 +148,16 @@ async def test_an_explicit_second_method_keeps_its_slot(monkeypatch: pytest.Monk
 
 
 @pytest.mark.parametrize("size", [2, 3, 5, 6])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What does Plant do with the result of tree.Count()?",
+        "What does tree.Count() return? Explain how Plant uses the result.",
+        "Explain how Plant uses the result. What does tree.Count() return?",
+    ],
+)
 async def test_a_named_caller_cannot_fall_off_a_requested_page(
-    monkeypatch: pytest.MonkeyPatch, size: int
+    monkeypatch: pytest.MonkeyPatch, size: int, query: str
 ) -> None:
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
     rows = _rows()
@@ -157,7 +165,6 @@ async def test_a_named_caller_cannot_fall_off_a_requested_page(
     rows[size - 1], rows[1] = rows[1], rows[size - 1]
     for i, row in enumerate(rows):
         row.score = 1 / (i + 1)
-    query = "What does Plant do with the result of tree.Count()?"
     first = await _order(_state(), rows, query, k=size)
     retry = await _order(_state(), rows, query, k=8)
     assert first[size - 1].unit_id == "Plant"
