@@ -116,6 +116,9 @@ import {
   failedObjects,
   sourceActions,
   syncBadge,
+  syncCountsWithheld,
+  SYNC_COUNTS_WITHHELD,
+  SYNC_COUNTS_WITHHELD_BADGE,
   syncCounts,
   syncRequestWords,
   unconvertedDetail,
@@ -731,6 +734,27 @@ describe("a held retirement", () => {
     expect(syncBadge({ ...HELD, absent_held: 0 }, "worker").text).toBe("Synced");
   });
 
+  // Fails when an assigned source whose sync counts the server withheld reads "Synced":
+  // its 0 held is no count, and a retirement may be held.
+  it("withheld counts take the place of Synced", () => {
+    const zeros = { ...HELD, absent_held: 0, copies: 0 };
+    expect(syncBadge(zeros, "worker", 0, "", { countsWithheld: true })).toEqual({
+      text: SYNC_COUNTS_WITHHELD_BADGE,
+      tone: "muted",
+      tip: SYNC_COUNTS_WITHHELD,
+    });
+    expect(
+      syncBadge({ ...zeros, status: "failed", reason: "timeout" }, "worker", 0, "", { countsWithheld: true }).text,
+    ).toBe("Sync failed");
+    const entry = { kind: "mcp", worker_subject: "sa:fleet:scout", managed_by: "sa:host-control", access: "namespace" };
+    expect(syncCountsWithheld({ ...entry, counts_withheld: true })).toBe(true);
+    // Counted, a mirrored assignment's, a native source's and an older server's entry.
+    expect(syncCountsWithheld({ ...entry, counts_withheld: false })).toBe(false);
+    expect(syncCountsWithheld({ ...entry, access: "mirrored", counts_withheld: true })).toBe(false);
+    expect(syncCountsWithheld({ ...entry, kind: "slack", counts_withheld: true })).toBe(false);
+    expect(syncCountsWithheld(entry)).toBe(false);
+  });
+
   // Fails when the Sources toggle counts an entry whose row draws no held line (a source
   // worker's registration, a shared source), or misses one that does.
   it("the toggle's words count the sources that hold a retirement", () => {
@@ -758,6 +782,16 @@ describe("a held retirement", () => {
     expect(acceptAbsentDescription("notes", { absent_held: 1, copies: 0 })).toBe(
       `The last full listing of notes no longer names 1 document. ${does}`,
     );
+  });
+
+  // Fails when the confirm of a source whose counts were withheld names the 0 it was sent.
+  it("the dialog names no count the server withheld", () => {
+    const zeros = { absent_held: 0, copies: 0 };
+    expect(acceptAbsentTitle(zeros, true)).toBe("Accept the loss of the documents the source no longer lists?");
+    const said = acceptAbsentDescription("notes", zeros, true);
+    expect(said).toContain("Your labels may hide a document of this namespace, or could not be read");
+    expect(said).toContain("past the share guard, whether or not a retirement is held now");
+    expect(said).not.toMatch(/\b0\b/);
   });
 });
 
@@ -2765,6 +2799,13 @@ describe("sourceActions", () => {
     // A closed place keeps Retire alone.
     expect(names(held, { ...registrant, closed: true })).toEqual(["retire"]);
     expect(names(held, { ...reader, closed: true })).toEqual([]);
+    // Withheld counts read 0 and may hide a held retirement: those the server lets accept
+    // the loss are offered it, with the registrant's own reasons, and no one else is.
+    const withheld = { ...settled, access: "namespace", counts_withheld: true };
+    expect(names(withheld, registrant)).toEqual(["pause", "sync", "accept-absent", "retire"]);
+    expect(names(withheld, orgAdmin)).toEqual(["accept-absent", "retire"]);
+    for (const caller of [writer, admin, reader]) expect(names(withheld, caller)).not.toContain("accept-absent");
+    expect(names({ ...withheld, access: "mirrored" }, registrant)).not.toContain("accept-absent");
     // The registrant's own reasons: a pause, and before it a withdrawn access.
     const accept = (...args: Parameters<typeof sourceActions>) =>
       sourceActions(...args).find((item) => item.action === "accept-absent");
@@ -2856,7 +2897,7 @@ describe("copiesWords", () => {
     );
     expect(copiesWords({ copies: "retiring" })).toBe("Its stored copies will be removed.");
     expect(copiesWords({ copies: "purging" })).toBe("Its copies are being deleted for good.");
-    expect(copiesWords({ copies: "none" }, "pause")).toBe("Nothing is stored for this source.");
+    expect(copiesWords({ copies: "none" }, "pause")).toBe("No copy you can read is stored for this source.");
     expect(copiesWords({ copies: "" }, "pause")).toBe("");
     expect(copiesWords({})).toBe("");
     expect(copiesWords({ copies: "archived" })).toBe("archived");

@@ -3,7 +3,15 @@
 masking pass (`content_masking`): ClickHouse-only and Loom Lite never import this module.
 
 A pass runs once a `content_compaction_interval_hours`. Each run of a shard, on its writer
-service, over the namespaces the masking pass works on:
+service, first runs the masking pass's daily step (`content_masking.mask_postings`): the
+postings and pairs of the ended versions the hourly runs handed over leave, so step 6 of the
+same run rewrites them out of their parts when the shard's bound is due. The step waits for
+no writer replica: its bound is an erasure's, as the hourly deletes' is. One that fails
+fails the shard once the run's other steps went through, so the worker's next look runs
+the shard again. A look that runs a failed shard again runs the step only if none went
+through since the pass started, and step 6 only if no rewrite did, so a step that keeps
+failing does not rewrite the shard at each look. Then, over the namespaces the masking pass
+works on:
 
 1. Each slice with a version erased since its `compaction` watermark, up to the earliest
    head time a masking run of the namespace can still stage from
@@ -38,16 +46,17 @@ service, over the namespaces the masking pass works on:
    parts they may mask, `content_compaction_part_batch` parts a statement, each applied
    before the next. It rewrites what the steps before it deleted, supersessions' masks
    and the retired-version purge's deletes with erasures'. Where the directory records
-   more than one replica for the warehouse's writer service (`Warehouse.writer_replicas`),
-   each statement first reads how many of them answer; while fewer do, or the read fails,
-   the step starts no further statement and keeps the shard's `rewrite` mark, and the
-   worker's looks run step 6 alone on the shard (`rewrite_shard`) until it goes through,
-   so the rewrite yields the one replica left to inserts and the masking pass. One
-   interval past the bound it runs whatever the replicas (`compaction_bound.overdue`).
+   more than one replica for the warehouse's writer service (`Warehouse.writer_replicas`,
+   the least the service keeps), each statement first reads how many of its replicas
+   answer; while fewer than that do, or the read fails, the step starts no further
+   statement and keeps the shard's `rewrite` mark, and the worker's looks run step 6 alone
+   on the shard (`rewrite_shard`) until it goes through, so the rewrite yields the replicas
+   left to inserts and the masking pass. One interval past the bound it runs whatever the
+   replicas (`compaction_bound.overdue`).
 7. Once `content_space_pass_days` passed since the last, the space pass: each `segments`
    partition whose masked share passed `content_space_pass_masked_share` takes
    `APPLY DELETED MASK` (docs/architecture/content-shards.md#the-space-pass). It waits
-   for the writer replicas as step 6 does, with no deadline: a replica down keeps the
+   for the writer replicas as step 6 does, with no deadline: too few answering keeps the
    shard's `space` mark, and the next pass runs it.
 8. `vector_codes_merge.forced_merge` merges the `vector_codes` partitions that are due.
 
@@ -66,7 +75,15 @@ from typing import Any
 
 from server.core import ch, content_directory
 from server.core.content_directory import Entry
-from server.erasure.app.content_masking import EPOCH, NO_NONCE, placements, starts_from, within
+from server.erasure.app.content_masking import (
+    EPOCH,
+    NO_NONCE,
+    last_daily_step,
+    mask_postings,
+    placements,
+    starts_from,
+    within,
+)
 from server.erasure.app.hold_waits import DONE_KEPT_DAYS
 from server.erasure.domain import compaction_bound
 from server.erasure.store import content_passes as store
@@ -101,6 +118,8 @@ _BELOW = timedelta(milliseconds=1)
 class Result:
     shards: int = 0
     namespaces: int = 0
+    # Handed masking runs whose postings and pairs the daily step deleted.
+    daily_runs: int = 0
     # Slices whose centres were recomputed, and those a live training held.
     centres: int = 0
     training: int = 0
@@ -129,22 +148,27 @@ class Result:
         return asdict(self)
 
 
-async def run(only: Collection[int] | None = None) -> Result:
-    """One pass over every content shard no restore replaced, or over those of `only`."""
+async def run(only: Collection[int] | None = None, *, since: datetime | None = None) -> Result:
+    """One pass over every content shard no restore replaced, or over those of `only`; with
+    `since`, a look's run again of failed shards, a shard runs the daily step and step 6
+    only if the last of each went through before `since`."""
     result = Result()
     serving = set(await content_directory.serving_shards())
     bounds = await _bounds(serving)
     shards = serving if only is None else serving & set(only)
     for shard_id in sorted(shards):
-        await _guarded(shard_id, result, partial(compact_shard, shard_id, result, bounds[shard_id]))
+        work = partial(compact_shard, shard_id, result, bounds[shard_id], since=since)
+        await _guarded(shard_id, result, work)
     return result
 
 
-async def retry(failed: Collection[int], waiting: Mapping[int, int]) -> Result:
-    """A look between two passes: each shard of `failed` run again whole, and step 6 alone
-    on each of `waiting`, whose rewrite waits for a writer replica, with when its bound
-    ends (Unix seconds). The pass that left a shard waiting ran its other steps."""
-    result = await run(failed) if failed else Result()
+async def retry(failed: Collection[int], waiting: Mapping[int, int], started: datetime) -> Result:
+    """A look between two passes, the last of which started at `started`: each shard of
+    `failed` run again, its daily step and step 6 only if none went through since
+    `started`, and step 6 alone on each of `waiting`, whose rewrite waits for a writer
+    replica, with when its bound ends (Unix seconds). The pass that left a shard waiting
+    ran its other steps."""
+    result = await run(failed, since=started) if failed else Result()
     if not waiting:
         return result
     serving = set(await content_directory.serving_shards())
@@ -166,10 +190,16 @@ async def _guarded(shard_id: int, result: Result, work: Callable[[], Awaitable[N
         result.failed.append(shard_id)
 
 
-async def compact_shard(shard_id: int, result: Result, bound_hours: int) -> None:
-    """One run of shard `shard_id` (steps 1 to 8), whose compaction bound is `bound_hours`."""
+async def compact_shard(
+    shard_id: int, result: Result, bound_hours: int, *, since: datetime | None = None
+) -> None:
+    """One run of shard `shard_id` (the daily step, then steps 1 to 8), whose compaction
+    bound is `bound_hours`; with `since`, the daily step and step 6 only if the last of each
+    went through before then."""
     ch.set_query_tag("content_compaction")
     c = await content_directory.writer_client(shard_id)
+    daily_error = await _daily_step(c, shard_id, result, since)
+    # Read after the daily step, whose deletes can run long: the bound is judged by it.
     now = await store.now(c)
     found = await placements(c, shard_id)
     entries = found.active
@@ -190,15 +220,40 @@ async def compact_shard(shard_id: int, result: Result, bound_hours: int) -> None
     rewritten = _last(last, REWRITE)
     interval = settings.content_compaction_interval_hours
     replicas = await _writer_replicas(shard_id)
-    if compaction_bound.due(rewritten, now, bound_hours, interval):
-        ends = rewritten + timedelta(hours=bound_hours)
-        await _rewrite_due(c, shard_id, now, ends, replicas, result)
-    else:
-        result.waiting += 1
+    # A look rewrites only a shard no run rewrote since the pass started: a daily step that
+    # keeps failing would otherwise rewrite the masks of the last 10 minutes at each look.
+    if since is None or rewritten < since:
+        if compaction_bound.due(rewritten, now, bound_hours, interval):
+            ends = rewritten + timedelta(hours=bound_hours)
+            await _rewrite_due(c, shard_id, now, ends, replicas, result)
+        else:
+            result.waiting += 1
     if now - _last(last, SPACE) >= timedelta(days=settings.content_space_pass_days):
         if await _space(c, replicas, result):
             await store.write_marks(c, [store.shard_mark_row(SPACE, now)])
     result.merged += await vector_codes_merge.forced_merge(shard_id, found.active)
+    if daily_error is not None:
+        # The next look runs a failed shard again, so the step gets another try within
+        # minutes rather than at the next pass.
+        raise RuntimeError("daily step failed") from daily_error
+
+
+async def _daily_step(
+    c: ch.ContentShardClient, shard_id: int, result: Result, since: datetime | None
+) -> Exception | None:
+    """The masking pass's daily step on shard `shard_id`, with `since` only if its last one
+    went through before then. Returns the exception a failed step raised; `compact_shard`
+    fails the shard with it after its other steps, none of which waits on the step."""
+    try:
+        # The pass's start is the worker's clock and the mark the shard's: a shard clock
+        # behind it can run the step twice in a pass, the second with little to delete.
+        if since is None or await last_daily_step(c) < since:
+            result.daily_runs += await mask_postings(c, await store.now(c))
+    except Exception as e:  # noqa: BLE001 — every other step must still meet its bound
+        # Logged here: a later step that fails leaves the run before it raises this one.
+        log.warning("content compaction: shard %d's daily step failed: %s", shard_id, e)
+        return e
+    return None
 
 
 async def rewrite_shard(shard_id: int, result: Result, ends: datetime) -> None:
@@ -219,8 +274,9 @@ async def _rewrite_due(
     result: Result,
 ) -> None:
     """Step 6 on a shard whose rewrite is due and whose bound ends at `ends`: the `rewrite`
-    mark moves once every table is rewritten. While one of the writer service's `replicas`
-    is down, until one interval past `ends`, the shard waits with its mark kept."""
+    mark moves once every table is rewritten. While fewer than the recorded `replicas` of
+    the writer service answer, until one interval past `ends`, the shard waits with its
+    mark kept."""
     overdue = compaction_bound.overdue(ends, now, settings.content_compaction_interval_hours)
     # Past that the rewrite runs on the replicas that answer, with no replica read.
     if await _rewrite(c, result, 1 if overdue else replicas):
@@ -232,7 +288,7 @@ async def _rewrite_due(
 
 
 async def _writer_replicas(shard_id: int) -> int:
-    """The replicas the directory records for the writer service of the shard's warehouse."""
+    """The least replicas the shard's writer service keeps, as the directory records it."""
     shard = await content_directory.get_shard(shard_id)
     return (await content_directory.get_warehouse(shard.warehouse)).writer_replicas
 
@@ -271,8 +327,8 @@ def _last(marks: dict[tuple[int, int, str], store.Mark], pass_: str) -> datetime
 
 async def _space(c: ch.ContentShardClient, replicas: int, result: Result) -> bool:
     """Step 7: each `segments` partition past the masked share rewritten without its masked
-    rows. Each statement waits for the writer service's `replicas` to answer: False once one
-    does not, with no further statement sent."""
+    rows. Each statement waits for at least `replicas` of the writer service's replicas to
+    answer: False once fewer do, with no further statement sent."""
     share = settings.content_space_pass_masked_share
     for found in await store.space_shares(c):
         if found.total and found.masked / found.total > share:
@@ -381,9 +437,9 @@ async def _groups(
 
 
 async def _rewrite(c: ch.ContentShardClient, result: Result, replicas: int) -> bool:
-    """Step 6: each table's masked rows out of its parts. Each statement waits for the
-    writer service's `replicas` to answer: False once one does not, with no further
-    statement sent."""
+    """Step 6: each table's masked rows out of its parts. Each statement waits for at
+    least `replicas` of the writer service's replicas to answer: False once fewer do, with
+    no further statement sent."""
     for found in await store.masked_tables(c):
         if found.table not in store.DROPPED or found.table in store.SEALED:
             continue
@@ -414,8 +470,8 @@ async def _rewrite(c: ch.ContentShardClient, result: Result, replicas: int) -> b
 
 
 async def _writers_answer(c: ch.ContentShardClient, replicas: int) -> bool:
-    """Whether each of the `replicas` replicas of the shard's writer service answers; with
-    one, no read. A read that fails counts as a replica down."""
+    """Whether at least `replicas` of the shard's writer service's replicas answer; with
+    one, no read. A read that fails counts as too few answering."""
     if replicas <= 1:
         return True
     try:

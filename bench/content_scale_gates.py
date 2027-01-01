@@ -228,7 +228,14 @@ GROUP_LAYOUTS = ("fixed", "proportional", "directory")
 DIRECTORY_REMEDY = (
     "amend the design before the next hosted run; choose no probe count from this result"
 )
+# The keys of rung H1's answers section: two ways with a row a set, and the agents' tasks.
 ANSWER_DISTRACTOR = "inside a distractor namespace at f=0.3"
+ANSWER_SELF_HOSTED = "the self-hosted model"
+ANSWER_AGENTS = "agents"
+# How far the distractors reached each query of a distractor set, over its exact top 100 rows
+# counted as distinct documents: the corpus documents in its top 10 and top 100, the
+# query's relevant documents in each, and how many relevant documents it has.
+REACH_COUNTS = ("corpus_top10", "corpus_top100", "relevant_top10", "relevant_top100", "relevant")
 # What follows each outcome but a pass of the embedder's cost run
 # (`bench/embedder_cost.py`).
 EMBEDDER_REMEDIES = {
@@ -256,7 +263,7 @@ RESTORE_SERVING_S = 4 * 3600.0
 # The pooled shard the restore gate judges, restored as the runbook says: a full shard's
 # rows in namespaces of 10^5 chunks, at the recount's default settings, on the runbook's
 # writer replicas. Each namespace is one range, so its recount gains only from the restore's
-# namespaces at once.
+# namespaces at once, which are at most the restoring process's Postgres pool.
 POOLED_RUN = {
     "namespaces": 10**4,
     "range_postings": KnowledgeSettings.model_fields[
@@ -273,15 +280,18 @@ RECOVERY_VCPU = 64  # the runbook's writer replicas for a recount, 2 x 32 vCPU, 
 POOLED_RUNBOOK = (
     f"{FULL_SHARD_ROWS:,} chunks or more in {POOLED_RUN['namespaces']:,} namespaces of at "
     f"most {POOLED_NAMESPACE_POSTINGS:,} word postings, ranges of "
-    f"{POOLED_RUN['range_postings']:,} postings, {POOLED_RUN['concurrency']} at once, on "
-    f"{RECOVERY_VCPU} vCPU or more"
+    f"{POOLED_RUN['range_postings']:,} postings, {POOLED_RUN['concurrency']} at once, a "
+    f"Postgres pool of {POOLED_RUN['concurrency']} or more, on {RECOVERY_VCPU} vCPU or more"
 )
 POOLED_AGAIN = "the pooled shard restored again as the runbook says"
 RESTORE_FITS = "content_shard_target_bytes falls until the restore fits"
 # What runs more of a restore's recount statements at once: the setting bounds them across
-# the namespaces it brings back, whose other steps take the same slots. Its default, since
-# `_pooled_run` holds the run to it.
-RECOUNT_LEVER = "a higher default knowledge_content_recount_now_concurrency, on the same vCPU"
+# the namespaces it brings back, whose other steps take the same slots, and the Postgres
+# pool bounds the namespaces. Its default, since `_pooled_run` holds the run to it.
+RECOUNT_LEVER = (
+    "a higher default knowledge_content_recount_now_concurrency, with pg_pool_max_size at "
+    "least as high, on the same vCPU"
+)
 # A pooled shard's steps besides its recount: the copy, then each namespace's own.
 POOLED_STEPS = (
     "its copy, and each namespace's replay, holds, masking, bitmaps, settle, counts and term "
@@ -1501,9 +1511,10 @@ def _scaling(section: Mapping[str, Any], then: list[str]) -> list[Check]:
 
 def hosted_answers(results: Results, model: Model) -> GateResult:
     """At H1: each harness corpus inside a distractor namespace of about 10^8 chunks with
-    access groups at f = 0.3, agents completing tasks on the shard search path, each within
-    its harness's noise, and the chosen self-hosted model against today's provider search
-    on the same harnesses."""
+    access groups at f = 0.3, with how far its distractors reached each query recorded
+    beside it (`REACH_COUNTS`), agents completing tasks on the shard search path, each
+    within its harness's noise, and the chosen self-hosted model against today's provider
+    search on the same harnesses."""
     section = results.get("answers") or {}
     checks: list[Check] = []
     then: list[str] = []
@@ -1512,17 +1523,19 @@ def hosted_answers(results: Results, model: Model) -> GateResult:
             ANSWER_DISTRACTOR,
             "the cutover does not merge; swap stages back to find the one that fails",
         ),
-        ("the self-hosted model", "the self-hosted model is not the default"),
+        (ANSWER_SELF_HOSTED, "the self-hosted model is not the default"),
     ):
         sets = section.get(way)
         if not sets:
             checks.append(_missing(way))
             continue
         found = _answer_sets(way, sets)
+        if way == ANSWER_DISTRACTOR:
+            found += [_reach(way, name, r.get("reach")) for name, r in sorted(sets.items())]
         checks += found
         if any(c.verdict == "fail" for c in found):
             then.append(fail)
-    agents = section.get("agents")
+    agents = section.get(ANSWER_AGENTS)
     if agents is None:
         checks.append(_missing("agents' tasks"))
     else:
@@ -1531,6 +1544,22 @@ def hosted_answers(results: Results, model: Model) -> GateResult:
         if not ok:
             then.append("the cutover does not merge; swap stages back to find the one that fails")
     return outcome("answers", checks, then)
+
+
+def _reach(way: str, name: str, reach: Mapping[str, Any] | None) -> Check:
+    """A distractor set's reach, recorded: a distractor far from every query passes the
+    paired check without being tested, so its means stand beside the set's row."""
+    check = f"{way}: {name}, the distractors' reach"
+    means = (reach or {}).get("means") or {}
+    if any(means.get(k) is None for k in REACH_COUNTS):
+        return _missing(check)
+    c10, c100, r10, r100, relevant = (float(means[k]) for k in REACH_COUNTS)
+    return Check(
+        check,
+        "recorded",
+        f"corpus documents {c10:.1f} in the top 10 and {c100:.1f} in the top 100; relevant "
+        f"documents {r10:.1f} in the top 10 and {r100:.1f} in the top 100 of {relevant:.1f}",
+    )
 
 
 def _answer_sets(way: str, sets: Mapping[str, Mapping[str, Any]]) -> list[Check]:
@@ -2085,7 +2114,13 @@ POOLED_FIGURES = (
     "recount_vcpu",
     "recount_thread_postings_per_s",
 )
-POOLED_SETUP = ("chunks", "largest_namespace_postings", "recount_vcpu", *POOLED_RUN)
+POOLED_SETUP = (
+    "chunks",
+    "largest_namespace_postings",
+    "recount_vcpu",
+    "pg_pool_max_size",
+    *POOLED_RUN,
+)
 
 
 def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
@@ -2140,9 +2175,11 @@ def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
 
 def _pooled_run(pooled: Mapping[str, Any]) -> Check:
     """The pooled shard's chunks at least a full shard's, none of its namespaces over
-    `POOLED_NAMESPACE_POSTINGS` word postings, its recount on `RECOVERY_VCPU` or more, and
-    its namespaces and recount settings `POOLED_RUN`'s: run another way, the layout or the
-    compute would decide its serving check."""
+    `POOLED_NAMESPACE_POSTINGS` word postings, its recount on `RECOVERY_VCPU` or more, its
+    namespaces and recount settings `POOLED_RUN`'s, and the restoring process's Postgres
+    pool at least `concurrency`, since the restore brings back no more namespaces at once
+    than the pool holds: run another way, the layout or the compute would decide its serving
+    check."""
     name = "a pooled shard restored as the runbook says"
     if any(not pooled.get(k) for k in POOLED_SETUP):
         return _missing(name)
@@ -2151,13 +2188,14 @@ def _pooled_run(pooled: Mapping[str, Any]) -> Check:
         f"{pooled['chunks']:,.0f} chunks in {namespaces:,.0f} "
         f"namespace{'' if namespaces == 1 else 's'} of at most "
         f"{pooled['largest_namespace_postings']:,.0f} word postings, ranges of "
-        f"{pooled['range_postings']:,.0f} postings, {pooled['concurrency']:,.0f} at once, on "
-        f"{pooled['recount_vcpu']:g} vCPU"
+        f"{pooled['range_postings']:,.0f} postings, {pooled['concurrency']:,.0f} at once, a "
+        f"Postgres pool of {pooled['pg_pool_max_size']:,.0f}, on {pooled['recount_vcpu']:g} vCPU"
     )
     ok = (
         pooled["chunks"] >= FULL_SHARD_ROWS
         and pooled["largest_namespace_postings"] <= POOLED_NAMESPACE_POSTINGS
         and pooled["recount_vcpu"] >= RECOVERY_VCPU
+        and pooled["pg_pool_max_size"] >= pooled["concurrency"]
         and all(pooled[k] == v for k, v in POOLED_RUN.items())
     )
     if ok:
