@@ -463,8 +463,8 @@ async def test_a_memory_head_read_by_its_shadow_identity_is_read_under_its_targe
 
     monkeypatch.setattr(label_scope, "_loader", load)
     ch = LocalCH(ddl("memory"), *(_memory(k) for k in HEADS))
-    linked = [(SHADOW, "a", "-", "-", k, mid) for k, (mid, *_) in HEADS.items()]
-    heads = await code_links.heads_by_identity(ORG, linked, scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
+    linked = [code_links.StoredAt(SHADOW, "a", "-", "-", k, mid) for k, (mid, *_) in HEADS.items()]
+    heads = await code_links.heads_by_identity(ORG, linked, scope=WHOLE_NAMESPACE, ch=ch)
     assert sorted(h["memory_key"] for h in heads) == ["k1", "k3"]
     idents = [ident[:5] for ident in linked]
     served = await code_links.served_heads(ORG, idents, scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]

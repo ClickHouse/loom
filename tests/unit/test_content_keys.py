@@ -249,7 +249,7 @@ def test_no_statement_reads_a_sealed_field() -> None:
         (*PERSON_COLUMNS, *PERSON_COLUMNS.values()),
         (*MEMORY_PRINCIPALS, *MEMORY_ACTS.values()),
         source_access._METADATA,
-        source_documents._TITLE_COLUMNS,
+        source_documents.TITLE_COLUMNS,
         pg_memory._HEAD_FIELDS,
         pg_memory._PAYLOAD_FIELDS,
         (sealed_memory.VALUE_LEN, sealed_documents.CONTENT_BYTES),

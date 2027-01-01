@@ -73,15 +73,17 @@ def prepare_lock_file(path: str) -> int:
     return lock_file_mode(path)
 
 
-def open_lock_file(path: str | Path, mode: int) -> int:
-    """Open a lock for writing where the filesystem requires it and the owner allows it."""
+def open_lock_file(path: str | Path, mode: int, *, dir_fd: int | None = None) -> int:
+    """Open a lock for writing where the filesystem requires it and the owner allows it.
+    With `dir_fd`, `path` is a name in that directory, and a link there does not open."""
+    nofollow = os.O_NOFOLLOW if dir_fd is not None else 0
     try:
-        return os.open(path, os.O_RDWR | os.O_CREAT, mode)
+        return os.open(path, os.O_RDWR | os.O_CREAT | nofollow, mode, dir_fd=dir_fd)
     except PermissionError:
         if mode != SHARED_LOCK_MODE:
             raise
     # Another member of the group owns the lock. A local flock needs only read access.
-    return os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    return os.open(path, os.O_RDONLY | os.O_NONBLOCK | nofollow, dir_fd=dir_fd)
 
 
 def set_repo_dir_mode(path: str) -> int:

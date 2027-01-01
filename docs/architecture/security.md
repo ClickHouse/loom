@@ -5437,10 +5437,11 @@ no search leg returns it. The other reads that could serve its value follow thre
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is
-  `high`), the preview of a `memory.move` dry run, and `erasure.speaker_preview` (an empty
-  `outcome` for a `high` decision it lists). A `high` decision that a read serves without
-  its value carries no people field and no check flag either, and the reads, filters and
-  tag counts that
+  `high`), the preview of a `memory.move` dry run, the titles of a `governance.declassify`
+  dry run and of `governance.labelled_list` (a memory's title is its key), and
+  `erasure.speaker_preview` (an empty `outcome` for a `high` decision it lists). A `high`
+  decision that a read serves without its value carries no people field and no check flag
+  either, and the reads, filters and tag counts that
   [who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)
   lists serve none of its people tags (`decision:owner:<key>`, `decision:maker:<key>`),
   keep it under no person and count it under no people tag.

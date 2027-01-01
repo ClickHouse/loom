@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from server.core import label_scope
 from server.core.datetimes import to_naive_utc
 from server.identity.api.models_namespace_catalog import (
     NamespaceAuditInput,
@@ -245,10 +246,11 @@ class Alert:
     """What the newest stored row of a namespace says to the weekly reminder."""
 
     # The audit findings graded `critical`, as the report's `criticals`; None when the
-    # row holds no audit key: the audit did not run in that pass.
+    # row holds no audit key (the audit did not run in that pass) or the reader may not
+    # read every row the pass counted.
     audit_critical: int | None
     # The rows flagged by checks of severity `error`, as the validation's `errors`; None
-    # when the row holds no validation key.
+    # when the row holds no validation key or the reader may not read every row.
     validate_errors: int | None
     # The newest row is older than two cadences: its counts are not today's.
     stale: bool
@@ -268,7 +270,11 @@ async def alert(org: str, namespace: str, now: datetime) -> Alert | None:
     stored row, as of `now`. None when counts are not meant to be stored (the table is
     not read) or when the namespace never stored one. A row older than two cadences is
     stale and its counts are not read. A warning, an info finding and a worklist kind
-    are in neither number. A mode or a row that cannot be read raises."""
+    are in neither number. The pass counted every row of the namespace, so neither
+    number is read for a request whose label scope may leave one out
+    (`codes.pass_figures_served`, decided by the label state alone): the reminder reads
+    in the scope of no principal, which leaves out each row that carries a removal entry
+    whose rule lapsed. A mode or a row that cannot be read raises."""
     if not await scheduled(org, namespace):
         return None
     since = to_naive_utc(now).date() - timedelta(days=store.RETENTION_DAYS)
@@ -279,6 +285,8 @@ async def alert(org: str, namespace: str, now: datetime) -> Alert | None:
     oldest = to_naive_utc(now) - timedelta(seconds=2 * settings.curator_cadence_seconds)
     if to_naive_utc(row["computed_at"]) < oldest:
         return Alert(None, None, stale=True)
+    if not codes.pass_figures_served(await label_scope.scope(org, [namespace]), namespace):
+        return Alert(None, None, stale=False)
     critical = _of(_AUDIT, row, "critical")
     errors = _of(_VALIDATE, row, "error")
     return Alert(

@@ -62,7 +62,7 @@ from server.core.errors import (
 )
 from server.core.hashing import hash_text, served_row_value
 from server.core.label_scope import LabelScope, kept_entry
-from server.core.naming import key_names, named, shadow_of, target_of
+from server.core.naming import key_names, named, other_key_name, shadow_of, target_of
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.per_item_scope import OwnKept
 from server.core.pg_lease import lease_deadline
@@ -73,6 +73,7 @@ from server.memory.domain.admission import admit, other_names
 from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, redacted_reason
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row, typed_over
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.memory_types import KIND_TYPES, is_embedded, is_namespace_definition
 from server.memory.domain.pg_followers import (
     DELETE_CONTENT_KEYS_SQL,
@@ -3806,6 +3807,7 @@ async def heads_for_identity(
     exclude_high_sensitivity: bool = False,
     retained_only: bool = False,
     own_kept: OwnKept | None = None,
+    requested: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """The live head of each key, by memory_key, with the identity's axes opened as
     `memory_repo.get_many_by_keys` opens them: '*' opens an axis, and under the wildcard
@@ -3815,7 +3817,8 @@ async def heads_for_identity(
     does. A head of a set read on the reader's own rows alone (`LabelScope.own_only`)
     answers only to the reader who wrote it, as `head_by_key` answers it. `own_kept`: the
     caller's own kept heads beside a user the read names (`_user_sql`), that user's head of
-    a key first."""
+    a key first. `requested` False leaves out a version an open publication request lets in
+    (`label_scope.without_requested`)."""
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     if not memory_keys or pg.unstorable(identity):
         return {}  # Postgres holds no such text, so no such key
@@ -3833,7 +3836,9 @@ async def heads_for_identity(
             continue
         args.append(value)
         where += f" AND {column} = ${len(args)}"
-    where += " AND " + await label_scope.where_pg(args, org=org, targets=[ns], table="loom.memory")
+    where += " AND " + await label_scope.where_pg(
+        args, org=org, targets=[ns], table="loom.memory", requested=requested
+    )
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
     if exclude_high_sensitivity:
         where += " AND row->>'sensitivity' IS DISTINCT FROM 'high'"
@@ -4575,6 +4580,7 @@ async def _newest_in_scope(
     scope: Any,
     where: str = "",
     deleted: bool = False,
+    requested: bool = True,
 ) -> list[Any]:
     """`columns` of the newest live head of each id in each namespace of `namespaces`'
     targets inside `scope` and the request's label scope (and `where`), the caller's own
@@ -4582,14 +4588,17 @@ async def _newest_in_scope(
     target (`naming.target_of`), as a read by id scopes its row. The filters run before the
     pick, as ClickHouse's `LIMIT 1 BY` reads do: a newer copy of the id under another key
     that fails them hides no older one. `deleted` reads a deleted head too, picked only
-    when the id has no live head there."""
+    when the id has no live head there. `requested` False leaves out the versions open
+    publication requests let in (`label_scope.without_requested`)."""
     nss = {target_of(n) for n in namespaces if not pg.unstorable(n)}
     if not memory_ids or not nss or pg.unstorable(org):
         return []
     args: list[Any] = [[UUID(mid) for mid in memory_ids], org]
     filters = (
         "memory_id = ANY($1::uuid[]) AND org = $2 AND "
-        + await label_scope.where_pg(args, org=org, targets=nss, table="loom.memory")
+        + await label_scope.where_pg(
+            args, org=org, targets=nss, table="loom.memory", requested=requested
+        )
         + pg_scope_and(scope, args)
         + _live_sql(include_tombstoned=deleted, include_expired=True)
         + where
@@ -4653,6 +4662,34 @@ async def active_heads_by_ids(
         where=" AND coalesce(row->>'status', 'active') = 'active'",
     )
     return [decode_head(r) for r in rows]
+
+
+async def source_heads_by_ids(
+    org: str, namespace: str, memory_ids: Sequence[str], *, scope: Any
+) -> list[dict[str, Any]]:
+    """The newest live head of each id under `namespace` or its derived shadow inside
+    `scope` and the request's label scope, whatever its expiry, with no version an open
+    publication request lets in and no `high` head, both left out before the pick
+    (`_newest_in_scope`): the source memories a derived row's links cite, which
+    `memory.evidence` serves as ClickHouse's read of them selects them
+    (`evidence_reads._source_heads`). An id held under both names answers with its newer
+    head, the target's at one version, as there."""
+    rows = await _newest_in_scope(
+        HEAD_COLUMNS,
+        org,
+        [namespace],
+        memory_ids,
+        scope=scope,
+        where=" AND row->>'sensitivity' IS DISTINCT FROM 'high'",
+        requested=False,
+    )
+    # The newer head of an id first, and at one version the one under the lesser name, the
+    # target's, as ClickHouse's read orders them.
+    heads = sorted(map(decode_head, rows), key=lambda h: (-h["version"], h["namespace"]))
+    newest: dict[str, dict[str, Any]] = {}
+    for head in heads:
+        newest.setdefault(head["memory_id"], head)
+    return list(newest.values())
 
 
 async def superseded_heads(org: str, rows: Sequence[RowKey], *, scope: Any) -> list[dict[str, Any]]:
@@ -5442,29 +5479,47 @@ async def chunk_heads(
     live head under any session: what a chunk of that writer is checked by. By default only
     the heads search serves: unexpired, servable, and inside the request's label scope,
     and apart the writers that hold a head under some session the scope leaves out,
-    whatever it holds, deleted or expired too, as `live_versions` reports a document's:
+    whatever it holds, deleted or expired too, or a move's deletion there whose key's head
+    of that session under its other name (`naming.other_key_name`) is one the scope leaves
+    out that is live or newer than the deletion, as `live_versions` reports a document's:
     what a passage whose row its hit does not name is judged by
     (`pg_validation.stale_flags`). A redaction (`servable` False) reads every live head,
     whatever its caller may read, and reports none apart."""
     if not ids:
         return {}, set()
-    args: list[Any] = [org, *[[i[k] for i in ids] for k in range(4)]]
+    args: list[Any] = [
+        org,
+        *[[i[k] for i in ids] for k in range(4)],
+        [other_key_name(i[0]) for i in ids],
+    ]
     writer = (
         "c.org = $1 AND c.namespace = h.namespace AND c.memory_key = h.memory_key "
         "AND c.agent = h.agent AND c.user_id = h.user_id"
     )
     if servable:
+        args.append(SUPERSEDED_TRACE)  # $7
         targets = {target_of(i[0]) for i in ids}
         in_label = await label_scope.where_pg(
             args, org=org, targets=targets, alias="c", table="loom.memory"
         )
         live = _live_sql(include_tombstoned=False, include_expired=False) + _SERVABLE
         live += f" AND {in_label}"
-        # Whether the writer holds a head the scope leaves out: one index probe a writer,
-        # which stops at the first, and which LIMIT 1 keeps from turning into a join.
+        in_other = await label_scope.where_pg(
+            args, org=org, targets=targets, alias="o", table="loom.memory"
+        )
+        # Whether the writer holds a head the scope leaves out, or a move's deletion whose
+        # key holds one under its other name, live or newer than the deletion: one index
+        # probe a writer, which stops at the first, and which LIMIT 1 keeps from turning
+        # into a join. The other name is probed under a move's deletion alone.
         apart_sql = (
             "LEFT JOIN LATERAL (SELECT true AS hidden FROM loom.memory_current c "
-            f"WHERE {writer} AND NOT coalesce({in_label}, false) LIMIT 1) w ON true "
+            f"WHERE {writer} AND (NOT coalesce({in_label}, false) OR "
+            "(c.row->>'tombstoned_at' IS NOT NULL AND c.row->>'source_trace' = $7 "
+            "AND EXISTS (SELECT 1 FROM loom.memory_current o WHERE o.org = $1 "
+            "AND o.namespace = h.other AND o.agent = c.agent AND o.user_id = c.user_id "
+            "AND o.session_id = c.session_id AND o.memory_key = c.memory_key "
+            "AND (o.row->>'tombstoned_at' IS NULL OR o.version > c.version) "
+            f"AND NOT coalesce({in_other}, false)))) LIMIT 1) w ON true "
         )
         hidden = "coalesce(w.hidden, false)"
     else:
@@ -5476,8 +5531,8 @@ async def chunk_heads(
         # The writers with their probe, apart from their heads: OFFSET 0 keeps the planner
         # from joining the heads first and probing once a head.
         "FROM (SELECT h.namespace, h.agent, h.user_id, h.memory_key, "
-        f"{hidden} AS hidden FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
-        f"AS h(namespace, agent, user_id, memory_key) {apart_sql}OFFSET 0) h "
+        f"{hidden} AS hidden FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], "
+        f"$6::text[]) AS h(namespace, agent, user_id, memory_key, other) {apart_sql}OFFSET 0) h "
         # Each writer's heads by index: a plain join may hash every head of the org.
         # OFFSET 0 keeps the planner from turning the probe back into that join.
         f"LEFT JOIN LATERAL (SELECT {fields_sql('c', ('value',))} AS content, "
@@ -5732,7 +5787,15 @@ async def live_versions(org: str, ids: Sequence[Doc]) -> tuple[set[Doc], set[Doc
     Apart, the documents whose head the request's label scope leaves out, whatever that
     head holds: such a key answers as one with no head, as a read by key answers it
     (`head_by_key`), so a document of an older revision does not stand in for it, and its
-    caller is not told what the head holds."""
+    caller is not told what the head holds. A key is one row across a target and its
+    derived shadow (`labels.key_pair`): a labelled write stored under one name deletes the
+    key's version under the other (`labels.supersede_other_name`), its deletion traced
+    `labels.SUPERSEDED_TRACE`. So a document whose head is such a deletion is reported
+    apart too when the key's other name (`naming.other_key_name`) holds a head the scope
+    leaves out that is live, or newer than the deletion, whatever it holds, and a caller
+    that does not read that write is not told such a key apart from one that still shows
+    the document. Any other deletion the caller reads decides as it does with no other
+    name, whatever that name holds."""
     if not ids:
         return set(), set()
     args: list[Any] = [
@@ -5740,6 +5803,8 @@ async def live_versions(org: str, ids: Sequence[Doc]) -> tuple[set[Doc], set[Doc
         *[[i[k] for i in ids] for k in range(6)],
         [int(i[6]) for i in ids],
         [i[7] for i in ids],
+        [other_key_name(i[0]) for i in ids],
+        SUPERSEDED_TRACE,
     ]
     targets = {target_of(i[0]) for i in ids}
     in_label = await label_scope.where_pg(
@@ -5748,16 +5813,18 @@ async def live_versions(org: str, ids: Sequence[Doc]) -> tuple[set[Doc], set[Doc
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, h.memory_type, "
         "h.version, h.content_sha256, head.memory_id, head.version AS head_version, "
-        "head.content_sha256 AS head_sha, head.admitted FROM unnest($2::text[], $3::text[], "
-        "$4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[]) "
-        "AS h(namespace, agent, user_id, session_id, memory_key, memory_type, version, "
-        "content_sha256) "
+        "head.content_sha256 AS head_sha, head.admitted, other.hidden IS NOT NULL AS moved "
+        "FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], "
+        "$8::bigint[], $9::text[], $10::text[]) AS h(namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, version, content_sha256, other) "
         # One index probe a document for its head (the six columns are the primary key): a
         # plain join may hash every head of the org, and LIMIT 1 keeps the planner from
         # turning the probe back into that join. The head is read whatever it holds, so a
         # hidden one is told apart from one that shows no document.
         "CROSS JOIN LATERAL (SELECT c.memory_id, c.version, c.content_sha256, "
-        f"coalesce({in_label}, false) AS admitted, coalesce(TRUE"
+        f"coalesce({in_label}, false) AS admitted, "
+        "coalesce(c.row->>'tombstoned_at' IS NOT NULL AND c.row->>'source_trace' = $11, "
+        "false) AS by_a_move, coalesce(TRUE"
         f"{_live_sql(include_tombstoned=False, include_expired=False)}{_SERVABLE} "
         "AND (h.memory_type = '' OR c.row->>'memory_type' = h.memory_type) "
         "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256), false) AS shows "
@@ -5765,12 +5832,22 @@ async def live_versions(org: str, ids: Sequence[Doc]) -> tuple[set[Doc], set[Doc
         "WHERE c.org = $1 AND c.namespace = h.namespace "
         "AND c.agent = h.agent AND c.user_id = h.user_id AND c.session_id = h.session_id "
         "AND c.memory_key = h.memory_key "
-        "LIMIT 1) head WHERE h.version > 0 AND (head.shows OR NOT head.admitted)",
+        "LIMIT 1) head "
+        # The key's head under its other name, one probe, sent only under an admitted head
+        # that a move deleted: the test reads the outer row alone, so the planner makes it
+        # once before the probe.
+        "LEFT JOIN LATERAL (SELECT true AS hidden FROM loom.memory_current c "
+        "WHERE head.admitted AND head.by_a_move AND c.org = $1 AND c.namespace = h.other "
+        "AND c.agent = h.agent AND c.user_id = h.user_id AND c.session_id = h.session_id "
+        "AND c.memory_key = h.memory_key "
+        "AND (c.row->>'tombstoned_at' IS NULL OR c.version > head.version) "
+        f"AND NOT coalesce({in_label}, false) LIMIT 1) other ON true "
+        "WHERE h.version > 0 AND (head.shows OR NOT head.admitted OR other.hidden IS NOT NULL)",
         *args,
     )
     live, older, hidden = [], [], []
     for r in rows:
-        if not r["admitted"]:
+        if not r["admitted"] or r["moved"]:
             hidden.append(r)
         elif int(r["head_version"]) <= int(r["version"]) or r["content_sha256"]:
             live.append(r)  # the head is the newest revision at or below it, or its content

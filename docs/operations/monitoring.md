@@ -287,17 +287,23 @@ next round; the old org's namespaces stay, so run `--remove` before the change t
 them. The canary needs sign-in on and a `public_base_url` the server itself can reach. On
 a cell deployment, the cell that takes `security_canary_org`'s work runs the rounds and
 reads them for Health; another cell answers the `/v1/admin/security_canary.*` routes with
-409 `PRECONDITION_FAILED`, reason `canary_org_elsewhere`.
+409 `PRECONDITION_FAILED`, reason `canary_org_elsewhere`. With no router under the
+ClickHouse authority, no round starts while an absorb begun here brings
+`security_canary_org`: the worker skips it (`absorb_unlanded` on Health → Workers),
+`/v1/admin/security_canary.run` and `loom doctor --security` answer 409
+`PRECONDITION_FAILED`, reason `canary_org_absorbing`, and a round already running is not
+stopped ([security](../architecture/security.md#security-canary)).
 
 A round shows on Health as `security_canary_failed` (an error, naming each check) and
 fires [`LoomSecurityCanaryFailed`](alerts.md#loomsecuritycanaryfailed);
-`security_canary_stale` warns when no round finished in two intervals, when the newest could
-not be read, or when no server takes `security_canary_org`'s work (the org is suspended,
-deleted or on no cell, which the warning names), and `security_canary_org_unset` when the
-canary is on without an org. Only a platform admin's `/v1/health` (and Health page) lists
-these three: `/v1/health` answers anonymous callers. The webhook probes of metadata,
-private and unlisted addresses are refused as anyone's but leave no host on the
-`egress_refused` problem; never add those hosts to `outbound_hosts_allowlist`.
+`security_canary_stale` warns when no round finished in two intervals (an absorb that
+brings the org keeps them from starting), when the newest could not be read, or when no
+server takes `security_canary_org`'s work (the org is suspended, deleted or on no cell,
+which the warning names), and `security_canary_org_unset` when the canary is on without an
+org. Only a platform admin's `/v1/health` (and Health page) lists these three:
+`/v1/health` answers anonymous callers. The webhook probes of metadata, private and
+unlisted addresses are refused as anyone's but leave no host on the `egress_refused`
+problem; never add those hosts to `outbound_hosts_allowlist`.
 
 `loom doctor --security` runs a round now, `--last` prints the newest finished one, and
 `--remove` disables the principal and erases the two namespaces, then deletes them once
@@ -487,7 +493,7 @@ Every answer says in `requests` whether the org's call counts were read, since `
 covers the org's calls only when they were: `read`; `not_permitted` when the call names
 no single org or the caller does not read the org whole, a repository hidden from an org
 admin included; `unread` when the counts, the restricted set, a restricted namespace's
-grant or the repository registry could not be read, or a platform admin's tenancy check
+grant or the repository registry could not be read, or an org admin's tenancy check
 refused.
 
 `sources` lists the org's own

@@ -23,7 +23,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.event_refs import CUE_CLASSES, MAX_REFS
 from server.memory.domain.trust import hash_is_set
-from server.memory.store.code_links import drop_rows_of_erased
+from server.memory.store.code_links import StoredAt, drop_rows_of_erased
 from server.memory.store.sql import FINAL_INDEX_MAX_KEYS
 
 TABLE = "loom.memory_event_refs"
@@ -53,6 +53,11 @@ _LIVE = f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}}"
 _CUED = "cue != '' AND NOT startsWith(code_namespace, 'repo:')"
 # A memory's identity, which each of its refs names and loom.memory's sort key holds.
 _IDENTITY = "namespace, agent, user_id, session_id, memory_key"
+# The refs made from the stored rows bound in `keys` (`code_links.stored_at`).
+_AT_STORED = (
+    f"({_IDENTITY}, memory_id) "
+    "IN {keys:Array(Tuple(String, String, String, String, String, UUID))}"
+)
 # Ends a read that judges heads: the refs' identities, whose rows are read under FINAL, go
 # to loom.memory's primary index up to `sql.FINAL_INDEX_MAX_KEYS`; past that they filter the
 # rows of the namespace (`label_scope.key_sql`) unpruned.
@@ -97,23 +102,32 @@ def _refs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 async def refs_for_memories(
-    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+    org: str, keys: Sequence[StoredAt], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The live refs of these (namespace, memory_id) memories."""
-    return await _for_memories(org, keys, "", ch=ch)
+    """The live refs made from the stored rows `keys` (`code_links.stored_at`)."""
+    if not keys:
+        return []
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"{_LIVE} AND {_AT_STORED} AND tombstoned_at IS NULL LIMIT {{lim:UInt32}}",
+        {"org": org, "keys": sorted(set(keys)), "lim": len(keys) * MAX_REFS},
+        "keys",
+    )
+    return _refs(rows)
 
 
 async def refs_for_memories_in(
-    keys: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
+    keys: Sequence[tuple[str, ...]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """`refs_for_memories` for (org, namespace, memory_id) memories of any number of orgs,
-    in one read on the sort key's prefix."""
+    """`refs_for_memories` for stored rows of any number of orgs, each its org and then
+    where it is stored, in one read on the sort key's prefix."""
     if not keys:
         return []
     rows = await query_all_sliced(
         ch or _default_client(),
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
-        "WHERE (org, namespace, memory_id) IN {keys:Array(Tuple(String, String, UUID))} "
+        f"WHERE (org, {_IDENTITY}, memory_id) "
+        "IN {keys:Array(Tuple(String, String, String, String, String, String, UUID))} "
         "AND tombstoned_at IS NULL LIMIT {lim:UInt32}",
         {"keys": sorted(set(keys)), "lim": len(keys) * MAX_REFS},
         "keys",
@@ -125,20 +139,17 @@ async def cued_for_memories(
     org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The live refs of these (namespace, memory_id) memories that can mark: cued, and
-    of a repository indexed here."""
-    return await _for_memories(org, keys, f" AND {_CUED}", ch=ch)
-
-
-async def _for_memories(
-    org: str, keys: Sequence[tuple[str, str]], narrow: str, *, ch: _CHClient | None
-) -> list[dict[str, Any]]:
+    of a repository indexed here. Each stored row of a memory keeps refs of its own (a
+    copy restored into the namespace under another agent keeps the id), up to `MAX_REFS`
+    of them."""
     if not keys:
         return []
     rows = await query_all_sliced(
         ch or _default_client(),
         f"{_LIVE} AND (namespace, memory_id) IN {{keys:Array(Tuple(String, UUID))}} "
-        f"AND tombstoned_at IS NULL{narrow} LIMIT {{lim:UInt32}}",
-        {"org": org, "keys": sorted(set(keys)), "lim": len(keys) * MAX_REFS},
+        f"AND tombstoned_at IS NULL AND {_CUED} "
+        f"LIMIT {{lim:UInt32}} BY {_IDENTITY}, memory_id",
+        {"org": org, "keys": sorted(set(keys)), "lim": MAX_REFS},
         "keys",
     )
     return _refs(rows)

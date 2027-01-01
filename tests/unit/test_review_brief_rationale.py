@@ -765,6 +765,8 @@ async def test_a_linked_row_is_read_with_the_whole_only_filter_bound(
         "confidence": 1.0,
         "pinned": 0,
         "agent": "alice",
+        "user_id": "-",
+        "session_id": "-",
         "matched_files": [],
     }
     ch = RecordingCH().on("memory_id) IN", [linked]).on("FROM loom.memory FINAL", [])
@@ -772,7 +774,8 @@ async def test_a_linked_row_is_read_with_the_whole_only_filter_bound(
 
     async def one_link(*a: Any, **k: Any) -> list[dict[str, Any]]:
         link = {"memory_id": "m-linked", "code_namespace": "code-widgets", "state": "fresh"}
-        return [link | {"namespace": "code-widgets"}]
+        writer = {"agent": "alice", "user_id": "-", "session_id": "-"}
+        return [link | writer | {"namespace": "code-widgets", "memory_key": "design/linked"}]
 
     async def current(org: str, links: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return links
@@ -791,7 +794,10 @@ async def test_a_linked_row_is_read_with_the_whole_only_filter_bound(
     )
     (stmt,) = ch.statements("memory_id) IN")
     assert stmt.params["whole_only"] == 1
-    assert stmt.params["linked"] == [("code-widgets", "m-linked")]
+    # the stored row the link was made from: its name, writer and id
+    assert stmt.params["linked"] == [
+        ("code-widgets", "alice", "-", "-", "design/linked", "m-linked")
+    ]
     assert "(memory_type = 'decision' OR hasAny(tags, ['decision', 'constraint']))" in stmt.sql
     assert [(r["memory_key"], r["code_state"]) for r in read.served] == [("design/linked", "fresh")]
 
@@ -864,6 +870,8 @@ async def test_a_typed_untagged_or_conflicted_decision_is_read_and_checked(
         "pinned": 0,
         "status_text": status,
         "agent": "alice",
+        "user_id": "-",
+        "session_id": "-",
         "matched_files": ["src/a.cpp"],
     }
     ch = RecordingCH().on("FROM loom.memory FINAL", [row])

@@ -42,9 +42,9 @@ def _memory(key: str, text: str, *, tags: list[str], files: list[str] | None = N
 
 
 def _link(memory: dict, name: str, state: str, cns: str = "code-a") -> dict:
-    """A link made from `memory`, stored under the name its row lives in."""
+    """A link made from `memory`, stored under the name its row lives in with its writer."""
     return {
-        "namespace": memory["namespace"],
+        **{c: memory[c] for c in ("namespace", "agent", "user_id", "session_id", "memory_key")},
         "mid": memory["mid"],
         "code_namespace": cns,
         "qualified_name": name,
@@ -334,6 +334,10 @@ async def test_link_states_are_the_live_links_of_the_memories_asked_for() -> Non
     ]
     assert set(got[0]) == {
         "namespace",
+        "agent",
+        "user_id",
+        "session_id",
+        "memory_key",
         "mid",
         "code_namespace",
         "qualified_name",
