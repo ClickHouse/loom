@@ -505,13 +505,15 @@ async def repos_of_namespaces(
     not the caller reads the repository: the first `limit` by id, so a cut list is the
     same at every read. A record holds no label column and is stored under the name its
     document is, a labelled one's under the target's shadow, so the records are read
-    under every name the request's label scope reads (`label_scope.key_sql`) and, for a
-    scope that leaves rows out, only those of the documents its condition admits: no
-    repository, nor the cut, depends on a document the caller cannot read. That read of
-    the documents is bounded by the addresses of the records scoped to a repository.
-    Both reads take the rows of a hidden document in the granules they read, so the
-    request's store figures are decided by the scope and the org before the statement
-    (`request_work.decided_scope`), whatever it finds."""
+    under every name the request's label scope reads (`label_scope.key_sql`), and only
+    those of a live document its condition admits at their namespace and address, under a
+    scope that keeps every row too: the record a document left where it was deleted or
+    moved into the shadow, which stays live until that tombstone's effects tombstone it,
+    names no repository, so no repository, nor the cut, depends on a document the caller
+    cannot read. That read of the documents is bounded by the addresses of the records
+    scoped to a repository. Both reads take the rows of a hidden document in the granules
+    they read, so the request's store figures are decided by the scope and the org before
+    the statement (`request_work.decided_scope`), whatever it finds."""
     if not namespaces:
         return []
     scope = await request_work.decided_scope(org, namespaces)
@@ -520,16 +522,14 @@ async def repos_of_namespaces(
         f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}"
         " AND tombstoned_at IS NULL AND notEmpty(repo_ids)"
     )
-    admitted = ""
-    if not scope.plain:
-        admits = label_scope.namespaces_sql(scope, params, prefix="rd")
-        admitted = (
-            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
-            f" FINAL WHERE org = {{org:String}} AND {admits} AND (namespace, source_uri) IN"
-            f" (SELECT namespace, source_uri {scoped}))"
-        )
+    admits = label_scope.namespaces_sql(scope, params, prefix="rd")
+    live = (
+        " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+        f" FINAL WHERE org = {{org:String}} AND {admits} AND superseded_at IS NULL"
+        f" AND (namespace, source_uri) IN (SELECT namespace, source_uri {scoped}))"
+    )
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id {scoped}{admitted}"
+        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id {scoped}{live}"
         " ORDER BY repo_id LIMIT {limit:UInt32}",
         params,
     )
@@ -790,16 +790,18 @@ async def unresolved_links(
     namespace: str,
     *,
     links_since: int,
-    after: tuple[str, int] | None,
+    after: tuple[str, str, int] | None,
     limit: int,
     source_uri: str = "",
     ch: _CHClient | None = None,
 ) -> list[MdLinkRow]:
     """The links of current records (at `links_since` or later) into their own namespace
     whose address and second address are both no live document, after `after` (source_uri,
-    ordinal) in that order, at most `limit`. The anti-join runs in ClickHouse; a one-user
-    document exists for every reader of the namespace, as knowledge.get serves it."""
-    since = f" AND {after_key_sql(('p.source_uri', 'i'), ('String', 'UInt32'))}" if after else ""
+    the name that stores the record, ordinal) in that order, at most `limit`. The anti-join
+    runs in ClickHouse; a one-user document exists for every reader of the namespace, as
+    knowledge.get serves it."""
+    by, types = ("p.source_uri", "p.namespace", "i"), ("String", "String", "UInt32")
+    since = f" AND {after_key_sql(by, types)}" if after else ""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -816,7 +818,7 @@ async def unresolved_links(
     rows = await (ch or _default_client()).query_all(
         f"""{_links_of_live(source_uri, _OWN_NAMESPACE, scoped)} AND l.target_uri NOT IN ({live})
           AND (l.alt_uri = '' OR l.alt_uri NOT IN ({live})){since}
-        ORDER BY uri, ordinal, namespace
+        ORDER BY uri, namespace, ordinal
         LIMIT {{limit:UInt32}}
         """,
         params,
@@ -834,8 +836,8 @@ async def cross_links(
     ch: _CHClient | None = None,
 ) -> list[MdLinkRow]:
     """The links of current records (at `links_since` or later) into other namespaces, in
-    (source_uri, ordinal) order, at most `limit`: whether each target exists for the caller
-    is decided by its reader."""
+    (source_uri, the name that stores the record, ordinal) order, at most `limit`: whether
+    each target exists for the caller is decided by its reader."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -846,7 +848,7 @@ async def cross_links(
     scoped = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""{_links_of_live(source_uri, f"NOT ({_OWN_NAMESPACE})", scoped)}
-        ORDER BY uri, ordinal, namespace
+        ORDER BY uri, namespace, ordinal
         LIMIT {{limit:UInt32}}
         """,
         params,

@@ -1584,12 +1584,15 @@ under both, and a decision mark of one of the repository's own documents
 check states of the repositories a stale list names whatever its rows. These are `repo`
 when the list names one, else the repositories that the live parse records of its
 namespaces are scoped to (`document_parses.repos_of_namespaces`, at most 200). A record
-counts only when the caller's label scope admits its document. `marks_read.page_checks`
-keeps a repository the caller reads with every field, and one they cannot read only when a
-served row's open code marks or tracking sections name it, with its state and reason alone.
-A scope alone never puts an unreadable repository in `checked`, so it answers as an unknown
-one does (`test_check_lists_answer_alike_for_unknown_and_unreadable_repositories`). A list
-with no rows answers `checked` too: a server that cannot check a repository never reads as
+counts only at a live document the caller's label scope admits, under a scope that keeps
+every row too, so the record a document left where it was deleted or moved into the
+shadow, live until that tombstone's effects tombstone it, names no repository.
+`marks_read.page_checks` keeps a repository the caller reads with every field, and one
+they cannot read only when a served row's open code marks or tracking sections name it,
+with its state and reason alone. A scope alone never puts an unreadable repository in
+`checked`, so it answers as an unknown one does
+(`test_check_lists_answer_alike_for_unknown_and_unreadable_repositories`). A list with
+no rows answers `checked` too: a server that cannot check a repository never reads as
 one with nothing stale. A marks read that fails serves the rows with empty `marks` and
 `tracks_code_in` and notes `marks_unread`; it never fails the list.
 
@@ -1706,14 +1709,14 @@ model, so a re-run after the fixes finds nothing.
 
 | Rule                      | Reads                                                                                                                                                                             | A place                                                                     |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `anchor_broken`           | `document_anchors.broken`: live, unmuted anchors `missing` or `unresolved` of the documents the caller is served, by the code namespaces of the repositories the records name     | `(source_uri, anchor_key)`, the anchor as declared and its state            |
-| `anchor_invalid`          | `document_parses.warned`: the current record's `anchor_warnings` of the four codes a write could not use                                                                          | `(source_uri, index)`, the warning's sentence and section                   |
-| `document_link_broken`    | `document_parses.unresolved_links` (own namespace, the anti-join in ClickHouse) and `cross_links` (other namespaces, checked through `link_targets` and `served_live_at`)         | `(source_uri, ordinal)`, the link as written and its line                   |
+| `anchor_broken`           | `document_anchors.broken`: live, unmuted anchors `missing` or `unresolved` of the documents the caller is served, by the code namespaces of the repositories the records name     | `(source_uri, namespace, anchor_key)`, the anchor as declared and its state |
+| `anchor_invalid`          | `document_parses.warned`: the current record's `anchor_warnings` of the four codes a write could not use                                                                          | `(source_uri, namespace, index)`, the warning's sentence and section        |
+| `document_link_broken`    | `document_parses.unresolved_links` (own namespace, the anti-join in ClickHouse) and `cross_links` (other namespaces, checked through `link_targets` and `served_live_at`)         | `(source_uri, namespace, ordinal)`, the link as written and its line        |
 | `derived_from_gone`       | `document_links.derived_sources`: the `derived_from` edges of the documents the caller is served, each source judged for the caller as a link target                              | `(source_uri, edge_id)`, the source's state as served, never its address    |
 | `anchor_precision_low`    | `document_marks.precision_counts`: one repository's closed code parts over 30 days the caller is served, in the namespaces it reads                                               | none; `repositories` lists each low channel or change kind                  |
 | `near_duplicate_sections` | `near_duplicates.section_counts`, `section_spans`, `section_vectors_page` and `section_vectors` over the live chunks under the server's model; `document_parses.identical_bodies` | `(group, source_uri, section key)`, the section it repeats and their cosine |
-| `document_over_budget`    | `document_parses.over_budget`: current records at `BYTES_SINCE_PARSE_VERSION` over a budget, of documents neither ingested nor converted                                          | `(source_uri, 0)`, the size and the budget                                  |
-| `section_over_budget`     | the same read                                                                                                                                                                     | `(source_uri, index + 1)`, the section's size and the budget                |
+| `document_over_budget`    | `document_parses.over_budget`: current records at `BYTES_SINCE_PARSE_VERSION` over a budget, of documents neither ingested nor converted                                          | `(source_uri, namespace, 0)`, the size and the budget                       |
+| `section_over_budget`     | the same read                                                                                                                                                                     | `(source_uri, namespace, index + 1)`, the section's size and the budget     |
 
 `anchor_broken` leaves out an anchor whose reason is `repository_unknown` or
 `no_repository_scope` (`anchor_invalid` reports the declaration) and one in a repository
@@ -1729,13 +1732,15 @@ a removal the caller does not hold, one of a shadow set it does not read, and th
 tombstone a labelled write left under the namespace when it moved the document into the
 shadow, whose anchors can stay at the address, give no finding, count, place or
 `skipped` line. A place is named from the record of the name that stores it
-(`Place.namespace`), a labelled document's in the shadow. A source a served document was
-built from is judged as a link target is (`_served_targets`): one the caller is served
-live gives no place, one it is served deleted reads as deleted, and any other, a source
-hidden from the caller whatever its state or a scrubbed edge, reads as no longer
-available. Each read decides the request's store figures by the caller's scope before
-its statement, and what it sends depends on that scope alone
-([labels](labels.md#reading-labelled-rows)).
+(`Place.namespace`), a labelled document's in the shadow, and a place's key holds that
+name, so a kept pair's two records at one address keep their places apart on every page.
+A source a served document was built from is judged as a link target is
+(`_served_targets`), both halves from ClickHouse's rows (`documents.served_live_at`,
+`served_deleted_at`): one the caller is served live gives no place, one it is served
+deleted reads as deleted, and any other, a source hidden from the caller whatever its
+state or a scrubbed edge, reads as no longer available. Each read decides the request's
+store figures by the caller's scope before its statement, and what it sends depends on
+that scope alone ([labels](labels.md#reading-labelled-rows)).
 
 **Links.** Parse version 8 refreshes the stored links of unchanged documents on the
 regular reconciliation pass once the decision links gate is open. During a rolling
@@ -1747,8 +1752,9 @@ A parse stores the Markdown links of the text in the record's `md_links`
 that opens one included), code spans and comments (over the lines of one paragraph too)
 and the passages the original hid ([hidden text](#hidden-text)), at most 500, each with
 its section key, line, target as written and one or two addresses; a text with more sets
-`md_links_cut`. A link's key is its ordinal in `md_links`, its place in the text, so the
-same link twice on a line is two places and a long target never lengthens a cursor. A
+`md_links_cut`. A link's key is the name that stores its record and its ordinal in
+`md_links`, its place in the text, so the same link twice on a line is two places and
+a long target never lengthens a cursor. A
 repository document's relative link to a Markdown file is the file's document address
 (`repo-doc:<id>:<path>`); a Loom page's relative link holds at the path resolved against
 the page's folder or at the path as written, and a page whose address has a host

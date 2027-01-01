@@ -507,7 +507,7 @@ async def broken(
     namespace: str,
     *,
     code_namespaces: Sequence[str],
-    after: tuple[str, str] | None,
+    after: tuple[str, str, str] | None,
     limit: int,
     source_uri: str = "",
     ch: _CHClient | None = None,
@@ -516,8 +516,9 @@ async def broken(
     scope serves, under its name and the shadow sets the scope reads (`_served`), that
     resolve to nothing at the indexed head (missing, or unresolved by a name with no
     definition or several, or by a target several repositories hold: repo_id ''), after
-    `after` (source_uri, anchor_key) in that order, at most `limit`, each with the
-    `namespace` of the document that holds it. Read by repository (`code_namespaces`, ''
+    `after` (source_uri, namespace, anchor_key) in that order, at most `limit`, each with
+    the `namespace` of the document that holds it, so a kept pair's two documents at one
+    address keep their anchors apart. Read by repository (`code_namespaces`, ''
     for rows that found none), one key-prefix range each; with `source_uri`, the one
     document's rows through the `source_uri` bloom index."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
@@ -536,10 +537,11 @@ async def broken(
         where = f"org = {{org:String}} AND code_namespace IN {{cns:Array(String)}} AND {names}"
     else:
         return []
-    since = f" AND {after_key_sql(('source_uri', 'anchor_key'), ('String',) * 2)}" if after else ""
+    by = ("source_uri", "namespace", "anchor_key")
+    since = f" AND {after_key_sql(by, ('String',) * 3)}" if after else ""
     return await (ch or _default_client()).query_all(
         "SELECT namespace, source_uri, anchor_key, section_key, section_path, channel, kind,"
         f" declared, state, reason, repo_id FROM {TABLE} FINAL WHERE {where} AND {_BROKEN}"
-        f"{served}{since} ORDER BY source_uri, anchor_key, namespace LIMIT {{limit:UInt32}}",
+        f"{served}{since} ORDER BY source_uri, namespace, anchor_key LIMIT {{limit:UInt32}}",
         params,
     )

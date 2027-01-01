@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
@@ -15,6 +15,7 @@ import pytest
 from server.code.app.repo_scope import Repository
 from server.code.domain.index.repo_documents import KIND_TAG
 from server.code.domain.index.repos import RegistryUnread
+from server.core import naming
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import copy_freshness, marks_read
 from server.knowledge.app import document_checks as dc
@@ -148,14 +149,15 @@ class World:
         self.near = NearDuplicates()
         self.repo_ids: list[str] = []
         self.anchors: list[dict[str, Any]] = []
-        self.warned: list[tuple[str, str]] = []
+        self.warned: list[tuple[str, ...]] = []  # (source_uri, warnings), or with the name first
         self.own: list[MdLinkRow] = []
         self.cross: list[MdLinkRow] = []
         self.present: set[str] = set()
         self.reached: set[tuple[str, str]] = set()  # the targets in a namespace the caller reads
+        self.unreached: set[str] = set()  # source namespaces the caller cannot read
         self.live: set[tuple[str, str]] = set()  # the targets a served document is at
         # (document, edge id, its source to the caller: deleted, gone or scrubbed); each
-        # source is `_source(edge id)`, in a namespace the caller reads
+        # source is `_source(edge id)`, in a namespace the caller reads unless `unreached`
         self.gone: list[tuple[str, str, str]] = []
         self.sections: dict[str, list[SectionCol]] = {}
         self.reads = {REPO.code_namespace: True}
@@ -175,7 +177,9 @@ class World:
             self._read(
                 "broken",
                 lambda *_, after, limit, **__: _after(
-                    self.anchors, after, lambda r: (r["source_uri"], r["anchor_key"])
+                    self.anchors,
+                    after,
+                    lambda r: (r["source_uri"], r.get("namespace", NS), r["anchor_key"]),
                 )[:limit],
             ),
         )
@@ -185,7 +189,9 @@ class World:
             self._read(
                 "warned",
                 lambda *_, after_uri, limit, **__: [
-                    (NS, *w) for w in self.warned if w[0] >= after_uri
+                    w if len(w) == 3 else (NS, *w)
+                    for w in self.warned
+                    if (w[1] if len(w) == 3 else w[0]) >= after_uri
                 ][:limit],
             ),
         )
@@ -195,7 +201,7 @@ class World:
             self._read(
                 "unresolved_links",
                 lambda *_, after, limit, **__: _after(
-                    self.own, after, lambda r: (r["source_uri"], r["ordinal"])
+                    self.own, after, lambda r: (r["source_uri"], r["namespace"], r["ordinal"])
                 )[:limit],
             ),
         )
@@ -210,7 +216,11 @@ class World:
             "in_reach",
             self._read(
                 "in_reach",
-                lambda _org, targets: {t for t in targets if t in self.reached or t[0] == SRC},
+                lambda _org, targets: {
+                    t
+                    for t in targets
+                    if t in self.reached or (t[0] == SRC and SRC not in self.unreached)
+                },
             ),
         )
         p(
@@ -220,10 +230,10 @@ class World:
         )
         p(
             dc,
-            "admitted_at",
+            "served_deleted_at",
             self._read(
-                "admitted_at",
-                lambda _org, addresses: set(addresses) & self._sources("deleted"),
+                "served_deleted_at",
+                lambda _org, targets: set(targets) & self._sources("deleted"),
             ),
         )
         p(
@@ -449,6 +459,23 @@ async def test_derived_from_gone_names_no_source(world: World) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_source_in_a_namespace_the_caller_cannot_read_is_no_longer_available(
+    world: World,
+) -> None:
+    """Fails when a source outside the caller's reach is judged by what it holds, which
+    reads a deleted one as deleted and gives a live one no place, or reaches a read."""
+    world.unreached = {SRC}
+    world.gone = [("a.md", "11", "deleted"), ("a.md", "12", "live")]
+    world.live = {_source("12")}
+    (f,) = (await _run(["derived_from_gone"])).findings
+    gone = "a source it was built from is no longer available"
+    assert [s.detail for s in f.sections] == [gone, gone]
+    for read in ("served_live_at", "served_deleted_at"):
+        [((_, targets), _)] = world.calls[read]
+        assert targets == set()
+
+
+@pytest.mark.asyncio
 async def test_unreadable_and_missing_cross_namespace_targets_read_alike(world: World) -> None:
     world.cross = [
         _link("a.md", 1, "knowledge:team/live.md", ns="team", target="live.md"),
@@ -626,6 +653,50 @@ async def test_links_page_one_at_a_time_to_the_end_whatever_their_targets(world:
             break
         after = dc.after_key("document_link_broken", f.next_sample_cursor)
     assert lines == [1, 1, 2] and f.next_sample_cursor is None
+
+
+SHADOW = naming.shadow_of(NS)
+BAD = {"code": "bad_syntax", "declared": "x", "channel": "", "section": "", "detail": ""}
+# One kept pair's places of each rule, the document under the namespace and its copy the
+# caller keeps in the shadow at one address, each place at the same position.
+KEPT_PAIRS: dict[str, Callable[[World], None]] = {
+    "anchor_broken": lambda w: setattr(
+        w, "anchors", [_anchor("k.md", "k1"), _anchor("k.md", "k1", namespace=SHADOW)]
+    ),
+    "anchor_invalid": lambda w: setattr(
+        w, "warned", [(ns, "k.md", json.dumps([BAD])) for ns in (NS, SHADOW)]
+    ),
+    "document_link_broken": lambda w: setattr(
+        w, "own", [{**_link("k.md", 1, "gone.md"), "namespace": ns} for ns in (NS, SHADOW)]
+    ),
+    "document_over_budget": lambda w: setattr(
+        w, "over", [_over("k.md", 90_000, namespace=ns) for ns in (NS, SHADOW)]
+    ),
+    "section_over_budget": lambda w: setattr(
+        w,
+        "over",
+        [_over("k.md", 100, [("k1", ["S"], 9_000, 0)], namespace=ns) for ns in (NS, SHADOW)],
+    ),
+}
+
+
+@pytest.mark.parametrize("code", KEPT_PAIRS)
+@pytest.mark.asyncio
+async def test_a_kept_pairs_places_page_apart_one_at_a_time(world: World, code: str) -> None:
+    """A place's key holds the name that stores its record: fails when the pair's two
+    places at one position share a key, so one merges into the other or a page that ends
+    between them drops the second."""
+    KEPT_PAIRS[code](world)
+    names: list[str] = []
+    after = None
+    for _ in range(3):
+        (f,) = (await _run([code], sample_limit=1, after=after)).findings
+        names += [s.source_uri for s in f.sections]
+        assert f.count == 1
+        if f.next_sample_cursor is None:
+            break
+        after = dc.after_key(code, f.next_sample_cursor)
+    assert names == ["k.md", "k.md"] and f.next_sample_cursor is None
 
 
 @pytest.mark.asyncio
@@ -830,18 +901,17 @@ async def test_the_mark_namespaces_are_read_once_for_a_report(world: World) -> N
 
 
 def test_a_cursor_of_another_rule_or_key_shape_is_refused() -> None:
-    with pytest.raises(check_rules.CursorError):
-        dc.after_key("anchor_invalid", check_rules.encode_cursor("anchor_invalid", 1, ("a", "b")))
+    """A key without the name that stores its record, as a build before served, is
+    refused as a cursor of another finding."""
+    for key in (("a", "b"), ("a", 2), ("a", 2, NS)):
+        with pytest.raises(check_rules.CursorError):
+            dc.after_key("anchor_invalid", check_rules.encode_cursor("anchor_invalid", 1, key))
     with pytest.raises(check_rules.CursorError):
         dc.after_key(
             "anchor_precision_low", check_rules.encode_cursor("anchor_precision_low", 1, ())
         )
-    assert dc.after_key(
-        "anchor_invalid", check_rules.encode_cursor("anchor_invalid", 1, ("a", 2))
-    ) == (
-        "a",
-        2,
-    )
+    cursor = check_rules.encode_cursor("anchor_invalid", 1, ("a", NS, 2))
+    assert dc.after_key("anchor_invalid", cursor) == ("a", NS, 2)
 
 
 @pytest.mark.asyncio

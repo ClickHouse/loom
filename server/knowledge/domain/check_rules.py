@@ -113,9 +113,11 @@ class Place:
     line: int = 0
     group: int = 0  # near_duplicate_sections: places of one group are near-identical
     boilerplate: bool = False  # the group is shared boilerplate: listed, never counted
-    # the name that stores the record `section_key` is named through, set by every place
-    # named through one: the report's namespace, or its derived shadow for a labelled
-    # document's place
+    # the name that stores the place's record: the report's namespace, or its derived
+    # shadow for a labelled document's place. Set by every rule whose places come from a
+    # record, and part of their key, so a kept pair's two records at one address keep their
+    # places apart; `section_key` is named through that record, and a place that carries
+    # its section in `address` (anchor_invalid) sets it only to keep the pair apart
     namespace: str = ""
 
 

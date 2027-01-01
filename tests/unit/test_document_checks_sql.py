@@ -137,7 +137,7 @@ async def test_broken_anchors_exclude_muted_pending_and_repository_unknown(ch: K
         "acme", "docs", code_namespaces=["acme-app"], after=None, limit=10, ch=ch
     )
     assert [r["repo_id"] for r in rows] == ["a1b2c3d4e5", ""]
-    assert await keys(after=("a.md", "k1")) == [("a.md", "k2")]
+    assert await keys(after=("a.md", "docs", "k1")) == [("a.md", "k2")]
     assert await keys(code_namespaces=["acme-other"]) == [("c.md", "k9")]
     # one document's rows, whatever their repository
     assert await keys(code_namespaces=[], source_uri="c.md") == [("c.md", "k9")]
@@ -189,8 +189,8 @@ async def test_unresolved_links_honour_the_alt_address_and_one_user_documents(
         ("guide/intro.md", 8, 5, "knowledge:docs/none.md"),
     ]
     assert await own() == broken
-    assert await own(("guide/intro.md", 3)) == broken[1:]
-    assert await own(("guide/intro.md", 7)) == broken[3:]
+    assert await own(("guide/intro.md", "docs", 3)) == broken[1:]
+    assert await own(("guide/intro.md", "docs", 7)) == broken[3:]
     assert await own(source_uri="guide/intro.md") == broken
     assert await own(source_uri="top.md") == []
     cross = await parses.cross_links("acme", "docs", links_since=LINKS, limit=10, ch=ch)  # type: ignore[arg-type]

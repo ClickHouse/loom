@@ -1830,11 +1830,13 @@ document moved into a set the caller reads holds the link. The withheld-copy che
 the same targets, those in a namespace the caller reads, under the caller's scope of
 each, and a withheld copy among them, one in a shadow set included, is left out of that
 answer. A source a document was built from (`document_links.derived_sources`) is judged
-the same way, so a hidden source reads as no longer available whatever its stored state,
-and one the caller is served deleted as deleted. A place is named from the record of the
-name that stores it. Each read decides the request's store figures by the scope first
-(`request_work.decided_scope`), and binds only the names the scope reads, so what it
-sends follows the scope and never what the addresses hold.
+the same way, its deleted half from ClickHouse's rows too
+(`documents.served_deleted_at`), so a hidden source reads as no longer available
+whatever its stored state, and one the caller is served deleted as deleted. A place is
+named from the record of the name that stores it, and its key holds that name. Each read
+decides the request's store figures by the scope first (`request_work.decided_scope`),
+and binds only the names the scope reads, so what it sends follows the scope and never
+what the addresses hold.
 
 Each other table that stores a shadow's rows beside its target's sorts them the same way,
 under a key that starts with `(org, namespace)`: the documents with their chunks, copies,
@@ -9338,11 +9340,13 @@ tombstoned one included.
   (`document_marks.served_open_rows`); it matches protection rules, `protected_prefix` and
   the items under stewardship of a stale or `mine` list by the document's target. The
   repositories a stale list, an inspection's anchor and repository totals and the document
-  check read as a namespace's scope are those of the live parse records of the documents
-  the condition admits under either name (`document_parses.repos_of_namespaces`), so a
-  hidden document names no repository and takes no place of the cut. `exclude_replaced`
-  leaves out a document under either name that a live replaces edge names by the name it
-  is stored under, as a get's `replaced_by` matches it, and counts only an edge whose
+  check read as a namespace's scope are those of the live parse records of the live
+  documents the condition admits under either name, under a scope that keeps every row
+  too (`document_parses.repos_of_namespaces`), so a hidden document, and the record a
+  document left where it was deleted or moved into the shadow, name no repository and
+  take no place of the cut. `exclude_replaced` leaves out a document under either name
+  that a live replaces edge names by the name it is stored under, as a get's
+  `replaced_by` matches it, and counts only an edge whose
   declaring document no label hides from the caller: one the condition admits, or a plain
   document of another namespace that carries no removal entry, which a get names
   `readable: false` to a caller without a grant there. A document of another namespace's

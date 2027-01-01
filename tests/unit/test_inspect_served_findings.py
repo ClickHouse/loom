@@ -22,14 +22,21 @@ from typing import Any
 import pytest
 
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import label_scope, naming, request_work
+from server.code.app.repo_scope import Repository
+from server.core import label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.app import copy_freshness, link_targets, marks_read
 from server.knowledge.app import document_checks as dc
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.check_rules import LINKS_SINCE_PARSE_VERSION as LINKS
 from server.knowledge.domain.sources import source_tag
-from server.knowledge.store import document_anchors, document_links, document_parses, documents
+from server.knowledge.store import (
+    document_anchors,
+    document_links,
+    document_parses,
+    documents,
+    pg_documents,
+)
 from server.knowledge.store.document_parses import ParseCoverage
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl
 from tests.unit.withheld_copies import SOURCE_ID, withhold
@@ -37,9 +44,12 @@ from tests.unit.withheld_copies import SOURCE_ID, withhold
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 ORG, NS, TEAM = "acme", "docs", "team"
+SECRET = "secret"  # a namespace the caller cannot read
 SHADOW, TEAM_SHADOW = naming.shadow_of(NS), naming.shadow_of(TEAM)
 READ, HIDDEN = 7, 9  # a shadow's label set the caller reads, and one it does not
 REMOVAL = "fin#0:default_label"  # a removal entry of a target the caller does not hold
+# A configured repository that only the record a moved document left names.
+MOVED_REPO = Repository("0123456789", "acme/moved", "moved-code")
 CODES = ("anchor_broken", "anchor_invalid", "document_link_broken")
 WARNING = [{"code": "bad_syntax", "declared": "x", "channel": "", "section": "", "detail": ""}]
 # (section_key, line, raw, target_namespace, target_uri, alt_uri): a link to no document of
@@ -54,8 +64,9 @@ LINKS_OF = [
 def scoped(monkeypatch: pytest.MonkeyPatch) -> None:
     """The request's scope, as the real loader builds it: each target's readable shadow
     set, and its removal the caller does not hold; a shadow named as a target is read
-    plain. The caller reads NS and TEAM: the reach check (`link_targets.in_reach`) and the
-    withheld-copy filter are the real ones, over a stubbed grant."""
+    plain. The org may hold labelled rows. The caller reads NS and TEAM, not SECRET: the
+    reach check (`link_targets.in_reach`) and the withheld-copy filter are the real ones,
+    over a stubbed grant."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         names = tuple(targets or ())
@@ -70,9 +81,13 @@ def scoped(monkeypatch: pytest.MonkeyPatch) -> None:
     async def reach(org: str, namespace: str, role: Any) -> bool:
         return namespace in (NS, TEAM)
 
+    async def labelled(org: str) -> bool:
+        return True
+
     monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_labels_possible", labelled)
     monkeypatch.setattr(link_targets, "row_reach", reach)
-    monkeypatch.setattr(dc, "repositories_by_id", lambda org: {})
+    monkeypatch.setattr(dc, "repositories_by_id", lambda org: {MOVED_REPO.repo_id: MOVED_REPO})
 
 
 def _doc(
@@ -109,31 +124,37 @@ def _record(
     heading: str = "Setup",
     links: Sequence[tuple[Any, ...]] = (),
     warned_in: str = "",
+    repo: str = "",
 ) -> str:
     """A parse record current for the document at the address, with an anchor warning (in
-    the section `warned_in`), one section under `heading` and two links (`links`, when
-    given)."""
+    the section `warned_in`), one section under `heading`, two links (`links`, when
+    given) and scoped to the repository `repo`, when given."""
     sections = [("s", ["Guide", heading], 1, 2, 0, 90, "h", "", "", "")]
     warnings = [{**WARNING[0], "section": warned_in}]
     return (
         "INSERT INTO loom.document_parses (org, namespace, source_uri, doc_version,"
-        " content_sha256, parse_version, md_links, anchor_warnings, sections, version) VALUES"
-        f" ('{ORG}', '{namespace}', '{uri}', 1, 'h-{uri}', {LINKS}, {list(links or LINKS_OF)},"
-        f" '{json.dumps(warnings)}', {sections}, 1)"
+        " content_sha256, parse_version, md_links, anchor_warnings, sections, repo_ids,"
+        f" version) VALUES ('{ORG}', '{namespace}', '{uri}', 1, 'h-{uri}', {LINKS},"
+        f" {list(links or LINKS_OF)}, '{json.dumps(warnings)}', {sections},"
+        f" {[repo] if repo else []}, 1)"
     )
 
 
-def _checked(namespace: str, uri: str) -> list[str]:
-    """What the check reports of a document at the address: its parse record (`_record`)
-    and a broken anchor that found no repository."""
-    return [
-        _record(namespace, uri),
+def _anchor(namespace: str, uri: str) -> str:
+    """A broken anchor of the document at the address that found no repository."""
+    return (
         "INSERT INTO loom.document_anchors (org, code_namespace, path, qualified_name,"
         " namespace, source_uri, anchor_key, section_key, section_path, channel, kind,"
         " declared, state, tracks, version) VALUES"
         f" ('{ORG}', '', '', 'gone', '{namespace}', '{uri}', 'k1', 's', ['Guide', 'Setup'],"
-        " 'inline', 'symbol', 'gone', 'missing', 1, 1)",
-    ]
+        " 'inline', 'symbol', 'gone', 'missing', 1, 1)"
+    )
+
+
+def _checked(namespace: str, uri: str, repo: str = "") -> list[str]:
+    """What the check reports of a document at the address: its parse record (`_record`,
+    scoped to `repo` when given) and a broken anchor that found no repository."""
+    return [_record(namespace, uri, repo=repo), _anchor(namespace, uri)]
 
 
 SERVED = [
@@ -149,10 +170,10 @@ HIDDEN_DOCS = [
     *_checked(SHADOW, "c.md"),
     _doc(NS, "d.md", removed=[REMOVAL]),
     *_checked(NS, "d.md"),
-    # moved into a set the caller does not read: its anchors and record stay at the
-    # address under the target
+    # moved into a set the caller does not read: its anchors and record, which names a
+    # repository no served document's does, stay at the address under the target
     _moved(NS, "m.md"),
-    *_checked(NS, "m.md"),
+    *_checked(NS, "m.md", repo=MOVED_REPO.repo_id),
     _doc(SHADOW, "m.md", HIDDEN),
     *_checked(SHADOW, "m.md"),
 ]
@@ -251,7 +272,7 @@ PLAIN_HIDDEN = {
     "a document in the shadow": [_doc(SHADOW, "c.md", READ), *_checked(SHADOW, "c.md")],
     "a document moved into the shadow": [
         _moved(NS, "m.md"),
-        *_checked(NS, "m.md"),
+        *_checked(NS, "m.md", repo=MOVED_REPO.repo_id),
         _doc(SHADOW, "m.md", READ),
         *_checked(SHADOW, "m.md"),
     ],
@@ -320,73 +341,169 @@ async def test_a_link_to_a_served_document_in_another_namespace_holds(
     assert [raw for _, _, raw in links] == ["link to `gone.md`: no Loom document there"] * 2
 
 
+# A live document under the namespace and a copy of it the caller keeps in the shadow, at
+# one address, each with its own record and a broken anchor under one key.
+KEPT_PAIR = [
+    _doc(NS, "k.md"),
+    _record(NS, "k.md", heading="Own", warned_in="Own"),
+    _anchor(NS, "k.md"),
+    _doc(SHADOW, "k.md", READ),
+    _record(SHADOW, "k.md", heading="Kept", warned_in="Kept"),
+    _anchor(SHADOW, "k.md"),
+]
+
+
 async def test_a_kept_pairs_records_name_their_own_places(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A live document under the namespace and a copy of it the caller keeps in the shadow,
-    at one address, each with its own record: every place of either, an anchor warning's
-    included, is named from its own record. Fails when two places of the pair that share a
-    key take one record's section."""
-    pair = [
-        _doc(NS, "k.md"),
-        _record(NS, "k.md", heading="Own", warned_in="Own"),
-        _doc(SHADOW, "k.md", READ),
-        _record(SHADOW, "k.md", heading="Kept", warned_in="Kept"),
-    ]
-    (report, _) = await _answer(monkeypatch, pair)
+    """Every place of either document of a kept pair, an anchor warning's included, is
+    named from its own record, and its anchor is a place of its own. Fails when two places
+    of the pair that share a position take one record's section, or merge."""
+    (report, _) = await _answer(monkeypatch, KEPT_PAIR)
     places = _places(report)
     assert places["anchor_invalid"] == [
         ("k.md", section, "`x` is not an anchor: ") for section in ("Own", "Kept")
     ]
-    # by ordinal, then by the name that stores the record
-    assert [section for _, section, _ in places["document_link_broken"]] == ["Own", "Kept"] * 2
+    assert [section for _, section, _ in places["anchor_broken"]] == ["Own", "Kept"]
+    # by the name that stores the record, then by ordinal
+    assert [section for _, section, _ in places["document_link_broken"]] == [
+        "Own",
+        "Own",
+        "Kept",
+        "Kept",
+    ]
+
+
+@pytest.mark.parametrize("code", CODES)
+async def test_a_kept_pairs_places_page_one_at_a_time_to_the_end(
+    monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    """Paged one place at a time from each cursor, a kept pair's places are each listed
+    once, the shadow's after the namespace's: fails when a page ending between two places
+    at one position drops the second, as a key or a read's bound without the name that
+    stores the record does."""
+    _on(monkeypatch, LocalCH(*_world(KEPT_PAIR)))
+    listed: list[str] = []
+    after = None
+    for _ in range(6):
+        with request_work.bind(request_work.RequestWork()):
+            out = await dc.run_checks(
+                ORG,
+                NS,
+                codes=[code],
+                sample_limit=1,
+                after=after,
+                named=_named,
+                mark_namespaces=marks_read.MarkNamespaces(ORG, op=dc.SOURCE_OP),
+            )
+        (found,) = out.findings
+        listed += [s.section for s in found.sections]
+        if found.next_sample_cursor is None:
+            break
+        after = dc.after_key(code, found.next_sample_cursor)
+    each = 2 if code == "document_link_broken" else 1
+    assert listed == ["Own"] * each + ["Kept"] * each
 
 
 # A source of NS's `a.md` in TEAM, which a built-from edge names.
 SOURCE = "s.md"
 
 
-def _derived(state: str) -> str:
-    """`a.md`'s built-from edge to SOURCE, with the state an edge stores of its source."""
+def _derived(state: str, namespace: str = TEAM) -> str:
+    """`a.md`'s built-from edge to SOURCE in `namespace`, with the state an edge stores of
+    its source."""
     return (
         "INSERT INTO loom.document_links (org, namespace, source_uri, kind, edge_id,"
         " declared_by, target_namespace, target_uri, state, target_key, version) VALUES"
         f" ('{ORG}', '{NS}', 'a.md', 'derived_from', '00000000-0000-4000-8000-000000000001',"
-        f" 'field', '{TEAM}', '{SOURCE}', '{state}', 5, 1)"
+        f" 'field', '{namespace}', '{SOURCE}', '{state}', 5, 1)"
     )
 
 
-# The source as the caller is served it, or hidden from it, with the edge's stored state.
+# A source hidden from the caller, with the edge's stored state, and the namespace it is
+# in: it reads as a source absent from that namespace.
 HIDDEN_SOURCES = {
-    "absent": [_derived("gone")],
-    "live, carrying a removal": [_derived("live"), _doc(TEAM, SOURCE, removed=[REMOVAL])],
-    "deleted, carrying a removal": [
-        _derived("deleted"),
-        _doc(TEAM, SOURCE, removed=[REMOVAL], deleted=True),
-    ],
-    "live in a shadow set not read": [_derived("live"), _doc(TEAM_SHADOW, SOURCE, HIDDEN)],
-    "deleted in a shadow set not read": [
-        _derived("deleted"),
-        _doc(TEAM_SHADOW, SOURCE, HIDDEN, deleted=True),
-    ],
+    "live, carrying a removal": (
+        TEAM,
+        [_derived("live"), _doc(TEAM, SOURCE, removed=[REMOVAL])],
+    ),
+    "deleted, carrying a removal": (
+        TEAM,
+        [_derived("deleted"), _doc(TEAM, SOURCE, removed=[REMOVAL], deleted=True)],
+    ),
+    "live in a shadow set not read": (
+        TEAM,
+        [_derived("live"), _doc(TEAM_SHADOW, SOURCE, HIDDEN)],
+    ),
+    "deleted in a shadow set not read": (
+        TEAM,
+        [_derived("deleted"), _doc(TEAM_SHADOW, SOURCE, HIDDEN, deleted=True)],
+    ),
+    "moved into a shadow set not read": (
+        TEAM,
+        [_derived("live"), _moved(TEAM, SOURCE), _doc(TEAM_SHADOW, SOURCE, HIDDEN)],
+    ),
+    "live, in a namespace the caller cannot read": (
+        SECRET,
+        [_derived("live", SECRET), _doc(SECRET, SOURCE)],
+    ),
+    "deleted, in a namespace the caller cannot read": (
+        SECRET,
+        [_derived("deleted", SECRET), _doc(SECRET, SOURCE, deleted=True)],
+    ),
 }
 GONE = ("derived_from_gone",)
 
 
-@pytest.mark.parametrize("rows", HIDDEN_SOURCES.values(), ids=HIDDEN_SOURCES.keys())
+@pytest.mark.parametrize(("namespace", "rows"), HIDDEN_SOURCES.values(), ids=HIDDEN_SOURCES.keys())
 async def test_a_source_hidden_from_the_caller_reads_alike_whatever_its_state(
-    monkeypatch: pytest.MonkeyPatch, rows: list[str]
+    monkeypatch: pytest.MonkeyPatch, namespace: str, rows: list[str]
 ) -> None:
-    """A built-from source the caller's labels hide, live or deleted, is no longer
-    available to it, as an absent one is, with the same statements: the check judges
-    each edge's source for its caller, never by the state the edge stores. Fails when a
-    hidden source's state adds, drops or changes a place, or changes what is sent."""
+    """A built-from source the caller's labels hide, or in a namespace it cannot read, live
+    or deleted, is no longer available to it, as an absent one is, with the same
+    statements: the check judges each edge's source for its caller, never by the state the
+    edge stores. Fails when a hidden source's state adds, drops or changes a place, or
+    changes what is sent."""
     linked = [_doc(NS, "a.md")]
-    absent = await _answer(monkeypatch, [*linked, *HIDDEN_SOURCES["absent"]], GONE)
+    absent = await _answer(monkeypatch, [*linked, _derived("gone", namespace)], GONE)
     assert await _answer(monkeypatch, [*linked, *rows], GONE) == absent
     assert _places(absent[0])["derived_from_gone"] == [
         ("a.md", "", "a source it was built from is no longer available")
     ]
+
+
+async def test_a_source_the_postgres_authority_holds_and_clickhouse_does_not_reads_as_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority, a source committed and not yet published to ClickHouse
+    is no longer available, as a link to it is missing: both halves of the judgement read
+    ClickHouse's rows alone, and no committed head is asked. Fails when the deleted half
+    reads the committed heads, which hold the source, and reads it as deleted."""
+    asked: list[tuple[str, Sequence[str]]] = []
+
+    async def heads(
+        org: str, namespace: str, uris: Sequence[str], **_: Any
+    ) -> dict[str, pg_documents.Head]:
+        asked.append((namespace, uris))
+        row = {"source_uri": SOURCE, "version": 1, "superseded_at": None, "label_set_id": 0}
+        return {SOURCE: pg_documents.Head(row, owed=True)} if namespace == TEAM else {}
+
+    async def nothing_owed(*_: Any, **__: Any) -> list[str]:
+        return []
+
+    async def confirmed(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "heads", heads)
+    monkeypatch.setattr(documents, "_moved_owed", nothing_owed)
+    monkeypatch.setattr(documents, "_confirm", confirmed)
+    linked = [_doc(NS, "a.md"), _derived("live")]
+    (report, _) = await _answer(monkeypatch, linked, GONE)
+    assert _places(report)["derived_from_gone"] == [
+        ("a.md", "", "a source it was built from is no longer available")
+    ]
+    assert not asked
 
 
 @pytest.mark.parametrize(

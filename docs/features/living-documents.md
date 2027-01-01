@@ -1293,7 +1293,7 @@ a `detail` and, for a link, its `line`.
 | `anchor_broken`           | An anchor resolving to nothing at the indexed head: a file or glob that matches no file (`missing`), a symbol whose definition is gone (`missing`), or a name with no definition or several (`unresolved`). A muted anchor is left out.         |
 | `anchor_invalid`          | An anchor declaration a write could not use, as it answered it in `anchor_warnings`: `bad_syntax`, `no_repository_scope`, `limit_exceeded` or `repository_unknown`.                                                                             |
 | `document_link_broken`    | A Markdown link to a Loom document that does not exist for you: a relative path in a repository document or a Loom page, or `knowledge:<namespace>/<source_uri>`. A target you cannot read counts as missing. External links are never fetched. |
-| `derived_from_gone`       | A document built from a source that was deleted or is no longer available, until a write drops it from `derived_from`. The source is not named.                                                                                                 |
+| `derived_from_gone`       | A document built from a source that was deleted or is no longer available, until a write drops it from `derived_from`. A source you cannot read counts as no longer available. The source is not named.                                         |
 | `anchor_precision_low`    | A repository where, over 30 days, fewer than half of the closed marks of one anchor channel or one change kind were fixed in the text rather than confirmed. `repositories` names each such kind with the switch that turns it down.            |
 | `near_duplicate_sections` | Sections of different documents whose stored embeddings are near-identical (at or above the embedder's calibrated duplicate threshold, 0.95 when uncalibrated), or whose text is the same. Sections under 400 characters are not compared.      |
 | `document_over_budget`    | A document written as text, or a repository's document, larger than `document_budget_bytes` (32768 by default) in UTF-8 bytes. Ingested files and synced pages are not measured.                                                                |
@@ -1310,9 +1310,10 @@ state, never a code path, commit or author.
 
 Each check covers only the documents your labels serve, under the namespace or in its
 derived shadow: a document hidden from you gives no finding, count or place. A link to
-one, in this namespace or another, counts as missing, and a hidden source a document was
-built from counts as no longer available, whether it is live or deleted. A source you
-are served deleted counts as deleted.
+one, in this namespace or another, counts as missing, and a source a document was built
+from that is hidden from you or in a namespace you cannot read counts as no longer
+available, whether it is live or deleted. A source you are served deleted counts as
+deleted.
 
 `finding: <code>` reports that one check alone, with `sample_limit` places a page;
 `next_sample_cursor` is set while more remain (not with `sample_limit: 0`, nor past a

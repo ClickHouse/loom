@@ -127,6 +127,7 @@ READS: dict[str, frozenset[str]] = {
             "revision_by_ingestion",
             "revision_heads",
             "section_slice",
+            "served_deleted_at",
             "served_live_at",
             "served_tags",
             "set_members",
