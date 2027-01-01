@@ -4155,9 +4155,33 @@ async def _backlinks_evidence_links(client: _SettingsRecorder) -> None:
         assert await evidence_support.key_support_count("acme", "team", "k", ch=client) == 0  # type: ignore[arg-type]
 
 
+async def _operand_sweep_reads(client: _SettingsRecorder) -> None:
+    """The reads the redacted operand sweep decides its walk and its delete by: the next
+    namespace that holds an operand, where none ends the walk, and a page of the walk: its
+    read of a namespace's keys, where a short one ends the namespace, the head read of
+    each key, which says whether the key's head still holds a redacted text, and the
+    count its delete runs on."""
+    from server.memory.store import reads, redaction
+    from server.memory.workers import redacted_operands
+
+    recorder: Any = client
+    await redaction.next_operand_namespace(("", ""), ch=recorder)
+    # A key with a version stored with no content hash: its operands stored with none.
+    key = {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k", "stamped": ["0"]}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(redaction, "_default_client", lambda: recorder)
+        patch.setattr(reads, "_default_client", lambda: recorder)
+        async with _reads_answer(client, [key]):
+            found, deleted = await redacted_operands._swept("acme", "ns", ("", "", "", ""))
+    assert ([held.memory_key for held in found], deleted) == (["k"], 0)
+    assert len(client.sent) == 4  # the namespace, the page's keys, the key's head, the count
+    assert not ch.sequential_reads_active()
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
+    "redacted operand sweep reads": _operand_sweep_reads,
     "decision purge reads": _decision_purge_reads,
     "decision move reads": _decision_move_reads,
     "decision narrowing reads": _decision_narrowing_reads,

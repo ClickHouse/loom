@@ -2179,6 +2179,16 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         facts = R.derived_fact_scrub(key, sha)
         await R.run_scrubs([facts], apply=False, ch=ch)
         await ch.execute(facts.update_sql(), params=facts.params)
+    # The redacted operand sweep: the next namespace that holds operands, a page of its
+    # keys, then the count and the delete of the operands the page names.
+    await R.next_operand_namespace((ORG, NS), ch=ch)
+    await R.redacted_operand_keys(ORG, NS, (AGENT, "u1", "s1", "k1"), ch=ch)
+    page = R.operand_page_scrubs(
+        ORG, NS, [(AGENT, "u1", "s1", "k1", ""), (AGENT, "u1", "s1", "k1", "a" * 64)]
+    )
+    await R.run_scrubs(page, apply=False, ch=ch)
+    for s in page:
+        await ch.execute(s.update_sql(), params=s.params)
     # A redacted kind version's records: the two reads, then each purge and its count. The
     # records with their current fields too, as a narrowing reads them.
     await R.key_versions(key, [_UUID], ch=ch)
@@ -4280,7 +4290,10 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     keys with the default kinds, then the unconfirmed kind with every filter and a cursor,
     its counts alone, the open decisions of departed owners and those whose owner their
     item's list does not admit; then S-Q2's marked keys, with and without a key and a
-    cursor."""
+    cursor, and under the Postgres authority, where it reads no status of `loom.memory`."""
+    from unittest import mock
+
+    from server.core import pg
     from server.memory.domain.review_state import DEFAULT_KINDS
     from server.memory.store import review_queue as store
 
@@ -4316,6 +4329,8 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
     await store.marked_keys(ORG, NS, memory_key="decision:k1", after=marked_after, limit=25, ch=ch)
+    with mock.patch.object(pg, "enabled", return_value=True):
+        await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
 
 
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -2,8 +2,9 @@
 (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#sync-state): `put` writes the
 cursor head alone and refuses members; a batch's `sync_entries` rows are what `members` and
 `entries` read, each key's newest row, an empty member read as gone; a head never written
-reads no member; and `copy_page` copies the heads Postgres does not hold with their members
-onto the shard, keeping one it holds."""
+reads no member; `copy_page` copies the heads Postgres does not hold with their members
+onto the shard, keeping one it holds; and `details` and `get_many`, `pg_cursors`' own reads,
+read the heads `put` writes."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from collections.abc import AsyncIterator
 import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
-from server.core import content_directory, pg
+from server.core import content_directory, pg, pg_cursors
 from server.knowledge.store import shard_sync, shard_writes
 from tests.integration._content_shards import Shards, own_shards
 from tests.integration._resources import unique_org
@@ -107,3 +108,28 @@ async def test_copy_page_copies_new_heads_with_their_members(shards: Shards) -> 
     assert sorted(h.value for h in found) == ["kept-cursor", "new-cursor"]
     assert await shard_sync.members(CONSUMER, org, namespace, "new") == [("m", "y")]
     assert await shard_sync.members(CONSUMER, org, namespace, "kept") == []
+
+
+async def test_details_and_get_many_read_the_heads_put_writes(shards: Shards) -> None:
+    """`details` and `get_many`, which are `pg_cursors`' reads (a head stays in
+    `loom.cursors`), read the heads `put` writes: every head's detail in scope order, none
+    of its members on the shard among them, and each head by key, not one written for
+    another source id."""
+    entry = await _placed(shards, "sync-details")
+    org, namespace = entry.org, entry.namespace
+    source, other = str(uuid.uuid4()), str(uuid.uuid4())
+    members = {"items": {"a": "doc://a"}}
+    await _insert(entry, shard_sync.entry_rows(source, CONSUMER, "wiki", members))
+    await shard_sync.put(
+        org, CONSUMER, namespace, "wiki", shard_sync.Row(source, "c-1", detail='{"pages":1}')
+    )
+    await shard_sync.put(
+        org, CONSUMER, namespace, "drive", shard_sync.Row(other, "c-2", detail='{"pages":2}')
+    )
+    assert (shard_sync.details, shard_sync.get_many) == (pg_cursors.details, pg_cursors.get_many)
+    found = await shard_sync.details(CONSUMER, org, namespace)
+    assert found == ['{"pages":2}', '{"pages":1}']
+    assert await shard_sync.details(CONSUMER, org, "other") == []
+    keys = [(org, namespace, "wiki", source), (org, namespace, "drive", source)]
+    heads = await shard_sync.get_many(CONSUMER, keys)
+    assert heads == [shard_sync.Head(org, namespace, "wiki", "c-1", '{"pages":1}')]

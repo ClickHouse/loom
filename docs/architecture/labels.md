@@ -6319,9 +6319,14 @@ limit among the records its caller reads, which hold those, and past it among ev
 only where it is a withdraw that would reopen the decision (`decision_review._dispatch`),
 which fails closed. Its status there moves only towards `rejected`. Those two reads are sent
 beside the read of every record whatever it holds, so the record reads a review sends depend
-on no record its caller does not read. The trust read answers by id, so a page that lists a
-person's kept version beside the shared row, which keeps that row's id, is read in one call
-per name, side by side, each within the page's bound (`decision_trust.apply_page_trust`). A
+on no record its caller does not read. The trust read answers by id, and one id can name
+two stored rows on a page: a person's kept version beside the shared row, which keeps that
+row's id, and a copy a namespace restored into itself under another agent holds beside its
+original. So every page read of trust fields (`memory.list`, search, the rows
+`context.pack` lists, `memory.for_file`, `memory.stack` and the others) reads one call for
+a page whose ids each name one stored row, plus one for each further stored row of an id,
+by its name and writer, side by side, each within the page's bound
+(`decision_trust.trust_by_row`): each row takes the fields a read of it alone answers. A
 row read without the head's columns, as a `conflicts.list` row is, has its records read
 beside its head, with its own version, and again with its head's only when the head is
 another version. `conflicts.list` fetches each row's value by its name, id and version: each
@@ -9855,8 +9860,8 @@ test fails any function under `server/` that calls `pair_of` without either.
   ([reading labelled rows](#reading-labelled-rows)).
   `namespace.worklist` lists each stored version that waits, so it can list both too, and
   every read beside its ranking keys an item by the name its row is stored in
-  (`Listed.namespace`): its trust fields (`decision_trust.apply_page_trust` reads a page
-  whose id is served under two names in one call per name), its kind state (the head of its
+  (`Listed.namespace`): its trust fields (`decision_trust.trust_by_row` reads one call,
+  plus one for each further stored row of an id), its kind state (the head of its
   whole identity under that name, `reads.kind_state_heads`), its served reads (the ledger's
   reads of the copies of its key stored under that name, `served.by_key_sql` with `by_name`)
   and its changed evidence (the curator's citing rows by id, name and key). A mined decision
@@ -11142,8 +11147,13 @@ the taken ids that a row of `loom.memory` under a key it leaves holds
 keeps a turn only while its newest version is live: a write that stores a memory's id
 under a label that reads its links wider than the label their turns were read under
 retires them (`apart_turns.retire_links_of`), and no reader follows a retired link, so it
-keeps no turn. A row the step leaves is a live link of the shadow or its target by a
-memory that is not a taken one: a fact of the same capture whose label settled otherwise,
+keeps no turn. A link written again in the second its retirement's tombstone is dated
+ties with the tombstone and reads as live (`link_rows.TIE_TO_LIVE`), so it keeps its turn,
+since an erased turn cannot come back. If a merge then keeps the tombstone, the turn is
+left with no live link, and neither the step's census nor a rerun finds it again: an
+erasure that reaches it through the link's memory, by that memory's writer or its label,
+or an erasure of the namespace takes it. A row the step leaves is a live link of the
+shadow or its target by a memory that is not a taken one: a fact of the same capture whose label settled otherwise,
 a key whose newest version the plan leaves, a memory of the target, or a memory whose copy
 has not reached ClickHouse, which under the Postgres authority is published after the
 commit. The taken ids count the keys of the target that the plan takes, since the step

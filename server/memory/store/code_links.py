@@ -9,7 +9,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
-from typing import Any, TypedDict, cast, get_origin, get_type_hints
+from typing import Any, NamedTuple, TypedDict, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
 from server.core import governance_journal, label_scope, naming, pg, pg_registry, request_work
@@ -24,7 +24,14 @@ from server.core.schema import link_queue_view
 from server.core.tombstone_purge import purge_tombstones
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain import code_change
-from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, QueuePosition
+from server.memory.domain.code_link_keys import (
+    IDENTITY,
+    LINK_KEY,
+    LINK_SORT_KEY,
+    REF_KEY,
+    REF_SORT_KEY,
+    QueuePosition,
+)
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import pg_memory
 from server.memory.store.rows import IdentityKey
@@ -165,6 +172,8 @@ async def erasing_orgs(ch: _CHClient, orgs: list[str]) -> set[str]:
     return {str(r["org"]) for r in rows}
 
 
+# A page of links in key order starts after a place and memory (`LINK_KEY`): its cursor
+# names no writer.
 _KEY_COLUMNS = LINK_KEY
 _KEY = ", ".join(LINK_KEY)
 
@@ -179,8 +188,8 @@ _KEY_TYPES = _key_types(LINK_KEY)
 
 # rows a sweep page reads per memory write a pass links: a key-only read
 SWEEP_ROWS_PER_WRITE = 10
-# the sort key of each table the sweep pages through
-_SORT_KEY = {TABLE: LINK_KEY, REFS_TABLE: REF_KEY}
+# each table the sweep pages through: the key its cursor names, and its sort key
+_SWEPT = {TABLE: (LINK_KEY, LINK_SORT_KEY), REFS_TABLE: (REF_KEY, REF_SORT_KEY)}
 
 
 async def sweep_page(
@@ -192,28 +201,31 @@ async def sweep_page(
 ) -> tuple[tuple[str, ...] | None, int]:
     """Drop unlinkable memories' rows and old tombstones among the next `limit` ×
     `SWEEP_ROWS_PER_WRITE` rows of `table` (the links, or the PR and issue refs) after
-    `after`, in the order of its sort key; returns the next page's start (None at the
-    table's end) and the memories."""
+    `after`, in the order of its sort key, less those of the last place and memory
+    (`_whole_places`); returns the next page's start (None at the table's end) and the
+    memories. The tombstones are judged by the whole sort key: a row of each stored
+    memory is its own."""
     ch = ch or _default_client()
     rows_per_page = int(limit) * SWEEP_ROWS_PER_WRITE
-    key = _SORT_KEY[table]
+    key, sort_key = _SWEPT[table]
     columns = ", ".join(key)
     since = f"WHERE {after_key_sql(key, _key_types(key))}" if after else ""
-    rows = await ch.query_all(
+    read = await ch.query_all(
         # memory_id as stored: an alias of that name would be what WHERE and ORDER BY
         # read, a String against the cursor's UUID
-        f"SELECT {columns} FROM {table} {since} ORDER BY {columns} LIMIT {{lim:UInt32}}",
+        f"SELECT {', '.join(sort_key)} FROM {table} {since} "
+        f"ORDER BY {columns} LIMIT {{lim:UInt32}}",
         params={"lim": rows_per_page, **after_key_params(after or ())},
     )
+    rows, last = _whole_places(read, rows_per_page, key)
     by_org: dict[str, set[str]] = defaultdict(set)
     for r in rows:
         by_org[str(r["org"])].add(str(r["memory_id"]))
     with governance_journal.not_journalled("store.derived"):
         dropped = await _drop_unlinkable(ch, by_org, table=table)
-        keys = [tuple(r[c] for c in key) for r in rows]
-        await purge_tombstones(ch, table, tuple(zip(key, _key_types(key), strict=True)), keys)
-    full = len(rows) == rows_per_page
-    last = tuple(str(rows[-1][c]) for c in key) if full else None
+        keys = [tuple(r[c] for c in sort_key) for r in rows]
+        typed = tuple(zip(sort_key, _key_types(sort_key), strict=True))
+        await purge_tombstones(ch, table, typed, keys)
     return last, dropped
 
 
@@ -379,12 +391,14 @@ async def path_hint_links(
 ) -> list[dict[str, Any]]:
     """Current-revision metadata of the links at a definition in the files of one source
     response, with what `code_change.standing` reads, of the memories of `namespaces`, the
-    names their rows live in (a shadow row's links carry the shadow's)."""
+    names their rows live in (a shadow row's links carry the shadow's), each with where its
+    row is stored (`stored_at`)."""
     if not revisions or fitting(revisions) != revisions:
         return []
     return await _path_hint_rows(
         f"""
-        SELECT path, qualified_name, namespace, toString(memory_id) AS mid, inputs_hash,
+        SELECT path, qualified_name, namespace, agent, user_id, session_id, memory_key,
+               toString(memory_id) AS mid, inputs_hash,
                checked_commit, start_line, end_line, state, changed_at, checked_at,
                deps_changed, deps_more
         {_LIVE} AND org = {{org:String}} AND code_namespace = {{trunk:String}}
@@ -432,32 +446,38 @@ async def _held_heads_condition(params: dict[str, Any], org: str, stored: Iterab
 
 
 async def path_hint_heads(
-    org: str, candidates: list[tuple[str, str]], *, until: float
+    org: str, candidates: list[StoredAt], *, until: float
 ) -> list[dict[str, Any]]:
-    """Eligible memory heads for the hint, without reading their values: those of
-    `candidates`, each a (namespace, memory_id) under the name its row lives in, that the
-    request's label scope of their targets serves on loom.memory (a shadow row the caller
-    wrote included), no version an open publication request lets in among them, as the
-    lesson read beside the code answer reads them, holding the request's store figures
-    back by that scope first (`_held_heads_condition`)."""
-    if not candidates or fitting(candidates) != candidates:
+    """Eligible memory heads for the hint, without reading their values: those stored at
+    `candidates` (`stored_at`, under the name each row lives in) that the request's label
+    scope of their targets serves on loom.memory (a shadow row the caller wrote included),
+    no version an open publication request lets in among them, as the lesson read beside
+    the code answer reads them, holding the request's store figures back by that scope
+    first (`_held_heads_condition`). The candidates are bound a slice at a time, each
+    under the field cap (`chunks`): a stored row of user and session ids renders in about
+    170 bytes, so the links a source response may serve can pass one field. No heads when
+    the time runs out before a slice."""
+    if not candidates:
         return []
-    params: dict[str, Any] = {"org": org, "candidates": candidates}
-    names = await _held_heads_condition(params, org, [ns for ns, _ in candidates])
-    return await _path_hint_rows(
-        f"""
-        SELECT namespace, user_id, toString(memory_id) AS mid,
+    params: dict[str, Any] = {"org": org}
+    names = await _held_heads_condition(params, org, [c.namespace for c in candidates])
+    sql = f"""
+        SELECT namespace, agent, user_id, session_id, memory_key, toString(memory_id) AS mid,
                toString(content_sha256) AS sha, tags, files,
                confirmed_at, verified_by, verified_at, verified_sha256
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names}
-          AND (namespace, memory_id) IN {{candidates:Array(Tuple(String, UUID))}}
+          AND (namespace, agent, user_id, session_id, memory_key, memory_id)
+              IN {{candidates:Array(Tuple(String, String, String, String, String, UUID))}}
           AND ({FILE_LISTING_VISIBLE}) AND {served_status_sql()}
         LIMIT {{lim:UInt32}}
-        """,
-        params,
-        until,
-    )
+        """
+    heads: list[dict[str, Any]] = []
+    for part in chunks(candidates):
+        if until <= time.monotonic():
+            return []
+        heads += await _path_hint_rows(sql, params | {"candidates": part}, until)
+    return heads
 
 
 async def for_commits(
@@ -469,9 +489,32 @@ async def for_commits(
 
 
 def key_of(r: LinkRow) -> tuple[str, ...]:
-    """The table's sort key of link `r`."""
+    """The table's sort key of link `r`: its place, its memory's name and id, and the
+    writer of the row it was made from."""
     row = cast(Mapping[str, str], r)
-    return tuple(row[c] for c in _KEY_COLUMNS)
+    return tuple(row[c] for c in LINK_SORT_KEY)
+
+
+def _whole_places[R: Mapping[str, Any]](
+    rows: list[R], limit: int, key: Sequence[str]
+) -> tuple[list[R], tuple[str, ...] | None]:
+    """The rows of a page read `limit` rows in `key` order, less those of its last place
+    and memory, which the next page reads whole, and where that page starts (None at the
+    table's end). The rows of one place and memory, one per writer, share the key a page
+    starts after, so a page that ended among them would pass over the rest. A page of one
+    place and memory alone keeps its rows, and the next starts after it, passing over any
+    more of them until the next round. `LIMIT n WITH TIES` would end a page after them
+    instead, but ClickHouse stops a read in key order early only at a plain `LIMIT`: with
+    ties it reads on toward the table's end."""
+    if len(rows) < int(limit):
+        return rows, None
+    last = tuple(str(rows[-1][c]) for c in key)
+    cut = len(rows)
+    while cut and tuple(str(rows[cut - 1][c]) for c in key) == last:
+        cut -= 1
+    if cut == 0:
+        return rows, last
+    return rows[:cut], tuple(str(rows[cut - 1][c]) for c in key)
 
 
 # Columns a read narrows by a bloom filter alone: none is in the sort key.
@@ -525,7 +568,8 @@ async def uncovered(
     ch: _CHClient | None = None,
 ) -> tuple[list[LinkRow], tuple[str, ...] | None]:
     """Up to `limit` live links no pass has covered and not checked at `head`, in key
-    order after `after`, and the next page's start (None at the end)."""
+    order after `after`, less those of the last place and memory (`_whole_places`), and
+    the next page's start (None at the end)."""
     past = f"AND {after_key_sql(_KEY_COLUMNS, _KEY_TYPES)} " if after else ""
     rows = _links(
         await (ch or _default_client()).query_all(
@@ -541,7 +585,7 @@ async def uncovered(
             },
         )
     )
-    return rows, key_of(rows[-1]) if len(rows) == int(limit) else None
+    return _whole_places(rows, limit, _KEY_COLUMNS)
 
 
 async def deps_unchecked(
@@ -595,7 +639,8 @@ async def stale_fingerprints(
     ch: _CHClient | None = None,
 ) -> tuple[list[LinkRow], tuple[str, ...] | None]:
     """Up to `limit` live links of the namespace fingerprinted under another `version`,
-    in key order after `after`, and the next page's start (None at the end)."""
+    in key order after `after`, less those of the last place and memory
+    (`_whole_places`), and the next page's start (None at the end)."""
     since = f"AND {after_key_sql(_KEY_COLUMNS, _KEY_TYPES)} " if after else ""
     rows = _links(
         await (ch or _default_client()).query_all(
@@ -611,7 +656,7 @@ async def stale_fingerprints(
             },
         )
     )
-    return rows, key_of(rows[-1]) if len(rows) == int(limit) else None
+    return _whole_places(rows, limit, _KEY_COLUMNS)
 
 
 async def pending(
@@ -637,20 +682,21 @@ async def pending(
         since = "AND (version, scan_digest) > ({after_version:UInt64}, {after_digest:String}) "
         params.update(after_version=after[0], after_digest=after[1])
     # Relinking can give several rows one version. Break ties without persisting
-    # the original link key in a cursor that can outlive the memory.
+    # the original link key in a cursor that can outlive the memory; the rows of one
+    # place and memory at one version, one per writer, end a page together.
     rows = await (ch or _default_client()).query_all(
         "SELECT *, checked_at < toDateTime(fromUnixTimestamp64Nano(toInt64({before:UInt64}))) "
         "- INTERVAL {days:UInt32} DAY AS expired, "
         "hex(sipHash128(path, qualified_name, namespace, memory_id)) AS scan_digest "
         f"{_LIVE} AND org = {{org:String}} AND code_namespace = {{cns:String}} "
         "AND state = 'pending' AND version < {before:UInt64} "
-        f"{since}ORDER BY version, scan_digest LIMIT {{lim:UInt32}} "
+        f"{since}ORDER BY version, scan_digest LIMIT {{lim:UInt32}} WITH TIES "
         "SETTINGS optimize_move_to_prewhere_if_final = 0",
         params=params,
     )
     nxt = (
         (int(rows[-1]["version"]), str(rows[-1]["scan_digest"]))
-        if len(rows) == int(limit)
+        if len(rows) >= int(limit)
         else None
     )
     for row in rows:
@@ -1083,34 +1129,32 @@ async def revision_page(shares: Sequence[pg_memory.LinkShare]) -> pg_memory.Link
     return replace(page, heads=[_pg_head(h) for h in page.heads])
 
 
-# A memory as a link names it: its identity without the org, then its memory_id.
-LinkedMemory = tuple[str, str, str, str, str, str]
+class StoredAt(NamedTuple):
+    """The stored memory row a link or a ref was made from, as the sort keys of the links
+    and the refs tell it apart: the name it is stored under, its writer, then its id. A
+    person's kept version in the derived shadow and a copy restored into the namespace
+    under another agent keep the memory's id, and each holds links and refs of its own.
+    Bound as a tuple in that order."""
 
-
-def linked_memory(a: Mapping[str, Any]) -> LinkedMemory:
-    """The memory link or ref `a` was made from, as `heads_by_identity` reads it."""
-    return (
-        str(a["namespace"]),
-        str(a["agent"]),
-        str(a["user_id"]),
-        str(a["session_id"]),
-        str(a["memory_key"]),
-        str(a["memory_id"]),
-    )
-
-
-# Where the link table tells a memory's rows apart: the name a row is stored under, then
-# its id. The sort keys of the links and the refs hold no writer, user, session or key, so
-# the rows of one id under one name (a copy restored into the namespace under another
-# agent) share their links, while a person's kept version in the derived shadow holds its
-# own.
-StoredAt = tuple[str, str]
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    memory_key: str
+    memory_id: str
 
 
 def stored_at(row: Mapping[str, Any]) -> StoredAt:
-    """The (namespace, memory id) a link or a ref (its `memory_id`), or a stored row (its
-    `mid`), is stored at."""
-    return str(row["namespace"]), str(row["mid"] if "mid" in row else row["memory_id"])
+    """Where a link or a ref (its `memory_id`), or a stored row (its `mid`, else its
+    `memory_id`), is stored."""
+    return StoredAt(
+        str(row["namespace"]),
+        str(row["agent"]),
+        str(row["user_id"]),
+        str(row["session_id"]),
+        str(row["memory_key"]),
+        str(row["mid"] if "mid" in row else row["memory_id"]),
+    )
 
 
 def by_stored[R: Mapping[str, Any]](rows: Iterable[R]) -> dict[StoredAt, list[R]]:
@@ -1122,15 +1166,14 @@ def by_stored[R: Mapping[str, Any]](rows: Iterable[R]) -> dict[StoredAt, list[R]
 
 
 def other_name(at: StoredAt) -> StoredAt:
-    """The same id under the other name of its namespace: a target's derived shadow, or a
-    shadow's target."""
-    namespace, mid = at
-    return naming.other_key_name(namespace), mid
+    """The same writer and id under the other name of its namespace: a target's derived
+    shadow, or a shadow's target."""
+    return at._replace(namespace=naming.other_key_name(at.namespace))
 
 
 async def heads_by_identity(
     org: str,
-    memories: Sequence[LinkedMemory],
+    memories: Sequence[StoredAt],
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
@@ -1145,7 +1188,7 @@ async def heads_by_identity(
     if not memories:
         return []
     params: dict[str, Any] = {"org": org, "memories": sorted(set(memories))}
-    names = await _held_heads_condition(params, org, [m[0] for m in memories])
+    names = await _held_heads_condition(params, org, [m.namespace for m in memories])
     return await query_all_sliced(
         ch or _default_client(),
         _HEADS + f"WHERE org = {{org:String}} AND {names} "
@@ -1306,14 +1349,16 @@ async def link_states(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live links of these memories of `namespaces`, the names their rows live in (a
-    shadow row's links carry the shadow's), each as its `namespace` and `mid` (where it is
-    stored, `stored_at`), code_namespace, qualified_name, state and inputs_hash."""
+    shadow row's links carry the shadow's), each with where its row is stored
+    (`stored_at`: its namespace, writer and `mid`), code_namespace, qualified_name, state
+    and inputs_hash."""
     if not memory_ids:
         return []
     return await query_all_sliced(
         ch or _default_client(),
         # `mid`, not `memory_id`: an alias of that name would shadow the column below
-        "SELECT namespace, toString(memory_id) AS mid, code_namespace, qualified_name, "
+        "SELECT namespace, agent, user_id, session_id, memory_key, "
+        "toString(memory_id) AS mid, code_namespace, qualified_name, "
         f"CAST(state AS String) AS state, inputs_hash {_LIVE}"
         + _by_index(
             "org = {org:String} AND namespace IN {ns:Array(String)}"

@@ -117,9 +117,9 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
             ]
             await worklist.apply_kind_states(input.org, read)
         # The decisions' trust fields, each row read under the name it is stored in: one
-        # read for a page whose ids are each served under one name, and one more for each
-        # further name, so a person's kept version and the shared row beside it each take
-        # their own (`decision_trust.apply_page_trust`).
+        # read, and one more for each further stored row of an id, so a person's kept
+        # version and the shared row beside it, or a copy under another writer and its
+        # original, each take their own (`decision_trust.trust_by_row`).
         await apply_page_trust(input.org, [(item, vars(row)) for item, row in read])
     paused = (
         await link_suggestions.paused_reason(input.org, input.namespace)

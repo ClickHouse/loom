@@ -104,7 +104,7 @@ async def extract_memories(
     Postgres the heads of every org go as one page (`extract_page`)."""
     if pg.enabled():
         taken = [h for h in heads if org_registry.takes_work(str(h["org"]), refused)]
-        keys = [(str(h["org"]), str(h["namespace"]), str(h["mid"])) for h in taken]
+        keys = [(str(h["org"]), *link_store.stored_at(h)) for h in taken]
         await extract_page(taken, await store.refs_for_memories_in(keys), result)
         return
     by_org: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -133,7 +133,7 @@ async def extract_org(org: str, heads: list[dict[str, Any]], result: link_pass.P
     are what the text names now, made from the same inputs under the same cue rules, are
     left alone, and so are refs a newer build wrote."""
     with query_tag(_QUERY_TAG):
-        keys = [(str(h["namespace"]), str(h["mid"])) for h in heads]
+        keys = [link_store.stored_at(h) for h in heads]
         existing = link_store.by_stored(await store.refs_for_memories(org, keys))
         out, plans, unknown_written = _plan_org(org, heads, existing)
         firsts = await store.first_written(org, unknown_written) if unknown_written else {}
@@ -171,8 +171,8 @@ async def extract_page(
 def _plan_org(
     org: str, heads: list[dict[str, Any]], existing: Mapping[StoredAt, list[dict[str, Any]]]
 ) -> tuple[list[dict[str, Any]], list[_Plan], list[dict[str, Any]]]:
-    """For one org's `heads`, whose live refs `existing` holds by name and id
-    (`link_store.stored_at`): the tombstones of the refs of memories that lose them, the
+    """For one org's `heads`, whose live refs `existing` holds by the stored row they were
+    made from (`link_store.stored_at`): the tombstones of the refs of memories that lose them, the
     plans of the memories whose refs change, and the heads whose text's first write the
     history must date."""
     out: list[dict[str, Any]] = []
