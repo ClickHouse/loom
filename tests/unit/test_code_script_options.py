@@ -302,3 +302,55 @@ def test_only_a_document_heading_matching_options_in_the_lead_can_be_ignored() -
         _saturation_skip_reason(route="hybrid", path_prefix="", query=_QUERY, head=rows)
         == "named_symbol"
     )
+
+
+@pytest.mark.parametrize(
+    ("heading", "body"),
+    [
+        ("DataTable", _SETUP),
+        ("DataTable::pageSize", _SETUP),
+        ("extraField", _SETUP),
+        ("pageSize", "constructor(pageSize, sortOrder) {}"),
+        ("pageSize", "constructor() { /* render(pageSize, sortOrder) */ }"),
+        ("pageSize", "constructor() { render('pageSize', 'sortOrder'); }"),
+        ("pageSize", "constructor() { return `render(pageSize, sortOrder)`; }"),
+        ("pageSize", "constructor() { // render(pageSize, sortOrder)\n}"),
+    ],
+)
+async def test_unrelated_headings_and_noncode_keep_the_same_file_together(
+    heading: str,
+    body: str,
+) -> None:
+    rows = _menu()[:4]
+    rows[0] = _unit("Menu::constructor", body, start=30)
+    rows[1] = _unit("Menu::render", "render() {}", start=60)
+    rows[3].symbol = f"docs.guide::{heading}"
+    for unit, score in zip(rows, [1.0, 0.94, 0.93, 0.90], strict=True):
+        unit.score = score
+    query = "I set pageSize, sortOrder and extraField in DataTable. What values will appear?"
+    assert await _order(_state(), rows, query, k=4) == rows
+    assert (
+        _saturation_skip_reason(route="hybrid", path_prefix="", query=query, head=rows)
+        == "named_symbol"
+    )
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "const defaults: {pageSize: number, sortOrder: string} = getDefaults();",
+        "type Defaults = {pageSize: number, sortOrder: string};",
+        "interface Defaults { pageSize: number; sortOrder: string; }",
+        "type Defaults = typeof options.pageSize | typeof options.sortOrder;",
+        "const defaults = getDefaults<{pageSize: number, sortOrder: string}>();",
+        "const defaults = getDefaults() as {pageSize: number, sortOrder: string};",
+    ],
+)
+async def test_type_only_fields_do_not_qualify_a_helper(declaration: str) -> None:
+    rows = _menu()[:-1]
+    rows[-1].body = (
+        "const collect = (items, size) => { " + declaration + " return items.slice(0, size); };"
+    )
+    st = _state()
+    assert await place_related(st, rows, _QUERY, []) is rows
+    assert not st.body_group

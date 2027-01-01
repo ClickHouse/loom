@@ -446,17 +446,18 @@ def _saturation_skip_reason(
     named = embedded_idents(query)
     if not named or not head:
         return ""
-    # A guide heading can repeat an option name. Only a code symbol can
-    # change locality when the leading implementation uses those options.
-    heading = False
+    # A guide heading can repeat an option the first hit passes to a
+    # helper. Other named headings still identify the requested source.
+    headings: set[str] = set()
     for unit in head:
-        if named.intersection(c.lstrip("~").lower() for c in unit.symbol.split("::")):
+        parts = (c.lstrip("~") for c in unit.symbol.split("::"))
+        if matched := {part for part in parts if part.lower() in named}:
             if unit.kind != "comment_block" or not unit.path.lower().endswith(
                 (".md", ".mdx", ".rst")
             ):
                 return "named_symbol"
-            heading = True
-    if heading and not uses_options(head[0], query):
+            headings.update(matched)
+    if headings and not uses_options(head[0], query, headings):
         return "named_symbol"
     return ""
 

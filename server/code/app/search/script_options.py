@@ -11,6 +11,7 @@ from server.code.app.search.script_evidence import (
     _LOOKUP,
     _MAX_BODY,
     _MAX_READS,
+    _code,
     _only,
     _production,
     parse_script,
@@ -61,9 +62,42 @@ def option_fields(root: CodeUnit, query: str) -> set[str]:
     return names
 
 
-def uses_options(root: CodeUnit, query: str) -> bool:
+def uses_options(root: CodeUnit, query: str, headings: set[str]) -> bool:
     names = option_fields(root, query)
-    return bool(names and len(names.intersection(EMBEDDED_IDENT_RE.findall(root.body))) >= 2)
+    if not headings <= names or root.body.startswith(continuation_prefixes()):
+        return False
+    # File decay must be independent of parser availability. Only simple
+    # arguments in the retained source can identify an option heading.
+    body = _code(root).partition("{" if root.symbol.count("::") == 2 else "=>")[2]
+    arguments = re.findall(r"[(,]\s*(?:[#\w$]+\??\.)*(\w+)\s*(?=[,)])", body)
+    passed = names.intersection(arguments)
+    return len(passed) >= 2 and headings <= passed
+
+
+def _runtime_field(node: Any, body: Any) -> bool:
+    # A type query can contain the same member expression as a value read.
+    # Keep object literal keys, which describe the result at runtime.
+    for _ in range(48):
+        if node == body:
+            return True
+        if (
+            not node
+            or node.type.endswith(("_type", "_signature"))
+            or node.type
+            in {
+                "ambient_declaration",
+                "interface_declaration",
+                "type_alias_declaration",
+                "type_annotation",
+                "type_arguments",
+                "type_parameters",
+                "type_predicate",
+                "type_query",
+            }
+        ):
+            return False
+        node = node.parent
+    return False
 
 
 class _Function(NamedTuple):
@@ -78,6 +112,7 @@ class _Function(NamedTuple):
             for node in self.calls._occurrences(word.encode()) or []
             if self.body.start_byte <= node.start_byte < self.body.end_byte
             and node.type in {"identifier", "property_identifier", "shorthand_property_identifier"}
+            and _runtime_field(node, self.body)
         }
 
     def arguments(self, name: str) -> list[Any]:
