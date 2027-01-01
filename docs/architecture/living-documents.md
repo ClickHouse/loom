@@ -1593,11 +1593,14 @@ open count now, worked back day by day through that repository's own `opened` an
 opened or closed during the 30 days (`document_marks.event_namespaces_page`, one key
 range of the events), each kept only when the caller reads it and is served such an
 event there (`served_event_namespaces`), before the same cap of 200, so marks that all
-closed in the 30 days still show the days they closed. Every count takes only the marks
-and events the caller's label scope serves, a labelled document's under the derived
-shadow included, and a mark or event of a document hidden from the caller counts
-nowhere ([labels](labels.md#reading-labelled-rows)). The candidate reads hold the
-request's store figures back, and each count decides them by its scope.
+closed in the 30 days still show the days they closed. Both lists take a derived
+shadow's name on a page for its target, judge each name by the rows stored under it, and
+place a namespace at the first of its names that holds a row the caller is served. Every
+count takes only the marks and events the caller's label scope serves, a labelled
+document's under the derived shadow included, and a mark or event of a document hidden
+from the caller counts nowhere and places no namespace
+([labels](labels.md#reading-labelled-rows)). The candidate reads hold the request's
+store figures back, and each count decides them by its scope.
 `namespace.worklist`'s `stale_section` kind counts the alarming open marks
 (`returned_only = 0`) up to 1,000 and lists the oldest, with the section's address and
 no code detail, so every viewer is listed the same sections. Both statements leave the
