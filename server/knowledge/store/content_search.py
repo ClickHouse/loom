@@ -202,33 +202,36 @@ def lexical_sql(
     (`_glossary_sql`), the best `room` that the names alone found come apart. How the reads
     become ranges: docs/architecture/content-shards.md#the-lexical-leg. Values bound in
     `params`."""
+    on_shard = set(ns_ids)
+    shard_reads = [r for r in reads if r.ns_id in on_shard]
+    # A word that reads no postings here scores nothing, but for the words a definition's
+    # names add their occurrences to.
+    scored = {r.term for r in shard_reads} | set(synonyms.words if synonyms else ())
     params.update(
-        x_terms=list(idfs),
-        x_idfs=[float(v) for v in idfs.values()],
+        x_terms=[t for t in idfs if t in scored],
+        x_idfs=[float(v) for t, v in idfs.items() if t in scored],
         x_avgdl=float(avgdl) or 1.0,
         x_keep=keep,
     )
     mine = vector_codes.owned_term(params, owned or {}, "doc_key8")
     where = f"org_id = {{org_id:UInt64}} AND {vector_codes.readable_term(ns_ids)}{mine}"
-    on_shard = set(ns_ids)
     whole: dict[int, list[int]] = {}
     cut: dict[int, list[_Cut]] = {}
     limited: dict[tuple[int, int], int] = {}
-    for r in reads:
-        if r.ns_id not in on_shard:
-            continue
+    for r in shard_reads:
         if r.limit is not None:
             limited[r.ns_id, r.term] = r.limit
         elif r.level is None:
             whole.setdefault(r.term, []).append(r.ns_id)
         else:
             cut.setdefault(r.term, []).append((r.level, r.key, r.ns_id))
-    # A request binds at most 1,000 values: per-namespace values are array elements, and a
-    # term's whole reads, most of a scope's, are one condition.
-    ranges: list[str] = []
-    for j, (term, namespaces) in enumerate(sorted(whole.items())):
-        params[f"xt{j}"], params[f"xn{j}"] = term, namespaces
-        ranges.append(f"(term = {{xt{j}:UInt64}} AND ns_id IN {{xn{j}:Array(UInt64)}})")
+    # The words read whole in the same namespaces are one condition, so the statement
+    # grows with the sets of namespaces, a few, not with the words.
+    groups: dict[tuple[int, ...], list[int]] = {}
+    for term, namespaces in sorted(whole.items()):
+        groups.setdefault(tuple(sorted(namespaces)), []).append(term)
+    params.update(x_whole_terms=list(groups.values()), x_whole_ns=[list(g) for g in groups])
+    ranges = [f"(term IN _wt[{g}] AND ns_id IN _wn[{g}])" for g in range(1, len(groups) + 1)]
     # The server's planning time grows with the ranges: past the setting, cut reads share.
     runs = _runs(cut, settings.knowledge_content_lexical_cut_ranges)
     params.update(
@@ -249,7 +252,9 @@ def lexical_sql(
             f"OR level = _ul[{j}][-1] AND doc_key8 < _uk[{j}][-1]){own})"
         )
     read = [
-        "WITH {x_run_term:Array(UInt64)} AS _ut, {x_run_ns:Array(Array(UInt64))} AS _un, "
+        "WITH {x_whole_terms:Array(Array(UInt64))} AS _wt, "
+        "{x_whole_ns:Array(Array(UInt64))} AS _wn, "
+        "{x_run_term:Array(UInt64)} AS _ut, {x_run_ns:Array(Array(UInt64))} AS _un, "
         "{x_run_level:Array(Array(UInt16))} AS _ul, {x_run_key:Array(Array(UInt64))} AS _uk "
         f"SELECT {_READ_COLUMNS} FROM postings "
         f"WHERE {where} AND ({' OR '.join(ranges) or '0'})"
@@ -281,7 +286,7 @@ def lexical_sql(
         union = f"(SELECT *, {idf} AS idf, 0 AS pair FROM ({union})) UNION ALL ({rows})"
         idf = "idf"
     if synonyms is not None:
-        terms = {r.term for r in reads if r.ns_id in on_shard}
+        terms = {r.term for r in shard_reads}
         return _glossary_sql(params, union, terms, synonyms, room, {r.term for r in paired})
     score = bm25.bm25_term_sql("term_count", idf, dl="chunk_length", avgdl="{x_avgdl:Float64}")
     return (

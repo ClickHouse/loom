@@ -651,35 +651,28 @@ one with the most counted chunks, each all the query's pairs before the next tak
 a namespace whose terms are all read whole reads none. A shard's statement holds at most
 `knowledge_content_lexical_pair_reads` such scans, so a namespace takes as many pairs as the
 fullest of its shards has room for, those whose rarer term is rarest first, then those whose
-commoner term is; at 0 the plan reads none. A pair read adds as much syntax to the statement
-as four terms read whole, each a condition of its own. A statement of both legs over 240
-namespaces at 128 cut ranges, each pair read bounded to the keys its shard owns of a
-namespace spread over shards, holds the server's default parse limits while its terms read
-whole and four times its pair reads come to at most 66, measured on ClickHouse 26.9. So the
-plan counts each term it reads, the query's and a glossary definition's names', as one read
-whole, and reads at most a quarter of what the terms leave of 64 in pairs
-(`content_postings.STATEMENT_WORDS`): a definition of many names takes pair reads away,
-and pair reads never cost the statement its answer. The setting allows 12, which five query
-terms beside a definition's eight name words keep, and reads 6 by default.
+commoner term is; at 0 the plan reads none. The pair reads take the room the words leave in
+the statement's budget ([the statement's size](#the-statements-size)): a long query or a
+definition of many names takes pair reads away, and pair reads never cost the statement its
+answer. The setting allows 12 and reads 6 by default.
 
-The pairs read within the words' budget. With u terms under the cap and p pairs read in a
-namespace, every target there, a term's or a pair's, is u / (u + p) of the words' target,
-and a pair's limit on each of the namespace's shards is its target over their number, so the
-plan's targets with the pairs sum to its targets without them. A query with no term under
-the cap reads no pair. N, the lengths and the IDFs stay the words'. A pair row's weight in
-the shard's score takes an IDF from the pair's rows the shard read, counted as N counts
-chunks: the visible rows of namespace-wide groups. A labelled document's rows count too, and
-a chunk's under an old group index until the masking pass deletes them, since the statement
-reads no head. A pair whose scans on the shard all stopped short of their limits was read
-whole: its document frequency is that count, against the shard's counted chunks of the
-namespaces that read the pair, which the plan takes from the corpus rows the statistics
-read. A pair whose scan reached its limit in a namespace takes its rarer term's document
-frequency in the scope, an upper bound on the pair's, against the scope's N, and never less
-than the rows counted, as the statistics count nothing written since their refresh; so does
-a pair whose count is not below those chunks, which then trail the rows (none yet, or fewer
-than written since). Completion and the final order are the words' alone: no pair id reaches
-completion's IDFs, so a pair changes which chunks are candidates, not how a candidate
-scores.
+The pairs read within the words' budget. With u terms read and p pairs read in a namespace,
+every target there, a term's or a pair's, is u / (u + p) of the words' target, and a pair's
+limit on each of the namespace's shards is its target over their number, so the plan's
+targets with the pairs sum to its targets without them. A query with no term read reads no
+pair. N, the lengths and the IDFs stay the words'. A pair row's weight in the shard's score
+takes an IDF from the pair's rows the shard read, counted as N counts chunks: the visible
+rows of namespace-wide groups. A labelled document's rows count too, and a chunk's under an
+old group index until the masking pass deletes them, since the statement reads no head. A
+pair whose scans on the shard all stopped short of their limits was read whole: its document
+frequency is that count, against the shard's counted chunks of the namespaces that read the
+pair, which the plan takes from the corpus rows the statistics read. A pair whose scan
+reached its limit in a namespace takes its rarer term's document frequency in the scope, an
+upper bound on the pair's, against the scope's N, and never less than the rows counted, as
+the statistics count nothing written since their refresh; so does a pair whose count is not
+below those chunks, which then trail the rows (none yet, or fewer than written since).
+Completion and the final order are the words' alone: no pair id reaches completion's IDFs,
+so a pair changes which chunks are candidates, not how a candidate scores.
 
 A caller who can read a share of a namespace below
 `knowledge_content_lexical_widen_below_share` reads that setting over its share times as
@@ -689,11 +682,13 @@ own, so a narrow reader of one namespace widens there alone.
 
 The leg is an arm of the shard's candidate statement ([a content search](#a-content-search),
 `content_search.lexical_sql`), which reads the plan's range of each (namespace, term) of the
-namespaces the shard holds in one scan, and each term read to the target in one branch. A
-term's whole reads, most of a scope's, are one condition, their namespaces in a bound array,
-and each read cut at a level is one range, its values elements of bound arrays, so the
-statement binds as many values whatever its namespaces. It keeps each posting whose
-access-group index the caller's readable bitmap of its namespace holds, the bitmap the
+namespaces the shard holds in one scan, and each term read to the target in one branch. The
+terms read whole, most of a scope's reads, are grouped by the set of namespaces that read
+each whole, one condition a group, the terms and the namespaces of each group elements of
+two bound arrays of arrays; a group's condition selects the granules a condition a term
+would. Each read cut at a level is one range, its values elements of bound arrays, so the
+statement binds as many values whatever its terms and namespaces. It keeps each posting
+whose access-group index the caller's readable bitmap of its namespace holds, the bitmap the
 statement computes once for both legs ([the vector leg](#the-vector-leg)), sums its BM25
 terms per chunk version and group index, and keeps the best C:
 `knowledge_content_lexical_completion_one_namespace` for a search of one namespace,
@@ -717,6 +712,32 @@ among them and keeps, as it scans, only the postings before the namespace's own,
 leg's candidates do not change. A range of one (namespace, term) reads the namespace's
 target and at most a granule either side; a shared range reads, besides, each of its
 namespaces' postings between the namespace's cut-off and the range's deepest.
+
+### The statement's size
+
+A shard's candidate statement is one HTTP request, and the shard's server refuses it past
+any of four limits: the nodes of its syntax tree (`max_ast_elements`, 50,000 by default),
+the bytes of its text (`max_query_size`, 262,144), the request's form fields, one a bound
+value or a setting (`http_max_fields`, 1,000), and the bytes of one field
+(`http_max_field_value_size`, 128 KiB). The plan keeps each shard's statement under 90% of
+the first two, 900 fields and 115,000 bytes a value (`content_postings.STATEMENT_LIMITS`).
+It sizes the statement from the parts that grow it: the namespaces, with a withheld copy
+source or not, the cut ranges, the groups of terms read whole, the reads to a limit and the
+pair reads, each adding a constant count of nodes and bytes of text measured on ClickHouse
+26.9, and the bytes each bound array renders to. A test holds the model at or above the node
+count `EXPLAIN AST` gives for the widest statements.
+
+The plan admits the query's terms and a glossary definition's names' terms rarest first,
+fewest counted chunks first and the query's order between equals, while every shard's
+statement stays within the limits, and the pair reads take what the terms leave. A term past
+them is dropped as a term over the cap is: the leg reads none of its postings and its IDF
+stays in the statistics. The search's ledger row counts the dropped terms in
+`out_lexical_words_dropped` and names the limit that bound first, `ast`, `text`, `fields` or
+`value`, in `out_lexical_words_limit`. A shard whose statement passes a limit before any
+term is read bounds no term, since dropping terms cannot bring it under. Over one namespace
+a query of 1,000 words keeps every one; over 240 namespaces, each withholding a copy source,
+with each word cut in four namespaces of five and read to a limit in the fifth, it keeps
+about 140 of its rarest at 64 cut ranges and about 100 at 128.
 
 ## Term statistics
 
@@ -1412,10 +1433,8 @@ million posting rows. The candidate stage has the deadline less the rescoring an
 stages' p99, and never less than half the time left after the plan stage, which waits on the
 embeds. So of the whole-org budget's 900 ms a shard has time for about 100 of the org's
 namespaces on it, fewer when terms are read to a limit, and past that the search loses the
-shard's part at the cut-off. At any value of the setting, a statement of both legs and five
-query terms over 240 namespaces holds the server's default parse limits, with four of the
-terms cut and one read to a limit in each namespace and a withheld copy source in each,
-whose subtraction adds the most syntax to the namespace's bitmap. A namespace its
+shard's part at the cut-off. The plan keeps each statement within the server's parse and
+request limits ([the statement's size](#the-statements-size)). A namespace its
 `placement` row does not serve is dropped from the answer as `content_placement.verdict`
 decides: a `restoring` one is left out and named, and a moved one reads the directory again
 once, then refuses.

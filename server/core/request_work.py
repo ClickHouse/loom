@@ -127,6 +127,11 @@ class RequestWork:
     # slowly, or the read plan's skip reason (`building`, `filtered`, `failed`, ...).
     # Each reason once.
     vector_fallback: list[str] = field(default_factory=list)
+    # The words a content search's lexical plan dropped to keep each shard's candidate
+    # statement within ClickHouse's limits, and the limit that bound first
+    # (`note_lexical_words_dropped`): `ast`, `text`, `fields` or `value`.
+    lexical_words_dropped: int = 0
+    lexical_words_limit: str = ""
     # Each hit a knowledge search render ranked, by its (namespace, source_uri,
     # chunk_idx): `namespace|source_uri#section_key` of the stored document and the
     # section whose open mark ranked it lower (the URI cut at _SECTION_URI_CHARS), None
@@ -1862,6 +1867,16 @@ def note_vector_fallback(reason: str) -> None:
         return
     if len(bag.vector_fallback) < _MAX_VECTOR_FALLBACKS:
         bag.vector_fallback.append(reason)
+
+
+def note_lexical_words_dropped(count: int, limit: str) -> None:
+    """Note that a content search's lexical plan dropped `count` of the query's words, the
+    commonest, at `limit`; nothing outside a request or for none. A later plan of the
+    request, a retry's, replaces it."""
+    bag = current()
+    if bag is None or count <= 0:
+        return
+    bag.lexical_words_dropped, bag.lexical_words_limit = count, limit
 
 
 def note_schema_skipped(table: str) -> None:

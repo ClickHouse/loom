@@ -60,7 +60,15 @@ from enum import StrEnum
 from typing import Any, Final
 from uuid import UUID
 
-from server.core import background, ch, ch_request_cost, content_directory, content_placement, pg
+from server.core import (
+    background,
+    ch,
+    ch_request_cost,
+    content_directory,
+    content_placement,
+    pg,
+    request_work,
+)
 from server.core.background import TaskSet
 from server.core.content_directory import Entry
 from server.core.content_placement import Verdict
@@ -787,14 +795,17 @@ def _lexical_plan(
     pairs: Sequence[QueryPair],
     leg: Synonyms | None,
     shares: Mapping[int, float],
+    access: AccessScope,
 ) -> LexicalPlan:
     """The lexical leg's plan from the scope's term statistics and the query's `pairs`, for
-    a reader of `shares[ns]` of each namespace: with the glossary leg's names, each term it
-    reads is read as a query term is, and the terms it scores take the leg's IDFs
-    (`content_glossary.summed`)."""
+    a reader of `shares[ns]` of each namespace, within the statements' limits with the
+    bitmaps of `access`: with the glossary leg's names, each term it reads is read as a
+    query term is, and the terms it scores take the leg's IDFs (`content_glossary.summed`)."""
+    withholding = {ns for ns in stats.namespaces if access.withheld_sources(ns)}
+    words = terms if leg is None else leg.terms()
+    plan = content_bm25.lexical_plan(stats, words, shares, pairs, withholding=withholding)
     if leg is None:
-        return content_bm25.lexical_plan(stats, terms, shares, pairs)
-    plan = content_bm25.lexical_plan(stats, leg.terms(), shares, pairs)
+        return plan
     return dataclasses.replace(plan, summed=glossary_domain.summed(plan.summed, stats, leg))
 
 
@@ -883,7 +894,8 @@ async def _candidates(
         # (namespace, term).
         shares = _readable_shares(plans.values())
         pairs = content_bm25.query_pairs(query)
-        plan = await asyncio.to_thread(_lexical_plan, stats, terms, pairs, leg, shares)
+        plan = await asyncio.to_thread(_lexical_plan, stats, terms, pairs, leg, shares, access)
+        request_work.note_lexical_words_dropped(plan.dropped, plan.bound)
     slice_count = sum(len(s.stats) for s in shards.values())
     for s in shards.values():
         s.planned = vector_leg.plan(s.stats, slice_count=slice_count)
