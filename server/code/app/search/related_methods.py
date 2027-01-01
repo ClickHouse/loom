@@ -17,6 +17,7 @@ from server.code.app.search.java_members import select_java_members
 from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_request
 from server.code.app.search.priors import query_names_file
 from server.code.app.search.python_branches import select_python_branch
+from server.code.app.search.python_operations import select_operations
 from server.code.app.search.receiver_methods import select_receiver
 from server.code.app.search.rust_evidence import select_rust
 from server.code.app.search.script_evidence import select_script
@@ -184,6 +185,40 @@ def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> t
     if root.path.endswith(_SCRIPT):
         return select_script(ranked, query)
     return select_receiver(ranked, query, duplicates)
+
+
+def place_python_operations(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    """Keep the methods of an operation together before same-file scores decay."""
+    if not ranked or not ranked[0].path.endswith(".py"):
+        return ranked
+    query = " ".join(query.split())
+    if not _eligible(st, ranked, query, fixed=_FIRST_PAGE):
+        return ranked
+    if not (selected := select_operations(ranked, query, duplicates)):
+        return ranked
+    from server.code.app.search.function_question import group_subject
+
+    # "My reader r calls r.seek()" supplies an input to the question.
+    subject = re.sub(
+        r"^((?:My|Our) (?:\w+ ){1,3}([a-z_]\w*)) (?:calls|uses) (?=\2\.\w+\()",
+        r"\1 runs ",
+        query,
+    )
+    if not group_subject(subject, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)):
+        return ranked
+    ids = {str(r["chunk_id"]) for r in st.definition_rows}
+    named = set(re.findall(r"\b\w+\b", query))
+    reserved = tuple(
+        i
+        for i, u in enumerate(ranked[:_POOL_KEEP])
+        if u.unit_id in ids or (i not in selected and bare_name(unnumbered(u.symbol)) in named)
+    )
+    placed = _place(st, ranked, subject, duplicates, selected, reserved=reserved)
+    if placed is not ranked and subject != query:
+        st.group_question = subject
+    return placed
 
 
 def _place_path(
