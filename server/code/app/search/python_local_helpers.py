@@ -34,10 +34,18 @@ def _exported(
     root: CodeUnit, rows: list[CodeUnit], package: str, name: str, related: frozenset[str]
 ) -> bool:
     directory, _, file = root.path.rpartition("/")
-    if package == file.removesuffix(".py"):
-        return True
     if package != directory.rpartition("/")[2]:
-        return False
+        # A separate package or module in the pool can own the same short name.
+        return package == file.removesuffix(".py") and not any(
+            u.path != root.path
+            and (
+                u.path.rpartition("/")[2] == file
+                or ("/" + u.path).endswith(f"/{package}/__init__.py")
+            )
+            for u in rows
+        )
+    # When a package contains a namesake module, the initializer decides
+    # which definition is visible through the package.
     path = directory + "/__init__.py"
     parts = sorted((u for u in rows if u.path == path), key=lambda u: u.start_line)
     if not parts or parts[0].start_line != 1 or sum(len(u.body) for u in parts) > MAX_BODY_CHARS:

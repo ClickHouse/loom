@@ -127,6 +127,35 @@ async def test_consumed_defaults_keep_their_source_on_a_tight_page(method: bool)
     assert state.result.tokens_returned <= cap
 
 
+@pytest.mark.parametrize("method", [False, True])
+@pytest.mark.parametrize("exported", ["packets", "other", ""])
+async def test_a_package_can_skip_its_namesake_module(method: bool, exported: str) -> None:
+    rows, state = _case(method), _state()
+    for u in rows:
+        u.path = u.path.replace("codec.py", "packets.py")
+        u.symbol = u.symbol.replace("packets.codec::", "packets.packets::")
+        u.body = u.body.replace("from .codec import", f"from .{exported} import")
+    if not exported:
+        rows = [u for u in rows if not u.path.endswith("__init__.py")]
+    result = await place_related(state, rows, _METHOD if method else _DEFAULT, [])
+    if exported == "packets":
+        assert result is not rows and rows[-1].unit_id in state.body_group
+    else:
+        assert result is rows and not state.body_group
+
+
+@pytest.mark.parametrize("method", [False, True])
+async def test_a_module_qualifier_cannot_exclude_another_visible_package(method: bool) -> None:
+    rows, state = _case(method), _state()
+    query = (_METHOD if method else _DEFAULT).replace("packets.", "codec.")
+    rows.append(
+        _unit("sibling", 1, "from .other import Writer, describe\n").model_copy(
+            update={"path": "src/codec/__init__.py", "symbol": "", "kind": "file_header"}
+        )
+    )
+    assert await place_related(state, rows, query, []) is rows and not state.body_group
+
+
 @pytest.mark.parametrize(
     "query",
     [
