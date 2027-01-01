@@ -177,7 +177,15 @@ THREADS = (1, 2, 4)
 HOSTED_THREADS = (1, 2, 4, 8, 16, 32)
 # The legs of each hosted rung this harness runs (`content_scale_hosted`).
 LEGS = {
-    "H1": ("growth", "filtered", "latency", "exhaustive"),
+    "H1": (
+        "growth",
+        "filtered",
+        "latency",
+        "exhaustive",
+        "visibility",
+        "statements",
+        "erasure",
+    ),
     "H2": ("growth", "filtered", "org", "latency", "cost"),
 }
 THREAD_EFFICIENCY = 0.5  # the model's speed-up a thread, which the measured one replaces
@@ -335,7 +343,8 @@ class Model:
     head_check_ms: float | None = None  # the page's head check at its keys
     gets_a_second: float | None = None  # a replica's sustained object-store GETs
     listing_rate: float | None = None  # permissions-only listings a second a source needs
-    masking_cpu_s: float | None = None  # the masking pass's CPU a (shard, table)-hour
+    masking_cpu_s: float | None = None  # the hourly masking run's CPU a (shard, table)-hour
+    daily_mask_cpu_s: float | None = None  # the daily posting step's CPU a shard-day
     part_versions: int | None = None  # new part versions a (shard, table)-hour
     merge_rates: Mapping[str, float] = field(default_factory=dict)  # rows a thread-second
     spend: Mapping[str, float] = field(default_factory=dict)  # each hosted rung's dollars
@@ -381,6 +390,7 @@ class Model:
             gets_a_second=d.get("gets_a_second"),
             listing_rate=d.get("listing_rate"),
             masking_cpu_s=d.get("masking_cpu_s"),
+            daily_mask_cpu_s=d.get("daily_mask_cpu_s"),
             part_versions=d.get("part_versions"),
             merge_rates={k: float(v) for k, v in (d.get("merge_rates") or {}).items()},
             spend={k: float(v) for k, v in (d.get("spend") or {}).items()},
@@ -1527,11 +1537,13 @@ def permissions(results: Results, model: Model) -> GateResult:
 
 def erasure_passes(results: Results, model: Model) -> GateResult:
     """The masking and compaction passes on a namespace of the rung: new part versions a
-    (shard, table)-hour within the model's budget; the masking pass's CPU within
-    `MASKING_BAND` of the model's line; a delete on compact parts written as a patch part
-    that reads apply and a merge folds in, no part rewritten; no compacted row left to a
-    read that applies no patch parts; the cache-key drop accepted and no replica caching a
-    key of a replaced part; merge rates within `MERGE_RATE_BAND` of the local ones."""
+    (shard, table)-hour within the model's budget; the hourly masking run's CPU, without the
+    posting tables, and the daily posting step's, its deletes on them, each within
+    `MASKING_BAND` of its own line, with each one's wall time recorded; a delete on compact
+    parts written as a patch part that reads apply and a merge folds in, no part rewritten;
+    no compacted row left to a read that applies no patch parts; the cache-key drop accepted
+    and no replica caching a key of a replaced part; merge rates within `MERGE_RATE_BAND` of
+    the local ones."""
     section = results.get("erasure_passes")
     if not section:
         return outcome("erasure_passes", [_missing("the masking and compaction passes")])
@@ -1547,6 +1559,24 @@ def erasure_passes(results: Results, model: Model) -> GateResult:
             section.get("masking_cpu_s"), model.masking_cpu_s, MASKING_BAND, "masking CPU", " s"
         )
     )
+    checks.append(
+        _within(
+            section.get("daily_mask_cpu_s"),
+            model.daily_mask_cpu_s,
+            MASKING_BAND,
+            "daily posting step CPU",
+            " s",
+        )
+    )
+    checks += [
+        _missing(name)
+        if section.get(key) is None
+        else Check(name, "recorded", f"{section[key]:,.1f} s")
+        for key, name in (
+            ("masking_s", "masking wall time"),
+            ("daily_mask_s", "daily posting step wall time"),
+        )
+    ]
     patch = section.get("patch_parts") or {}
     checks.append(
         _check(
