@@ -524,6 +524,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
             "server.memory.app.search.evidence_support:_key_support_sql",
+            "server.memory.app.search.evidence_support:_links_first_sql",
             "server.memory.app.search.evidence_support:_served_sql",
             "server.memory.app.search.evidence_support:_support_sql",
             "server.memory.app.search.named_memories:memories_sql",
@@ -1676,6 +1677,13 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.records:held_decision_record_history": (
         "the decision extraction reads every record of a key it may write over, so a hidden "
         "record never reopens a decision a person deleted"
+    ),
+    "server.memory.store.records:writer_versions": (
+        "with `every_name` alone: a person erasure judges and scrubs every version of a "
+        "decision it reaches under both names of the namespace, since a labelled write "
+        "stores versions in the derived shadow and one left unread keeps the person's text; "
+        "it returns each version's writer, key, number, content hash and actor, never its "
+        "text, to the erasure alone"
     ),
     "server.memory.domain.search_sql:label_of": (
         "only with no loader installed or bound (unit tests, the CLI), where "

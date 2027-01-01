@@ -55,11 +55,6 @@ UNFINISHED_CODE = 341  # not a setting: ClickHouse's error code
 ILLEGAL_TYPE_OF_ARGUMENT_CODE = 43
 # A KILL QUERY that matched no statement, under `kill_throw_if_noop` (NOTHING_TO_KILL).
 NOTHING_TO_KILL_CODE = 785  # not a setting: ClickHouse's error code
-# The output mode of an ON CLUSTER statement sent through `execute`. It fails as 'throw'
-# does for a server that did not finish, whatever a profile sets, but sends no status rows
-# first: an error after them comes mid-body over HTTP, which the client takes for a dropped
-# connection (`is_transient_network_error`) and sends the statement again.
-DDL_FAIL_WITHOUT_ROWS = {"distributed_ddl_output_mode": "none"}
 
 
 def is_transient_network_error(e: BaseException) -> bool:

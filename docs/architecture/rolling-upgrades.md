@@ -38308,7 +38308,168 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_use_guidance.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1432. **A decision purge takes a decision's rows under the namespace's derived shadow, the
+1432. **`curator.status` counts a pin candidate's readers by the receipts of its own
+      versions, and the weekly reminder counts in the label scope of no principal** (no
+      migration, no setting, no stored form, no wire field; `receipt_reads.row_readers`,
+      `curator_status._broad_rows`, `reminders._counted`, `finding_counts.alert`,
+      `document_marks.open_summary`). On N the `readers` and `sessions` of a `pin`
+      candidate count only the receipts that name one of its versions or search documents,
+      or the content hash of one of its versions, each version and document judged by its
+      own label columns: a row the caller's labels hide under the same key adds none of its
+      readers unless it holds the same text, a key several facts hold counts for each by its
+      own receipts, and a receipt that names neither a version nor a hash counts for none.
+      N-1 counts every receipt of a key for the one row the caller reads under it, a hidden
+      row's and a version-less read's included, and for no fact under a key several rows
+      hold. So while both builds serve, one call can answer larger counts, or list a fact
+      for its readers, on N-1 where N does not, and N can list a fact under a key several
+      facts hold where N-1 does not. Where the breadth read returns keys, N reads the
+      receipts of those keys with the rows' versions and search documents, one statement
+      per slice of the keys, each bounded by `ROWS_MAX_ROWS`, where N-1 reads the rows under
+      the keys. On N the reminder reads the stewardship standing and every `waiting` count
+      in the scope of no principal (`namespace_labels.unattended_loader`): an item, an open
+      mark or a count of a row that carries a removal entry whose rule lapsed is left out,
+      `audit_critical` and `validate_errors` are absent while that scope may leave a row
+      out, and a turn whose removal entries cannot be read posts and cancels nothing. N-1
+      counts under the plain filter, so an N-1 pass can post a reminder, or keep one open,
+      on such rows, and a later N pass cancels it (reason `nothing waits`) when nothing
+      else waits. A namespace's turn runs under its lease on one replica, so one turn reads
+      one build's counts. Both builds write the same rows otherwise, and a rollback needs no
+      step. `tests/unit/test_curator_pin_hidden_rows_local_ch.py`,
+      `tests/unit/test_namespace_reminder_worker.py` and
+      `tests/unit/test_namespace_reminder_waiting.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1433. **Under the Postgres authority a `memory.search` under a narrowed read scope
+      overlays and waits for its caller's user's or session's writes alone** (no
+      migration, no setting, no wire field; no stored row changes shape). On N, below
+      1,000 pending deliveries of each kind and markers in a namespace, a search by a
+      caller whose read scope is `own_user` or `own_session` counts toward
+      `LOOM_PG_SEARCH_OVERLAY_ROWS` only the deliveries of revisions whose journal rows
+      lie inside that scope or are not found, overlays only their markers, waits past the
+      cap for those revisions alone (`pg_validation.admit_readable`, which also takes the
+      read scope for a namespace the label scope may leave out), and names `writes_parked`
+      only for a parked live head inside it; past that bound the namespace is waited for
+      as that wait waits for any caller ([search](storage-authority.md#search)), which on
+      SharedMergeTree also counts the namespace's markers, where N-1's barrier counts
+      none. N-1 counts every delivery of the namespace, waits at its barrier for every
+      revision past the cap and names another user's parked head, so whether such a search
+      overlays or waits, how long, whether it reads sequentially and whether it names
+      `writes_parked` can follow another user's or session's write. While both builds
+      serve, the same search can be overlaid by an N replica and held by an N-1 replica.
+      N's extra statements read the tables N-1 reads, run as private work and write
+      nothing. No operator step is needed and a rollback needs none.
+      `tests/unit/test_search_overlay_read_scope.py` and
+      `tests/integration/test_pg_delivery_barrier.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1434. **A namespace erasure ends the old id's flipped content move** (no migration, no
+      setting, no wire field; `content_moves.end_renumbered`). Under the Postgres authority
+      N's namespace erasure ends a move that flipped, its drop claimed or not, `dropped` in
+      the transaction that gives the namespace a fresh id. N-1 leaves the move open until
+      its next run of `loom content move`, a restore's set-back or a whole restore of its
+      target ends it, and until then the open move refuses a change of the namespace's
+      writer buckets, a new move of it and a cell move of its org. N keeps those three ends
+      of a move whose namespace has a fresh id (`content_move.move` and `_claim_drop`,
+      `content_restore.set_back`, `content_moves.retarget`), so a move an N-1 erasure leaves
+      open, before the upgrade or while both builds serve, ends as on N-1; a run that finds
+      a move N's erasure ended answers MoveEnded. An N-1 restore whose set-back listed a
+      flipped move that an N erasure then ends fails with MoveEnded at that move's `dropped`
+      or `reverted` end; running the restore again finishes it, as the ended move is no
+      longer listed. A release that serves beside no build older than N ends such a move in
+      a migration and drops those ends. ClickHouse-only and Loom Lite have no content moves.
+      A rollback needs no step: N-1 reads a move N ended as one its run ended.
+      `tests/unit/test_content_move.py`, `tests/unit/test_content_restore.py`,
+      `tests/integration/test_content_move_pg.py` and
+      `tests/integration/test_content_restore_pg.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1435. **A copy rule's bound counts the undecided proposals every reader of the
+      destination reads, and each label holds a bound of its own** (no migration, no
+      setting, no stored form, no wire field; `copy_rules.run_outcome`,
+      `copy_rules.LabelBound`). N defers the new matches past 25 undecided proposals of
+      the rule that are stored under the destination's own name with no label set and no
+      removal entry, and records `waiting` only when the rule held 25 of those; a copy of
+      any other label waits, keeping its place, when the rule holds 25 undecided proposals
+      of that label and the copy replaces no undecided proposal every reader reads, which
+      the write judges once the copy's label is computed, and a later match whose copy the
+      run knows carries that label waits with no write. On N a refused write of such a
+      copy keeps its place unless the blacklist, which N judges first, or a kind's row
+      refused it; N-1 hands every refused write's place to the next deferred match. N's
+      record leaves out of `failed` a failed write of a memory whose name and label
+      columns the run labelled a copy of for only some readers of the destination. N-1
+      counts every undecided proposal of the rule under both names against one bound of
+      25, and counts in `failed` every failed write of a memory that carries no removal
+      entry. So N-1 defers a match, or records `waiting`, beside labelled proposals that a
+      viewer of the destination does not read, where N proposes it and records `ran`; N-1
+      can write a deferred match in a place N keeps; and the two can record another
+      `failed` for one run. Runs of one rule take turns under its claim on both builds, so
+      a run on N can leave the rule more than 25 undecided proposals in all, and N-1's
+      runs of it then propose nothing and are recorded `waiting` while N's go on. While
+      both serve, a preview, a run and its record follow the build that served them. A
+      rollback leaves the proposals as ordinary `proposed` rows, and N-1 proposes nothing
+      more for such a rule until reviewers decide enough of them.
+      `tests/unit/test_copy_rule_hidden_bound.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1436. **`knowledge.inspect`'s document check and anchor totals take only the documents
+      its caller's labels serve** (no migration, no setting, no stored form, no wire
+      field; `document_anchors.broken` and `totals` keep an anchor only at a live
+      document the caller's label scope admits, under the namespace's name and the
+      shadow sets it reads, a link into another namespace holds only at a document the
+      scope there serves (`documents.served_live_at`), a place is named from the record
+      of the name that stores it and its key holds that name, the document check alone
+      judges a target's withhold under the caller's scope of the target
+      (`link_targets.not_withheld` with `scoped`), `document_links.derived_sources`
+      lists a served document's built-from edges whatever their state,
+      `documents.served_deleted_at` answers a deleted source from ClickHouse's rows, its
+      moved-address term reading the shadow's owed heads under the Postgres authority,
+      and `document_parses.repos_of_namespaces` counts a record only at a live document
+      the scope admits, under a scope that keeps every row too). On N, `anchor_broken`,
+      the `anchors` totals and `document_link_broken` leave out a document carrying a
+      removal the caller does not hold, one in a shadow set it does not read, and the
+      anchors left at an address whose document a labelled write moved into the shadow,
+      and count a served document's in the shadow; a link to a target the caller's
+      labels hide is broken, and one to a document moved into a set the caller reads
+      holds unless that document is withheld from the caller. N-1 reads the anchors
+      under the namespace's name alone, whatever document stands at their address, and
+      judges a link into another namespace by the stored head with no label condition. N
+      judges each source of `derived_from_gone` as a link target: a source the caller is
+      served live gives no place, one it is served deleted reads `was deleted`, and any
+      other, one hidden from the caller or in a namespace it cannot read whatever its
+      state, reads `is no longer available`; under the Postgres authority a source
+      ClickHouse does not hold yet is judged by what ClickHouse holds until its
+      delivery, so a new one reads `is no longer available` and one re-created at a
+      deleted address `was deleted` until then. N-1 took the edge's stored state, so a
+      hidden source gave no place while live and read `was deleted` once deleted; the
+      rule's text on N says a source the caller cannot read counts as no longer
+      available. Its read stops at 10,000 edges on N, those whose source the caller is
+      served live among them, where N-1's stopped at 10,000 gone edges, so a namespace
+      with more than 10,000 built-from edges and fewer gone can answer a floor and a
+      cursor on N where N-1 answers the full count; N's `skipped` line names the edges.
+      The places of a kept pair's two records at one address each take a key of their
+      own on N, where N-1 merged a pair's anchors at one key into one place and could
+      drop the second record's place at a page edge, so a cursor of `anchor_broken`,
+      `anchor_invalid`, `document_link_broken`, `document_over_budget` or
+      `section_over_budget` one build served is refused by the other as a cursor of
+      another finding (422 `bad_cursor`), and a client paging across builds starts again
+      from the first page. The record a document left where it was deleted or moved into
+      the shadow, live until that tombstone's effects tombstone it, names no repository
+      on N, so the code namespaces the anchor reads bind, `repos_cut`, `repositories`
+      and a stale list's `checked` can name fewer repositories on N than on N-1. So
+      while both builds serve, one report can count, list or name other places on N-1
+      than on N. N sends one statement per form field's worth of link targets, bound at
+      the names the caller's scope reads, where N-1 sent a head read and a parse read of
+      them; N lists every built-from edge of the served documents and then reads the
+      sources' reach, live and deleted documents and withholds, one deleted-documents
+      statement per source namespace and form field's worth of sources, where N-1 listed
+      only the edges whose stored state was not live; N's repository statement reads the
+      documents at the records' addresses under a scope that keeps every row too, where
+      N-1's read the records alone there; the store figures of each read are decided by
+      the caller's scope on N. Both builds write the same rows. A rollback needs no
+      step. `tests/unit/test_inspect_served_findings.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1437. **A decision purge takes a decision's rows under the namespace's derived shadow, the
       cascade judges such a decision by its rows under both names, and the cascade's
       counts judge an edge with no row by the label its purge recorded** (no migration, no
       setting, no wire field; `decision_purge.purge_decisions`,
@@ -38454,30 +38615,155 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_decisions_residue.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1433. **The lineage worker purges the rows a purge of the namespace's name alone left in
-      its derived shadow, and a purge that keeps a restored row there marks its edges**
-      (no migration, no setting, no wire field; `decision_residue.sweep`,
-      `decision_sources.shadow_keys`, `decision_purge.purge_decisions`' `kept_there` and
-      `restored`, `decision_purge.purge_other_name`'s `held_at`,
-      `decision_cascade._residue_leg`).
-      This rule lands in the same release as rule 1432, so the build before N has neither.
-      N's lineage worker reads each namespace's derived shadow, a page of 2,000 of the
-      extractor's keys a turn, at a process's first turn of the namespace, at each turn
-      while the last one cut its page or left a key, and every six hours; a cut page marks
-      the pass behind, so a shadow of n extractor keys is read in n / 2,000 passes,
-      rounded up, at the worker's behind interval, a key left on the last page reads that
-      page again at the next turn, and a restart reads the shadow again from its first
-      key. It purges there each key every edge of which under the namespace reads
-      `deleted`, one of them naming the memory id of its newest version there, none a
-      decision move's, whose newest version there is over an hour old and whose head
-      stands at that version, unless its served row there is one a person or a process
-      stands behind, or one a purge of the key marked restored, and the cause is neither a
+1438. **The shell an `anonymize` expiry writes clears the columns a redaction clears** (no
+      migration, no setting, no wire field; `plan` in `server/memory/app/expiry.py`). N's
+      expiry sweep writes the shell of a row whose timer anonymizes it with the marker in
+      place of the value and with `evidence`, `rejection_reason`, `entities`, `concepts`
+      and the set-aside note among its tags cleared, as a redaction clears them
+      (`SCRUBBED` in `server/memory/domain/sealed_memory.py`, `_MEMORY_SCRUB` in
+      `server/memory/store/redaction.py`). No other column of the shell changes. N-1's
+      sweep writes the shell without those overrides, so during the upgrade a shell's
+      columns are as the build whose sweep wrote it set them. Both builds read either
+      shell the same way, and no stored row is rewritten. A rollback needs no step.
+      `tests/unit/test_memory_expiry.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
+1439. **Content postings and pairs of ended versions leave in a daily step, not in the
+      hourly masking run** (Postgres authority; no migration, no wire field;
+      `census.CONTENT_DAILY_MASKS`, `content_passes.hand_over`,
+      `content_masking.mask_postings`). N's hourly masking run sends `postings` and
+      `pair_postings` no delete for a superseded, deleted, erased or withdrawn version: a
+      run that staged one keeps its `pass_sets` partition with a `handed` row of org and
+      namespace 0, and the daily step, which N's compaction pass runs first on each shard
+      (the masking pass does with `erasure_reclaim_enabled` off), deletes the handed runs'
+      keys from both tables and drops their partitions. N takes
+      `content_compaction_interval_hours` up to 336, down from 720, so that a shard whose
+      step one pass missed still reads a handed run's keys at the next pass, before the
+      table's 30-day TTL drops them. A deployment that sets more in its environment or
+      settings file lowers it before N starts, since N refuses to start with it; N logs and
+      ignores a higher override stored with `loom settings set` until it is lowered or
+      reset, and runs at the value it started with. Neither a mixed fleet nor a rollback
+      needs a step, because no N-1 process meets a posting N handed over: a content shard
+      holds documents only from the content tier's cutover on ([the cutover
+      copy](content-shards.md#the-cutover-copy)), before which no op, worker or CLI command
+      writes a document batch, v1.5.0's included, and the cutover ships in a later release
+      than this change. Every build that masks content-shard documents so runs the daily
+      step. `tests/unit/test_content_passes.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1440. **A person erasure clears a person's people tags, and finds, judges, scrubs and
+      records outside its reach the decisions that quote them, under the namespace's
+      derived shadow too, and a provider's terms purge the rows derived from a decision
+      there** (no migration, no setting, no wire field; `decision_purge.clear_people`
+      through `decision_purge.tagged_heads`, `decision_purge.people_left`,
+      `pg_memory.tagged_left`, `decision_purge.identities_at`,
+      `speaker_decisions.find_decisions` with `apart`, `speaker_decisions.stored_rows`,
+      `speaker_decisions.judge_keys` with `apart`, `records.writer_versions` with
+      `every_name`, `decision_purge.version_ids`, `decision_purge.scrub_left`,
+      `speaker_outside._left_decisions`, `outside_rows.listed`, `outside_rows.counts`,
+      `decision_purge.derived_identities`, `decision_purge.purge_key_derived`,
+      `decision_purge.purge_derived`, `decision_cascade_acts.purge_derived_of`). A labelled
+      write stores a row in the derived shadow with its identity, key and id, tags
+      included, its versions and copies there, a labelled capture's transcript chunk links
+      among them, and leaves a move's tombstone under the namespace's name, where a
+      decision's records and edges, the operator edge naming a derived row's key, and a
+      row's procedure runs, learning candidates, suggestions and corrections stay. On N, a
+      person erasure's people clear and its review leases take the rows at the decision's
+      key under both names, its census counts the people tags left under both names on
+      either authority, and its judge of a document reads a decision's row under the
+      shadow's name where the namespace's is a move's tombstone or gone
+      (`decision_purge.heads_under_other_name`), so it records and purges that decision.
+      That row serves such a decision, whose texts are read from its records and edges
+      under the namespace's name; its versions are read, scrubbed and counted under both
+      names; and one left outside the reach is recorded in `loom.speaker_outside_rows`
+      under the namespace with a row key naming the shadow and the row's label set, which
+      a later confirmation on N judges by the namespace's key, and which a preview on N
+      lists and counts once with a record of the same decision under the namespace's key.
+      The terms cascade reads the rows derived from a decision under both names, takes the
+      cached answers and precedents citing them, the learning candidates, key runs and
+      suggestions once for both names under the namespace's name, and purges each name's
+      rows in a call of their own, with their copies under that name and their other runs
+      and corrections under the namespace's name, keeping what a row kept under either name
+      shares; a derived row's identity under the other name whose head there is a move's
+      tombstone, the same memory's history, goes with it first, the row waiting until that
+      history reads clean; the budget takes a memory's two rows together, and the memory is
+      audited and counted once where both go on one pass. N-1 reads the namespace's name
+      alone: its people clear leaves the person's tags on a row in the shadow, its census
+      passes with them, its judge never finds a decision stored in the shadow, its scrub
+      leaves a kept decision's versions there, and its terms cascade leaves a derived row
+      stored there, with the history its move left under the namespace's name, purges the
+      decision it was derived from, after which no pass on N finds that row through the
+      decision's edges again, and takes a key whole, runs and candidates included, where
+      only a row in the shadow stays. N-1 lists a recorded decision whose row key names the
+      shadow as it lists a shadow row, only where the caller reads its label set, and lists
+      and counts apart two records of one decision under both names; a confirmation on N-1
+      that reaches one marks it judged and leaves the decision, as N-1 leaves every decision
+      stored in the shadow, so no later preview lists it. While both serve, an erasure whose
+      decisions step ran on N-1 and whose census runs on N finds the tags or versions left
+      in the shadow and reopens the step, which N runs to the end; the reverse completes
+      with them left, as every erasure completed on N-1 did. A rollback needs no step: N-1
+      leaves the shadow's rows from then on.
+      `tests/unit/test_speaker_decisions_people.py`
+      (`test_the_persons_tags_on_a_row_stored_in_the_shadow_are_found_and_counted`,
+      `test_an_erasures_judgement_reads_the_versions_under_both_names`),
+      `tests/unit/test_speaker_decisions_scrub.py`
+      (`test_the_authoritys_tag_census_counts_the_heads_under_both_names`,
+      `test_a_kept_decisions_version_stored_in_the_shadow_is_named_redacted_and_counted`),
+      `tests/unit/test_speaker_decisions_revisions.py`
+      (`test_the_erasure_finds_a_decision_a_labelled_write_stored_in_the_shadow`),
+      `tests/unit/test_speaker_decision_texts.py`
+      (`test_an_erasures_text_reads_take_a_decision_stored_in_the_shadow`),
+      `tests/unit/test_speaker_outside.py`
+      (`test_a_decision_stored_in_the_shadow_outside_the_reach_is_recorded_there_with_its_label`,
+      `test_a_later_confirmation_purges_a_decision_recorded_under_the_shadows_name`,
+      `test_a_held_decision_only_an_earlier_version_quotes_stays_with_it_scrubbed`),
+      `tests/unit/test_speaker_decisions_kept.py`
+      (`test_a_decision_only_earlier_versions_quote_stays_with_those_versions_scrubbed`),
+      `tests/unit/test_speaker_after_mined.py`
+      (`test_a_held_meetings_change_placed_as_an_earlier_version_or_a_proposal_is_scrubbed`),
+      `tests/unit/test_outside_rows.py`
+      (`test_a_preview_lists_a_decision_stored_in_the_shadow_only_where_its_label_reads`,
+      `test_a_decision_recorded_under_both_names_is_listed_and_counted_once`,
+      `test_a_decision_under_a_name_whose_key_text_escapes_is_listed_once_at_its_key`),
+      `tests/unit/test_decision_cascade_legs.py`
+      (`test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_name`,
+      `test_a_memory_purged_under_both_names_is_audited_once`,
+      `test_a_row_waits_until_its_moves_tombstone_reads_clean`,
+      `test_the_budget_takes_or_leaves_a_memorys_rows_under_both_names_together`) and
+      `tests/unit/test_decision_purge.py`
+      (`test_the_key_tables_go_once_for_both_names_under_the_namespaces_name`,
+      `test_a_labelled_captures_chunk_links_go_with_its_row_in_the_shadow`,
+      `test_a_cached_answer_citing_a_row_stored_only_in_the_shadow_goes_under_the_name`)
+      check N's side; the world of `tests/unit/speaker_world.py` answers the texts,
+      versions and judgement of a decision stored in the shadow only to a read with
+      `apart`, as the erasure reads. The mixed-version gate does not check this rule.
+
+1441. **The lineage worker purges the rows a purge of the namespace's name alone left in
+      its derived shadow, and a purge that keeps a row there, an erasure's too, writes its
+      edges `deleted`, marking a restore** (no migration, no setting, no wire field;
+      `decision_residue.sweep`, `decision_sources.shadow_keys`,
+      `decision_purge.purge_decisions`' `kept_there` and `restored`,
+      `decision_sources.set_edge_state`'s `kept`, `decision_purge.purge_other_name`'s
+      `held_at`, `decision_cascade._residue_leg`). This rule lands in the same release as
+      rule 1437, so the build before N has neither. N's lineage worker reads each
+      namespace's derived shadow, a page of 2,000 of the extractor's keys a turn, at a
+      process's first turn of the namespace, at each turn while the last one cut its page
+      or left a key, and every six hours; a cut page marks the pass behind, so a shadow of
+      n extractor keys is read in n / 2,000 passes, rounded up, at the worker's behind
+      interval, a key left on the last page reads that page again at the next turn, and a
+      restart reads the shadow again from its first key. It purges there each key every
+      edge of which under the namespace reads `deleted`, one of them naming the memory id
+      of its newest version there, none a decision move's, whose head there is no move's
+      tombstone (the memory lives on under the namespace's name, so the key is no
+      residue), whose newest version there is over an hour old and whose head stands at
+      that version, unless its served row there is one a person or a process stands
+      behind, or one a purge of the key marked restored, and the cause is neither a
       provider's terms nor the orphaned purge; such a row stays, and under a privacy cause
       its history there loses the texts the extractor wrote, its own text kept as decided
       and as proposed. Under a provider's terms the rows derived from the decision go
       first. Each head it takes is audited `deleted` under its row's label and counted in
       the pass's `deleted`. N's cascade and expiry, where they keep the row a person
-      stands behind there and purge the namespace's name alone (rule 1432), write a
+      stands behind there and purge the namespace's name alone (rule 1437), write a
       restore the row's own `kept` edge records, whatever reason comes first, to `kept_by`
       of the edges they write `deleted`, since the row cannot show it; any other row they
       keep is judged from the row at each turn and goes once nothing freezes it. N-1 keeps
@@ -38491,12 +38777,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       restore the pass can read, so a pin, an attestation, an edit or an outcome on the
       row keeps it. A speaker erasure that completes in that time can be reported clean
       while such a row quotes the person: it finds a decision through the edges that serve
-      it, and a `deleted` edge keeps no address. A purge under the erasure cause deletes
-      every edge of its keys, so N finds the rows it left there by the erasure's records
-      alone (rule 1434). A turn an N-1 worker takes of a namespace reads no page, and N reads the
-      namespace at its own next turn. A rollback needs no step: N-1 leaves the rows its
-      purges leave, reads no `kept_by` of a `deleted` edge, and N purges those rows once
-      it serves again.
+      it, and a `deleted` edge keeps no address. N's purge under an erasure cause that
+      keeps the row there writes the key's edges `deleted`, with the label and the restore
+      a purge under any other cause writes, where one that takes both names deletes every
+      edge of its keys. N-1 keeps no row, so each of its erasure purges deletes every edge
+      of its keys, and N finds the rows such a purge left there, and those any erasure
+      purge before the upgrade left, by the erasure's records alone (rule 1442). N-1 reads
+      N's `deleted` edge of an erasure as any other: no candidate arm selects it, the
+      counts take it under the label it records, and N-1 reads no shadow. A turn an N-1
+      worker takes of a namespace reads no page, and N reads the namespace at its own next
+      turn. A rollback needs no step: N-1 leaves the rows its purges leave, reads no
+      `kept_by` of a `deleted` edge, and N purges those rows once it serves again.
       `tests/unit/test_decision_shadow_residue.py`,
       `tests/unit/test_decision_cascade_backfill.py`
       (`test_the_cascade_sweeps_when_its_documents_or_mark_move`),
@@ -38505,20 +38796,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_rederive.py`
       (`test_an_expiry_leaves_the_row_under_the_other_name_a_person_stands_behind`) and
       `tests/unit/test_decision_purge.py`
-      (`test_a_purge_under_the_other_name_over_a_head_written_since_deletes_nothing`) check
-      N's side; the mixed-version gate does not check this rule.
-1434. **The lineage worker purges the rows a purge under the erasure cause of the
+      (`test_a_purge_under_the_other_name_over_a_head_written_since_deletes_nothing`,
+      `test_an_erasure_that_keeps_the_row_there_writes_its_edges_deleted`) check N's side;
+      the mixed-version gate does not check this rule.
+1442. **The lineage worker purges the rows a purge under the erasure cause of the
       namespace's name alone left in its derived shadow, found by the erasure's records**
       (no migration, no setting, no wire field; `decision_residue.erased`,
       `ledger_reads.decisions_erased`, `ledger.speaker_erasures`,
       `pg_ledger.speaker_erasures`, `speaker_items.recorded_decisions`,
       `decision_sources.erasure_purges_audited`, `decision_sources.written_by_people`).
-      A build whose decision purge takes the namespace's name alone (one before rule 1432)
+      A build whose decision purge takes the namespace's name alone (one before rule 1437)
       purges under the erasure cause, in the speaker saga and in the cascade after an
       erasure removed a document, by deleting every edge of the key, with no address-less
       row, and leaves the rows a labelled write stored in the shadow. While such an N-1
       replica serves beside N, its erasure purges keep leaving those rows, served to the
-      shadow's readers, and its worker, where it reads the shadow at all (rule 1433), does
+      shadow's readers, and its worker, where it reads the shadow at all (rule 1441), does
       not find them. N's worker reads, for each key of the shadow with no edge under the
       namespace whose newest version there is over an hour old, a completed speaker
       erasure's `decision` item for it (`loom.speaker_erasure_items` under a speaker

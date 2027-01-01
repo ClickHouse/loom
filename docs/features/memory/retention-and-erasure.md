@@ -202,13 +202,14 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   cascade also finds and purges the copies a purge that took the namespace's name alone
   left there. Such a copy stays while a person stands behind it and loses from its
   history the other texts the extractor wrote, unless a provider's terms removed the
-  document, which takes a pinned copy too. A purge under an `erasure` cause deletes the
-  decision's lineage outright, so the cascade finds the copies such a purge left there by
-  the erasure's records: a completed person erasure that listed the decision for its
-  purge, whose copy goes whole, a pinned one too, and the cascade's own audit of the
-  purge. A person erasure's records last about 90 days after its request, and an audit
-  row can be missing (its write does not fail the purge, and audit retention removes
-  rows), so a copy left by an older purge with neither record stays
+  document, which takes a pinned copy too. A purge under an `erasure` cause on an
+  earlier build deleted the decision's lineage outright, so the cascade finds the copies
+  such a purge left there by the erasure's records: a completed person erasure that
+  listed the decision for its purge, whose copy goes whole, a pinned one too, and the
+  cascade's own audit of the purge. A person erasure's records last about 90 days after
+  its request, and an audit row can be missing (its write does not fail the purge, and
+  audit retention removes rows), so a copy left by an older purge with neither record
+  stays
   ([residue in the derived shadow](../../architecture/decision-lineage.md#residue-in-the-derived-shadow)).
 - When a provider's terms end a source's text, the rows of any writer at a key declared
   `derived_from` such a decision, written since it was mined, are first taken out of
@@ -226,11 +227,11 @@ stored `memory.ask` answer with the rows of its window leaves the row out from t
 moment as well ([stored answers](search-and-ask.md#memoryask)). The
 `memory_expiry_sweep` worker then applies the writer's `on_expire` as a new version:
 
-| `on_expire`           | Effect                                                                                                                       |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `tombstone` (default) | Tombstoned, with the 14-day restore window.                                                                                  |
-| `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05). |
-| `anonymize`           | The value is replaced by a marker and embeddings dropped; the row stays as proof it existed.                                 |
+| `on_expire`           | Effect                                                                                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tombstone` (default) | Tombstoned, with the 14-day restore window.                                                                                                                                               |
+| `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05).                                                              |
+| `anonymize`           | The value is replaced by a marker; the row's evidence, rejection reason, entities, concepts and set-aside note are cleared and its embeddings retired. The row stays as proof it existed. |
 
 In a ClickHouse namespace with its own `retention_days`, the table TTL handles
 rows with an `expires_at`. The sweep still processes observation timers there.

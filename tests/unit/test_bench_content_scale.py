@@ -2264,6 +2264,16 @@ async def test_a_resumed_load_starts_once_the_masking_pass_took_the_ended_versio
         steps.append(("pass", shards))
         return SimpleNamespace(shards=1)
 
+    async def writer_client(shard: int) -> str:
+        return f"shard-{shard}"
+
+    async def now(c: Any) -> str:
+        return f"{c} now"
+
+    async def mask_postings(c: Any, now: Any) -> int:
+        steps.append(("daily step", now, ch.current_query_tag()))
+        return 1
+
     async def loaded(*a: Any, resume: bool, **kw: Any) -> load.Loaded:
         steps.append(("load", resume))
         return load.Loaded()
@@ -2280,6 +2290,9 @@ async def test_a_resumed_load_starts_once_the_masking_pass_took_the_ended_versio
 
     monkeypatch.setattr(load, "any_ended", any_ended)
     monkeypatch.setattr(run.content_masking, "run", masking_run)
+    monkeypatch.setattr(run.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(run.content_masking, "mask_postings", mask_postings)
+    monkeypatch.setattr(run.content_passes, "now", now)
     monkeypatch.setattr(load, "load", loaded)
     monkeypatch.setattr(load, "term_statistics", term_statistics)
     monkeypatch.setattr(load, "trained", trained)
@@ -2288,8 +2301,10 @@ async def test_a_resumed_load_starts_once_the_masking_pass_took_the_ended_versio
 
     await run._loaded(args, KEYED_SPEC, 3, readable, corpus.Layout(20))
 
-    # The pass runs only on a resume that finds an ended version, and before the load.
-    masked = [("pass", [3])] if resume and ended else []
+    # The pass and its daily step, under the pass's tag, run only on a resume that finds an
+    # ended version, and before the load.
+    daily = ("daily step", "shard-3 now", load.MASKING_TAG)
+    masked = [("pass", [3]), daily] if resume and ended else []
     looked = [("ended?", 3, ["entry0", "entry1"])] if resume else []
     assert steps == [*looked, *masked, ("load", resume)]
 

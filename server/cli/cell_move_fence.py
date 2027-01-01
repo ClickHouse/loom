@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import ch_names, pg_mirrors
-from server.core.ch_errors import DDL_FAIL_WITHOUT_ROWS
 from server.core.sql_literal import sql_string
 
 # How often a wait reads again.
@@ -164,7 +163,7 @@ async def settle(c1: Side, seconds: float) -> None:
     running = await _inserts(c1)
     await c1.client.execute(
         f"SYSTEM FLUSH ASYNC INSERT QUEUE{c1.on_cluster()}",
-        settings={"max_execution_time": max(1, int(seconds)), **DDL_FAIL_WITHOUT_ROWS},
+        settings={"max_execution_time": max(1, int(seconds))},
     )
     while running & await _inserts(c1):
         if time.monotonic() >= deadline:
@@ -194,7 +193,6 @@ async def sync(side_: Side, fenced: Iterable[Fenced], seconds: float) -> None:
                 settings={
                     "max_execution_time": max(1, int(seconds)),
                     "receive_timeout": max(1, int(seconds)),
-                    **DDL_FAIL_WITHOUT_ROWS,
                     "distributed_ddl_task_timeout": max(1, int(seconds)),
                 },
             )
