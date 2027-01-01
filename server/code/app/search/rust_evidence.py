@@ -13,6 +13,7 @@ from server.code.app.search.state import _POOL, _POOL_KEEP
 from server.code.domain.anchor import unnumbered
 from server.code.domain.extract.lang_rust import module_scope_rust
 from server.code.domain.extract.py_layouts import is_vendored
+from server.code.domain.idents import spelled_names
 from server.code.domain.index.package_entries import is_ci_or_docs_path
 from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.index.test_conventions import is_test_unit_path
@@ -20,6 +21,7 @@ from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
 
 _ASSOCIATED = re.compile(r"\b([A-Z]\w*)::([a-z_]\w*)\b")
+_FREE = re.compile(r"(?<![\w.:])(?:[a-z_]\w*::)+[a-z_]\w*\b(?!:)")
 _METHOD = re.compile(r"(?<![\w.])([a-z_]\w*)\.([a-z_]\w*)\(")
 _OUTPUT = re.compile(
     r"(?:\([^()]*\)\s*\.\s*|(?:\([^()]*\))?\s+(?:and(?: call)?|followed by)\s+)to_string\(\)"
@@ -38,6 +40,11 @@ class RustSelection:
     ranked: list[CodeUnit]
     selected: tuple[int, ...]
     duplicates: list[CodeUnit]
+    query: str = ""
+
+
+def _requests(prose: str) -> str:
+    return " ".join(s for s in re.split(r"(?<=[.?!])\s+", prose) if s.endswith("?"))
 
 
 def _question(query: str) -> str:
@@ -52,7 +59,7 @@ def _question(query: str) -> str:
         return ""
     prose = re.sub(r""""(?:\\.|[^"\\])*"|(?<!\w)'[^']*'(?!\w)""", " ", query)
     # The setup can name a build job or a release. Check what the user asks for.
-    request = " ".join(s for s in re.split(r"(?<=[.?!])\s+", prose) if s.endswith("?"))
+    request = _requests(prose)
     if (
         _LOOKUP.search(prose)
         or _LOCATION.search(prose)
@@ -78,26 +85,52 @@ def _source(unit: CodeUnit) -> str:
     return "".join(lines or ()).strip()
 
 
-def _function(unit: CodeUnit) -> str:
+def _function(unit: CodeUnit, *, leaf: bool = False) -> str:
     if unit.kind != "function" or not (source := _source(unit)):
         return ""
-    # Raw strings, block comments and nested declarations need a full parse.
+    # Raw strings and block comments need a full parse.
     if re.search(r'\br#*"|/\*', source):
         return ""
     code = _INERT.sub(" ", source)
-    # A formatter commonly takes Formatter<'_>. Remove lifetime markers
-    # only in type arguments, leaving malformed character literals visible.
-    code = re.sub(r"(?<=<)'(\w+)(?=\s*[,>])", r"\1", code)
-    match = re.match(r"(?:pub(?:\(crate\))?\s+)?fn\s+(\w+)\(", code)
+    # Lifetimes can qualify both a reference and a type argument.
+    code = re.sub(r"(?<=&)'\w+(?=\s)", "", code)
+    code = re.sub(r"(?<=[<,])(\s*)'(\w+)(?=\s*[,>])", r"\1\2", code)
+    generics = r"(?:<[\w, :]+>)?" if leaf else ""
+    match = re.match(rf"(?:pub(?:\(crate\))?\s+)?fn\s+(\w+){generics}\(", code)
     if (
         not match
         or not unit.symbol.endswith("::" + match[1])
-        or not code.endswith("}")
-        or code.count("{") != code.count("}")
-        or re.search(r"""["']|\b(?:fn|use|mod)\b""", code[match.end() :])
+        or not _one_block(code)
+        or re.search(r"""["']""", code[match.end() :])
+        # Only a leaf can contain local items. We never follow its calls.
+        or (not leaf and re.search(r"\b(?:fn|use|mod)\b", code[match.end() :]))
     ):
         return ""
     return code
+
+
+def _one_block(code: str) -> bool:
+    depth = 0
+    for token in re.finditer(r"[{}]", code):
+        depth += 1 if token[0] == "{" else -1
+        if depth <= 0:
+            return depth == 0 and token.end() == len(code)
+    return False
+
+
+def _outline(block: CodeUnit, pattern: str) -> str:
+    if (
+        block.kind != "class_skeleton"
+        or block.elided
+        or block.granularity != "unit"
+        or block.start_line < 1
+        or len(block.body) > MAX_BODY_CHARS
+    ):
+        return ""
+    # An outline replaces method bodies with placeholders, so its line
+    # count need not match the span of the declaration.
+    source = _INERT.sub(" ", block.body)
+    return source if re.match(pattern, source) else ""
 
 
 class _Pool:
@@ -153,7 +186,14 @@ class _Pool:
         hits = [u for u in self.by_name.get(name, ()) if not path or path == u.path]
         return hits[0] if len(hits) == 1 else None
 
-    def conflicts(self, owner: str, name: str, method: CodeUnit | None = None) -> bool:
+    def conflicts(
+        self,
+        owner: str,
+        name: str,
+        method: CodeUnit | None = None,
+        *,
+        verified: CodeUnit | None = None,
+    ) -> bool:
         # The extractor stores the last component of an impl receiver.
         # Its outline can identify a different type, or a competing method
         # that did not rank alongside the body.
@@ -162,6 +202,8 @@ class _Pool:
             if key != prefix and not key.startswith(prefix + " "):
                 continue
             for block in blocks:
+                if block is verified:
+                    continue
                 if block.elided or len(block.body) > MAX_BODY_CHARS:
                     return True
                 contains = (
@@ -176,20 +218,23 @@ class _Pool:
                     return True
         return False
 
+    def member(self, block: CodeUnit, owner: str, name: str) -> CodeUnit | None:
+        method = self.one(f"{owner}::{name}")
+        if (
+            not method
+            or method.path != block.path
+            or not block.start_line < method.start_line <= method.end_line < block.end_line
+            or self.conflicts(owner, name, verified=block)
+        ):
+            return None
+        return method
+
     def trait(self, owner: str, trait: str, name: str) -> CodeUnit | None:
         # The method symbol alone cannot distinguish two traits defining fmt.
         block = self.one(f"{owner}::impl {trait}")
         module = "fmt" if trait == "Display" else "cmp"
         standard = rf"(?:(?:(?:std|core)::)?{module}::)?{trait}"
-        if (
-            not block
-            or block.kind != "class_skeleton"
-            or block.elided
-            or block.granularity != "unit"
-            or block.start_line < 1
-            or len(block.body) > MAX_BODY_CHARS
-            or not re.match(rf"\s*impl {standard} for {owner}\s*\{{", block.body)
-        ):
+        if not block or not _outline(block, rf"\s*impl {standard} for {owner}\s*\{{"):
             return None
         methods = [
             u
@@ -258,6 +303,265 @@ def _scope_matches(modules: list[str], unit: CodeUnit) -> bool:
         and (package == "crate" or modules[0] in {package, "crate"})
         and modules[1:] == path
     )
+
+
+def _call_subject(query: str) -> str:
+    # Describing a call in the setup and asking what it returns are both
+    # distinct from asking for its callers. Keep other requests intact.
+    parts = re.split(r"(?<=[.?!])\s+", query)
+    for i, part in enumerate(parts):
+        if part.endswith(".") and not re.search(
+            r"\b(?:show|identify|list|give|name|trace|describe|explain|which|who)\b", part, re.I
+        ):
+            parts[i] = re.sub(r"\bcall (?=\w+(?:::|\())", "", part)
+        elif re.match(r"what (?:does|will|would)\b", part, re.I):
+            parts[i] = re.sub(
+                r"\bcall to (?=(?:\w+::)+\w+\([^()]*\) (?:return|do|yield|produce)\b)", "", part
+            )
+    return " ".join(parts)
+
+
+def _delegate(pool: _Pool, caller: CodeUnit) -> CodeUnit | None:
+    head, _, body = _function(caller).partition("{")
+    call = re.fullmatch(r"\s*([a-z_]\w*)\([^(){}]*\)\s*}", body)
+    if not call or re.search(rf"\b{call[1]}\b", head):
+        return None
+    target = pool.one(call[1], caller.path)
+    if (
+        not target
+        or not (target.end_line < caller.start_line or target.start_line > caller.end_line)
+        or not _function(target, leaf=True)
+    ):
+        return None
+    return target
+
+
+def _unique_name(hits: list[CodeUnit], entry: CodeUnit, name: str) -> bool:
+    return not any(
+        u is not entry and u.path.endswith(".rs") and unnumbered(u.symbol).endswith("::" + name)
+        for u in hits
+    )
+
+
+def _module_functions(hits: list[CodeUnit], prose: str) -> list[CodeUnit]:
+    paths = list(dict.fromkeys(_FREE.findall(prose)))
+    if (
+        not 1 <= len(paths) <= 2
+        or len({p.rpartition("::")[0] for p in paths}) != 1
+        or re.search(r"::|\b\w+\s*\(|!\s*[\[({]", _FREE.sub("#", prose))
+    ):
+        return []
+    # Keep both leading calls when the question compares their behavior.
+    first = hits[0]
+    pool = _Pool(first, hits)
+    entries = hits[: len(paths)]
+    for path in paths:
+        *modules, name = path.split("::")
+        entry = pool.one(name)
+        if (
+            not entry
+            or entry.path != first.path
+            or entry not in entries
+            or not _scope_matches(modules, entry)
+            or not _function(entry)
+            or not _unique_name(hits, entry, name)
+        ):
+            return []
+    selected = {u.unit_id: u for u in entries}
+    for entry in entries:
+        if target := _delegate(pool, entry):
+            selected.setdefault(target.unit_id, target)
+    return list(selected.values()) if len(selected) > len(entries) else []
+
+
+def _fluent_methods(
+    ranked: list[CodeUnit], duplicates: list[CodeUnit], query: str, prose: str
+) -> RustSelection | None:
+    from server.code.app.answer_excerpts import called_names
+
+    first = ranked[0]
+    owner = first.symbol.rpartition("::")[2]
+    if (
+        not re.fullmatch(r"[A-Z]\w*", owner)
+        or not (actual := called_names(prose))
+        or re.search(r"\.\s*\w+\s*\(|!\s*[({\[]|::\s*<", prose)
+        or not re.match(rf"(?:pub )?struct {owner}(?:<'\w+>)?\s*{{", _source(first))
+    ):
+        return None
+    paths = set(re.findall(r"(?<![\w.:])(?:[a-z_]\w*::)+\w+\b", prose))
+    if len(paths) != 1:
+        return None
+    path = paths.pop()
+    *modules, typ = path.split("::")
+    if typ != owner or not _scope_matches(modules, first):
+        return None
+    hits = ranked + duplicates
+    pool = _Pool(first, hits)
+    if (
+        first is not pool.one(owner)
+        or not _unique_name(hits, first, owner)
+        or not (block := pool.one(f"{owner}::impl"))
+        or block.path != first.path
+        or not (outline := _outline(block, rf"\s*impl(?:<'\w+>)?\s+{owner}(?:<'\w+>)?\s*{{"))
+    ):
+        return None
+    words = set(re.findall(r"\b\w+\b", prose))
+    names = words.intersection(re.findall(r"\bfn\s+(\w+)\b", outline))
+    if not 2 <= len(names) <= 4 or not actual.issubset(names):
+        return None
+    members = []
+    readers = 0
+    for unit in hits:
+        if not unit.path.endswith(".rs"):
+            continue
+        scope, _, name = unnumbered(unit.symbol).rpartition("::")
+        if name not in names or scope.rpartition("::")[2] not in words:
+            continue
+        if unit.via != "both" or unit is not pool.member(block, owner, name):
+            return None
+        head = _function(unit).partition("{")[0]
+        if re.search(r"\(&self\)\s*->", head):
+            readers += 1
+        elif not re.search(rf"\(&mut self,.*\)\s*->\s*&mut (?:Self|{owner}(?:<\w+>)?)\s*$", head):
+            return None
+        members.append(unit)
+    if len(members) != len(names) or readers != 1:
+        return None
+    # A crate qualifier alone cannot name a macro or function of the same name.
+    subject = re.sub(rf"\b{path}\b", owner, query)
+    return _selection(ranked, duplicates, members, query=_call_subject(subject))
+
+
+def _receiver_word(receiver: str) -> str:
+    # The index spells the type as it appears in the impl header.
+    if re.fullmatch(r"\[\w+\]", receiver):
+        return "slice"
+    if re.fullmatch(r"\[\w+;\s*\w+\]", receiver):
+        return "array"
+    if receiver.startswith("(") and receiver.endswith(")") and "," in receiver:
+        return "tuple"
+    return receiver
+
+
+def _general_impl(receiver: str, trait: str, outline: str) -> bool:
+    # A category word cannot choose a concrete element type, array length
+    # or a tuple that requires two elements to have the same type.
+    if not receiver.startswith(("[", "(")):
+        return True
+    header = " ".join(outline.partition("{")[0].split())
+    match = re.fullmatch(
+        rf"impl<([\w :,]+)> {trait} for {re.escape(receiver)}(?: where ([\w :,]+))?", header
+    )
+    if not match:
+        return False
+    fields, _, length = receiver[1:-1].partition(";")
+    elements = [item.strip() for item in fields.rstrip(",").split(",")]
+    length = length.strip()
+    if len(elements) != len(set(elements)) or length in elements:
+        return False
+    # The trait itself can be required of an element. Other bounds may
+    # exclude the values in the question, even on a generic impl.
+    types = []
+    for parameter in match[1].rstrip(",").split(","):
+        parameter = parameter.strip()
+        if length and re.fullmatch(rf"const {re.escape(length)} *: *usize", parameter):
+            length = ""
+            continue
+        declared = re.fullmatch(rf"([A-Z]\w*)(?: *: *{trait})?", parameter)
+        if not declared:
+            return False
+        types.append(declared[1])
+    if length or sorted(types) != sorted(elements):
+        return False
+    if match[2]:
+        for clause in match[2].rstrip(",").split(","):
+            bound = re.fullmatch(rf"(\w+) *: *{trait}", clause.strip())
+            if not bound or bound[1] not in elements:
+                return False
+    return True
+
+
+def _trait_pair(
+    ranked: list[CodeUnit], duplicates: list[CodeUnit], prose: str, trait: str, name: str
+) -> RustSelection | None:
+    from server.code.app.answer_excerpts import asks_for_named_callers, called_names
+    from server.code.app.search.function_question import asks_for_wrapper
+
+    first, entry = ranked[:2]
+    if (
+        not (source := _outline(first, rf"\s*(?:pub )?trait {trait}\s*{{"))
+        or not re.search(rf"\bfn\s+{name}\b", source)
+        or re.search(r"!\s*[({\[]|::\s*<", prose)
+        or asks_for_named_callers(prose, name)
+        or asks_for_wrapper(prose, name)
+        or not first.start_line < entry.start_line <= entry.end_line < first.end_line
+        or entry.path != first.path
+        or any(
+            parts[-2:] != (trait, name) and parts != (trait,)
+            for parts in spelled_names(prose, 3)[0]
+        )
+    ):
+        return None
+    hits = ranked + duplicates
+    pool = _Pool(first, hits)
+    if (
+        first is not pool.one(trait)
+        or entry is not pool.one(f"{trait}::{name}")
+        or not _unique_calls(prose, [(trait, name)], hits)
+        or not (helper := _delegate(pool, entry))
+    ):
+        return None
+    # Bare mentions of required methods can describe the example's trait
+    # implementation. Keep explicit calls and other named receivers in place.
+    words = set(re.findall(r"\b\w+\b", prose))
+    declarations = set(re.findall(r"\bfn\s+(\w+)[^;{}]*;", source))
+    required = words.intersection(declarations)
+    requested = set(re.findall(r"\b\w+\b", _requests(prose)))
+    if len(required) > 1 or required.intersection(called_names(prose) | requested):
+        return None
+    # A specialization may inherit the default and have no method hit.
+    receivers = set()
+    for unit in hits:
+        if not unit.path.endswith(".rs"):
+            continue
+        scope, _, member = unnumbered(unit.symbol).rpartition("::")
+        owner = scope.rpartition("::")[2]
+        if unit.kind == "function":
+            # A required method can be the only hit for another receiver
+            # that inherits the default, even without an outline.
+            if member != name and member not in declarations:
+                continue
+        elif unit.kind != "class_skeleton" or member != f"impl {trait}":
+            continue
+        if owner != trait and _receiver_word(owner) in words:
+            receivers.add(owner)
+    if len(receivers) != 1:
+        return None
+    owner = receivers.pop()
+    # A tuple impl binds a fixed arity. A concrete tuple or size in
+    # the example needs stronger evidence than a shared category word.
+    if _receiver_word(owner) == "tuple" and re.search(
+        r"\([^)]*,|\d|[- ]tuple\b(?!\s*[?.!])|\b(?:pair|triple|single|double|two|three)\b",
+        prose,
+        re.I,
+    ):
+        return None
+    header = rf"\s*impl(?:<[\w :,]+>)?\s+{trait}\s+for\s+{re.escape(owner)}\s*(?:where\b|{{)"
+    if (
+        not (block := pool.one(f"{owner}::impl {trait}"))
+        or not (outline := _outline(block, header))
+        or not _general_impl(owner, trait, outline)
+        or not re.search(rf"\bfn\s+{name}\b", outline)
+        or block.path != first.path
+        or not (method := pool.member(block, owner, name))
+        or not _unique_name(hits, method, f"{owner}::{name}")
+        or not _function(method)
+    ):
+        return None
+    subject = re.sub(rf"\b{trait}::{name}\b", trait, prose)
+    if required:
+        subject = re.sub(rf"\b{required.pop()}\b", "#", subject)
+    return _selection(ranked, duplicates, [entry, helper, method], query=subject)
 
 
 def _fields(pool: _Pool, entry: CodeUnit, owner: str, name: str, prose: str) -> list[CodeUnit]:
@@ -346,12 +650,7 @@ def _unique_calls(prose: str, calls: list[tuple[str, str]], hits: list[CodeUnit]
         # The dot call takes its receiver type from the first method.
         # Its owner must be unique across the workspace too.
         parts = hits[0].symbol.split("::")[-2:]
-        if len(parts) != 2 or any(
-            u is not hits[0]
-            and u.path.endswith(".rs")
-            and unnumbered(u.symbol).endswith("::" + parts[1])
-            for u in hits
-        ):
+        if len(parts) != 2 or not _unique_name(hits, hits[0], parts[1]):
             return False
         qualified = {"::".join(parts)}
     for path in qualified:
@@ -390,8 +689,16 @@ def select_rust(
         return None
     first = ranked[0]
     calls = list(dict.fromkeys(_ASSOCIATED.findall(prose)))
+    if len(ranked) >= 2 and first.kind == "class_skeleton" and len(calls) == 1:
+        if pair := _trait_pair(ranked, duplicates, prose, *calls[0]):
+            return pair
     if not calls and not _METHOD.search(prose):
-        return None
+        if "::" not in prose:
+            return None
+        if first.kind == "class_skeleton":
+            return _fluent_methods(ranked, duplicates, query, prose)
+        selected = _module_functions(ranked + duplicates, prose)
+        return _selection(ranked, duplicates, selected, query=_call_subject(query))
     # An example can supply the input to a different call. Do not trade
     # its implementation for helpers of the example.
     formatting = bool(re.search(r"\bto_string\(\)", prose))
@@ -435,6 +742,18 @@ def select_rust(
             selected = _forwarded(pool, first, owner)
         else:
             selected = _fields(pool, first, owner, name, prose)
+    return _selection(ranked, duplicates, selected, formatting=formatting)
+
+
+def _selection(
+    ranked: list[CodeUnit],
+    duplicates: list[CodeUnit],
+    selected: list[CodeUnit],
+    *,
+    formatting: bool = False,
+    query: str = "",
+) -> RustSelection | None:
+    hits = ranked + duplicates
     if not selected or len({u.unit_id for u in hits}) != len(hits):
         return None
     # Only an implicit formatter can replace the hit in a shared (path,
@@ -455,4 +774,4 @@ def select_rust(
     kept = duplicates
     if formatting:
         kept = [u for u in duplicates if slots.get((u.path, u.symbol)) not in indices]
-    return RustSelection(trial, tuple(indices), kept)
+    return RustSelection(trial, tuple(indices), kept, query)

@@ -13,7 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { axeViolations } from "../../test/axe";
 import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import { SourceDetailsDialog } from "../SourceDetailsDialog";
-import { EXTRACTORS_SINCE } from "./Content";
+import { CONTENT_EMPTY, CONTENT_HELD_MIRRORED, CONTENT_HELD_WITHHELD, EXTRACTORS_SINCE } from "./Content";
 
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
@@ -190,6 +190,34 @@ describe("Content", () => {
     await applyChange();
     await waitFor(() => expect(api.setSourceProfile).toHaveBeenCalledTimes(1));
     expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  it("says the held files are not shown where the counts are withheld, and for a mirrored source", async () => {
+    const assigned: KnowledgeSourceDetail = {
+      ...DETAIL,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:rows",
+      managed_by: "admin",
+    };
+    // Neither is sent a held file: the empty list and its zero are no count.
+    const none = { ...assigned.sync, checks_held: [], checks_held_total: 0 };
+    const cases: [KnowledgeSourceDetail, string][] = [
+      [{ ...assigned, sync: none, counts_withheld: true }, CONTENT_HELD_WITHHELD],
+      [{ ...assigned, access: "mirrored", sync: none }, CONTENT_HELD_MIRRORED],
+      // A native mirrored source's are never sent either.
+      [{ ...DETAIL, access: "mirrored", sync: none }, CONTENT_HELD_MIRRORED],
+      // Where its counts are shown, no held file is none.
+      [{ ...assigned, sync: none }, CONTENT_EMPTY],
+    ];
+    for (const [detail, words] of cases) {
+      const { baseElement } = render(dialog(CALLERS.admin, detail));
+      expect(await screen.findByText(words)).toBeInTheDocument();
+      for (const other of [CONTENT_EMPTY, CONTENT_HELD_WITHHELD, CONTENT_HELD_MIRRORED].filter((w) => w !== words))
+        expect(screen.queryByText(other)).not.toBeInTheDocument();
+      expect(await axeViolations(baseElement)).toEqual([]);
+      cleanup();
+    }
   });
 
   it("lists each extractor's version, origin and counters since that version first ran", async () => {

@@ -1,4 +1,4 @@
-"""Keep a Go method with a second call on the same value or its private implementation."""
+"""Keep a Go method with a related call on the same value or a named field."""
 
 from __future__ import annotations
 
@@ -183,6 +183,142 @@ def _pair_query(query: str, instance: str) -> str:
     return " ".join(parts)
 
 
+def _forwarded_field(root: CodeUnit, peer: CodeUnit, name: str, argument: bool) -> str:
+    """Match a direct return through the field, including both method signatures."""
+    caller, other = _declaration(root), _declaration(peer)
+    if not caller or not other or caller[0] in {"", "_"}:
+        return ""
+    receiver, code = caller
+    header = re.compile(rf"\)\s+{name}\s*\(\s*(?:(\w+)\s+(\*?[\w.]+))?\s*\)\s+(\*?[\w.]+)\s*$")
+    first = header.search(code.partition("{")[0])
+    second = header.search(other[1].partition("{")[0])
+    if (
+        not first
+        or not second
+        or bool(first[1]) != argument
+        or first.groups()[1:] != second.groups()[1:]
+    ):
+        return ""
+    body = code.partition("{")[2]
+    if re.search(rf"\b{receiver}(?:\s*,\s*\w+)*(?:\s*:?=(?!=)|[ \t]+[\w*\[<])", body):
+        return ""
+    # The field can be an interface. Only offer the second implementation
+    # when the question itself supplies the concrete type for that field.
+    body = re.sub(r"\s*\.\s*", ".", body)
+    chain = rf"(?<![\w.]){receiver}\.(\w+)\.{name}\s*\("
+    fields = re.findall(chain, body)
+    if len(fields) != 1 or re.search(
+        rf"\b{receiver}\.{fields[0]}\b(?:\s*,\s*[\w.]+)*\s*=(?!=)", body
+    ):
+        return ""
+    statement = rf"\breturn\s+{chain}\s*{first[1] or ''}\s*\)\s*}}$"
+    return fields[0] if re.search(statement, body) else ""
+
+
+def _assigned(prose: str, package: str, owner: str, peer: str, field: str) -> bool:
+    """Accept a struct literal field or an explicit assignment in the setup."""
+    if not all(name.isidentifier() for name in (package, owner, peer, field)) or re.search(
+        r"\b(?:instead|replace[sd]?|without|except|rather|not|ignore[sd]?)\b", prose, re.I
+    ):
+        return False
+    prose = prose.replace("`", "")
+    setup = re.split(r"(?<=[.!])\s+", prose, maxsplit=1)[0]
+    prefix = rf"(?<![\w.])(?:{re.escape(package)}\.)?"
+    first = list(re.finditer(rf"{prefix}{owner}\b", setup))
+    second = list(re.finditer(rf"{prefix}{peer}\b", setup))
+    if len(first) != 1 or len(second) != 1 or first[0].end() > second[0].start():
+        return False
+    between = setup[first[0].end() : second[0].start()]
+    tail = setup[second[0].end() :]
+    if len(re.findall(rf"\b{field}\b", setup)) != 1:
+        return False
+    # A later assignment can replace the configured delegate before the call.
+    if re.search(
+        rf"\b{field}\s*(?:[:=](?!=)|is set to\b)|\bas\s+{field}\b|"
+        rf"\b(?:set|change|assign)\s+(?:\w+\.)?{field}\b",
+        prose[len(setup) :],
+        re.I,
+    ):
+        return False
+    # A nested struct can own a different field with the same name.
+    value = r"(?:\s*\{[^{}]*})?"
+    if re.fullmatch(rf"\s*\{{(?:[^{{}}]*,)?\s*{field}\s*:\s*&?\s*", between):
+        return bool(re.match(value + r"\s*[,}]", tail))
+    # Prose can describe a nested owner too. Accept only simple sibling
+    # assignments before the field whose implementation we want.
+    prefix_match = re.match(r"\s+with\s+", between)
+    if not prefix_match:
+        return False
+    parts = re.split(r",\s*|\s+and\s+", between[prefix_match.end() :])
+    if any(not re.fullmatch(r"[A-Z]\w*\s*[:=]\s*[\w.]+", p.strip()) for p in parts[:-1]):
+        return False
+    last = parts[-1].strip()
+    if re.fullmatch(rf"{field}\s*[:=]\s*&?", last):
+        return bool(re.match(value + r"\s*(?:[,.!]|$)", tail))
+    if not re.fullmatch(r"(?:an?\b\s*)?(?:(?:fresh|new)\b\s*)?&?", last):
+        return False
+    return bool(re.match(value + rf"\s+as\s+{field}\b", tail))
+
+
+def _composed(ranked: list[CodeUnit], query: str, duplicates: Sequence[CodeUnit]) -> GoPath | None:
+    """An explicit user-supplied implementation can complete an interface call."""
+    if (
+        len(ranked) <= _FIRST_PAGE
+        or len(query) > MAX_BODY_CHARS
+        or any(u.kind != "class_skeleton" or u.via != "both" for u in ranked[:2])
+        or ranked[1].symbol.count("::") != 1
+        or any(u.namespace for u in duplicates)
+    ):
+        return None
+    first, second = ranked[:2]
+    # A test can supply the example without asking for test source.
+    request = re.sub(r"^(?:I'm|I am|We're|We are) testing\b", "I use", query)
+    question = _question(request)
+    if not question:
+        return None
+    prose, subject = question
+    calls = re.findall(r"(?<![\w.])([A-Z]\w*)\s*\(([^()]*)\)", prose)
+    if len(calls) != 1 or prose.count("(") != 1:
+        return None
+    name, value = calls[0]
+    if "," in value:
+        return None
+    units = _members(first, ranked, duplicates)
+    root = units.get(f"{first.symbol}::{name}")
+    other = units.get(f"{second.symbol}::{name}")
+    if (
+        not root
+        or not other
+        or root.via != "both"
+        or other.via != "both"
+        or first.symbol not in units
+        or second.symbol not in units
+        or first.symbol == second.symbol
+        or not (field := _forwarded_field(root, other, name, bool(value.strip())))
+        or not (declared := _field(units, first.symbol, field, embedded=False))
+    ):
+        return None
+    package, owner = package_selector(first)
+    peer = package_selector(second)[1]
+    if not _assigned(prose, package, owner, peer, field) or not re.fullmatch(
+        rf"type\s+{re.escape(peer)}\s+struct\s*{{[^{{}}]*}}", _clean(_lines(second))
+    ):
+        return None
+    if declared != second.symbol and declared in units:
+        if not re.search(r"\binterface\s*{", _clean(_lines(units[declared]))):
+            return None
+    if (
+        root.path == other.path
+        and root.start_line <= other.end_line
+        and other.start_line <= root.end_line
+    ):
+        return None
+    a, b = ranked.index(root), ranked.index(other)
+    if not 2 <= a < _FIRST_PAGE <= b < _POOL_KEEP:
+        return None
+    return GoPath((a, b), a + 1, query, subject)
+
+
 def select_go_path(
     ranked: list[CodeUnit], query: str, duplicates: Sequence[CodeUnit]
 ) -> GoPath | None:
@@ -192,8 +328,11 @@ def select_go_path(
         first.kind not in {"function", "class_skeleton"}
         or owner.count("::") != 1
         or not go_source(first.path)
-        or not (question := _question(query))
     ):
+        return None
+    if composed := _composed(ranked, query, duplicates):
+        return composed
+    if not (question := _question(query)):
         return None
     prose, subject = question
     selectors = _selectors(first, owner, prose)
