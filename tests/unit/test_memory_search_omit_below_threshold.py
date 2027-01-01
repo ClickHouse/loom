@@ -3,13 +3,20 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-from server.memory.app import search_pages
+from server.auth.fanout import Fanout
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    _MemorySearchHit,
+)
+from server.memory.app import search as search_package
+from server.memory.app import search_llm, search_pages
 from server.memory.app.search import consistency, handler, output
 from server.memory.app.search.budget import SearchBudget
 from server.memory.domain.search_types import SearchHit
@@ -272,3 +279,273 @@ async def test_a_retry_pass_records_its_search_when_every_row_is_omitted(
     answer = await handler.handle_memory_search(asked)
     assert _keys(answer) == []
     assert traced == [answer]
+
+
+def _ask_for_a_retry(monkeypatch: pytest.MonkeyPatch, then: Any = lambda: None) -> None:
+    """Have the iterative judge ask for its one follow-up search, running `then` first."""
+
+    async def judge(query: str, excerpts: list[str]) -> tuple[bool, str]:
+        then()
+        return False, "what else does the rule say"
+
+    monkeypatch.setattr(search_llm, "judge_results_iteratively", judge)
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])
+async def test_a_weak_row_the_retry_added_is_counted_whether_or_not_it_is_left_out(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, omit: bool
+) -> None:
+    _hold(world, a=0.6)
+    _ask_for_a_retry(monkeypatch, then=lambda: _hold(world, a=0.6, b=0.2))
+    out = await handler.handle_memory_search(
+        _asked(recipe="quality", top_k=2, omit_below_threshold=omit)
+    )
+    served, dropped = (["a"], 1) if omit else (["a", "b"], None)
+    assert (_keys(out), out.below_threshold_dropped, out.candidates_total) == (served, dropped, 2)
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])
+async def test_a_weak_private_note_the_retry_added_stays_counted_as_a_note(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, omit: bool
+) -> None:
+    _hold(world, a=0.6)
+    note = _MemorySearchHit(
+        memory_key="b",
+        memory_type="semantic",
+        content_excerpt="a private note about b",
+        similarity=0.2,
+        distance=0.8,
+        rank_score=0.1,
+        namespace="mine",
+        private=True,
+    )
+
+    async def retry(asked: MemorySearchInput) -> MemorySearchOutput:
+        return MemorySearchOutput(results=[note], embedding_model="m")
+
+    _ask_for_a_retry(monkeypatch)
+    monkeypatch.setattr(search_package, "handle_memory_search", retry)
+    out = await handler.handle_memory_search(
+        _asked(recipe="quality", top_k=2, omit_below_threshold=omit)
+    )
+    assert (len(out.results), out.candidates_total) == (1 if omit else 2, 2)
+    assert out._counted_notes == ("mine",)
+
+
+def _reads(monkeypatch: pytest.MonkeyPatch, *namespaces: str) -> None:
+    """The namespaces the caller's fan-out answers, for a search and for a later page."""
+
+    async def fanout(org: str, *_: object) -> Fanout:
+        return Fanout(org=org, namespaces=namespaces, cap=32)
+
+    monkeypatch.setattr("server.memory.app.search.scope.resolve_fanout", fanout)
+    monkeypatch.setattr("server.auth.fanout.resolve_fanout", fanout)
+
+
+def _team_row(key: str, similarity: float, rank: float) -> SearchHit:
+    return SearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt=f"fact about {key}",
+        distance=1.0 - similarity,
+        rank_score=rank,
+        version=1,
+        identity=("a", "-", "-"),
+        content_sha256=key,
+    )
+
+
+async def _later_total(page: str) -> int:
+    return (await handler.handle_memory_search_op(_asked(page=page))).candidates_total
+
+
+async def _a_page_over_two_namespaces(world: SimpleNamespace, **more: Any) -> MemorySearchOutput:
+    asked = _asked(namespace_scope="all_mine", paging=True, top_k=2, **more)
+    return await handler.handle_memory_search_op(asked)
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])
+async def test_a_narrower_reader_is_not_told_of_an_omitted_row(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, omit: bool
+) -> None:
+    _reads(monkeypatch, "ns", "team")
+    _hold(world, a=0.6, c=0.5, d=0.45)
+    world.hits_by_ns["team"] = [_team_row("t", 0.2, 0.895)]
+    first = await _a_page_over_two_namespaces(world, omit_below_threshold=omit)
+
+    assert await _later_total(first.next_page) == first.candidates_total == 4
+    _reads(monkeypatch, "ns")
+    assert await _later_total(first.next_page) == 3
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])
+@pytest.mark.parametrize(
+    "rows",
+    [{"w": 0.2, "c": 0.5, "d": 0.45}, {"a": 0.6, "c": 0.5, "w": 0.2}],
+    ids=["on-the-answer", "on-the-tail"],
+)
+async def test_a_narrower_reader_keeps_a_readable_omitted_row_in_the_total(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    rows: dict[str, float],
+    omit: bool,
+) -> None:
+    _reads(monkeypatch, "ns", "team")
+    _hold(world, **rows)
+    world.hits_by_ns["team"] = [_team_row("t", 0.6, 0.895)]
+    first = await _a_page_over_two_namespaces(world, omit_below_threshold=omit)
+
+    _reads(monkeypatch, "ns")
+    assert await _later_total(first.next_page) == 3
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])
+async def test_a_label_condition_covers_an_omitted_row(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, omit: bool
+) -> None:
+    _hold(world, a=0.6, w=0.2, c=0.5)
+    first = await handler.handle_memory_search_op(
+        _asked(paging=True, top_k=2, omit_below_threshold=omit)
+    )
+
+    async def withheld(_: object, hits: list[Any]) -> list[int]:
+        return [i for i, hit in enumerate(hits) if hit.memory_key == "w"]
+
+    monkeypatch.setattr(output, "label_withheld", withheld)
+    assert await _later_total(first.next_page) == 2
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])
+async def test_a_narrower_reader_of_a_reply_cut_is_not_told_of_a_retry_row(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, omit: bool
+) -> None:
+    _reads(monkeypatch, "ns", "team")
+    _hold(world, a=0.6, c=0.5)
+    _ask_for_a_retry(monkeypatch)
+    weak = _MemorySearchHit(
+        memory_key="t",
+        memory_type="semantic",
+        content_excerpt="fact about t",
+        similarity=0.2,
+        distance=0.8,
+        namespace="team",
+    )
+    weak._row_identity = ("a", "-", "-")
+
+    async def retry(asked: MemorySearchInput) -> MemorySearchOutput:
+        return MemorySearchOutput(results=[weak], embedding_model="m")
+
+    monkeypatch.setattr(search_package, "handle_memory_search", retry)
+    asked = _asked(recipe="quality", omit_below_threshold=omit)
+    out = await handler.handle_memory_search_op(asked)
+    parker = search_pages.memory_search_parker(out, None, asked)
+    cut = await parker([{}] * (len(out.results) - 1), 1)
+    assert cut is not None
+
+    assert await _later_total(cut.arguments["page"]) == 3
+    _reads(monkeypatch, "ns")
+    assert await _later_total(cut.arguments["page"]) == 2
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])
+async def test_a_reply_cut_of_a_paged_answer_leaves_the_ranked_tail_out(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, omit: bool
+) -> None:
+    _reads(monkeypatch, "ns", "team")
+    _hold(world, a=0.6, w=0.2, d=0.45)
+    world.hits_by_ns["team"] = [_team_row("t", 0.6, 0.895)]
+    asked = _asked(namespace_scope="all_mine", paging=True, top_k=2, omit_below_threshold=omit)
+    out = await handler.handle_memory_search_op(asked)
+    cut = await search_pages.memory_search_parker(out, None, asked)([{}], 1)
+    assert cut is not None
+
+    # the cut parks the two rows of the answer; "w" and "d" stay on `next_page`
+    _reads(monkeypatch, "ns")
+    assert await _later_total(cut.arguments["page"]) == 1
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])
+async def test_a_row_the_head_read_drops_is_not_counted_for_being_omitted(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, omit: bool
+) -> None:
+    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+        row = {"version": 1, "status": "active", "tags": [], "memory_type": "semantic"}
+        return {
+            key: row | {"content_sha256": key[-1]} | ({"status": "archived"} if "z" in key else {})
+            for key in keys
+        }
+
+    patch_handler_name(monkeypatch, "guidance_heads", heads)
+    _reads(monkeypatch, "ns", "team")
+    _hold(world, a=0.6, c=0.5, d=0.45, z=0.2)
+    world.hits_by_ns["team"] = [_team_row("t", 0.6, 0.895)]
+    first = await _a_page_over_two_namespaces(world, omit_below_threshold=omit)
+
+    _reads(monkeypatch, "ns")
+    assert await _later_total(first.next_page) == 3
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])
+async def test_a_reply_cut_of_a_later_page_counts_what_that_page_left_out(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, omit: bool
+) -> None:
+    _reads(monkeypatch, "ns", "team")
+    _hold(world, a=0.6, c=0.5, w=0.2, d=0.45)
+    world.hits_by_ns["team"] = [_team_row("t", 0.6, 0.895), _team_row("u", 0.55, 0.885)]
+    first = await _a_page_over_two_namespaces(world)
+    asked = _asked(page=first.next_page, omit_below_threshold=omit)
+    second = await handler.handle_memory_search_op(asked)
+    parker = search_pages.memory_search_parker(second, None, asked)
+    cut = await parker([{}] * (len(second.results) - 1), 1)
+    assert cut is not None
+
+    _reads(monkeypatch, "ns")
+    assert await _later_total(cut.arguments["page"]) == 3
+
+
+async def test_a_page_keeps_no_text_of_an_omitted_row(world: SimpleNamespace) -> None:
+    _hold(world, w=0.2, a=0.6, c=0.5, x=0.1)
+    await handler.handle_memory_search_op(_asked(paging=True, top_k=2, omit_below_threshold=True))
+    (content,) = search_pages.get_client().by_key.values()
+
+    assert [row["memory_key"] for row in json.loads(content)["omitted_scope"]] == ["w", "x"]
+    assert "fact about w" not in content and "fact about x" not in content
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])
+async def test_the_parked_tail_splits_on_the_flag_of_the_rows_the_head_read_returns(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, omit: bool
+) -> None:
+    real = output.attach_search_guidance
+
+    async def copying(*args: Any, **kwargs: Any) -> list[_MemorySearchHit]:
+        hits = await real(*args, **kwargs)
+        return [h.model_copy() for h in hits] if kwargs.get("snapshot_only") else hits
+
+    monkeypatch.setattr(output, "attach_search_guidance", copying)
+    _hold(world, a=0.6, c=0.5, w=0.2)
+    await handler.handle_memory_search_op(_asked(paging=True, top_k=1, omit_below_threshold=omit))
+    (content,) = search_pages.get_client().by_key.values()
+    page = json.loads(content)
+
+    assert [row["memory_key"] for row in page["hits"]] == (["c"] if omit else ["c", "w"])
+    assert [row["memory_key"] for row in page.get("omitted_scope", [])] == (["w"] if omit else [])
+    assert ("fact about w" in content) is not omit
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])
+async def test_a_reply_cut_of_a_later_page_is_not_told_of_an_omitted_row(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, omit: bool
+) -> None:
+    _reads(monkeypatch, "ns", "team")
+    _hold(world, a=0.6, b=0.5, c=0.5, d=0.45)
+    world.hits_by_ns["team"] = [_team_row("w", 0.2, 0.885)]
+    first = await _a_page_over_two_namespaces(world, omit_below_threshold=omit)
+    asked = _asked(page=first.next_page)
+    second = await handler.handle_memory_search_op(asked)
+    parker = search_pages.memory_search_parker(second, None, asked)
+    cut = await parker([{}] * (len(second.results) - 1), 1)
+    assert cut is not None
+
+    _reads(monkeypatch, "ns")
+    assert await _later_total(cut.arguments["page"]) == 2

@@ -380,6 +380,7 @@ def encode_page(
     extra: Mapping[str, Any] | None = None,
     tier_stopped: Sequence[str] = (),
     omit_below_threshold: bool | None = None,
+    omitted: Sequence[Any] = (),
 ) -> str:
     """`degraded`: the notes of the ranking and of the read that recorded the tail's
     heads, which each page names. `reviewed_only`: the search kept reviewed rows only, so
@@ -401,7 +402,10 @@ def encode_page(
     `tier_stopped`: the namespaces the vector search of the question ended before at a tier
     (`Looked.tier_stopped`), written only when there are any. `omit_below_threshold`:
     whether the answer left the flagged hits out, which a page whose call says nothing
-    does too; absent from an op's own page and from one parked before it was stored."""
+    does too; absent from an op's own page and from one parked before it was stored.
+    `omitted`: the rows it left out, kept as first-page rows are, without their text, so a
+    later page counts the ones its caller reads; a row a page already keeps that way is kept
+    as it is. Written only when there are any."""
     hits = [parked_row(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -437,6 +441,10 @@ def encode_page(
         page["reply_cut"] = True
     if omit_below_threshold is not None:
         page["omit_below_threshold"] = omit_below_threshold
+    if omitted:
+        page["omitted_scope"] = [
+            row if isinstance(row, dict) else first_page_row(row) for row in omitted
+        ]
     if counted_notes:
         page["counted_notes"] = list(counted_notes)
     if op:
@@ -467,6 +475,7 @@ async def park_cut_hits(
     type_check: TypeCheck | None,
     tier_stopped: Sequence[str],
     omit_below_threshold: bool | None,
+    omitted: Sequence[Any] = (),
 ) -> NextCall:
     """Park the hits a reply budget's cut dropped from a `memory.search` answer to `input`,
     after the `first_page` it kept, as a page of their own under the input's identity, with
@@ -496,6 +505,7 @@ async def park_cut_hits(
         counted_notes=counted_notes,
         tier_stopped=tier_stopped,
         omit_below_threshold=omit_below_threshold,
+        omitted=omitted,
     )
     key = await store_page(
         get_client(),
@@ -553,6 +563,7 @@ def memory_search_parker(
             type_check=result._pass_type_check,
             tier_stopped=result._looked.tier_stopped,
             omit_below_threshold=result._omit_choice,
+            omitted=result._omitted_rows,
         )
 
     return park

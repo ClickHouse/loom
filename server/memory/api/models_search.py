@@ -1274,6 +1274,8 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # Whether this answer left the flagged hits out, which a page of a reply budget's cut
     # of it does too. Private, never on the wire.
     _omit_choice: bool | None = None
+    # The rows it left out, which its pages keep the scope of (`encode_page`). Private.
+    _omitted_rows: tuple[Any, ...] = ()
     # Identities of earlier answers that explain a requested historical result.
     # A later page uses them only for ranking. They stay off the wire.
     _page_successors: tuple[dict[str, Any], ...] = ()
