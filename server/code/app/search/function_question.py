@@ -333,8 +333,13 @@ def _source_lookup(text: str) -> bool:
 
 def asks_for_behavior_source(query: str) -> bool:
     """Inputs can mention a test or a path. Only the requests decide the reply."""
-    if "```" in query or "~~~" in query:
+    from server.code.app.search.command_reference import asks_for_command_producer, command_request
+
+    if "```" in query or "~~~" in query or asks_for_command_producer(" ".join(query.split())):
         return False
+    # A command's output location can be the result the caller needs.
+    if command_request(query) is not None:
+        return True
     prose = _QUALIFIED_CALL.sub("call(", _QUOTED_INPUT.sub("it", query.strip()))
     behavior = False
     # Setup can come before or after the request. Keep imperative and

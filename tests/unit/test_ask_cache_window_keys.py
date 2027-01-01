@@ -118,6 +118,7 @@ async def _observation(key: str, value: str) -> Any:
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["city"],
+        run_id=None,
     )
     return _summary_hit_to_wire("ns", hit)
 
@@ -202,7 +203,14 @@ async def _aggregate() -> Any:
         for key, painted in _PAINTED.items()
     ]
     aggregate = await fetch_derived_aggregate(
-        _GrabCH([[counted], facts]), org="o", namespace="ns", session_id=None, session_ids=[]
+        _GrabCH([[counted], facts]),
+        org="o",
+        namespace="ns",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+        agent="*",
+        user_id=None,
     )
     assert aggregate is not None
     return _derived_evidence_hit(aggregate | {"op": "count"}, [], namespace="ns")
@@ -221,7 +229,14 @@ async def test_a_sum_names_the_memory_its_unit_was_read_from() -> None:
     facts.append({"object": "rail", "numeric_value": 0.0, "unit": "euros", "memory_key": "rail"})
     summed = {"cnt": len(facts), "s": 400.0, "a": 44.4, "source_classes": []}
     aggregate = await fetch_derived_aggregate(
-        _GrabCH([[summed], facts]), org="o", namespace="ns", session_id=None, session_ids=[]
+        _GrabCH([[summed], facts]),
+        org="o",
+        namespace="ns",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+        agent="*",
+        user_id=None,
     )
     assert aggregate is not None
     hit = _derived_evidence_hit(aggregate | {"op": "sum"}, [], namespace="ns")

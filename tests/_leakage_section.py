@@ -12,9 +12,10 @@ each fails the gate unless the gate lists it with the reason the stack cannot se
 
 A skipped case proved nothing, so every case must run: the file named is removed as the run
 starts and written only when the run finished, a case of the leakage file ran and none
-skipped. An interrupted run, or one with a skip, leaves no section, and the gate fails it
-as not measured. The run names the file whole and runs without xdist, whose workers
-deselect where this plugin cannot see it.
+skipped. An interrupted run, or one with a skip, leaves no section, and the gate fails it as
+not measured; the run's summary gives each skip reason once, with its cases under it. The
+run names the file whole and runs without xdist, whose workers deselect where this plugin
+cannot see it.
 """
 
 from __future__ import annotations
@@ -35,12 +36,21 @@ def _case(nodeid: str) -> str | None:
     return name.partition("[")[0] if Path(path).name == SUITE else None
 
 
+def _skip_reason(report: pytest.TestReport) -> str:
+    """The reason pytest gives a skip, or `xfail <reason>` for an expected failure, which
+    the report also marks skipped. A skip's report holds (path, line, 'Skipped: <reason>');
+    an expected failure's holds a traceback, and its reason is in `wasxfail`."""
+    if isinstance(report.longrepr, tuple):
+        return str(report.longrepr[2]).removeprefix("Skipped: ")
+    return f"xfail {getattr(report, 'wasxfail', '')}".rstrip()
+
+
 class _Count:
     def __init__(self, out: Path) -> None:
         self.out = out
         self.ran: set[str] = set()
         self.failed: set[str] = set()
-        self.skipped: set[str] = set()
+        self.skipped: dict[str, str] = {}
         self.left_out: set[str] = set()
 
     def pytest_deselected(self, items: list[pytest.Item]) -> None:
@@ -50,7 +60,7 @@ class _Count:
         if _case(report.nodeid) is None:
             return
         if report.skipped:
-            self.skipped.add(report.nodeid)
+            self.skipped[report.nodeid] = _skip_reason(report)
         elif report.failed:
             self.failed.add(report.nodeid)
         elif report.when == "call":
@@ -67,13 +77,22 @@ class _Count:
             self.out.write_text(json.dumps(section) + "\n")
 
     def pytest_terminal_summary(self, terminalreporter: Any) -> None:
-        if self.skipped:
-            terminalreporter.write_line(
-                f"tests._leakage_section: {len(self.skipped)} skipped in {SUITE}, so no "
-                "leakage section was written: run them on a stack that has what they need, or "
-                "--deselect those it cannot run",
-                red=True,
-            )
+        if not self.skipped:
+            return
+        terminalreporter.write_line(
+            f"tests._leakage_section: {len(self.skipped)} skipped in {SUITE}, so no "
+            "leakage section was written: run them on a stack that has what they need, or "
+            "--deselect those it cannot run",
+            red=True,
+        )
+        # One line per reason, as a stack that lacks one thing skips many cases for it.
+        by_reason: dict[str, list[str]] = {}
+        for nodeid, reason in sorted(self.skipped.items()):
+            by_reason.setdefault(reason, []).append(nodeid.partition("::")[2])
+        for reason, cases in sorted(by_reason.items()):
+            terminalreporter.write_line(f"  {reason} ({len(cases)}):", red=True)
+            for case in cases:
+                terminalreporter.write_line(f"    {case}", red=True)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

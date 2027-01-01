@@ -230,6 +230,7 @@ def test_unit_bodies_fill_by_rank_then_escalate(monkeypatch):
         agent="*",
         user_id=None,
         session_id=None,
+        session_ids=[],
     )
     returned, elided, tokens = asyncio.run(ms._expand_unit_bodies(hits, inp))
     assert hits[0].content_excerpt == long_a and hits[0].body_truncated is False
@@ -268,7 +269,13 @@ async def test_unit_body_guidance_matches_its_evidence_head(monkeypatch, body_ve
     hit._guidance_content_sha256 = served_content_sha256("full body")
     hit._guidance_head_version = 43
     inp = SimpleNamespace(
-        bodies="unit", org="o", namespace="n", agent="a", user_id=None, session_id=None
+        bodies="unit",
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
     )
 
     await _expand_unit_bodies([hit], inp)
@@ -299,6 +306,7 @@ def test_unit_bodies_is_a_no_op_for_other_modes_and_fails_open(monkeypatch):
         agent="*",
         user_id=None,
         session_id=None,
+        session_ids=[],
     )
     assert asyncio.run(ms._expand_unit_bodies(hits, inp)) == (0, 0, 0)
     assert hits[0].content_excerpt == "clip a" and hits[0].body_truncated is False
@@ -354,6 +362,7 @@ def test_recent_first_places_the_runs_latest_memories_ahead_of_similarity(monkey
         agent="*",
         user_id=None,
         session_id=None,
+        session_ids=[],
     )
     out, _ = asyncio.run(ms._prepend_recent(hits, inp, {}, work={}))
     assert [h.memory_key for h in out] == ["s3", "s2", "a"], (
@@ -408,6 +417,7 @@ def test_a_tier_hit_carries_its_row_tags_so_a_constraint_keeps_its_excerpt(monke
         agent="*",
         user_id=None,
         session_id=None,
+        session_ids=[],
         bodies="excerpt",
     )
     (hit,), _stale = asyncio.run(ms._prepend_recent([], inp, {}, work={}))
