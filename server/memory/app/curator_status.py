@@ -847,7 +847,16 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
     # Each code link counts once. A tag and a citation share one source change.
     reasons = [str(link["memory_id"]) for link in links]
     reasons.extend(dict.fromkeys(item.memory_id for item in listed[len(links) :]))
-    listed += [
+    # A reason can prove obsolete only when the revisions are read (`_shown`), so the
+    # candidates reach past the cut: the picked IDs first, then the next `limit` IDs of
+    # those reasons, then the first `limit` linked IDs in key order, whatever was picked
+    # for another reason. `reason_count` cuts what is shown.
+    selected = set(reasons[:limit])
+    spare = set([i for i in dict.fromkeys(reasons) if i not in selected][:limit])
+    linked = set(list(dict.fromkeys(f.memory_id for f in gone))[:limit])
+    candidates = [item for item in listed if item.memory_id in selected]
+    candidates += [item for item in listed if item.memory_id in spare]
+    candidates += [
         _Listed(
             f.memory_id,
             codes.DANGLING_LINK,
@@ -856,14 +865,13 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
             at_key=f.at_key,
         )
         for f in gone
+        if f.memory_id in linked
     ]
-    reasons.extend(f.memory_id for f in gone)
-    selected = set(reasons[:limit])
     return _Section(
-        tuple(item for item in listed if item.memory_id in selected),
+        tuple(candidates),
         citing_unavailable=citing_unavailable,
         links_unavailable=links_unavailable,
-        reason_count=min(limit, len(reasons)),
+        reason_count=min(limit, len(reasons) + len(gone)),
     )
 
 

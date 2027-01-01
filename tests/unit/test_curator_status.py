@@ -3960,6 +3960,93 @@ async def test_a_linked_fact_and_its_kept_version_take_one_place(
         assert counted == {"stale": (min(limit, 3), "")}
 
 
+@pytest.mark.parametrize("reason", ["tag", "citation", "code_link"])
+async def test_an_obsolete_reason_gives_its_place_to_the_first_linked_fact_in_key_order(
+    monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """Fails when a fact picked for a reason read at an older revision takes the place of
+    an earlier key that has a link to a gone memory."""
+    old = _row(3, "c")
+    obsolete: dict[str, Any] = {
+        "tag": {"tagged": [old]},
+        "citation": {"citing": [_cites(3, ("docs/gone", _sha(3)))]},
+        "code_link": {"links": [_link(3, "c", "src/app.py")]},
+    }[reason]
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), _row(2, "b"), old | {"version": 2}],
+        dangling=[("a", "gone"), ("b", "gone"), ("c", "gone")],
+        **obsolete,
+    )
+    for limit, keys in ((1, ["a"]), (2, ["a", "b"]), (20, ["a", "b", "c"])):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert [(i.memory_key, i.code) for i in stale.items] == [
+            (key, "dangling_link") for key in keys
+        ]
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (len(keys), "")}
+
+
+async def test_an_obsolete_tag_gives_its_place_to_a_citation_before_a_linked_fact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a gone memory's link is listed in the place of a cited document that the
+    cut left behind an obsolete tag."""
+    old = _row(3, "c")
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), _row(2, "x"), old | {"version": 2}],
+        tagged=[old],
+        citing=[_cites(2, ("docs/gone", _sha(2)))],
+        dangling=[("a", "gone")],
+    )
+    both = [("x", "source_gone"), ("a", "dangling_link")]
+    for limit in (1, 2, 20):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert [(i.memory_key, i.code) for i in stale.items] == both[:limit]
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (len(both[:limit]), "")}
+
+
+async def test_a_current_tag_stays_ahead_of_the_linked_facts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [_row(1, "a"), _row(2, "b"), _row(3, "c")]
+    _store(
+        monkeypatch,
+        rows=rows,
+        tagged=[rows[2]],
+        dangling=[("a", "gone"), ("b", "gone"), ("c", "gone")],
+    )
+    listed = [
+        ("c", "source_changed"),
+        ("a", "dangling_link"),
+        ("b", "dangling_link"),
+        ("c", "dangling_link"),
+    ]
+    for limit in (1, 2, 3, 20):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert [(i.memory_key, i.code) for i in stale.items] == listed[:limit]
+
+
+async def test_the_copy_of_an_id_that_is_read_takes_its_linked_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the cut of the linked facts counts the copies of one id, so that a copy
+    the revision read does not cite takes the place of the one it does."""
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), _row(1, "b")],
+        dangling=[("a", "gone"), ("b", "gone")],
+    )
+    stale = (await _status(sections=["stale"], limit=1)).stale
+    assert stale is not None
+    assert [(i.memory_key, i.code) for i in stale.items] == [("b", "dangling_link")]
+
+
 async def test_a_kept_version_takes_no_place_under_the_scan_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
