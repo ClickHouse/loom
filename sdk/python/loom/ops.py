@@ -37490,6 +37490,7 @@ class MemoryBacklinksInput(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_key: Required[str]
     limit: NotRequired[int]
+    dependents_only: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37509,6 +37510,7 @@ class MemoryBacklinksBody(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_key: Required[str]
     limit: NotRequired[int]
+    dependents_only: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

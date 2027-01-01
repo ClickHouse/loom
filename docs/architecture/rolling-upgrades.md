@@ -320,7 +320,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     the replaced value's list, pairs the names it mines from the new text, and removes no
     link of an unchanged value. `memory.get_by_id`'s `omit_high_value` does not hold there
     either: N-1 answers a `high` row with its value and hash, and audits that read as a
-    sensitive one. N-1 can store a `decision.review` without checking `if_version`
+    sensitive one. `memory.backlinks`' `dependents_only` is ignored there too: N-1 reads
+    and answers the whole answer, whose `dependents_total` is the one N counts, and for
+    a key the caller is not served stops after the key check, as its whole answer does.
+    N-1 can store a `decision.review` without checking `if_version`
     or `if_record_version`. It names the skipped fields in `ignored_args`. Its text
     hash check misses a change to the owner, decision maker or due date alone.
     N-1 also writes a decision row and its record without holding the record key

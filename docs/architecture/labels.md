@@ -2225,7 +2225,12 @@ caller reads, since the link names the session and its place in the chain of dig
 before those links are dropped, and the audit row of a chunk it would have held back names
 only the keys it serves. `memory.backlinks` checks the asked key before any other read,
 and when the caller is not served it, answers as for a key nothing names: `found` false,
-and nothing listed or counted. Its `evidence_count` reads a key's memories as the evidence
+and nothing listed or counted. Asked for `dependents_only`, the count the dashboard
+prints before a change, it reads the key check and `dependents_total` side by side and
+nothing else, and answers 0 for a key the caller is not served. The count's reads (the
+edges into the key, then the versions at their source keys) run either way, so a key
+that only rows the caller cannot read hold sends the statements of a key no row holds.
+Its `evidence_count` reads a key's memories as the evidence
 support count of `memory.search` reads a hit's (`evidence_support.key_support_count`): of
 each identity of the key, under the namespace and each shadow set the caller reads, the
 memory of its newest version while the label condition admits that version and it is no
