@@ -188,7 +188,8 @@ DECISION_PURGE_TABLES: Final = {
     "loom.decision_sources": (
         "every edge of the key, in any state (refused included), written deleted with no"
         " text and no address once the residue check is clean; deleted outright for cause"
-        " erasure (set_edge_state)"
+        " erasure, unless the purge left the key's rows under its other name"
+        " (set_edge_state)"
     ),
 }
 _REQUEST_REASON: Final = (

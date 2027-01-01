@@ -27,12 +27,14 @@ of this build takes both names, so no residue key calls for a retire.
 
 Each residue key is judged as the cascade judges a decision's row in the shadow, over the
 head read at the version the page read (a head at another version, written since or not in
-the history yet, leaves the key for a later turn): a served row a person or a process
-stands behind (`decision_lineage.frozen_by`, or a restore its purge marked) stays, unless
-a provider's terms or the orphaned purge took the decision, and under a privacy cause its
-history loses the texts the extractor wrote there, its own text kept as decided and as
-proposed; a served row whose author is not read waits, since the frozen rule is never
-guessed; any other row, a tombstone or history alone, is purged there with every version
+the history yet, leaves the key for a later turn, and a key whose head there is a move's
+tombstone, `labels.left_by_a_move`, is no residue: the memory lives on under the
+namespace's name): a served row a person or a process stands behind
+(`decision_lineage.frozen_by`, or a restore its purge marked) stays, unless a provider's
+terms or the orphaned purge took the decision, and under a privacy cause its history loses
+the texts the extractor wrote there, its own text kept as decided and as proposed; a
+served row whose author is not read waits, since the frozen rule is never guessed; any
+other row, a tombstone a delete left or history alone, is purged there with every version
 and copy (`decision_purge.purge_other_name`), over the head version the pass judged, so a
 write since leaves the key for a later pass. Under a provider's terms the rows derived
 from the decision go first, and a key whose derived rows are not all gone waits (both
@@ -55,6 +57,7 @@ from typing import Any, Final, Literal, NamedTuple
 from server.core import audit_label
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.memory.app import decision_cascade_acts, decision_lineage, decision_purge
+from server.memory.domain.labels import left_by_a_move
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
     EXTRACTOR_WRITER,
@@ -145,10 +148,10 @@ def _judged(
 ) -> Literal["take", "keep", "wait"]:
     """What the pass does to a residue key whose head in the shadow is `row`, as the
     cascade judges a served row (`lineage.decide`, R7-R9): a served row a person or a
-    process stands behind stays, one whose purge marked a restore without its author read,
-    and one whose author was not read waits, unless a provider's terms or the orphaned
-    purge took the decision (no one stands behind a row then); every other row goes, a
-    restored one the person since deleted or rejected too."""
+    process stands behind, or one whose purge marked a restore (no author read), stays;
+    one whose author was not read waits; neither holds when a provider's terms or the
+    orphaned purge took the decision (no one stands behind a row then). Every other row
+    goes, a restored one the person since deleted or rejected too."""
     if row is None or not decision_lineage.served(row):
         return "take"
     if residue.cause in TERMS_CAUSES or residue.cause == ORPHANED_CAUSE:
@@ -204,19 +207,22 @@ async def _judge(
     ones whose purge marked no restore, each key judged (`_judged`) over a head at the
     version the page read, or none. A head at another version (a write since the page's
     read, or one whose history has not reached `loom.memory_versions` yet) leaves its key
-    for a later turn."""
+    for a later turn. A key whose head there is a move's tombstone (`left_by_a_move`: a
+    write, a copy or a declassify stored the memory under the namespace's name, with its
+    id, where it lives on) is no residue, and the pass leaves it as it is."""
     idents = {k: _ident(org, namespace, k) for k in residues}
     read = await decision_purge.rows_under_other_name(list(idents.values()))
     heads = {k: read[i] for k, i in idents.items() if i in read}
-    moved = {k for k, row in heads.items() if int(row.version) != versions[k]}
-    heads = {k: row for k, row in heads.items() if k not in moved}
+    lives_on = {k for k, row in heads.items() if left_by_a_move(row)}
+    moved = {k for k, row in heads.items() if k not in lives_on and int(row.version) != versions[k]}
+    heads = {k: row for k, row in heads.items() if k not in moved and k not in lives_on}
     served = [
         row for k, row in heads.items() if decision_lineage.served(row) and not residues[k].restored
     ]
     authors = await decision_lineage.content_authors_of(org, namespace, served) if served else {}
     page = _Page({k: r.cause for k, r in residues.items()}, heads, left=bool(moved))
     for k, residue in residues.items():
-        if k in moved:
+        if k in moved or k in lives_on:
             continue
         act = _judged(heads.get(k), residue, authors.get(k))
         if act == "take":

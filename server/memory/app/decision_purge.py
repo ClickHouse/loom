@@ -261,8 +261,9 @@ async def purge_decisions(
     records a person's restore, whatever reason comes first
     (`decision_lineage.restore_recorded`); the one reason the row itself cannot show, it is
     written to `kept_by` of the `deleted` edges the confirm writes, so the lineage worker's
-    residue pass leaves the row (`decision_residue`). That pass judges any other kept row
-    from the row at each turn, and purges it once nothing freezes it."""
+    residue pass keeps the row while it is served and takes it once the person deletes or
+    rejects it (`decision_residue`). That pass judges any other kept row from the row at
+    each turn, and purges it once nothing freezes it."""
     confirmed = await purge_keys(
         org,
         keys,
@@ -503,9 +504,15 @@ async def purge_keys(
     alone, and so does the purge of the records a user erasure finds under the name that
     holds each. `kept_by`: why a person or a process stands behind each key's row under
     its other name, which a purge without `both_names` leaves: written to `kept_by` of
-    the `deleted` edges the confirm writes ('' for none). Answers the keys confirmed."""
+    the `deleted` edges the confirm writes ('' for none). Such a purge under an erasure
+    cause writes its keys' edges `deleted` too, for the lineage worker's residue pass to
+    find the rows left there, where one that took both names deletes every edge of its
+    keys. Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
+    # An erasure's confirm deletes every edge of its keys, labels too, once it took both
+    # names, and no count takes the `deleted` edges a decision move writes.
+    labels = lineage and cause != MOVED_CAUSE and not (cause == ERASURE_CAUSE and both_names)
     confirmed: list[MemoryKey] = []
     for namespace, names in _groups(keys, identity).items():
         for start in range(0, len(names), store.GROUP_KEYS):
@@ -517,9 +524,7 @@ async def purge_keys(
                     namespace,
                     identity,
                     group,
-                    # An erasure's confirm deletes every edge of its keys, labels too, and
-                    # no count takes the `deleted` edges a decision move writes.
-                    labels=lineage and cause not in (ERASURE_CAUSE, MOVED_CAUSE),
+                    labels=labels,
                     vectors=vectors,
                     due_by=due_by,
                     saga=saga,
@@ -552,7 +557,12 @@ async def purge_keys(
                     if done:
                         clean = [(namespace, *identity, k) for k in done]
                         done = await _confirm(
-                            org, clean, cause=cause, pass_id=pass_id, kept_by=kept_by
+                            org,
+                            clean,
+                            cause=cause,
+                            pass_id=pass_id,
+                            kept_by=kept_by,
+                            kept=not both_names,
                         )
                     if done:
                         await _focus_resting(org, namespace, done)
@@ -1561,18 +1571,33 @@ async def _clean(
 
 
 async def _confirm(
-    org: str, clean: list[MemoryKey], *, cause: str, pass_id: str, kept_by: str = ""
+    org: str,
+    clean: list[MemoryKey],
+    *,
+    cause: str,
+    pass_id: str,
+    kept_by: str = "",
+    kept: bool = False,
 ) -> list[str]:
     """The edges of the keys with nothing left (`_clean`) written `deleted`, each with the
     label its key's edges record of its decision (`_record_labels`) and `kept_by`, why a
     person or a process stands behind the row the purge left under the key's other name
     ('' for none): no edge reads `deleted` while a row of its key is readable under the
-    name the purge took. Answers the keys confirmed."""
+    name the purge took. An erasure deletes every edge of its keys instead, unless `kept`:
+    the purge left the rows under the keys' other name, which the lineage worker's residue
+    pass finds by their `deleted` edges alone (`decision_residue`). Answers the keys
+    confirmed."""
     edges = await decision_sources.edges_of_decisions(org, clean)
-    erasure = cause == ERASURE_CAUSE
+    erasure = cause == ERASURE_CAUSE and not kept
     todo = [e for es in edges.values() for e in es if erasure or e.state != "deleted"]
     written = await decision_sources.set_edge_state(
-        todo, state="deleted", cause=cause, kept_by=kept_by, pass_id=pass_id, recorded_label=True
+        todo,
+        state="deleted",
+        cause=cause,
+        kept_by=kept_by,
+        pass_id=pass_id,
+        recorded_label=True,
+        kept=kept,
     )
     if written == len(todo):
         return [c[4] for c in clean]

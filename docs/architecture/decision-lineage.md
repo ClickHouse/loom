@@ -1402,9 +1402,9 @@ namespace, in groups of at most 500 keys:
    plus one, so a later call over the same heads writes nothing. The edges are read back,
    and one a rewrite took between the read and the write is written again at its new
    version, in at most three writes in all; an edge still to write after them stops the
-   group before any delete, for its caller's next call. An erasure's purge records none,
-   since its confirm deletes every edge of its keys, nor does a decision move's, whose
-   `deleted` edges no count takes. The fence holds every write of the namespace back until
+   group before any delete, for its caller's next call. An erasure's purge of both names
+   records none, since its confirm deletes every edge of its keys, nor does a decision
+   move's, whose `deleted` edges no count takes. The fence holds every write of the namespace back until
    the deletes; then the Postgres authority's heads, revisions, deliveries, unconfirmed
    markers, followers, usage counters and content keys of every id, in one transaction
    with the commit's lock order (heads, generations, deliveries) that marks the org owed a
@@ -1598,14 +1598,15 @@ no edge to take the mark, stays orphaned for the next call.
 The cascade selects a marked key on every pass ([candidates](#candidates)) and decides it
 `delete` by R0o, never by the per-version plan, under the privacy cause behind the key (an
 edge's, an own `kept` one's included, or a gone document's), else `orphaned`: a provider's
-terms purge what was derived from it first, an erasure deletes its edges, and the audit
-row and `due_by` name that removal. Phase 1 tombstones a standing head with the privacy
-trace of that cause, so R3 never revives it, and leaves the mark on the edges that carry
-it; the pass defers while `decision_purge.mutations_behind()`; else `purge_decisions` runs
-with that cause, and a key it leaves unconfirmed keeps its marked edges and is purged
-again on a later pass until its edges read `deleted`. Each
-confirmed key is audited `deleted` as every cascade purge is. The mark sits on `retired`
-edges and the edge drop deletes only `live` ones, so no build's drop removes it.
+terms purge what was derived from it first, an erasure deletes its edges unless it keeps
+the row in the shadow a person or a process stands behind, and the audit row and `due_by`
+name that removal. Phase 1 tombstones a standing head with the privacy trace of that
+cause, so R3 never revives it, and leaves the mark on the edges that carry it; the pass
+defers while `decision_purge.mutations_behind()`; else `purge_decisions` runs with that
+cause, and a key it leaves unconfirmed keeps its marked edges and is purged again on a
+later pass until its edges read `deleted`. Each confirmed key is audited `deleted` as
+every cascade purge is. The mark sits on `retired` edges and the edge drop deletes only
+`live` ones, so no build's drop removes it.
 
 ### Residue in the derived shadow
 
@@ -1631,15 +1632,15 @@ one of them names the memory id of the key's newest version in the shadow, and t
 version is more than an hour old (the extractor writes a row, then its edges). Two purges
 of this build take the namespace's name alone on purpose: a decision move's (`moved`: the
 decision lives on where it moved), which the pass leaves, and one that keeps the row there
-a person or a process stands behind ([deciding](#deciding)). When the row's own `kept`
-edge records a restore, whatever reason comes first, that purge writes the restore, which
-the row itself cannot show, to `kept_by` of its `deleted` edges, and the pass keeps the
-served row of a key so marked, with no author read, and takes a tombstone, a rejected row
-or the history a purge left, as the cascade takes a restored row the person deleted or
-rejected; any other kept row is judged from the row, as every residue row is, so it stays
-while pinned, attested, edited or with an outcome recorded, and goes at the turn after
-that ends. A key with an edge that is not `deleted` is the cascade's, which judges its row
-in the shadow ([the decision purge](#the-decision-purge)).
+a person or a process stands behind ([deciding](#deciding)), under an erasure cause too.
+When the row's own `kept` edge records a restore, whatever reason comes first, that purge
+writes the restore, which the row itself cannot show, to `kept_by` of its `deleted` edges,
+and the pass keeps the served row of a key so marked, with no author read, and takes a
+tombstone, a rejected row or the history a purge left, as the cascade takes a restored row
+the person deleted or rejected; any other kept row is judged from the row, as every
+residue row is, so it stays while pinned, attested, edited or with an outcome recorded,
+and goes at the turn after that ends. A key with an edge that is not `deleted` is the
+cascade's, which judges its row in the shadow ([the decision purge](#the-decision-purge)).
 
 A cut page marks the pass behind, as the cascade's does, so the next page is read at the
 next pass, `decision_cascade_behind_interval_seconds` later: a shadow of n extractor keys
@@ -1652,7 +1653,10 @@ memory, so a restart reads the shadow again from its first key.
 Each residue key is judged as the cascade judges a decision's row in the shadow, over the
 head read at the version the page read: a head at another version (a write since the
 page's read, or under the Postgres authority a version not yet in ClickHouse's history)
-leaves the key for the next turn. A served row a person or a process stands behind
+leaves the key for the next turn. A key whose head there is a move's tombstone
+(`labels.left_by_a_move`: a keyed write, a copy, a restore or a declassify stored the
+memory under the namespace's name, with its id) is no residue, and the pass leaves it: the
+memory lives on under that name. A served row a person or a process stands behind
 (`decision_lineage.frozen_by`: pinned, attested, edited, an outcome recorded), or one
 whose purge marked a restore, stays, unless the cause its edges recorded is a provider's
 terms or the orphaned purge; under a privacy cause its history there loses the memory
@@ -1665,30 +1669,32 @@ is not read waits for a later read: the frozen rule is never guessed. Under a pr
 terms the rows derived from the decision go first (`purge_derived_of`, over its row in the
 shadow, audited as [terms causes](#terms-causes) describes but naming no document,
 `settle_in_shadow`), and a key whose derived rows are not all confirmed gone waits for a
-later turn.
-Every other row, a tombstone, a row in a status the cascade does not judge or the history
-a purge left, is purged there with every version and copy (`decision_purge.purge_other_name`:
-the org's cached answers and precedents that cite the key first, the vectors at the next
-audit), in groups of at most 500 keys, over the head version the turn read (`held_at`): a
-key written since is left out of its group, which runs again without it, and is judged
-again at the next turn. Nothing is sent while `decision_purge.mutations_behind()`, and a
-stop of the pass is honoured before each group. Every other purge of this build that
-writes `deleted` edges takes both names, so no residue key calls for a retire, and nothing
-is written to the edges. After each group, whether or not its purge returned, each key
-whose head the turn read and no longer finds there is audited `deleted`
-(`decision.cascade`, `reason: source_removed:<cause>`, a provider's terms first among the
-causes its edges recorded), carrying the label of the row as the turn read it, so only a
-reader of the row is served the subject, and counted in the pass's `deleted`; the subject
-names no document, since a `deleted` edge keeps no address. A head the purge left is
-neither audited nor counted, and a key whose history alone is left takes no subject: its
-head was audited when it went.
+later turn. Every other row, a tombstone a delete left, a row in a status the cascade does
+not judge or the history a purge left, is purged there with every version and copy
+(`decision_purge.purge_other_name`: the org's cached answers and precedents that cite the
+key first, the vectors at the next audit), in groups of at most 500 keys, over the head
+version the turn read (`held_at`): a key written since is left out of its group, which
+runs again without it, and is judged again at the next turn. Nothing is sent while
+`decision_purge.mutations_behind()`, and a stop of the pass is honoured before each group.
+Every other purge of this build that writes `deleted` edges takes both names, so no
+residue key calls for a retire, and nothing is written to the edges. After each group,
+whether or not its purge returned, each key whose head the turn read and no longer finds
+there is audited `deleted` (`decision.cascade`, `reason: source_removed:<cause>`, a
+provider's terms first among the causes its edges recorded), carrying the label of the row
+as the turn read it, so only a reader of the row is served the subject, and counted in the
+pass's `deleted`; the subject names no document, since a `deleted` edge keeps no address.
+A head the purge left is neither audited nor counted, and a key whose history alone is
+left takes no subject: its head was audited when it went.
 
-A purge under an erasure cause deletes every edge of its keys rather than writing them
-`deleted`, so nothing under the namespace names such a key afterwards, and the worker
-cannot tell its rows in the shadow from those of a decision whose edges the cascade dropped
-when its documents left with no privacy cause, which stays served. A speaker erasure
-counts the rows of the keys it purged under both names in its census, and its purge takes
-both.
+A purge under an erasure cause that takes both names deletes every edge of its keys rather
+than writing them `deleted`, and leaves nothing under either name. One that keeps the row
+in the shadow a person or a process stands behind writes them `deleted`, with the label
+and the restore a purge under any other cause writes, so the pass judges that row. A copy
+that a purge under an erasure cause on an earlier build left there has no edge under the
+namespace ([rolling upgrades](rolling-upgrades.md), rule 1441), and the worker cannot tell
+it from the row of a decision whose edges the cascade dropped when its documents left with
+no privacy cause, which stays served. A speaker erasure counts the rows of the keys it
+purged under both names in its census, and its purge takes both.
 
 ### Restore
 

@@ -1010,11 +1010,11 @@ async def _redact_there(
     """The redaction of the memory versions `found` under the key's other name
     (`decision_purge.redact_other_name`, over the texts `goes`, the memory versions
     `scrubbed` and the texts the actors `written_by` wrote there, less `keeping`), unless
-    the mutation tables are behind. Answers
-    whether it waits: behind with a version found, or a version left there after it,
-    one whose write had not reached ClickHouse's history included. A version refused as
-    the row's live head, which only a head written there since the read can be, ends the
-    wait, counted `other_name_refused`, logged and noted a failure of the pass."""
+    the mutation tables are behind. Answers whether it waits: behind with a version found,
+    or a version left there after it, one whose write had not reached ClickHouse's history
+    included. A version refused as the row's live head, which only a head written there
+    since the read can be, ends the wait, counted `other_name_refused`, logged and noted a
+    failure of the pass."""
     if behind:
         return bool(found)
     if found:
