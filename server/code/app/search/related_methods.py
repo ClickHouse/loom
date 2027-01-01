@@ -210,6 +210,17 @@ def place_python_operations(
     priority: tuple[int, ...] = ()
     from server.code.app.search.function_question import group_subject
 
+    if not selected and not st.definition_rows and "=" in query:
+        from server.code.app.search.python_option_readers import select_readers
+
+        budget = st.result.budget
+        if budget is not None and not budget.left_ms():
+            return ranked
+        selected = select_readers(ranked, query, duplicates)
+        if budget is not None and not budget.left_ms():
+            return ranked
+        priority = selected[:2]
+
     # "My reader r calls r.seek()" supplies an input to the question.
     subject = re.sub(
         r"^((?:My|Our) (?:\w+ ){1,3}([a-z_]\w*)) (?:calls|uses) (?=\2\.\w+\()",

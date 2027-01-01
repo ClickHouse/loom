@@ -206,7 +206,11 @@ def _write(ranked: list[CodeUnit], methods: dict[str, int], query: str) -> tuple
 
 
 def _consistent(
-    ranked: list[CodeUnit], hidden: Sequence[CodeUnit], indices: tuple[int, ...]
+    ranked: list[CodeUnit],
+    hidden: Sequence[CodeUnit],
+    indices: tuple[int, ...],
+    *,
+    settings: frozenset[str] = frozenset(),
 ) -> bool:
     scopes = {ranked[i].symbol.rpartition("::")[0] for i in indices}
     functions: list[_Function] = []
@@ -246,7 +250,7 @@ def _consistent(
         if "__init__" in methods:
             checked.append(methods["__init__"])
         slots = {key: [i] for key, i in methods.items()}
-        if not _unchanged(ranked, slots, functions, hidden):
+        if not _unchanged(ranked, slots, functions, hidden, settings=settings):
             return False
     return _consistent_outlines(ranked, hidden, scopes, checked)
 

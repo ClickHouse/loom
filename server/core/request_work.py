@@ -165,6 +165,10 @@ class RequestWork:
     # (`note_platform_access`), until the transport writes their audit rows
     # (`take_platform_access`).
     platform_access: set[tuple[str, str]] = field(default_factory=set)
+    # By (org, namespace) the call reached through a row another store holds, the subject
+    # fields the `namespace.restricted_access` and `namespace.platform_access` rows it
+    # leaves there carry (`note_access_item`).
+    access_items: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     # The checks that admitted the calling principal on a namespace while the call's
     # handler ran (`note_handler_check`): (org, namespace) to the name and rank of the
     # highest role admitted. None until a handler starts; `noting_handler_checks` only
@@ -959,6 +963,25 @@ def note_platform_access(org: str, namespace: str) -> None:
     bag = _current.get()
     if bag is not None:
         bag.platform_access.add((org, namespace))
+
+
+def note_access_item(org: str, namespace: str, fields: Mapping[str, Any]) -> None:
+    """Keep `fields` for the `namespace.restricted_access` and `namespace.platform_access`
+    rows the call leaves under (org, namespace), a namespace it reached through a per-item
+    decision its mirror holds (`decision_mirror.collection_of_id`) or whose stored answer
+    served a mirrored item (`gates._stored_answer_admitted`): the label entry those rows are
+    judged by, so they are listed only to a reader the decision is served to. Kept with the
+    pair, whatever the call answers, so no row a check left there is filed without them. A
+    later note for the pair replaces an earlier one. Nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.access_items[(org, namespace)] = dict(fields)
+
+
+def access_item(org: str, namespace: str) -> dict[str, Any]:
+    """What `note_access_item` kept for (org, namespace); empty for none."""
+    bag = _current.get()
+    return dict(bag.access_items.get((org, namespace), {})) if bag is not None else {}
 
 
 def take_platform_access() -> list[tuple[str, str]]:
@@ -1944,6 +1967,7 @@ def summary_int(v: Any) -> int | None:
 
 __all__ = [
     "RequestWork",
+    "access_item",
     "admitted_scope",
     "argument_clamps",
     "begin",
@@ -1960,6 +1984,7 @@ __all__ = [
     "mark_stage",
     "memo",
     "next_query_seq",
+    "note_access_item",
     "note_argument_clamp",
     "note_ch_refused",
     "note_ch_summary",

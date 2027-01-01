@@ -2631,6 +2631,31 @@ async def test_rows_found_gone_are_retired_or_flagged(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("here", "kept"), [("retired", True), ("live", False)])
+async def test_a_row_a_person_restored_is_kept_when_its_document_no_longer_states_it(
+    monkeypatch, here: str, kept: bool
+) -> None:
+    """A person restored the row while other.md is gone, and this document, back, no
+    longer states it, before the cascade's next pass keeps the restore on the edges:
+    every own edge is still `retired`. Fails when the retire step deletes the row the
+    person restored, reading this document's edge alone, or keeps a row whose own `live`
+    edge here marks no restore."""
+    world = _World(monkeypatch, [])
+    world.record("decision:gone", {"reasoning": "We keep a hash set."})
+    (row,) = world.rows
+    world.edges = [
+        _edge(row, state=here, cause="deleted" if here == "retired" else ""),
+        _edge(row, "other.md", state="retired", cause="deleted"),
+    ]
+    report = await _run()
+    if kept:
+        assert world.deletes == [] and report.retired == []
+        assert report.flagged == ["decision:gone"]
+    else:
+        assert report.retired == ["decision:gone"] and report.flagged == []
+
+
+@pytest.mark.asyncio
 async def test_a_flagged_row_is_not_tagged_twice(monkeypatch) -> None:
     world = _World(monkeypatch, [])
     world.record(
