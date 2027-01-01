@@ -39529,7 +39529,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_rollback_anonymized_versions.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1462. **A chat source's bot thread rule keeps the channels whose names start with a kept
+1464. **A chat source's bot thread rule keeps the channels whose names start with a kept
       prefix** (`561_bot_thread_channel_prefixes.sql`;
       `source_controls.BOT_THREAD_PREFIXES_MIGRATION`): the migration adds
       `bot_threads_keep_channel_prefixes` to `loom.knowledge_source_controls`, empty by
