@@ -1,0 +1,180 @@
+"""Keep source for a default callback or a freshly constructed receiver with its call."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.related_methods import place_related
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
+
+_DEFAULT = "What exact string does packets.describe(value, path='row') return?"
+_METHOD = (
+    "I call packets.Writer().render(row) on an @model.define record. "
+    "What result do I get for a numeric field?"
+)
+
+
+def _unit(name: str, start: int, source: str) -> CodeUnit:
+    return CodeUnit(
+        unit_id=name,
+        symbol=f"src.packets.codec::{name}",
+        path="src/packets/codec.py",
+        kind="function",
+        start_line=start,
+        end_line=start + len(source.splitlines()) - 1,
+        body=source,
+        via="both",
+    )
+
+
+def _state() -> _SearchState:
+    return _SearchState(
+        CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
+    )
+
+
+def _case(method: bool) -> list[CodeUnit]:
+    header = _unit("imports", 1, "from .codec import (\n")
+    header.path = "src/packets/__init__.py"
+    header.symbol = ""
+    header.kind = "file_header"
+    imports = header.model_copy(
+        update={
+            "kind": "other",
+            "start_line": 2,
+            "end_line": 4,
+            "unit_id": "exports",
+            "body": "    Writer,\n    describe,\n)\n",
+        }
+    )
+    others = [_unit(f"side{i}", 80 + i, f"def side{i}(): pass\n") for i in range(4)]
+    if method:
+        outline = _unit(
+            "Writer",
+            20,
+            "class Writer:\n    def __init__(self):\n"
+            "    def render(self, value):\n    def _format(self, value):\n",
+        )
+        outline.kind = "class_skeleton"
+        outline.end_line = 60
+        root = _unit(
+            "Writer::render",
+            30,
+            "    def render(self, value):\n        return self._format(value)\n",
+        )
+        init = _unit(
+            "Writer::__init__",
+            21,
+            "    def __init__(self):\n        self.precision = 2\n",
+        )
+        helper = _unit(
+            "Writer::_format",
+            40,
+            "    def _format(self, value):\n        return round(value, self.precision)\n",
+        )
+        rows = [root, outline, *others, header, imports, init, helper]
+    else:
+        root = _unit(
+            "describe",
+            20,
+            "def describe(value, path='', formatter=_show):\n    return formatter(value) + path\n",
+        )
+        helper = _unit("_show", 3, "def _show(value):\n    return str(value)\n")
+        rows = [root, *others, header, imports, helper]
+    for i, row in enumerate(rows, 1):
+        row.score, row.vector_rank = 1 / i, i
+    rows[-1].via = "vector"
+    return rows
+
+
+@pytest.mark.parametrize("method", [False, True])
+async def test_consumed_defaults_keep_their_source_on_a_tight_page(method: bool) -> None:
+    rows, state = _case(method), _state()
+    query = _METHOD if method else _DEFAULT
+    rows[1].body += "    # " + "details " * 80 + "\n"
+    before = [u.model_copy() for u in rows]
+    ranked = await place_related(state, rows, query, [])
+    expected = (rows[0], rows[-1], rows[-2]) if method else (rows[0], rows[-1])
+    assert state.body_group == tuple(u.unit_id for u in expected)
+    assert [u.score for u in ranked] == [u.score for u in rows]
+    assert all(u == rows[u.vector_rank - 1].model_copy(update={"score": u.score}) for u in ranked)
+    assert rows == before
+    if method:
+        assert ranked[:2] == rows[:2]
+    page = ranked[:5]
+    cards, _ = budget_units(page, 0, bodies="none")
+    target = [u if u.unit_id in state.body_group else cards[i] for i, u in enumerate(page)]
+    cap = sum(map(estimate_unit_tokens, target))
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        state,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert {u.unit_id for u in state.result.units if not u.elided} >= set(state.body_group)
+    assert state.result.tokens_returned <= cap
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _DEFAULT.replace("path='row'", "formatter=other"),
+        _DEFAULT.replace("path='row'", "'x', other"),
+        _DEFAULT.replace("path='row'", "**options"),
+        _DEFAULT.replace("path='row'", "unknown=1"),
+        _DEFAULT.replace("value, ", ""),
+        _DEFAULT.replace("packets", "unrelated"),
+        _DEFAULT + " Where is it defined?",
+        _DEFAULT + " Which tests cover describe?",
+        _METHOD.replace("Writer()", "Other()"),
+        _METHOD.replace("Writer()", "writer"),
+        _METHOD + " Show all its callers.",
+        "Who calls packets.Writer().render(row)?",
+    ],
+)
+async def test_other_subjects_and_explicit_overrides_do_not_promote_defaults(query: str) -> None:
+    rows, state = _case("render" in query), _state()
+    assert await place_related(state, rows, query, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("method", [False, True])
+@pytest.mark.parametrize(
+    "issue", ["partial", "duplicate", "rebound", "export", "elided", "decorated"]
+)
+async def test_ambiguous_binding_keeps_the_original_page(method: bool, issue: str) -> None:
+    rows, state = _case(method), _state()
+    hidden = []
+    if issue == "partial":
+        state.result.legs_timed_out = ["vector"]
+    elif issue == "duplicate":
+        hidden.append(rows[-1].model_copy(update={"unit_id": "copy"}))
+    elif issue == "rebound" and method:
+        rows[-2].body = rows[-2].body.replace("self.precision = 2", "self._format = other")
+    elif issue == "rebound":
+        rows[0].body = rows[0].body.replace(
+            "return formatter", "formatter = other\n    return formatter"
+        )
+        rows[0].end_line += 1
+    elif issue == "export":
+        header = next(u for u in rows if u.kind == "file_header")
+        header.body = "from .other import (\n"
+    elif issue == "elided":
+        rows[-1].elided = True
+    else:
+        rows[-1].body = ("    " if method else "") + "@replace\n" + rows[-1].body
+        rows[-1].end_line += 1
+    assert await place_related(state, rows, _METHOD if method else _DEFAULT, hidden) is rows
+    assert not state.body_group
