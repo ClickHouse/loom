@@ -1503,7 +1503,12 @@ async def test_memory_set_stores_the_label_it_settles_over_the_served_version(
     assert label is not None and label.items == (_item(1), _item(9))
     assert world.stored_sets == [] and world.counted == []
     w = SimpleNamespace(
-        input=body, label=label, pair=reads.pair, existing=reads.pair.served, memory_row={}
+        input=body,
+        label=label,
+        pair=reads.pair,
+        existing=reads.pair.served,
+        head=reads.head,
+        memory_row={},
     )
     await set_commit._store_label_state(w)  # type: ignore[arg-type]
     if dry_run:

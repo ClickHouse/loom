@@ -15,6 +15,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.memory.domain.context_layout import _DEFAULT_SECTION_TOKENS
 
 Section = Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]
@@ -260,6 +262,23 @@ PASS_SECTION_LIMIT = 20
 # the row, so it stays small and holds counts and codes only.
 # not a setting: bounds what a row stores, checked by a test at the largest pass
 PASS_METADATA_MAX = 6000
+# What a caller not served a pass's figures reads of its row's metadata: the mode, which
+# the namespace's setting decided before the pass read a row.
+PASS_KEPT_METADATA: tuple[str, ...] = ("mode",)
+
+
+def pass_figures_served(scope: LabelScope, namespace: str) -> bool:
+    """Whether a caller whose label scope is `scope` is served the figures of a pass over
+    `namespace`, decided by its label state alone, never by a row. The pass has no caller
+    and reads every row of the namespace, a row that carries a removal included, so how
+    it ended, how long it ran, what it counted, the model calls it made and their cost,
+    its opinions and its questions count rows the caller may not be served. They go to a
+    caller whose scope keeps every row of the namespace and of its shadow
+    (`label_scope.keeps_every_row`), the rule a legal hold's audit row applies to its
+    documents count: the pass reads no row of the shadow, yet a caller who misses only a
+    set of the shadow is withheld them too, so both answer by one rule. `curator.status`
+    and the run ledger's reads of a pass row both decide by it."""
+    return label_scope.keeps_every_row(scope, namespace)
 
 
 # ---- the finding counts of a pass (`server/memory/app/finding_counts.py`) --------------

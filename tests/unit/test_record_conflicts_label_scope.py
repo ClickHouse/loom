@@ -18,7 +18,10 @@ answer as never written to every reader. So does a record the decision extractor
 while an erasure of a person's words whose decisions reach the namespace is unfinished,
 as memory.record.query at a past time and a read of memory at a past time leave out what
 the extractor wrote then: the erasure purges the extractor's decisions that quote the
-person, records and conflict rows with them."""
+person, records and conflict rows with them. A statement that leaves those records out
+reads the namespace's records, whose merged granule can hold records of the derived shadow
+sorted beside them, so it holds the store figures back under a scope whose condition reads
+a label column and, in an org that may hold a labelled row, under the plain filter."""
 
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ import pytest
 from server.core import label_scope, pg, request_work
 from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.memory.api.models_records import (
     MemoryRecordConflictsInput,
     MemoryRecordHistoryInput,
@@ -106,6 +110,13 @@ UNDER_EXTRACTORS_AGENT = {
     "extractor's agent for a session": ("-", "s1"),
 }
 SPEAKER = past_time.Fence(extractor=True)
+# The namespace's derived shadow, a label set of it a reader reads, and one no reader here
+# reads, under which the shadow holds a record of another key. The shadow's name sorts
+# right after the namespace's, so once a part merges, the granule at the edge of the
+# namespace's records holds that record beside them.
+SHADOW = shadow_of(NS)
+READ_SET, UNREAD_SET = 7, 9
+SET_READER = LabelScope(targets=(NS,), shadows={SHADOW: (READ_SET,)})
 
 
 def _writer_row(agent: str, key: str, version: int, removals: tuple[str, ...] = ()) -> dict:
@@ -121,6 +132,22 @@ def _writer_row(agent: str, key: str, version: int, removals: tuple[str, ...] = 
         "value": '"a person"',
         "version": version,
         "reach_removed": list(removals),
+    }
+
+
+def _shadow_record() -> dict[str, Any]:
+    """A current record of another key in the namespace's derived shadow, under the label
+    set no reader here reads."""
+    return {
+        "record_id": "22222222-2222-2222-2222-222222222222",
+        "org": ORG,
+        "namespace": SHADOW,
+        "schema_id": "11111111-1111-1111-1111-111111111111",
+        "schema_name": SCHEMA,
+        "memory_key": "c:labelled",
+        "identity_agent": "agent-c",
+        "record_json": '{"name": "Ana", "city": "Rome"}',
+        "label_set_id": UNREAD_SET,
     }
 
 
@@ -478,6 +505,67 @@ async def test_a_conflict_of_the_extractors_record_answers_as_never_written_unde
         reader[0] = scope
         store.fences = [SPEAKER]
         assert (await _conflicts(50))[0] == BOTH, other
+
+
+@pytest.mark.parametrize("fence", [FENCE, SPEAKER], ids=["user erasure", "speaker erasure"])
+@pytest.mark.parametrize("scope", [PLAIN, SET_READER], ids=["plain", "a shadow set"])
+async def test_a_fenced_conflict_read_holds_its_figures_back_beside_a_shadow_record(
+    world: Build, monkeypatch: pytest.MonkeyPatch, scope: LabelScope, fence: past_time.Fence
+) -> None:
+    """While the erasure ledger names a user or holds an erasure of a person's words whose
+    decisions reach the namespace, the conflict statement judges the rows' records,
+    reading the namespace's records under the plain filter, or under a scope that reads a
+    set of the derived shadow and leaves out no row of the namespace. Once the records'
+    part merges, the granule at the edge of the namespace's records holds a record of its
+    shadow under a set the reader does not read, and the statement reads it with them. In
+    an org that may hold a labelled row, the request beside that record answers as beside
+    none, the same rows and `truncated`, and holds its store figures back, which the
+    statement's rows read would tell apart. With no fence, the read takes the conflict
+    rows alone, none of which a shadow holds, and keeps its figures. Fails when the fenced
+    read keeps its figures."""
+
+    async def possible(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    answers: dict[bool, Any] = {}
+    reads: dict[bool, int] = {}
+    for shadowed in (True, False):
+        store, reader, _ = await world(f"shadowed-{shadowed}", hidden="later record")
+        if shadowed:
+            await store.insert("loom.memory_records", [_shadow_record()])
+        await store.execute("OPTIMIZE TABLE loom.memory_records FINAL")
+        reader[0] = scope
+        assert await _conflicts(50) == (BOTH, False, False)
+        store.fences = [fence]
+        store.sent.clear()
+        answers[shadowed] = await _conflicts(50)
+        assert len(store.sent) == 2
+        reads[shadowed] = store.rows_read(*store.sent[-1])
+    assert answers[True] == answers[False] == (SHOWN if fence.users else BOTH, False, True)
+    assert reads[True] > reads[False]
+
+
+@pytest.mark.parametrize("scope", [PLAIN, SET_READER], ids=["plain", "a shadow set"])
+async def test_where_the_org_check_finds_no_labelled_row_a_fenced_conflict_read_goes_by_its_scope(
+    world: Build, monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+) -> None:
+    """In an org that holds no labelled row no derived shadow holds a row, and every reader
+    of the namespace reads every record, so a fenced conflict read under the plain filter
+    keeps its store figures, as the read of the conflict rows alone does. A scope whose
+    condition reads a label column reads the records after `FINAL`, so it holds them back
+    whatever the org check answers. Fails when a fenced read holds them back whatever the
+    org holds, or decides them by the org check alone."""
+
+    async def possible(org: str) -> bool:
+        return False
+
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    store, reader, _ = await world("unlabelled", hidden="later record")
+    reader[0] = scope
+    store.fences = [FENCE]
+    assert await _conflicts(50) == (SHOWN, False, scope.reads_labels)
+    assert len(store.sent) == 2
 
 
 @pytest.mark.parametrize("scope", [PLAIN, LACKING], ids=["plain", "lacking"])

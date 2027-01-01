@@ -1794,8 +1794,8 @@ class KnowledgeSourceRevocation(BaseModel):
     )
     hold_ids: list[str] | None = Field(
         default=None,
-        description='The legal holds that defer copies ("H-7"); null where `removed` is '
-        "absent, since a hold named says a copy was deferred.",
+        description='The legal holds that defer copies ("H-7"), to a namespace admin alone; '
+        "null where `removed` is absent, since a hold named says a copy was deferred.",
     )
 
 
