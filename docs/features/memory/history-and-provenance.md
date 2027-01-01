@@ -1506,8 +1506,12 @@ row names who rolled back ([who removed a memory](#who-removed-a-memory)).
   version below it as its redaction marker, a value written between the expiry and the
   rollback included, and a later rollback to a time before it sets the key back to that
   version, not to the value. The rows stay stored. A key to reinstate whose live row an
-  expiry anonymized after the call read it stays that row, and counts under
-  `skipped_already_gone`.
+  expiry anonymized after the plan read it and before a batch reads its live rows stays
+  that row, and counts under `skipped_already_gone`. On ClickHouse alone, in a namespace
+  the caller reads whole, an expiry that lands between a batch's read of its live rows and
+  its insert is not seen and the planned version is written: the same rollback sent again
+  sets the key back to the expiry's version. Under the Postgres authority that write is
+  refused.
 - It covers the namespace's derived shadow too, where a memory with a label is stored, by
   the shadow's own history and within the same `max_keys`. A version it reinstates there
   comes back with the label entries, documents and kept entry it carried, so the readers

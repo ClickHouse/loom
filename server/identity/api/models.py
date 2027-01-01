@@ -1430,8 +1430,9 @@ class NamespaceRollbackOutput(BaseModel):
     dry_run: bool
     # The instant rolled back to, as UTC.
     as_of: datetime
-    # `as_of` as an epoch-nanosecond version: a key goes back to its highest version at or
-    # below it, or to the version an `anonymize` expiry wrote of it since.
+    # `as_of` as an epoch-nanosecond version: a key goes back to its highest version at or below
+    # it, or to the newest version above it, stored under the same name, that carries an
+    # `anonymize` expiry's `redaction_reason`.
     version_at: int
     # Keys whose head was (or would be) replaced by an older version.
     reinstate: int
@@ -1440,10 +1441,9 @@ class NamespaceRollbackOutput(BaseModel):
     remove: int
     # Keys with history at as_of but no live row (hard-deleted): left alone.
     skipped_no_head: int = 0
-    # Keys created after as_of that are already tombstoned; where the caller may not read
-    # every row, also a key whose readable head deletes a version at as_of hidden from the
-    # caller, or whose head was written after the call read it. Also a key to reinstate
-    # whose head an `anonymize` expiry wrote after the call read it, which stays that head.
+    # Keys created after as_of that are already tombstoned; keys to reinstate whose head an
+    # `anonymize` expiry wrote after the plan read it; where the caller may not read every row,
+    # keys whose head deletes a hidden version or was written since.
     skipped_already_gone: int = 0
     # Keys left as they are: a person pinned or verified the memory, and the namespace's
     # `memory_protection` lets only a person's own call change one.

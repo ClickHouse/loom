@@ -5640,7 +5640,8 @@ precedents that list their rows (`scope_reads.user_hit_keys`,
 `steps_memory.user_copy_keys`), which no census counts again, and the plan read of a
 namespace rollback (`namespace_rollback.change_rows`), which names the version each key
 goes back to, the one an `anonymize` expiry wrote where a short answer would name a
-version a read of the past withholds
+version a read of the past withholds, with its read of the labels its audit rows are kept
+under (`namespace_rollback.note_seen`)
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the

@@ -168,6 +168,33 @@ async def test_a_value_written_over_the_shell_is_rolled_back_to_the_shell(
     assert await _planned(ch) == []
 
 
+# The epoch second of an instant inside a ten-day window on the rows' first write.
+_IN_WINDOW = int(datetime(2026, 1, 5, tzinfo=UTC).timestamp())
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "window",
+    [{}, {"retention_days": 10, "now_s": _IN_WINDOW}],
+    ids=["no-window", "inside-a-window"],
+)
+async def test_a_key_goes_back_by_the_versions_its_own_name_stores(
+    tmp_path: Path, window: dict[str, int]
+) -> None:
+    """On the tables: a value written over the shell since, beside newer shells of the same
+    key stored under the namespace's derived shadow and under another organization. Fails
+    when the change read of the namespace takes a version of either for the key's version
+    then: a name is planned by the versions it stores, of its own organization, with a
+    retention window in force or without one."""
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
+    (then,) = _texts(True, "")
+    await _seed(ch, [stored(then), _shell(then, 300), stored(_since())])
+    (shadowed,) = _texts(True, "", SHADOW, MINE)
+    elsewhere = then.model_copy(update={"org": "p"})
+    await ch.insert("loom.memory_versions", [_shell(shadowed, 350), _shell(elsewhere, 360)])
+    assert await _planned(ch, **window) == [(KEY, 400, 300, 0)]
+
+
 @needs_clickhouse
 async def test_a_delete_of_the_shell_is_the_version_then(tmp_path: Path) -> None:
     """On the tables: the shell of an expiry after the instant, deleted since, and a value

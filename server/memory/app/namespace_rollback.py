@@ -430,7 +430,9 @@ async def note_seen(
     wanted = {(a.agent, a.user_id, a.session_id, a.memory_key, a.version_to) for a in plan.seen}
     rows: list[store.MemoryRow] = []
     labels: list[dict[str, Any]] = []
-    with _history_reads(), _unseen():
+    # The labels read are the ones the request's audit rows are kept under: a decision read,
+    # as a short answer would leave a label off them.
+    with _history_reads(), decision_reads(), _unseen():
         if past:
             labels = await store.rollback_incoming_labels(
                 org,
