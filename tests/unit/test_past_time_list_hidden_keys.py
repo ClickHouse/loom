@@ -2652,13 +2652,15 @@ async def test_each_version_asked_holds_what_a_read_at_it_alone_holds(
 async def test_a_search_judges_a_consolidations_version_below_a_names_newest_by_what_it_reads(
     clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str
 ) -> None:
-    """With three versions walked a key, a search whose candidate is a key whose newest
-    version the reader reads and decides, above three hidden versions, a version a
-    consolidation wrote and a readable version below it, serves the key where the
-    consolidation's version is hidden, as where it was never written, and leaves the key
-    out where the reader reads it. Fails when the search tests every version read for a
-    consolidation's: the hidden one, below the key's three newest, then leaves the key
-    out, which a reader of the hidden versions, whose read stops above it, is served."""
+    """With three versions walked a key, the guards of a search (`past_time.read_ranked`)
+    over a candidate whose newest version the reader reads and decides, above three
+    hidden versions, a version a consolidation wrote and a readable version below it,
+    keep the key where the consolidation's version is hidden, as where it was never
+    written, and turn it down where the reader reads it. The set a search ranks, which
+    `_searched` does not run, leaves such a key out for the hidden version too. Fails
+    when the guards test every version read for a consolidation's: the hidden one, below
+    the key's three newest, then turns the key down, which the guards keep for a reader
+    of the hidden versions, whose read stops above it."""
     monkeypatch.setattr(past_time.store, "VERSIONS_PER_KEY", 3)
     below, consolidated = _LONG_FROM, _LONG_FROM + _STEP
     above = [_LONG_FROM + (2 + i) * _STEP for i in range(3)]
