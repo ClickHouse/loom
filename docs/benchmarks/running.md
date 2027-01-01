@@ -2741,6 +2741,20 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   answers left partial, and the hedges are read from it. The leg's searches run on a
   search client of their own with no slot gate, so the one process stands in for a
   fleet's.
+- `exhaustive`: as the first namespace passes each size of the sweep, the load's writes
+  drain and the slice is trained on the rows it holds. The sizes are a quarter, a half, one,
+  two and four times the `content_exhaustive_rows` the build runs with, read before the
+  load, and 10^5 and 10^7 rows, so a setting far off still leaves a size that fits and a
+  larger one that does not. The first `--latency-queries` queries are each searched with the
+  vector leg alone, one at a time, warm after a pass that warms them, uncut and unhedged, on
+  each path: the exhaustive path reading every code row, and the lists as the server plans
+  them. Each path's row records the mark's rows and the slice's, its candidate statements'
+  mean CPU and p50 and p99 from every replica's query log, and its recall@10 against each
+  query's exact top 10 as the recall check ranks it for the reader. The judge picks the
+  largest size whose exhaustive p99 fits the model's scoped p99 with recall@10 at 0.995 or
+  above, needs a larger size measured, which does not fit, and needs the setting the run
+  read to be the size it picked. The leg refuses to start with the setting at 0, which has
+  no sizes around it.
 - The results and the points are saved after the load, each checkpoint and each leg, so a
   run that fails keeps what it measured. On the way out, whether the run ended or failed,
   it logs its spend and stops its services, then deletes them one at a time in the
@@ -2815,6 +2829,63 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
   process of its own, over a share of the held-out queries no other neighbour searches, so
   the victim's searches alone run on the loop that times them.
+- `cost`, after the other legs: each class's queries searched one at a time as the server
+  runs them, over namespaces drawn as the latency leg draws them, by the cost model's
+  reference reader, granted 0.3 of a fixed namespace's groups. A pass of searches by that
+  reader and by the latency leg's reader, which rescores and pages rows the first never
+  reads, fills the caches, unhedged and with no deadline, so each statement reads every list
+  it reaches, and its times are forgotten; warm searches by both then fill each shard's
+  answer times to `content_hedge_min_samples`, so the warm searches after them hedge as a
+  warm server's do and every time kept is a warm one. Then every class is searched warm,
+  then warm by the latency leg's reader, and last with the shards' caches dropped, each
+  search hedging on the warm answer times and setting its cut-offs on the warm stage times,
+  adding none of its own, as a cold search among a warm server's many warm ones does, so its
+  GETs include the ones its hedge repeats. Past a cold share of 1% a server's cut-offs would
+  set aside cold stage times and cut a cold search's candidates sooner, and past 5% its p95
+  would sit among cold answers, so the object-storage requests and the hedged statements are
+  priced above what it would send. From every replica's query log it reads each search's
+  candidate statements' CPU, a hedge's apart by the query id the server sent it under, its
+  rescoring past the first round, a cold search's GETs and the bytes a GET fetched, and the
+  bytes its statements returned. Beside them it reads the search service's vCPU before the
+  load, idle, the inserting service's CPU over the load a chunk row written, the neighbours'
+  copies and the slices' trainings included, and the first namespace's code bytes a live
+  row, the scanned bytes a chunk. Each component is priced a PB-month at the E6 mix from the
+  model file's `cost_rates`, the rates and prices `COST_RATES` in
+  `bench/content_scale_gates.py` names, and the run refuses to start while the model lacks
+  one. A component whose figure the leg could not read, such as the inserting service's CPU
+  once its metric log no longer holds the load's start, is left out, so the judge fails it
+  as not measured. The judge adds the model's other cost lines and needs the total at or
+  below 300,000 dollars a PB-month and the scanned bytes a chunk within 10% of the model's.
+- The restore gate needs a restored service serving within 4 hours (`serving_s`). Its
+  `pooled` figures are one pooled shard's restore, run as the [restore
+  runbook](../operations/backup-and-recovery.md#under-the-postgres-authority) says: a full
+  shard's rows in 10,000 namespaces, each loaded whole documents at a time until it holds
+  10^5 chunks, on writer replicas of 2 × 32 vCPU, with
+  `knowledge_content_recount_now_concurrency` and `knowledge_content_recount_range_postings`
+  at their defaults, 8 and 5 × 10^7. Each namespace is then one term range, so its recount
+  gains only from the restore bringing 8 namespaces back at once. The figures record how the
+  run was set up: the shard's chunks (`chunks`), its namespaces (`namespaces`), its largest
+  namespace's word postings (`largest_namespace_postings`, the namespace's `sum(postings)`
+  in `term_df` where `term` is not 0, which the recount plans its ranges from), the vCPU the
+  recount ran on in all (`recount_vcpu`) and the two settings' values (`range_postings`,
+  `concurrency`). A run with fewer than 10^9 chunks, a namespace of more than 5 × 10^7 word
+  postings, which would read more than one range, fewer than 64 vCPU, or other namespaces or
+  settings fails the check that the shard was restored as the runbook says, and its remedy
+  is the run done again as the runbook says. They record how it went: the shard's seconds
+  from its restore's start to its serving again (`serving_s`), the seconds each of its
+  `term_df` recount's ranges ran, summed over them (`recount_range_s`), its word postings
+  (`recount_postings`) and one range statement's postings a second over the threads it ran
+  on (`recount_thread_postings_per_s`). The pooled shard must serve within the 4 hours. Its
+  recount's ranges share the restore's `concurrency` slots with its namespaces' other steps,
+  so the check takes the recount's share of the time as `recount_range_s` over
+  `concurrency`, and its other steps' as `serving_s` less that share. It names the recount's
+  rate in its share beside the rate its word postings need in what the other steps leave of
+  the 4 hours, and the vCPU in all the needed rate takes at that rate a thread. A late
+  shard's remedy names what overran. When the vCPU the recount ran on give the needed rate,
+  it is more statements at once on the same vCPU, through a higher default
+  `knowledge_content_recount_now_concurrency`, since the check holds the run to the default.
+  Otherwise no recount on the recovery compute makes up for the time, and the remedy names
+  the shard's other steps: its copy and each namespace's own.
 
 #### Rung H3
 
@@ -2865,11 +2936,17 @@ The judge holds rung `H3` to these lines:
   corpus's at every checkpoint both of rung `H1`'s runs measured. A lighter table, or no
   checkpoint both runs measured, fails the rung. The rig's checks and the slope check are
   recorded with their verdicts.
-- `moves`: a namespace's writes wait at most 5 minutes across its move; a move, then its
-  target lost before its next backup and restored, loses no acknowledged document; an org
-  move across the authority switch, with a shard restore, a masking pass under a hold and a
-  write burst, loses no acknowledged document and keeps every held version; a per-org
-  restore asked during a move's step-9 window waits it out.
+- `moves`: a whole namespace's writes wait at most 5 minutes across its move
+  (`write_pause_s`), and a split's moved buckets' writes at most an hour (`split_pause_s`),
+  a pause that holds the split's `term_df` recount, whose rate is recorded
+  (`split_recount_postings_per_s`); every user erasure of the moved buckets' documents asked
+  during a split's pause has finished once the erasure recovery worker's stale threshold,
+  300 s, and one of its passes (`erasure_recovery_interval_seconds`) have gone by after the
+  split's flip, none abandoned or still running (`split_erasures_unfinished` counts them
+  then); a move, then its target lost before its next backup and restored, loses no
+  acknowledged document; an org move across the authority switch, with a shard restore, a
+  masking pass under a hold and a write burst, loses no acknowledged document and keeps
+  every held version; a per-org restore asked during a move's step-9 window waits it out.
 - `org_deletion`: the times from the request to the commit that deletes the org's keys, to
   the shard step's done and to the last object deleted are recorded. No search of the org
   serves a hit after the key commit, and every dedicated replica's cache is empty when the

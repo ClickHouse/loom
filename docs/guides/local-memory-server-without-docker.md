@@ -15,9 +15,21 @@ ClickHouse Loom is a local memory server for coding agents that runs without Doc
 
 The daemon binds `127.0.0.1`. `--port` defaults to 7777. `--path` names the data directory; otherwise the directory is `LOOM_CHDB_PATH`, which defaults to `~/.loom/lite`. `--open` opens the dashboard once `/v1/health/ready` answers 200. The supervisor sets `LOOM_STORAGE=chdb` on the server it starts. Sign-in is off unless you turn it on (`LOOM_AUTH_REQUIRED` defaults to false), and a call with no token acts as the one user on this machine.
 
+On Apple silicon with macOS 14 or later, or on Linux with x86_64 or arm64 and
+glibc 2.28 or later, add the Loom repository as a Homebrew tap. Homebrew installs
+Python 3.13 and keeps Lite and its dependencies in a private virtual environment.
+
 ```bash
+brew tap clickhouse/loom https://github.com/ClickHouse/loom.git
+brew install clickhouse/loom/clickhouse-loom-lite
 loom lite
 ```
+
+The formula also installs `clickhouse-loom-lite`. To check the installation,
+run `brew test clickhouse/loom/clickhouse-loom-lite`. It starts an ephemeral
+server on a free port, saves a memory, reads it back and stops. The check
+leaves your data in `~/.loom/lite` alone. To update, run `brew update` and
+`brew upgrade clickhouse/loom/clickhouse-loom-lite`.
 
 From a checkout, `loom lite` needs chdb-core at or above the release `server.core.chdb.MIN_CHDB_CORE` names. The machine needs at least 4 GiB, and Python 3.12 or 3.13. [Loom Lite](../architecture/loom-lite.md) is the engine page: defaults, the document extractor, and the settings this mode refuses.
 

@@ -223,7 +223,7 @@ def uncounted_in_request(
     shadow's rows read by address under every label and judged after the read. It keeps
     apart only what the request counts: the request's notes of what it served and of the
     handler checks a repeat must pass, and the audience cut's notes, are the request's
-    inside it too (`namespace_labels._apart_from_request` keeps those apart), as are its
+    inside it too (`namespace_labels.apart_from_request` keeps those apart), as are its
     memos unless `memos_apart`. A block already inside private work runs as that work
     does, so its statements send the `log_comment` the enclosing work chose. Outside a
     request (a worker pass, a CLI) the read is for no caller and the block runs as
@@ -2231,6 +2231,15 @@ class CHClient:
                     await old.close()
                 except Exception:  # noqa: BLE001 — closing is best effort
                     pass
+                except BaseException:
+                    # A retired close waits for its statement, so a cut can land here: it
+                    # leaves no driver open. Forcing a driver that closed does nothing.
+                    for driver in retired:
+                        driver._force_close()
+                    if self._client is not None:
+                        self._client._force_close()
+                        self._client = None
+                    raise
             if self._client is not None:
                 await self._client.close()
                 self._client = None
@@ -3591,12 +3600,16 @@ async def content_shard_client(host: str, port: int, database: str) -> ContentSh
 
 
 async def disconnect_content_shard_clients() -> None:
-    """Close every content shard client at shutdown."""
-    clients = list(_content_shards.values())
+    """Close every content shard client this process reached, all at once: a close that
+    fails or hangs leaves none of the others open, and a cut cancels each close still
+    running, which closes its drivers' connections without waiting for them. The first
+    failure is raised once every close ended."""
+    clients = [client for client in _content_shards.values() if client.connected]
     _content_shards.clear()
-    for client in clients:
-        if client.connected:
-            await client.disconnect()
+    ended = await asyncio.gather(*(c.disconnect() for c in clients), return_exceptions=True)
+    for result in ended:
+        if isinstance(result, BaseException):
+            raise result
 
 
 def describe_cache_clear() -> None:

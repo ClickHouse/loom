@@ -437,8 +437,10 @@ async def test_a_file_lookup_serves_the_links_in_the_trunks_the_caller_may_read(
     reaches is not a hit."""
     asked, hits = await _file_lookup(monkeypatch)
     trunks = ["code-widgets", "code-gears"]
-    # the two reads run side by side: which one reaches the store first is not the answer
-    assert sorted(asked) == [(trunks, ["notes"]), (trunks, ["personal", "code-widgets-26-1"])]
+    # the two reads run side by side: which one reaches the store first is not the answer.
+    # Each reads under the names of its label scope (`code_plane_reads.lesson_names`): its
+    # namespaces sorted, and no shadow, as the caller reads none.
+    assert sorted(asked) == [(trunks, ["code-widgets-26-1", "personal"]), (trunks, ["notes"])]
     assert hits == [("personal", "retries", "fresh")]
 
 

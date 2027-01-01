@@ -338,12 +338,15 @@ async def parts(client: ch.ContentShardClient, ns_id: int) -> int:
 
 
 async def table_bytes(
-    client: ch.ContentShardClient, org_id: int, ns_id: int
+    client: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    tables: Sequence[str] = gates.BYTES_TABLES,
 ) -> dict[str, dict[str, int]]:
-    """Each of `gates.BYTES_TABLES`' live rows of slice `ns_id` and their compressed bytes
+    """Each of `tables`' live rows of slice `ns_id` and their compressed bytes
     (`_bytes_sql`)."""
     out = {}
-    for table in gates.BYTES_TABLES:
+    for table in tables:
         params = {"org_id": org_id, "ns_id": ns_id, "table": table}
         with ch.statement_timeout(SCAN_S):
             [row] = await client.query_all(_bytes_sql(table), params)

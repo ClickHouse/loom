@@ -3921,6 +3921,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.set_edge_state(
         [edge], state="deleted", cause="retention", recorded_label=True, ch=ch
     )
+    # A move's clean-up, which writes no address-less row over a counted deletion.
+    await store.set_edge_state([edge], state="deleted", cause="moved", recorded_label=True, ch=ch)
     await store.rewrite_edges([(edge, 5)], form=c["rewrite"], ch=ch)
     await store.fold_edges(ORG, [edge], ch=ch)
     await store.pin_edges(ORG, [edge], _UUID, ch=ch)

@@ -133,8 +133,8 @@ HELD_AND_NEVER = {
 }
 
 
-def _served(call: Any, caplog: pytest.LogCaptureFixture) -> tuple[Any, tuple[int, int, int], Any]:
-    """What `call` answers, the statements, rows and bytes it counts on its request, and
+def _counted(call: Any, caplog: pytest.LogCaptureFixture) -> tuple[Any, tuple[int, int, int], Any]:
+    """What `call` returns, the statements, rows and bytes it counts on its request, and
     the records it logs."""
     from server.core import request_work
 
@@ -145,7 +145,14 @@ def _served(call: Any, caplog: pytest.LogCaptureFixture) -> tuple[Any, tuple[int
     finally:
         request_work._current.set(None)
     logged = [(r.name, r.levelno, r.getMessage()) for r in caplog.records]
-    return out.model_dump(), (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes), logged
+    return out, (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes), logged
+
+
+def _served(call: Any, caplog: pytest.LogCaptureFixture) -> tuple[Any, tuple[int, int, int], Any]:
+    """What `call` answers, the statements, rows and bytes it counts on its request, and
+    the records it logs."""
+    out, counted, logged = _counted(call, caplog)
+    return out.model_dump(), counted, logged
 
 
 @pytest.mark.parametrize("traced", [None, ["ci:flaky", "ci:trace"]], ids=["log-off", "log-on"])
@@ -352,16 +359,18 @@ def test_run_get_whose_wait_for_postgres_fails_answers_nothing(ledger, monkeypat
             asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
 
 
-def _listed_with_notes(h: Any, listed: RunListInput) -> tuple[Any, list[str]]:
+async def _noted_list(h: Any, listed: RunListInput) -> tuple[Any, list[str]]:
     """What run.list answers for `listed`, and the notes its `degraded` lists."""
     from server.observability import degradations
 
-    async def call() -> tuple[Any, list[str]]:
-        degradations.begin()
-        out = await h.handle_run_list(listed)
-        return out.model_dump(), degradations.current()
+    degradations.begin()
+    out = await h.handle_run_list(listed)
+    return out.model_dump(), degradations.current()
 
-    return asyncio.run(call())
+
+def _listed_with_notes(h: Any, listed: RunListInput) -> tuple[Any, list[str]]:
+    """What run.list answers for `listed`, and the notes its `degraded` lists."""
+    return asyncio.run(_noted_list(h, listed))
 
 
 def test_run_list_whose_wait_for_postgres_fails_answers_its_lists_unread(
@@ -1019,3 +1028,406 @@ def test_a_run_storing_only_hidden_keys_folds_and_ranks_as_one_storing_none() ->
     fallen = runs_store.UNSERVED_ORDERS["relied_on_desc"]
     assert listed(every, fallen) == (["open", "off", "none", "hidden-only"], 4)
     assert listed(every, "relied_on_desc")[0][0] == "hidden-only"
+
+
+# The runs each item's receipts name, for run.list by a served key: a memory key hidden from
+# the caller that two runs read and one the caller reads that one run read; a document the
+# derived shadow holds under a label set the caller does not read, and one the caller
+# reads; a skill hidden the same way, one withdrawn, which a reader below writer is not
+# served, and one published. No other item has a receipt.
+RECEIPTS = {
+    "secret:used": ["r2", "r1"],
+    "ci:flaky": ["r1"],
+    "kb://secret.md": ["r2", "r1"],
+    "kb://plan.md": ["r1"],
+    "secret-deploy": ["r2", "r1"],
+    "retired": ["r2", "r1"],
+    "deploy": ["r1"],
+}
+# The documents of `n` and its derived shadow, by (namespace, address), with the label set
+# each head carries (`_items_stored`).
+DOCUMENTS = {("n", "kb://plan.md"): 0, ("n~derived", "kb://secret.md"): 7}
+SHA = "a" * 64
+
+
+def _act(name: str, namespace: str, seq: int, act: str, label: int = 0) -> dict[str, Any]:
+    return {
+        "name": name,
+        "namespace": namespace,
+        "seq": seq,
+        "act": act,
+        "revision": 1,
+        "content_sha256": SHA,
+        "at": T0,
+        "label_set_id": label,
+        "input_namespaces": [],
+        "reach_removed": [],
+    }
+
+
+# The acts on each skill of `n` and its derived shadow, by name.
+SKILL_ACTS = {
+    "deploy": [_act("deploy", "n", 1, "save"), _act("deploy", "n", 2, "publish")],
+    "secret-deploy": [
+        _act("secret-deploy", "n~derived", 1, "save", 7),
+        _act("secret-deploy", "n~derived", 2, "publish", 7),
+    ],
+    "retired": [
+        _act("retired", "n", 1, "save"),
+        _act("retired", "n", 2, "publish"),
+        _act("retired", "n", 3, "delete"),
+    ],
+}
+
+
+def _receipts_answered(monkeypatch: pytest.MonkeyPatch, fake: _FakeCH) -> dict[str, list[str]]:
+    """`fake` answers run.list's read of an item's receipts from a copy of `RECEIPTS`,
+    returned for a case to change, and the page and count of a list by a served item from
+    the runs its `served` parameter names, and counts each of those statements on the
+    request as the client counts its summary, a row read for each row it answers and one
+    more. The answer's clock is fixed, as two calls share it."""
+    from server.core import request_work
+    from server.tasks.app import run_as_served
+
+    receipts = dict(RECEIPTS)
+    runs = {r: _run_row(run_id=r, status="completed") for r in ("r1", "r2")}
+    one, every = fake.query_one, fake.query_all
+
+    def counted(sql: str, params: dict[str, Any], rows: list[dict[str, Any]]) -> Any:
+        fake.calls.append(("all", sql, params))
+        n = len(rows) + 1
+        request_work.note_ch_summary({"read_rows": n, "read_bytes": 10 * n, "elapsed_ns": 1000})
+        return rows
+
+    async def query_all(sql: str, params: Any = None) -> Any:
+        params = params or {}
+        if "FROM loom.read_receipts" in sql:
+            named = receipts.get(params["key"], [])
+            return counted(sql, params, [{"run_id": r, "last_served": T0} for r in named])
+        if "served" in params:
+            return counted(sql, params, [runs[r] for r in params["served"]])
+        return await every(sql, params)
+
+    async def query_one(sql: str, params: Any = None) -> Any:
+        params = params or {}
+        if "served" in params:
+            return counted(sql, params, [{"n": len(params["served"])}])[0]
+        return await one(sql, params)
+
+    monkeypatch.setattr(fake, "query_all", query_all)
+    monkeypatch.setattr(fake, "query_one", query_one)
+    monkeypatch.setattr(run_as_served, "utc_now", lambda: T0.replace(tzinfo=UTC))
+    return receipts
+
+
+def _listed_by(
+    h: Any, listed: RunListInput, caplog: pytest.LogCaptureFixture
+) -> tuple[Any, tuple[int, int, int], list[str], Any]:
+    """What run.list answers for `listed`, the statements, rows and bytes it counts on its
+    request, the notes its `degraded` lists and the records it logs."""
+    (out, notes), counted, logged = _counted(partial(_noted_list, h, listed), caplog)
+    return out, counted, notes, logged
+
+
+def _receipt_reads(fake: _FakeCH) -> list[str]:
+    """The key of each read of an item's receipts made so far."""
+    return [p["key"] for _, sql, p in fake.calls if "FROM loom.read_receipts" in sql]
+
+
+# The coverage gap of a served item whose judgment did not run.
+UNCHECKED = [{"kind": "receipts", "reason": "access_unchecked", "count": None}]
+
+
+def _gaps(out: dict[str, Any]) -> tuple[bool, list[dict[str, Any]]]:
+    return out["coverage"]["complete"], out["coverage"]["gaps"]
+
+
+def test_run_list_lists_no_run_for_a_served_key_the_callers_labels_hide(
+    ledger, monkeypatch, caplog
+) -> None:
+    """Fails when run.list by `served_key` lists a run whose receipts name a memory key at
+    which the caller's labels do not read every row, or answers such a key otherwise than
+    one no run read: its runs, `total`, `coverage`, `degraded`, the statements, rows and
+    bytes counted on its request and its logs are those of the key nobody read, so they
+    tell no receipt of the hidden key. A key the caller reads lists the runs its receipts
+    name, and the key is judged in one read, as a page's stored keys are."""
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    _labels_hide(monkeypatch, HIDDEN)
+    _receipts_answered(monkeypatch, fake)
+    judged = _keys_judged(monkeypatch)
+    answers = {
+        key: _listed_by(h, RunListInput(org="o", namespace="n", served_key=key), caplog)
+        for key in ("secret:used", "ci:never", "ci:flaky")
+    }
+    assert answers["secret:used"] == answers["ci:never"]
+    out, _, notes, _ = answers["secret:used"]
+    assert (out["runs"], out["total"], notes, _gaps(out)) == ([], 0, [], (True, []))
+    assert [run["run_id"] for run in answers["ci:flaky"][0]["runs"]] == ["r1"]
+    assert answers["ci:flaky"][0]["total"] == 1
+    # Each key is judged alone, before its receipts are read, and only a key served has
+    # them read.
+    assert [keys for keys in judged if keys] == [["secret:used"], ["ci:never"], ["ci:flaky"]]
+    assert _receipt_reads(fake) == ["ci:never", "ci:flaky"]
+
+
+def test_run_list_lists_no_run_for_a_served_key_to_labels_that_may_hide_a_row(
+    ledger, monkeypatch, caplog
+) -> None:
+    """Fails when run.list by `served_key` lists a run for a caller whose labels may hide a
+    row of the namespace, reads a row or a receipt to tell, or answers otherwise than for a
+    key no run read: the key names no row, so the rows stored at it cannot tell the caller
+    whether the run read one it reads. Its coverage says the key's access was not checked,
+    whatever the key."""
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    _may_hide(monkeypatch)
+    _counted_judgment(monkeypatch, set())
+    made = _reads_with_keys(monkeypatch)
+    _receipts_answered(monkeypatch, fake)
+    held, never = (
+        _listed_by(h, RunListInput(org="o", namespace="n", served_key=key), caplog)
+        for key in ("ci:flaky", "ci:never")
+    )
+    assert held == never
+    assert (held[0]["runs"], held[0]["total"], held[2]) == ([], 0, [])
+    assert _gaps(held[0]) == (False, UNCHECKED)
+    assert (made, _receipt_reads(fake)) == ([], [])
+
+
+@pytest.mark.parametrize("fields", [None, ["run_id"]], ids=["lists", "no-list"])
+@pytest.mark.parametrize("failure", ["behind", "slow", "ceiling"])
+def test_run_list_lists_no_run_for_a_served_key_its_judgment_cannot_read(
+    ledger, monkeypatch, caplog, failure, fields
+) -> None:
+    """Fails when run.list by `served_key` lists a run, or reads the key's receipts, while
+    the wait for Postgres before the key's judgment fails, the judgment runs past what is
+    left of the op's judged budget or its key read answers past its ceiling, or when it
+    judges the key without that wait because its fields serve no stored list: the key is
+    never served unjudged. It lists no run, as a key no run read under the same failure,
+    `degraded` names `stored_keys_unread` and its coverage says the key's access was not
+    checked."""
+    from server.memory import store as memory_repo
+    from server.memory.domain.search_types import KeyRowsPastCeiling
+
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    _labels_hide(monkeypatch, HIDDEN)
+    if failure == "behind":
+        _behind(monkeypatch)
+    elif failure == "slow":
+
+        async def slow(*_: Any, **__: Any) -> Any:
+            await asyncio.sleep(30)
+
+        monkeypatch.setattr(memory_repo, "hidden_keys", slow)
+        monkeypatch.setattr(h, "judged_budget_ms", lambda *_, **__: 0)
+        monkeypatch.setattr(h, "_STORED_KEYS_MIN_S", 0.05)
+    else:
+
+        async def past(*_: Any, **__: Any) -> Any:
+            raise KeyRowsPastCeiling("1 key answered more than 20000 label rows")
+
+        monkeypatch.setattr(memory_repo, "hidden_keys", past)
+    _receipts_answered(monkeypatch, fake)
+    held, never = (
+        _listed_by(h, RunListInput(org="o", namespace="n", served_key=key, fields=fields), caplog)
+        for key in ("ci:flaky", "ci:never")
+    )
+    assert held == never
+    out, _, notes, _ = held
+    assert (out["runs"], out["total"], _gaps(out)) == ([], 0, (False, UNCHECKED))
+    assert [note.split(" (")[0] for note in notes] == ["run.list: stored_keys_unread"]
+    assert _receipt_reads(fake) == []
+
+
+def _items_judged(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The caller reads `n` below writer, and of its derived shadow the label set 8 alone;
+    `n`'s documents are those of `DOCUMENTS` (their head read), its skills' acts those of
+    `SKILL_ACTS` (their act read, which leaves out a skill with an act the request's label
+    scope hides), and no erasure fences them. Each read of the judgment counts one
+    statement on the request, a row for each row it answers and one more, as the client
+    counts its summary. The namespaces of each wait for Postgres are kept."""
+    from server.core import request_work
+    from server.identity.app import past_reads, skills
+    from server.identity.store import skills as skills_repo
+    from server.knowledge.store import documents as documents_repo
+    from server.memory.app.search import pg_validation
+
+    scope = LabelScope(
+        targets=("n",), shadows={"n~derived": (8,)}, loaded={"n~derived": frozenset({8})}
+    )
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        return scope
+
+    def counted(rows: int) -> None:
+        n = rows + 1
+        request_work.note_ch_summary({"read_rows": n, "read_bytes": 10 * n, "elapsed_ns": 1000})
+
+    async def head_reach(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
+        found = {
+            uri: {
+                "namespace": namespace,
+                "version": 2,
+                "revision": 2,
+                "superseded_at": None,
+                "label_set_id": label,
+                "input_namespaces": [],
+                "reach_removed": [],
+            }
+            for uri in uris
+            if (label := DOCUMENTS.get((namespace, uri))) is not None
+        }
+        counted(len(found))
+        return found
+
+    async def acts_of(org: str, namespace: str, names: Any, **_: Any) -> Any:
+        label = await label_scope.scope(org, [namespace])
+        acts = [act for name in names for act in SKILL_ACTS.get(name, [])]
+        counted(len(acts))
+        out: dict[str, list[dict[str, Any]]] = {}
+        for act in skills_repo._readable(acts, label):
+            out.setdefault(act["name"], []).append(act)
+        return out
+
+    async def reach(org: str, namespaces: Any, **_: Any) -> Any:
+        return list(namespaces), set(), set()
+
+    async def fenced(*_: Any) -> bool:
+        counted(0)
+        return False
+
+    waits: list[list[str]] = []
+
+    async def admit(org: str, namespaces: Any, *_: Any, **__: Any) -> bool:
+        waits.append(list(namespaces))
+        return False
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(documents_repo, "head_reach", head_reach)
+    monkeypatch.setattr(skills, "reach", reach)
+    monkeypatch.setattr(past_reads, "fenced", fenced)
+    monkeypatch.setattr(skills_repo, "acts_of", acts_of)
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    return waits
+
+
+# By kind: the item the caller is served, and those it is not.
+ITEMS = {
+    "document": ("kb://plan.md", ["kb://secret.md"]),
+    "skill": ("deploy", ["secret-deploy", "retired"]),
+}
+
+
+@pytest.mark.parametrize("kind", list(ITEMS))
+def test_run_list_lists_no_run_for_a_document_or_skill_the_caller_cannot_read(
+    ledger, monkeypatch, caplog, kind
+) -> None:
+    """Fails when run.list by the `served_key` of a document or a skill lists a run for one
+    the caller is not served, as run.reliance judges it: a document whose every head the
+    caller's labels hide, a skill an act of which they hide, or a withdrawn skill to a
+    caller below writer. Each answers as one nobody read, whether or not a run read it:
+    its runs, `total`, `coverage`, `degraded`, the statements, rows and bytes counted on
+    its request and its logs. One the caller is served lists the runs its receipts name,
+    and only its receipts are read. A document is judged after one wait for Postgres for
+    the namespace and its shadow; a skill waits for none, so a request whose fields serve
+    no stored list waits for nothing."""
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    waits = _items_judged(monkeypatch)
+    receipts = _receipts_answered(monkeypatch, fake)
+    readable, hidden = ITEMS[kind]
+
+    def listed(key: str) -> Any:
+        by = RunListInput(
+            org="o", namespace="n", served_key=key, served_kind=kind, fields=["run_id"]
+        )
+        return _listed_by(h, by, caplog)
+
+    never = listed("never")
+    out, _, notes, _ = never
+    assert (out["runs"], out["total"], notes, _gaps(out)) == ([], 0, [], (True, []))
+    for key in hidden:
+        assert listed(key) == never
+        del receipts[key]
+        assert listed(key) == never
+    out = listed(readable)[0]
+    assert ([run["run_id"] for run in out["runs"]], out["total"]) == (["r1"], 1)
+    assert _receipt_reads(fake) == [readable]
+    asked = 2 + 2 * len(hidden)
+    assert waits == ([["n", "n~derived"]] * asked if kind == "document" else [])
+
+
+@pytest.mark.parametrize(
+    ("kind", "failure"), [("document", "behind"), ("document", "slow"), ("skill", "slow")]
+)
+def test_run_list_lists_no_run_for_a_document_or_skill_its_judgment_cannot_read(
+    ledger, monkeypatch, caplog, kind, failure
+) -> None:
+    """Fails when run.list by the `served_key` of a document or a skill lists a run, or
+    reads the item's receipts, while the wait for Postgres before a document's judgment
+    fails or the judgment runs past what is left of the op's judged budget: it lists no
+    run, as an item nobody read under the same failure, `degraded` names
+    `stored_keys_unread` and its coverage says the item's access was not checked."""
+    from server.identity.app import skills
+
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    _items_judged(monkeypatch)
+    if failure == "behind":
+        _behind(monkeypatch)
+    else:
+
+        async def slow(*_: Any, **__: Any) -> Any:
+            await asyncio.sleep(30)
+
+        if kind == "document":
+            monkeypatch.setattr(h.source_claims, "served_heads", slow)
+        else:
+            monkeypatch.setattr(skills, "stored_names", slow)
+        monkeypatch.setattr(h, "judged_budget_ms", lambda *_, **__: 0)
+        monkeypatch.setattr(h, "_STORED_KEYS_MIN_S", 0.05)
+    _receipts_answered(monkeypatch, fake)
+    readable, _ = ITEMS[kind]
+    held, never = (
+        _listed_by(
+            h,
+            RunListInput(
+                org="o", namespace="n", served_key=key, served_kind=kind, fields=["run_id"]
+            ),
+            caplog,
+        )
+        for key in (readable, "never")
+    )
+    assert held == never
+    out, _, notes, _ = held
+    assert (out["runs"], out["total"], _gaps(out)) == ([], 0, (False, UNCHECKED))
+    assert [note.split(" (")[0] for note in notes] == ["run.list: stored_keys_unread"]
+    assert _receipt_reads(fake) == []
+
+
+@pytest.mark.parametrize("fields", [["run_id"], None], ids=["no-list", "default-fields"])
+def test_run_list_judges_a_skill_whatever_its_wait_for_postgres(
+    ledger, monkeypatch, caplog, fields
+) -> None:
+    """Fails when run.list by a skill's `served_key` lists no run for a skill the caller is
+    served while the wait for Postgres fails, or names a gap for it: a skill's rows are
+    ClickHouse's alone, so its judgment reads what Postgres commits of none. Fields that
+    serve no stored list wait for nothing; the default fields serve them, so their wait
+    fails, `degraded` names `stored_keys_unread` and the page serves none of the lists,
+    while the skill still lists its run."""
+    fake, _, h = ledger
+    _items_judged(monkeypatch)
+    _behind(monkeypatch)
+    _receipts_answered(monkeypatch, fake)
+    listed = RunListInput(
+        org="o", namespace="n", served_key="deploy", served_kind="skill", fields=fields
+    )
+    out, _, notes, _ = _listed_by(h, listed, caplog)
+    noted = [note.split(" (")[0] for note in notes]
+    assert ([run["run_id"] for run in out["runs"]], noted, _gaps(out)) == (
+        ["r1"],
+        [] if fields else ["run.list: stored_keys_unread"],
+        (True, []),
+    )

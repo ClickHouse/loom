@@ -100,6 +100,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { removeDir } from "../hook-sandbox.mjs";
 import { hostEnv } from "../host-env.mjs";
 import { codexManifest, runHook, wired } from "../mode-session.mjs";
 import { PHRASE } from "../../lib/capture-review.mjs";
@@ -676,7 +677,7 @@ async function main() {
         lineage,
       }),
     );
-    fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await removeDir(box.dir);
   }
 }
 

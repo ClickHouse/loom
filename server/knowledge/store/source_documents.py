@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
-from server.core import ch_params, label_scope, pg
+from server.core import ch_params, label_scope, pg, request_work
 from server.core.ch import get_client, set_query_tag
 from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.live_chunks import live_chunk_sql
@@ -413,9 +413,12 @@ async def uris_by_link(
     readable. That version, like a document the withhold bound leaves out, can take a row
     of a link's bound, which the caller's `more` then counts, though the caller names
     neither. The links are bound a part that fits one value at a time
-    (`ch_params.chunks`), a statement each."""
+    (`ch_params.chunks`), a statement each. Each scans the namespace by its name, so the
+    read holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     out: list[tuple[str, str]] = []
     own = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, own)
     for part in ch_params.chunks(sorted(set(links))):
         params: dict[str, Any] = {
             "org": org,

@@ -1178,10 +1178,13 @@ class LabelScope:
     `namespace_labels.citing`) refuses. `removals_unverified` says the removals could not
     be read (a failed read, not `label_removals_max`) or the gate check that holds a lapsed
     entry could not verify, so a row this scope hides may be one the caller reads, and a
-    citation refuses it too. `items_judged` maps a shadow to its sets that carry items
-    whose every item the loader checked, admitted or refused: a set it lacks was checked
-    by no one (a mode that checks no item, a bound, an unverified check, a set the loader
-    did not load). `withhold` maps a shadow to the label
+    citation refuses it too, and so does a document write or delete, as under
+    `summary_unread`, `shadows_unread` and `items_unchecked` (`writes.refuse_unjudged`);
+    under `items_past_bound` or a capped shadow, one judges the sets at its addresses by
+    their ids instead (`writes.judge_addresses`). `items_judged` maps a shadow to its sets
+    that carry items whose every item the loader checked, admitted or refused: a set it
+    lacks was checked by no one (a mode that checks no item, a bound, an unverified check,
+    a set the loader did not load). `withhold` maps a shadow to the label
     sets of no items its caller reads and the request's audience does not: a search whose
     answer counts reads their rows apart (`withheld_scope`) and counts them under `label`,
     and each read that takes the scope marks its count partial for the audience until one
@@ -1377,6 +1380,20 @@ def _groups(scope: LabelScope) -> dict[tuple[str, ...], list[str]]:
     for target in scope.targets or ():
         groups.setdefault(tuple(scope.unheld.get(target, ())), []).append(target)
     return groups or {(): []}
+
+
+def sets_unvouched(scope: LabelScope) -> Literal["unread", "past_bound"] | None:
+    """Why `scope` may lack a label set of a shadow its request reads, None when it cannot:
+    "unread" when the sets, or the grant of a namespace one names, went unread
+    (`shadows_unread`) or a set that carries items was refused with an item check unread
+    or unverified (`items_unchecked`); "past_bound" when a bound on what the request
+    checks left such a set out (`items_past_bound`). A read under such a scope serves fewer
+    rows; a caller whose answer must hold whole refuses (`namespace_labels._cited_scope`),
+    and one that keeps what it judges past the request holds more
+    (`legal_holds._Counted.narrowed`)."""
+    if scope.shadows_unread or scope.items_unchecked:
+        return "unread"
+    return "past_bound" if scope.items_past_bound else None
 
 
 def keeps_every_row(scope: LabelScope, target: str, sets: Collection[int] | None = None) -> bool:
@@ -2676,6 +2693,43 @@ def judged_as(loader: Loader | None) -> Iterator[None]:
         _judged.reset(bound)
 
 
+# The loader a write no request carries judges its peers in, bound by `peers_judged_as`;
+# None elsewhere.
+_peers: ContextVar[Loader | None] = ContextVar("loom_label_peers", default=None)
+
+
+@contextmanager
+def peers_judged_as(loader: Loader | None) -> Iterator[None]:
+    """A write that runs in no request and rewrites rows it reads, held to their hash,
+    judges its peers through `loader`, the scope of no principal
+    (`namespace_labels.unattended_loader`): every read of the block marked
+    `judging_peers` answers through it, and every other read, of the write's own rows
+    among them, as it would outside. `judged_as` cannot bind such a write: its own row
+    would read as missing when it carries a removal entry whose rule lapsed. None binds
+    nothing."""
+    if loader is None:
+        yield
+        return
+    bound = _peers.set(loader)
+    try:
+        yield
+    finally:
+        _peers.reset(bound)
+
+
+@contextmanager
+def judging_peers() -> Iterator[None]:
+    """The block reads a write's peers: the rows under other keys it may merge into, be
+    stored as a duplicate of, be refused by, flag in conflict or refine, the other rows of
+    its key, a pinned row of its key under another agent, user or session, the rows a
+    restored row was a duplicate of or in conflict with, and the frozen decisions the
+    extractor weighs a candidate against. Inside `peers_judged_as`, every `scope` of the
+    block answers through its loader, as inside `judged_as`, and `judging` is true;
+    elsewhere the block reads as any other."""
+    with judged_as(_peers.get()):
+        yield
+
+
 async def may_hold_labelled_rows(org: str) -> bool:
     """Whether a row of `org` may be one that not every reader of its namespace reads, as
     the installed check answers it (True when it cannot read the org's label state). In a
@@ -2695,8 +2749,8 @@ def readiness_check() -> readiness.CheckResult:
 
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     """The current request's scope over `targets` (None: every namespace of `org`); inside
-    `judged_as`, the scope its loader answers; the plain namespace filter when no loader is
-    installed."""
+    `judged_as`, and in a `judging_peers` block inside `peers_judged_as`, the scope its
+    loader answers; the plain namespace filter when no loader is installed."""
     key = None if targets is None else tuple(sorted(set(targets)))
     if (judged := _judged.get()) is not None:
         return await judged(org, key)
@@ -2964,8 +3018,9 @@ _DOCUMENT_PART = (
 _DRAFT = (
     "an agent's held edit of a document, read through the document it is held over; each "
     "version holds the label its author's write computed in the head columns "
-    "(`HEAD_COLUMNS`), with their names and types, which its publish stores on the "
-    "document and the label upkeep counts; no read condition or erasure step reads them"
+    "(`HEAD_COLUMNS`), with their names and types, which its reads judge it by beside the "
+    "document's (`drafts.label_served`), its publish stores on the document, the label "
+    "upkeep counts and an erasure of a label namespace reaches (`steps_labels.reached_drafts`)"
 )
 _SOURCE_STATE = (
     "a source's sync state (listings, statistics, members, presenters, uploads, pushes), "
