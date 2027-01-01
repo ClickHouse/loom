@@ -1506,21 +1506,43 @@ async def test_a_row_of_the_same_writer_in_another_session_is_kept(terms: _Terms
     assert kw["kept"] == {other}
 
 
+# The derived purge as its module defines it, before a fixture fakes it.
+PURGE_DERIVED = decision_purge.purge_derived
+
+
 @pytest.mark.asyncio
 async def test_a_key_whose_row_a_person_keeps_in_the_shadow_is_not_taken_whole(
-    terms: _Terms,
+    terms: _Terms, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A provider's terms took d's document. Decision e, derived from d, is deleted in the
     same batch under a privacy cause while a person stands behind e's row in the shadow,
     which its purge leaves (`other_name` False), and another writer's row at e's key is
-    derived from d too. The derived purge of d's rows takes that row and counts e's row in
-    the shadow among the rows that stay at their keys, so e's key is not taken whole: its
-    procedure runs, learning candidates and suggestions, which are the key's whichever
-    name holds its row, stay. Fails when the purge is told no row stays at e's key."""
+    derived from d too. The derived purge, run over a faked store, takes that row, and the
+    tables that name no writer go whole at every other key derived from d but not at e's:
+    e's procedure runs, learning candidates and suggestions, which are the key's whichever
+    name holds its row, stay. Fails when the purge is told no row stays at e's key, which
+    takes them whole."""
     e = DECISION_ROW[5]
     e_own = (NS, EXTRACTOR_AGENT, "-", "-", e)
     other = ("acme", NS, "agent-z", "-", "-", e)
     terms.rows.add(other)
+    taken: list[tuple[list[str], list[Any]]] = []
+    groups: list[tuple[Any, list[str]]] = []
+
+    async def delete_key_derived(org: str, ns: str, whole: Any, rows: Any, **kw: Any) -> None:
+        taken.append((sorted(whole), sorted(rows)))
+
+    async def purge_group(org: str, ns: str, identity: Any, group: Any, **kw: Any) -> list[str]:
+        groups.append((identity, sorted(group)))
+        return list(group)  # every row's deletes ran and its residue check reads clean
+
+    async def send_mutations(org: str, ns: str, rows: Any) -> None:
+        return None
+
+    monkeypatch.setattr(decision_purge, "purge_derived", PURGE_DERIVED)
+    monkeypatch.setattr(decision_purge.store, "delete_key_derived", delete_key_derived)
+    monkeypatch.setattr(decision_purge, "_purge_group", purge_group)
+    monkeypatch.setattr(decision_purge, "_send_mutations", send_mutations)
     batch = terms.batch()
     batch.heads = {**batch.heads, e: _frozen_head(memory_key=e, pinned=False)}
     batch.edges[e] = [_edge("b.md", key=e_own)]
@@ -1530,9 +1552,12 @@ async def test_a_key_whose_row_a_person_keeps_in_the_shadow_is_not_taken_whole(
     )
     ready = [(KEY, Verdict("delete", TERMS)), (e, Verdict("delete", "retention"))]
     await acts.act_deletes(batch, ready, NOW)
-    ((idents, kw),) = terms.fake.named("purge_derived")
-    assert other in idents and DECISION_ROW not in idents
-    assert ("acme", SHADOW, EXTRACTOR_AGENT, "-", "-", e) in kw["kept"]
+    ((whole, partial),) = taken
+    derived = {i[5] for i in DERIVED if i != DECISION_ROW}
+    assert whole == sorted(derived - {e}) and e not in whole
+    assert other[2:] in partial
+    assert (("agent-z", "-", "-"), [e]) in groups
+    assert all(e not in keys for identity, keys in groups if identity == e_own[1:4])
     purged = {tuple(keys): kw["other_name"] for keys, kw in terms.fake.named("purge_decisions")}
     assert purged[(e_own,)] is False
 
@@ -1626,10 +1651,11 @@ async def test_a_head_is_read_where_its_decision_is_stored(
     key whose row here stands keeps it as its head, with the shadow's row beside it while
     that is served (a supersede that failed), or while it is the cascade's tombstone under
     a privacy cause, whose purge is owed. A row there that is neither (the tombstone a
-    move back left, another hand's) marks the key unjudged there. Fails when the batch
-    judges the move's tombstone, reads the other name only for a key whose row here is
-    gone, sets beside a head a row no reader is served and no purge is owed, drops an owed
-    purge, or leaves a row there that no verdict judged unmarked."""
+    move back left, the cascade's retire, a person's delete, a live row a review rejected)
+    marks the key unjudged there, with that row. Fails when the batch judges the move's
+    tombstone, reads the other name only for a key whose row here is gone, sets beside a
+    head a row no reader is served and no purge is owed, drops an owed purge, or leaves a
+    row there that no verdict judged unmarked."""
     moved = _moved_here()
     owed = _apart(tombstoned_at=T0, source_trace="decision_cascade:privacy:retention")
     stored = {
@@ -1640,6 +1666,8 @@ async def test_a_head_is_read_where_its_decision_is_stored(
         _ident(SHADOW, "none"): _apart(),
         _ident(SHADOW, "back"): _apart(tombstoned_at=T0, source_trace=SUPERSEDED_TRACE),
         _ident(SHADOW, "returned"): _apart(tombstoned_at=T0, source_trace=SUPERSEDED_TRACE),
+        _ident(SHADOW, "deleted"): _apart(tombstoned_at=T0, source_trace="memory.delete"),
+        _ident(SHADOW, "rejected"): _apart(status="rejected"),
     }
     asked: list[list[tuple[str, ...]]] = []
 
@@ -1648,8 +1676,19 @@ async def test_a_head_is_read_where_its_decision_is_stored(
         return {i: stored[i] for i in idents if i in stored}
 
     monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
-    keys = ("alone", "both", "owed", "gone", "moved", "none", "back", "returned")
-    standing = ("alone", "both", "owed", "gone", "returned")
+    keys = (
+        "alone",
+        "both",
+        "owed",
+        "gone",
+        "moved",
+        "none",
+        "back",
+        "returned",
+        "deleted",
+        "rejected",
+    )
+    standing = ("alone", "both", "owed", "gone", "returned", "deleted", "rejected")
     here = {_ident(NS, k): _head(memory_key=k) for k in standing}
     found = {**here, _ident(NS, "moved"): moved, _ident(NS, "back"): moved}
     heads, beside, unjudged = await dc._where_stored([_ident(NS, k) for k in keys], found)
@@ -1660,7 +1699,8 @@ async def test_a_head_is_read_where_its_decision_is_stored(
         _ident(NS, "back"): moved,
     }
     assert beside == {_ident(NS, "both"): stored[_ident(SHADOW, "both")], _ident(NS, "owed"): owed}
-    assert unjudged == {_ident(NS, k) for k in ("gone", "back", "returned")}
+    there = ("gone", "back", "returned", "deleted", "rejected")
+    assert unjudged == {_ident(NS, k): stored[_ident(SHADOW, k)] for k in there}
     assert asked == [sorted(_ident(SHADOW, k) for k in keys)]
 
 

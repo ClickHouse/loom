@@ -15,9 +15,12 @@ an edge the whole decision's release turns live unmarks its versions under the l
 under the one a privacy keep holds through its act, before the version gate the whole
 decision is judged as before, a decision a person keeps by its row in the derived shadow
 takes the plan's steps that leave the row, under the decision's lease, a plan that takes
-the version the row beside the head states takes that row, and a privacy plan holds its
-purge and edges until nothing is left under the key's other name, whether or not a row
-there was read."""
+the version the row beside the head states takes that row, in either stage form, and a
+privacy plan holds its purge and edges until nothing is left under the key's other name,
+whether or not a row there was read. Where that name holds a row no verdict judged, only the texts the plan
+takes leave its history, in either stage form and after a strip that emptied a version on
+a pass behind, a live such row is tombstoned before its redaction, and a head the
+redaction refuses ends the wait with a failure noted."""
 
 from __future__ import annotations
 
@@ -982,8 +985,22 @@ async def test_before_the_version_gate_the_whole_decision_is_judged(
 
 SHADOW = shadow_of(NS)
 EXTRACTOR_WRITER = "worker:knowledge-source-sync"
-# The versions, each with the statement its row states.
-STATED = [dataclasses.replace(v, statement=f"Decided {v.version_id}.") for v in VERSIONS]
+
+
+def _text(rid: str, stage: str = "Decided") -> str:
+    """The content hash of a row stating version `rid` in `stage`'s form."""
+    return sha256_value(f"{stage} {rid}.")
+
+
+# The versions, each with the statement its row states and the hashes of both its forms.
+STATED = [
+    dataclasses.replace(
+        v,
+        statement=f"Decided {v.version_id}.",
+        statement_hashes=frozenset({_text(v.version_id), _text(v.version_id, "Proposed")}),
+    )
+    for v in VERSIONS
+]
 
 
 def _row(namespace: str, *, pinned: bool = False, states: str = "v2", **over: Any) -> Any:
@@ -1104,12 +1121,18 @@ async def test_a_decision_kept_by_its_row_stored_apart_settles_under_its_own_lea
         assert settled == [] and purged == []
 
 
-# The row beside the namespace's: no one behind it, stating the version the plan takes;
-# stating the one it keeps; pinned; with its purge waiting for the mutation tables, or
+# The row beside the namespace's: no one behind it, stating the version the plan takes,
+# decided or proposed; stating the one it keeps; pinned; with its purge waiting for the mutation tables, or
 # not confirmed. Each with whether it is tombstoned, whether its purge is sent, and
 # whether it is confirmed.
 BESIDE: dict[str, tuple[Any, bool, bool, bool]] = {
     "taken": (_row(SHADOW), False, True, True),
+    "proposed form": (
+        _row(SHADOW, value="Proposed v2.", content_sha256=_text("v2", "Proposed")),
+        False,
+        True,
+        True,
+    ),
     "kept version": (_row(SHADOW, states="v1"), False, False, False),
     "pinned": (_row(SHADOW, pinned=True), False, False, False),
     "behind": (_row(SHADOW), True, True, False),
@@ -1122,13 +1145,14 @@ async def test_a_plan_that_takes_the_version_the_row_beside_states_takes_that_ro
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """Both names serve the decision (a supersede that failed), no one stands behind the
-    namespace's row, and a privacy removal took m.md, the one source of v2, which the
-    plan purges. The shadow's row stating v2 leaves every read by the cascade's tombstone
-    before the plan's settle and is purged under the shadow's name alone, before the
-    plan's purge; while its purge waits, the plan's purge and edges wait too, so the key
-    is selected again. A row beside stating the kept v1, or pinned, stays. A delete of
-    the key after a take tombstones the head alone. Fails when the plan leaves the
-    shadow's row serving the version it purged."""
+    namespace's row, and a privacy removal took m.md, the one source of v2, which the plan
+    purges. The shadow's row stating v2, in either stage form (a proposal's copy beside
+    the decided row), leaves every read by the cascade's tombstone before the plan's
+    settle and is purged under the shadow's name alone, before the plan's purge; while its
+    purge waits, the plan's purge and edges wait too, so the key is selected again. A row
+    beside stating the kept v1, or pinned, stays. A delete of the key after a take
+    tombstones the head alone. Fails when the plan leaves the shadow's row serving the
+    version it purged."""
     beside, behind, tombstoned, confirmed = BESIDE[case]
     head = _row(NS)
     world = _World(monkeypatch, head, STATED)
@@ -1241,6 +1265,85 @@ async def test_the_other_name_s_history_holds_the_plan_until_its_purge_confirms(
     assert len(tombstones) == (1 if case == "served copy" else 0)
 
 
+class _Shadow:
+    """The key under the shadow's name as the cascade reads and redacts it: its newest
+    row there, each memory version's content hash there and whether a redaction took it,
+    the namespace's memory versions by number (1 and 2 hold v1's and v2's texts), the
+    version of a live head there, which a redaction refuses, and whether a redaction's
+    mutation lands before its call returns (`mutations_sync`). A tombstone there copies
+    the row's text to a new version."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, row: Any, history: dict[int, str]):
+        self.row = row
+        self.history = {v: [sha, False] for v, sha in history.items()}
+        self.namespace = {1: _text("v1"), 2: _text("v2")}
+        self.live_head: int | None = None if row.tombstoned_at is not None else int(row.version)
+        self.lands = True
+        self.redacted: list[list[int]] = []
+        self.tombstones: list[tuple[str, str]] = []
+        self.failures: list[str] = []
+
+        async def rows_by_identity(idents: Any, **kw: Any) -> dict[Any, Any]:
+            return {i: self.row for i in idents if i[1] == SHADOW}
+
+        async def versions_stating(
+            org: str, key: Any, texts: Any, *, held: Any = (), held_in: str = "", **kw: Any
+        ) -> list[int]:
+            assert key == (SHADOW, *MKEY[1:]) and (not held or held_in == NS)
+            wanted = ({*texts} | {self.namespace[v] for v in held}) - {*kw.get("keeping", ())}
+            return sorted(
+                v for v, (sha, gone) in self.history.items() if sha in wanted and not gone
+            )
+
+        async def redact(org: str, key: Any, versions: Any, **kw: Any) -> int:
+            assert key == (SHADOW, *MKEY[1:])
+            self.redacted.append(sorted(versions))
+            refused = [v for v in versions if v == self.live_head]
+            for v in versions:
+                if self.lands and v not in refused:
+                    self.history[v][1] = True
+            return len(refused)
+
+        async def tombstone(row: Any, trace: str, *, keep_runs: bool = False) -> int:
+            version = max(self.history) + 1
+            self.tombstones.append((row.namespace, trace))
+            self.history[version] = [row.content_sha256, False]
+            self.row = _row(SHADOW, tombstoned_at=T0, source_trace=trace, version=version)
+            self.live_head = None
+            return version
+
+        def note_failure(exc: BaseException, what: str = "") -> None:
+            self.failures.append(f"{what}:{exc}")
+
+        monkeypatch.setattr(dc.decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
+        monkeypatch.setattr(dc.decision_purge.store, "versions_stating", versions_stating)
+        monkeypatch.setattr(dc.decision_purge, "redact_decision_versions", redact)
+        monkeypatch.setattr(acts, "_tombstone", tombstone)
+        monkeypatch.setattr(acts.pass_context, "note_failure", note_failure)
+
+    async def batch(self, head: Any, edges: list[LineageEdge] = EDGES) -> acts.Batch:
+        """A batch of the key as the cascade reads it, m.md removed for privacy: the row
+        under the shadow's name is one no verdict judges."""
+        ident = ("acme", *MKEY)
+        stored = await dc._where_stored([ident], {ident: head})
+        assert stored.beside == {} and stored.unjudged == {ident: self.row}
+        batch = _batch(head, edges, gone={"m.md": "retention"})
+        batch.unjudged_there = {k[5]: row for k, row in stored.unjudged.items()}
+        return batch
+
+    def left(self) -> list[int]:
+        """The versions there no redaction took."""
+        return [v for v, (_sha, gone) in sorted(self.history.items()) if not gone]
+
+
+WHOLE = Verdict("delete", "retention")
+
+
+async def _versions_pass(batch: acts.Batch, *, behind: bool = False) -> Verdict | None:
+    removed = dc._privately_removed(batch, KEY, WHOLE)
+    return await acts.act_versions(batch, KEY, WHOLE, "", T0, behind=behind, removed=removed)
+
+
 # The newest row of the key under the shadow's name, one no verdict judges beside the
 # namespace's served row: the tombstone a move back to the namespace's name left, or a
 # person's delete of the copy they kept there.
@@ -1256,56 +1359,121 @@ async def test_a_row_no_verdict_judged_under_the_other_name_loses_only_the_purge
 ) -> None:
     """A privacy removal took m.md, the one source of v2, which the plan purges, and the
     shadow's newest row of the key is one no verdict judges, with the history of the time
-    the decision lived there: v1's text, a person's edit, v2's text and the tombstone,
-    which still states v2. Only the memory versions there stating v2 are redacted; the
-    row, v1's text and the edit stay. The plan's purge and edges wait until a read finds
-    no such version left unredacted. Fails when the purge there takes the key's rows
-    whole, the kept version's history and the person's edit with them."""
+    the decision lived there: v1's text, a person's edit, v2's text as proposed and as
+    decided, and the tombstone, which still states v2. Only the memory versions there
+    stating v2, in either form, are redacted; the row, v1's text and the edit stay. The
+    redaction's mutations finish before its call returns, so the read after it finds none
+    left and the plan completes in the same pass. While a mutation runs past its call,
+    the plan's purge and edges wait, and the next pass, which finds the versions
+    redacted, completes it with no redaction again. Fails when the purge there takes the
+    key's rows whole, the kept version's history and the person's edit with them, or
+    matches v2 in the form the namespace's row states alone."""
     head = _row(NS)
     world = _World(monkeypatch, head, STATED)
-    shadow_row = UNJUDGED[case]
-    text = {v: sha256_value(f"Decided {v}.") for v in ("v1", "v2")}
-    # The shadow's history: version, content hash, redacted.
-    history = {3: [text["v1"], False], 4: ["sha-edit", False], 5: [text["v2"], False]}
-    history[int(shadow_row.version)] = [text["v2"], False]
-    redacted: list[Any] = []
-
-    async def rows_by_identity(idents: Any, **kw: Any) -> dict[Any, Any]:
-        return {i: shadow_row for i in idents if i[1] == SHADOW}
-
-    async def versions_stating(org: str, key: Any, texts: Any, **kw: Any) -> list[int]:
-        assert key == (SHADOW, *MKEY[1:])
-        return sorted(v for v, (sha, gone) in history.items() if sha in texts and not gone)
-
-    async def redact(org: str, key: Any, versions: Any, **kw: Any) -> int:
-        redacted.append((key[0], sorted(versions)))
-        return 0  # the mutation lands between passes
-
-    monkeypatch.setattr(dc.decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
-    monkeypatch.setattr(dc.decision_purge.store, "versions_stating", versions_stating)
-    monkeypatch.setattr(dc.decision_purge, "redact_decision_versions", redact)
-    ident = ("acme", *MKEY)
-    stored = await dc._where_stored([ident], {ident: head})
-    assert stored.beside == {} and stored.unjudged == {ident}
-    whole = Verdict("delete", "retention")
-
-    async def one_pass() -> Any:
-        batch = _batch(head, EDGES, gone={"m.md": "retention"})
-        batch.unjudged_there = {k[5] for k in stored.unjudged}
-        removed = dc._privately_removed(batch, KEY, whole)
-        return await acts.act_versions(batch, KEY, whole, "", T0, removed=removed), batch
-
-    got, batch = await one_pass()
-    assert got is None and batch.purge_waits == {KEY}
-    assert redacted == [(SHADOW, sorted(v for v, (sha, _) in history.items() if sha == text["v2"]))]
-    assert world.named("purge_versions") == [] and world.named("drop_edges") == []
-    for v in redacted[0][1]:
-        history[v][1] = True
-
-    got, batch = await one_pass()
-    assert got == Verdict("none") and batch.purge_waits == set()
-    assert len(redacted) == 1 and world.other_purges == []
+    history = {3: _text("v1"), 4: "sha-edit", 5: _text("v2", "Proposed"), 6: _text("v2")}
+    shadow = _Shadow(monkeypatch, UNJUDGED[case], {**history, 9: _text("v2")})
+    got = await _versions_pass(await shadow.batch(head))
+    assert got == Verdict("none")
+    assert shadow.redacted == [[5, 6, 9]] and shadow.left() == [3, 4]
+    assert world.other_purges == [] and shadow.tombstones == []
     assert world.named("purge_versions") == [("v2",)]
     assert [uris for uris, _kw in world.named("drop_edges")] == [["m.md"]]
-    # The row there and the rest of its history stay as they were.
-    assert [v for v, (_sha, gone) in sorted(history.items()) if not gone] == [3, 4]
+
+    world = _World(monkeypatch, head, STATED)
+    shadow = _Shadow(monkeypatch, UNJUDGED[case], {**history, 9: _text("v2")})
+    shadow.lands = False
+    batch = await shadow.batch(head)
+    assert await _versions_pass(batch) is None and batch.purge_waits == {KEY}
+    assert world.named("purge_versions") == [] and world.named("drop_edges") == []
+    for v in shadow.redacted[0]:
+        shadow.history[v][1] = True  # the mutation finished
+    assert await _versions_pass(await shadow.batch(head)) == Verdict("none")
+    assert shadow.redacted == [[5, 6, 9]] and shadow.left() == [3, 4]
+    assert world.named("purge_versions") == [("v2",)]
+
+
+async def test_a_text_a_plan_strips_leaves_the_other_name_after_a_pass_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A privacy removal took m.md, which gave v2 its words, while c.md, which restates
+    v2, may state it again: the plan strips v2 for c.md. The shadow's newest row is a
+    move back's tombstone over v2's text. The first pass finds the mutation tables behind:
+    the settle strips v2, which states nothing after it, and the redaction waits. The
+    next pass redacts the shadow's versions holding v2's text, found by the namespace's
+    memory version the removal's first pass read as holding it (`prior_scrub`). Fails
+    when the shadow's texts come from the stripped version's statement alone, which
+    leaves v2's text there for good."""
+    head = _row(NS)
+    versions = list(STATED)
+    world = _World(monkeypatch, head, versions)
+    edges = [*EDGES, _edge("c.md", "restates", ("v2",))]
+    world.stored = edges
+    q = decision_rederive.Queueing(
+        "rm-1", T0 + timedelta(hours=24), {"v2": (("docs", "c.md"),)}, {}
+    )
+    noted = _rederiving(monkeypatch, q)
+    released: list[Any] = []
+
+    async def after_purge(org: str, key: Any, got: Any, cause: str, now: Any, **kw: Any) -> None:
+        released.append(sorted(got.sources))
+
+    monkeypatch.setattr(acts.decision_rederive, "after_purge", after_purge)
+    shadow = _Shadow(
+        monkeypatch, UNJUDGED["move back"], {3: _text("v1"), 5: _text("v2"), 9: _text("v2")}
+    )
+    batch = await shadow.batch(head, edges)
+    assert await _versions_pass(batch, behind=True) is None and batch.purge_waits == {KEY}
+    assert noted == [("queue", ["v2"])] and shadow.redacted == []
+    assert world.named("purge_versions") == [] and released == []
+
+    # The strip emptied v2, whose memory version the removal's row names.
+    versions[1] = dataclasses.replace(
+        versions[1], statement="", statement_hashes=frozenset(), memory_versions=()
+    )
+    _rederiving(monkeypatch, dataclasses.replace(q, prior={"v2": SimpleNamespace(scrub=(2,))}))
+    assert await _versions_pass(await shadow.batch(head, edges)) == Verdict("none")
+    assert shadow.redacted == [[5, 9]] and shadow.left() == [3]
+    assert world.named("purge_versions") == [()] and released == [["v2"]]
+
+
+# A row under the shadow's name that a redaction of v2's text there refuses as its live
+# head: one a review rejected, live and stating v2, and a head written there since the
+# read, beside the tombstone of a person's delete.
+REFUSING: dict[str, Any] = {
+    "rejected": _row(SHADOW, status="rejected"),
+    "head written since the read": _row(SHADOW, tombstoned_at=T0, source_trace="memory.delete"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REFUSING))
+async def test_a_live_head_under_the_other_name_never_holds_the_plan_for_good(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A privacy removal took m.md, the one source of v2, which the plan purges. A live
+    row under the shadow's name in a status the cascade does not judge (a review rejected
+    it) states v2: no one stands behind it, so it is tombstoned with the cascade's retire
+    trace before the redaction, which would refuse its live head, and stays a row no
+    verdict judges; the plan completes in the same pass. A head written there since the
+    read, which the redaction refuses, ends the wait: the plan completes, the refusal
+    counted and noted a failure of the pass. Fails when a refused head holds the key on
+    every pass, which leaves the namespace's v2 unredacted as well."""
+    head = _row(NS)
+    world = _World(monkeypatch, head, STATED)
+    shadow = _Shadow(monkeypatch, REFUSING[case], {3: _text("v1"), 5: _text("v2"), 9: _text("v2")})
+    if case != "rejected":
+        shadow.live_head, shadow.history[10] = 10, [_text("v2"), False]
+    batch = await shadow.batch(head)
+    assert await _versions_pass(batch) == Verdict("none") and batch.purge_waits == set()
+    assert world.named("purge_versions") == [("v2",)]
+    assert [uris for uris, _kw in world.named("drop_edges")] == [["m.md"]]
+    if case == "rejected":
+        assert shadow.tombstones == [(SHADOW, acts.cascade_trace("retention"))]
+        assert shadow.redacted == [[5, 9, 10]] and shadow.left() == [3]
+        assert batch.counts["other_name_refused"] == 0 and shadow.failures == []
+        ident = ("acme", *MKEY)
+        stored = await dc._where_stored([ident], {ident: head})
+        assert stored.beside == {} and stored.unjudged == {ident: shadow.row}
+    else:
+        assert shadow.tombstones == [] and shadow.left() == [3, 10]
+        assert batch.counts["other_name_refused"] == 1
+        assert shadow.failures == ["redact_other_name:HEAD_REFUSED"]

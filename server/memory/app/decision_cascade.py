@@ -694,7 +694,7 @@ async def _read_batch(
         org, [e for e in every if not live(e.address)], facts, removed
     )
     batch = Batch(org, namespace, pass_id, heads, edges, live, causes, counts, beside=beside)
-    batch.unjudged_there = {k[5] for k in where.unjudged}
+    batch.unjudged_there = {k[5]: row for k, row in where.unjudged.items()}
     served = [h for h in heads.values() if decision_lineage.served(h)]
     authors = await decision_lineage.content_authors_of(org, namespace, served)
     batch.beside_authors = await decision_lineage.content_authors_of(
@@ -711,8 +711,9 @@ async def _read_batch(
 class _Stored(NamedTuple):
     heads: dict[IdentityKey, MemoryRow]
     beside: dict[IdentityKey, MemoryRow]
-    # The keys whose other name holds a row that is neither the head nor beside it.
-    unjudged: set[IdentityKey]
+    # The row under the other name that is neither the head nor beside it, by the key's
+    # identity.
+    unjudged: dict[IdentityKey, MemoryRow]
 
 
 async def _where_stored(
@@ -733,15 +734,15 @@ async def _where_stored(
     the purge, which otherwise takes a key's rows under both names
     (`decision_purge.purge_decisions`), and a version plan that takes the version that
     row states takes it too (`decision_cascade_acts._take_beside`). A row there that is
-    neither (a move back's tombstone, another hand's) is one no verdict judged: the key
-    is `unjudged`, and a version plan purges there only the versions that state a text it
-    purges."""
+    neither (a move back's tombstone, another hand's, a row in a status the cascade does
+    not judge) is one no verdict judged, `unjudged`: a version plan redacts there only
+    the versions that state a text it purges or strips."""
     elsewhere = await decision_purge.rows_under_other_name(idents)
-    heads, beside, unjudged = dict(found), {}, set()
+    heads, beside, unjudged = dict(found), {}, {}
     for ident, there in elsewhere.items():
         here = found.get(ident)
         if left_by_a_move(there):
-            unjudged.add(ident)
+            unjudged[ident] = there
         elif here is None or left_by_a_move(here):
             heads[ident] = there
         elif decision_lineage.served(there) or (
@@ -749,7 +750,7 @@ async def _where_stored(
         ):
             beside[ident] = there
         else:
-            unjudged.add(ident)
+            unjudged[ident] = there
     return _Stored(heads, beside, unjudged)
 
 
