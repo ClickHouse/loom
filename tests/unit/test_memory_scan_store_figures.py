@@ -157,7 +157,18 @@ async def _peers(ch: Any) -> Any:
 async def _newest(ch: Any) -> Any:
     """The pick of the served-reads and credit steps, under the reader's label."""
     label = await label_scope.scope(ORG, [NS])
-    return await usage.newest_key_ids(ORG, {NS: ["k"]}, label=label, ch=ch)
+    return await usage.newest_key_ids(
+        ORG,
+        {NS: ["k"]},
+        scope=WHOLE_NAMESPACE,
+        agent=None,
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+        label=label,
+        ch=ch,
+    )
 
 
 READERS: dict[str, Read] = {

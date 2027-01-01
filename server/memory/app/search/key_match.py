@@ -31,6 +31,7 @@ from server.memory.app.search.sql import (
     _key_match_where,
     key_match_component_sql,
     key_match_precheck_sql,
+    key_match_precheck_where,
     key_match_sql,
     named_gap_sql,
     named_key_sql,
@@ -400,13 +401,15 @@ async def _key_match_rows(
             scan = contextlib.nullcontext()
         else:
             # A keys-only pass first (no FINAL; lossless, every version of a row has the
-            # same key); the wide statement runs only when some key can qualify. A failed
-            # pre-check falls through to the full arm.
+            # same key and identity) over the rows the arm may reach; the wide statement
+            # runs only when some key can qualify. A failed pre-check falls through to the
+            # full arm.
             probe_params: dict[str, Any] = {"org": input.org, "stems": stems}
             probe_names = label_scope.key_sql(label, probe_params, alias="", table=EMBEDDINGS)
+            reach = key_match_precheck_where(leg, probe_params)
             try:
                 probe = await _ch.query_all(
-                    key_match_precheck_sql(probe_names), params=probe_params
+                    key_match_precheck_sql(probe_names, reach), params=probe_params
                 )
             except Exception as e:  # noqa: BLE001 — additive arm
                 log.warning("key-match pre-check failed for ns=%s (non-fatal): %s", ns, e)
