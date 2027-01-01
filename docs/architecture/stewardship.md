@@ -578,10 +578,14 @@ to act. A process that runs the workers reads the list at its start and again ev
 own process, and logs each read that fails; a serving process with sign-in required also
 reports its own list on [`/v1/health`](../operations/monitoring.md#v1health) once it
 stopped refreshing, as `revocation_stale` and past the bound as `revocation_too_stale`.
-A pass the list holds posts and cancels nothing, and the next pass, an hour later, tries
-again. The list is judged once, where a pass starts; a pass that started runs to its
-end: it starts no namespace later than 600 seconds into the pass and its deadline is 900
-seconds. A namespace is read only when the deployment's workers may read it: one whose
+The workers' own process (`LOOM_WORKERS_PROCESS=child`, the default) answers no
+`/v1/health`: with sign-in required and metrics exported, its list shows as its
+`loom.health.problems` series (1 while open), under `revocation_not_loaded` until its
+first read lands and under the same two codes once it stopped refreshing. A pass the
+list holds posts and cancels nothing, and the next pass, an hour later, tries again. The
+list is judged once, where a pass starts; a pass that started runs to its end: it starts
+no namespace later than 600 seconds into the pass and its deadline is 900 seconds. A
+namespace is read only when the deployment's workers may read it: one whose
 classification cannot be read is skipped, and so is a restricted one while
 `LOOM_RESTRICTED_SERVE` is false. A restricted namespace that is served is read only
 after the pass has written its `namespace.restricted_access` audit row under the actor
